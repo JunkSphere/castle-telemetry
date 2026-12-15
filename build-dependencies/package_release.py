@@ -78,6 +78,8 @@ def artifact(stem,component,plugin=False):
            and meta[b'ProductVersion']==meta[b'FileVersion']==version.encode())
     if not valid:
         raise ValueError(f'Incorrect release, title or architecture in {path}')
+    if not plugin and pe.OPTIONAL_HEADER.Subsystem != 2:
+        raise ValueError(f'{component} must use the Windows GUI subsystem to avoid a console window')
     if plugin and f'castle-telemetry-art-v{version}.exe\0'.encode("utf-16le") not in data:
         raise ValueError("The plugin does not reference its matching helper")
     if component=="Studio" and title.encode() not in data:
@@ -155,7 +157,6 @@ def source_files():
         result.append((guides/name,'build-dependencies/'+name))
     if (guides/'pack-source.txt').is_file():
         result.append((guides/'pack-source.txt','build-dependencies/pack-source.txt'))
-    result.append((root/'tools/logo-editor.html','tools/logo-editor.html'))
     workflow=root/'.github/workflows/windows-release.yml'
     if workflow.is_file():
         result.append((workflow,'.github/workflows/windows-release.yml'))

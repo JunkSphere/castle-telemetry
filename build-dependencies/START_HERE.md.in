@@ -35,6 +35,8 @@ If the game crashed, use **File → Recover log**. Studio saves a separate copy 
 
 ## Controls
 
+Above the Positions view, **Gameplay only** hides Studio annotations and keeps the game's HUD. **Hide labels** hides just the information boxes and their lines. Turn either button off to restore the previous view. Both are available in **Settings → Shortcuts**.
+
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
@@ -51,13 +53,6 @@ If the game crashed, use **File → Recover log**. Studio saves a separate copy 
 The item wheel and HUD use the values captured from the game’s text fields on that tick. A missing reading leaves the field blank. You can check inventory and other internal attributes in **Inspect**. The optional **HP telemetry overlay** shows internal health separately.
 
 **Overlays** stays open while you change several options. Click outside to close it. Sound playback mutes automatically above 1×. Your sound preference is retained.
-
-## Custom logo
-
-1. Choose **Settings → Appearance → Open logo editor**. The editor runs locally in your browser.
-2. Draw lines and shapes. Use **Save for Studio** to download the mask. Keep an editable project copy if you want to change the design later.
-3. Choose **Import logo…** in Studio and select the mask PNG. The welcome screen and running window use the Accent and Panels colours. The icon on the EXE in File Explorer stays blue.
-4. Use **Reset logo** to return to the square. Settings profiles include your imported design.
 
 ## Sharing
 

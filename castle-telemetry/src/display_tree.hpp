@@ -12,9 +12,13 @@ struct DrawNode {
     uint16_t frame, total, raw_b4, flags;
     float matrix[6]; // raw engine a,d,b,c,tx,ty
     uint32_t life; // same allocation cookie as the actor path, clips only
+    // These extra members are private queue data. Emit them in a sparse
+    // parallel field, leaving the compact node stream unchanged.
+    int16_t channels[8];
+    uint32_t colour_fault;
 };
-static_assert(sizeof(DrawNode)==44 && offsetof(DrawNode,matrix)==16);
-constexpr unsigned DrawPage=28, DrawLimit=UINT16_MAX, DrawLevels=48;
+static_assert(offsetof(DrawNode,channels)==44 && sizeof(DrawNode)==64 && offsetof(DrawNode,matrix)==16);
+constexpr unsigned DrawPage=26, DrawLimit=UINT16_MAX, DrawLevels=48;
 enum DrawBits : uint16_t { DrawClip=1, DrawVisible=2, DrawGame=4, DrawLevel=8, DrawActor=16 };
 enum DrawStatus : unsigned { DrawEnd=1, DrawPartial=2, DrawWorldOnly=4 };
 struct DrawBase {
@@ -22,12 +26,24 @@ struct DrawBase {
     int32_t depth;
     uint8_t padding[16];
     float matrix[6];
-    uint8_t rest[0xb0-0x4c];
+    uint8_t gap[0x78-0x4c];
+    Addr colour;
+    uint8_t rest[0xb0-0x7c];
     uint16_t id,name,raw_b4,origin;
     uint32_t flags;
     Addr next;
 };
+static_assert(offsetof(DrawBase,colour)==0x78-0x18);
 static_assert(offsetof(DrawBase,matrix)==0x34-0x18 && offsetof(DrawBase,id)==0xb0-0x18 && sizeof(DrawBase)==0xc0-0x18);
+// The current simulation endpoint, not the previous render interpolation
+// sample at +0x7c. The accessor at RVA 116d40 returns the shared identity
+// if there is no object. RVA 117760 reads signed RGB multipliers followed
+// by RGB offsets and then the alpha multiplier and offset, in 255ths.
+constexpr int16_t neutral_colour[8]={255,255,255,0,0,0,255,0};
+inline void sample_colour(const Memory& m,Addr ptr,DrawNode& n) {
+    if(!ptr)std::memcpy(n.channels,neutral_colour,sizeof(n.channels));
+    else if(ptr<0x10000||ptr>UINT32_MAX-0x30||!m.read(ptr+0x20,n.channels))n.colour_fault=1;
+}
 struct DrawClipTail {
     Addr parent,first;
     uint8_t padding[0xe8-0xcc];
@@ -86,8 +102,15 @@ unsigned walk_sampled(const Memory& m,Addr game,Addr holder,Skip skip,Expired ex
         node.flags=DrawVisible;
         if(!depth)node.flags|=DrawLevel;
         if(current==game){node.flags|=DrawGame;anchor=true;}
-        std::memcpy(node.matrix,b.matrix,sizeof(node.matrix));
-        for(auto f:node.matrix)if(!std::isfinite(f)||std::fabs(f)>1e8f)return status|DrawPartial;
+        // The native matrix accessor (RVA 0x116ca0) returns shared identity
+        // when +0xb8 bit 0 is clear. The unused in-object bytes may still
+        // belong to a previous placement, even on an ordinary vector shape.
+        if(b.flags&1u){
+            std::memcpy(node.matrix,b.matrix,sizeof(node.matrix));
+            for(auto f:node.matrix)if(!std::isfinite(f)||std::fabs(f)>1e8f)return status|DrawPartial;
+        } else {
+            node.matrix[0]=node.matrix[1]=100.f;
+        }
         Addr child=0;
         if(is_clip(b.type)){
             DrawClipTail c{};
@@ -105,6 +128,7 @@ unsigned walk_sampled(const Memory& m,Addr game,Addr holder,Skip skip,Expired ex
             else child=c.first;
         } else if(!depth||current==game) return status|DrawPartial;
         if(!(node.flags&DrawActor)){
+            sample_colour(m,b.colour,node);
             sample(current,b,node,count);
             if(!write(node))return status|DrawPartial;
             ++count;
@@ -129,17 +153,30 @@ template<class Skip,class Expired,class Write>
 unsigned walk_level(const Memory& m,Addr game,Addr holder,Skip skip,Expired expired,Write write){
     return walk_sampled(m,game,holder,skip,expired,write,[](Addr,const DrawBase&,const DrawNode&,unsigned){});
 }
-inline std::string draw_hex(const DrawNode* rows,unsigned count) {
+inline void draw_bytes(std::string& out,const void* ptr,size_t len) {
     static constexpr char digits[]="0123456789abcdef";
-    std::string result;
-    if(count>DrawPage)return result;
-    const auto bytes=reinterpret_cast<const uint8_t*>(rows);
-    result.resize(2*count*sizeof(DrawNode));
-    for(size_t i=0;i<sizeof(DrawNode)*count;++i){
-        result[2*i]=digits[bytes[i]>>4];
-        result[2*i+1]=digits[bytes[i]&15];
+    const auto* bytes=static_cast<const uint8_t*>(ptr);
+    for(size_t i=0;i<len;++i){
+        out+=digits[bytes[i]>>4];out+=digits[bytes[i]&15];
     }
-    return result;
+}
+inline std::string draw_hex(const DrawNode* rows,unsigned count) {
+    std::string out;
+    if(count>DrawPage)return out;
+    out.reserve(88*count);
+    for(unsigned i=0;i<count;++i)draw_bytes(out,rows+i,44);
+    return out;
+}
+inline std::string colour_hex(const DrawNode* rows,unsigned count) {
+    std::string out;
+    if(count>DrawPage)return out;
+    for(unsigned i=0;i<count;++i){
+        const auto& n=rows[i];
+        if(!n.colour_fault&&!std::memcmp(n.channels,neutral_colour,sizeof(n.channels)))continue;
+        const uint8_t key=uint8_t(i|(n.colour_fault?0x80:0));
+        draw_bytes(out,&key,1);
+        if(!n.colour_fault)draw_bytes(out,n.channels,sizeof(n.channels));
+    }
+    return out;
 }
 }
-

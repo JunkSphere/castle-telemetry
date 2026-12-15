@@ -1,19 +1,21 @@
-## Castle Telemetry 0.7.4 for Windows
+## Castle Telemetry 0.7.5 for Windows
 
-[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.4/castle-telemetry-windows.zip)
+[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.5/castle-telemetry-windows.zip)
 
 Studio, recorder, artwork helper and nine resource packs for Windows.
 
-## Changes since 0.7.3
+## Changes since 0.7.4
 
-- The recorder reads text from the game’s display fields. Studio uses those readings for HUD names, character levels, gold and item counts. A recorded zero appears as zero. If a reading is missing, the field stays blank.
-- The artwork helper includes the game’s bitmap font for text such as the door message in level6.
-- Smoke effects use recorded child frames. Studio hides effects with missing animation data instead of leaving the first frame on screen.
-- Labels can use space above a fight and over background scenery. Bosses and paintings still take priority.
-- The Overlays menu stays open while you tick options. Playback above 1× mutes sound automatically.
-- **Settings → Appearance → Open logo editor** opens a local two-colour drawing tool. Choose **Save for Studio**, then **Import logo…**. The design follows your Accent and Panels colours.
+- **Gameplay only** hides Studio annotations and retains the recorded HUD. **Hide labels** removes entity boxes and their lines while leaving health bars and other overlays in place. Both buttons preserve your individual display choices.
+- Studio opens without a Command Prompt window, including when relaunched after an update.
+- Damage and healing numbers use their recorded values. Studio no longer cycles through critical-hit artwork on ordinary hits.
+- New recordings capture colour and opacity for individual placements, including dust, fades and hidden characters. The recorder ignores inactive transforms that could leave heads detached.
+- Studio recognises both Troll Mod results panels. Missing text stays blank, with an explanation in the HUD readout.
+- Hitboxes support rotated projectiles and checks with zero height. Unknown targeting conditions remain marked as conditional.
+- Auto artwork handles duplicate level filenames and can rebuild level86 from the matching Troll Mod data folder.
+- The Studio icon follows the selected colours. The logo editor is no longer included in Studio.
 
-Update both files in the game’s `plugins` folder before recording. Studio cannot recover display fields that were never captured. The nine resource packs are unchanged.
+Update both files in the game’s `plugins` folder before recording. Rebuilding artwork can restore a missing level. It cannot recover text or opacity that the recorder never sampled. The nine resource packs are unchanged.
 
 ## Features
 
@@ -39,4 +41,4 @@ Update both files in the game’s `plugins` folder before recording. Studio cann
 - Troll Mod 5.1.2
 - Vanilla+ 2.6.6.2
 
-[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.4/START_HERE.md)
+[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.5/START_HERE.md)

@@ -3,6 +3,19 @@
 #include <limits>
 using namespace ct;
 int main(){
+    uint8_t bytes[0x200]{};
+    Memory memory{bytes,[](void* p,Addr a,void* out,size_t size){
+        if(a<0x10000||uint64_t(a)+size>0x10200)return false;
+        std::memcpy(out,static_cast<const uint8_t*>(p)+(a-0x10000),size);return true;
+    }};
+    Value owner{0x10000,Clip,0,ReadStatus::Ok};
+    assert(owner_member(memory,owner,99).status==ReadStatus::Missing);
+    assert(owner_member(memory,owner,0).status==ReadStatus::Unsupported);
+    assert(owner_member(memory,{},99).status==ReadStatus::Unsupported);
+    owner.object=0x12000;
+    assert(owner_member(memory,owner,99).status==ReadStatus::Fault);
+    owner.status=ReadStatus::Fault;
+    assert(owner_member(memory,owner,99).status==ReadStatus::Fault);
     HitState h;
     hit_field(h,0,{0,Int,100,ReadStatus::Ok},0);
     hit_field(h,1,{0,Int,3,ReadStatus::Ok},0);

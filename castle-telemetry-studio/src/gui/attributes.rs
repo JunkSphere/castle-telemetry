@@ -404,7 +404,7 @@ pub(super) fn styled<'a>(detail: &'a Detail, info: Option<&'a Info>) -> Vec<Acto
                 .and_then(|rule| rule.animation)
                 .and_then(|id| bundle.manifest.animations.get(id))
             {
-                a.animation = film.select(a.record, 0);
+                a.animation = film.select_with_effects(a.record, effects);
                 if a.effect() && (a.animation.is_none() || unobserved_fx_children(*a, effects)) {
                     // Keep the root selection for inspection. A measured
                     // visual_tree, including a blank one, draws independently.
@@ -416,6 +416,19 @@ pub(super) fn styled<'a>(detail: &'a Detail, info: Option<&'a Info>) -> Vec<Acto
     list
 }
 impl<'a> Actor<'a> {
+    // A measured popup subtree wins, including an empty final frame. A
+    // numeric value and a critical flag alone do not identify the banner's
+    // playhead. Show those readings as text when the art cannot be trusted.
+    pub fn popup_needs_readout<T>(&self, branch: Option<&[T]>, sprites: bool) -> bool {
+        if let Some(parts) = branch {
+            return !sprites && !parts.is_empty();
+        }
+        match self.animation {
+            Some(frame) if frame.tile.blank => false,
+            Some(_) => !sprites || self.record["display_critical"] == true,
+            None => true,
+        }
+    }
     pub fn boss_name(&self) -> Option<&'static str> {
         if self.role() != "enemy" {
             return None;
@@ -691,6 +704,42 @@ mod tests {
         let held = movie.clips[&10][0].clone();
         movie.clips.get_mut(&10).unwrap()[1] = held;
         assert!(!transient_parent(&movie, &record));
+    }
+
+    #[test]
+    #[ignore = "Set CT_POPUP_SESSION to the 0.7.3 recording with modded popup banners"]
+    fn old_popup_banner_is_never_used_for_healing() {
+        use castle_telemetry_studio::session::Session;
+        let path = std::env::var_os("CT_POPUP_SESSION").unwrap();
+        let mut session = Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let i = info
+            .ticks
+            .iter()
+            .position(|t| t.context == 10 && t.tick == 2443)
+            .unwrap();
+        let d = session.detail(i).unwrap();
+        let mut values = Vec::new();
+        let mut blanks = 0;
+        for a in styled(&d, Some(&info))
+            .into_iter()
+            .filter(|a| a.record["fx_label"] == "damage_val")
+        {
+            assert_eq!(a.record["display_critical"], false);
+            if a.popup_needs_readout::<()>(None, true) {
+                assert!(a.sprite.is_none() && a.animation.is_none());
+                values.push(a.record["display_number"].as_i64().unwrap());
+            } else {
+                assert!(a.animation.unwrap().tile.blank);
+                blanks += 1;
+            }
+            // A verified display list (including an empty one) supersedes
+            // both the annotation and the legacy atlas.
+            assert!(!a.popup_needs_readout(Some(&[()]), true));
+            assert!(!a.popup_needs_readout::<()>(Some(&[]), true));
+        }
+        assert_eq!(values, [112; 4]);
+        assert_eq!(blanks, 16);
     }
 
     #[test]

@@ -78,9 +78,18 @@ static __declspec(noinline) void check_geometry(Context& c,Event& e){
     auto field=[&](unsigned key){return capture(c,member(memory,o,c.names[key]));};
     e.measured=true;e.values[12]=field(x_key);e.values[13]=field(y_key);e.values[14]=field(geyser_key);
     e.values[15]=field(range_x_key);e.values[11]=field(range_y_key);e.values[10]=field(height_key);e.values[9]=field(magic_type_key);
-    const auto owner=member(memory,o,c.names[owner_key]);
-    e.values[8]=capture(c,member(memory,owner.object,c.names[human_key]));
-    e.values[7]=capture(c,member(memory,c.root,c.names[friendly_key]));
+    const auto owner=hit_member(memory,o,c.names[owner_key]);
+    e.values[8]=capture(c,owner_member(memory,owner,c.names[human_key]));
+    e.values[7]=capture(c,hit_member(memory,c.root,c.names[friendly_key]));
+    if(shot){
+        // f_ProjectileHit may loop over both enemies and players. Capture
+        // the shooter-side conditions now, before a pool slot can be reused.
+        if(e.count==1)e.values[1]=capture(c,owner);
+        for(unsigned i=0;i<ShotGateKeyCount;++i){
+            const auto id=c.names[shot_keys[i]];
+            e.values[3+i]=capture(c,i==3?hit_member(memory,o,id):owner_member(memory,owner,id));
+        }
+    }
     const Addr body=displayed(memory,o,c.names[world_keys[12]]);
     e.pose=motion(memory,o,body);
     if(!shot&&!fire)return;

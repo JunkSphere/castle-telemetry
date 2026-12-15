@@ -114,7 +114,10 @@ fn copy<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
 pub(super) fn details(ui: &mut egui::Ui, r: &Row) {
     let a = r.span.sample.assignment;
     ui.horizontal_wrapped(|ui| {
-        ui.strong(r.verdict.label());
+        let verdict = ui.strong(r.verdict.label());
+        if r.verdict == Verdict::NoRule {
+            verdict.on_hover_text("The selected reference has no comparison row for this applied weapon ID. The Recorded column still shows the observed stats. This does not indicate a mismatch.");
+        }
         ui.label(a.source.label());
         if let Some(t) = a.assigned_at {
             ui.weak(format!("Tick {t}"));

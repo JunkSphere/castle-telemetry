@@ -39,8 +39,16 @@ fn is_prominent(lower: &str) -> bool {
     lower.contains("boss") || lower.contains("paint") || lower.contains("canvas")
 }
 
+pub(super) fn tally_clip(name: &str) -> bool {
+    name.strip_prefix("tally")
+        .is_some_and(|suffix| suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn reserve_world_clip(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
+    if tally_clip(&name) {
+        return true;
+    }
     if !is_prominent(&name) {
         return false;
     }
@@ -151,6 +159,13 @@ impl Plan {
                     }
                 }
             }
+            if node.colour_sampled {
+                // The measured transform already includes the entire branch.
+                // Do not multiply its authored colour into the sample again.
+                let rgba = node.live_colour.unwrap_or([0.; 4]);
+                ink.colour = artwork::Colour::default();
+                ink.opacity = rgba[3] / 255.;
+            }
             if ink.external {
                 plan.external += 1;
             } else if let Some(mask) = ink.stencil
@@ -216,6 +231,8 @@ mod tests {
         let mut add = |parent, symbol, slot: i32, total, life, game| {
             let index = nodes.len();
             nodes.push(Node {
+                live_colour: None,
+                colour_sampled: false,
                 parent,
                 symbol,
                 depth: slot - 16384,
@@ -288,10 +305,23 @@ mod tests {
         assert!(reserve_world_clip("e_Painting4"));
     }
     #[test]
+    fn scoreboards_reserve_only_their_own_visible_art() {
+        let (mut w, tree, _) = fixture();
+        for name in ["tally", "tally2", "tally17"] {
+            w.clips.get_mut(&20).unwrap()[0][1].name = name.into();
+            let plan = Plan::build(&w, &tree, &[]);
+            assert!(plan.info[5].reserve && plan.info[6].reserve);
+            assert!(!plan.info[3].reserve && !plan.info[7].reserve);
+        }
+        assert!(!reserve_world_clip("tally_bg"));
+        assert!(!reserve_world_clip("score_tally"));
+    }
+
+    #[test]
     fn paintings_reserve_only_their_own_descendants() {
         let (mut w, tree, _) = fixture();
         w.clips.get_mut(&20).unwrap()[0][1].name = "e_Painting4".into();
-        let plan=Plan::build(&w,&tree,&[]);
+        let plan = Plan::build(&w, &tree, &[]);
         assert!(plan.info[5].reserve && plan.info[6].reserve);
         assert!(!plan.info[3].reserve && !plan.info[7].reserve);
     }

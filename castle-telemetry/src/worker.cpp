@@ -224,10 +224,10 @@ static std::string encode(const Event& e,uint64_t seq) {
            ",\"assigned_weapon\":"+(e.parent_call?num(e.parent_call-1):std::string("null"))+",\"callers\":[";
         for(unsigned i=0;i<e.count;++i){if(i)r+=',';r+=quoted(e.intern+64*i);} r+=']';break;
     case Kind::VisualPage:
-        r+=",\"uid\":"+num(e.uid)+",\"first\":"+num(e.index)+",\"nodes\":\""+draw_hex(e.draw,e.count)+"\"";break;
+        r+=",\"uid\":"+num(e.uid)+",\"first\":"+num(e.index)+",\"nodes\":\""+draw_hex(e.draw,e.count)+"\",\"colours\":\""+colour_hex(e.draw,e.count)+"\"";break;
     case Kind::AttackPage:r+=",\"call_id\":"+num(e.call);[[fallthrough]];
     case Kind::ScreenPage:case Kind::VmPage:case Kind::DisplayPage:
-        r+=",\"first\":"+num(e.index)+",\"nodes\":\""+draw_hex(e.draw,e.count)+"\"";break;
+        r+=",\"first\":"+num(e.index)+",\"nodes\":\""+draw_hex(e.draw,e.count)+"\",\"colours\":\""+colour_hex(e.draw,e.count)+"\"";break;
     case Kind::CameraState:
         r+=",\"source\":\"main_logical_bounds\",\"camera_object\":"+addr(e.object)+",\"scene_id\":"+num(e.scene_id)+",\"frame_valid\":"+(e.flags?"false":"true")+",\"properties\":{";
         for(unsigned i=0;i<CameraFieldCount;++i){if(i)r+=',';r+=quoted(CameraFields[i])+":"+value(e.values[i]);}r+='}';break;
@@ -280,7 +280,12 @@ static std::string encode(const Event& e,uint64_t seq) {
         for(unsigned i=0;i<e.count&&i<MaxArgs;++i){if(i)r+=',';r+=value(e.values[i]);}r+=']';
         if(e.hit.present)r+=",\"hit_state\":"+hit_json(e.hit);
         if(e.measured){
-            r+=",\"hazard\":{\"x\":"+value(e.values[12])+",\"y\":"+value(e.values[13])+",\"geyser\":"+value(e.values[14])+",\"zone_symbol\":"+num(e.cookie)+",\"zone_frame\":"+num(e.pose.body_frame)+",\"zone_frames\":"+num(e.pose.body_frames)+",\"range_x\":"+value(e.values[15])+",\"range_y\":"+value(e.values[11])+",\"h\":"+value(e.values[10])+",\"magic_type\":"+value(e.values[9])+",\"human\":"+value(e.values[8])+",\"friendly\":"+value(e.values[7])+",\"display_y\":"+(e.pose.root.valid&&std::isfinite(e.pose.root.ty)?std::to_string(e.pose.root.ty):"null")+motion_json(e.pose)+"}";
+            r+=",\"hazard\":{\"x\":"+value(e.values[12])+",\"y\":"+value(e.values[13])+",\"geyser\":"+value(e.values[14])+",\"zone_symbol\":"+num(e.cookie)+",\"zone_frame\":"+num(e.pose.body_frame)+",\"zone_frames\":"+num(e.pose.body_frames)+",\"range_x\":"+value(e.values[15])+",\"range_y\":"+value(e.values[11])+",\"h\":"+value(e.values[10])+",\"magic_type\":"+value(e.values[9])+",\"human\":"+value(e.values[8])+",\"friendly\":"+value(e.values[7])+",\"display_y\":"+(e.pose.root.valid&&std::isfinite(e.pose.root.ty)?std::to_string(e.pose.root.ty):"null")+motion_json(e.pose);
+            if(!strcmp(e.name,"f_ProjectileHit")){
+                if(e.count==1)r+=",\"owner\":"+value(e.values[1]);
+                for(unsigned i=0;i<ShotGateKeyCount;++i)r+=","+quoted(ShotGateKeys[i])+":"+value(e.values[3+i]);
+            }
+            r+='}';
         }
         if(config.role_evidence&&(!strcmp(e.name,"f_EnemyDie")||!strcmp(e.name,"f_EnemyDieStay")||!strcmp(e.name,"f_BeefyEnemyDie")))
             r+=",\"death_state\":"+evidence_state(e);

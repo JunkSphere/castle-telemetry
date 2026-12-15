@@ -124,11 +124,76 @@ pub(crate) fn popup_code(n: i64, crit: bool, palette: u16) -> Option<u16> {
     Some(1 + amount as u16 + 1000 * u16::from(crit) + 2000 * palette)
 }
 pub fn is_popup(v: &Value) -> bool {
-    matches!(v["fx_label"].as_str(), Some("damage_val" | "beefycount"))
-        || v.get("display_number").is_some()
+    v["fx_label"].as_str().is_some_and(popup_label) || v.get("display_number").is_some()
+}
+pub(crate) fn popup_label(label: &str) -> bool {
+    matches!(label, "damage_val" | "damage_val_big" | "beefycount")
+}
+// Older tiles contained the whole authored wrapper. A separate selector
+// marks tiles restricted to the numeral layers, as distinct from a child
+// clock or an atlas with an unobserved CRIT banner painted into the image.
+pub(crate) fn popup_key(step: u16, code: u16) -> u64 {
+    tile_key(step, code, 6000, 0xfff3)
+}
+
+fn legacy_digits(
+    world: &crate::artwork::World,
+    total: u16,
+    root: u16,
+    duration: u16,
+    step: u16,
+) -> Option<()> {
+    // The original baker only removed a nine-frame, unnamed sibling of
+    // the digit container. A named or longer sibling is unsafe even when
+    // the amount, body index and crit flag match the old tile key.
+    if world.stage.len() != usize::from(total) {
+        return None;
+    }
+    let [parent] = world
+        .stage
+        .get(usize::from(root.checked_sub(1)?))?
+        .as_slice()
+    else {
+        return None;
+    };
+    let pages = world.clips.get(&parent.id)?;
+    if parent.name != "body" || pages.len() != usize::from(duration) {
+        return None;
+    }
+    let [wrapper] = pages.get(usize::from(step.checked_sub(1)?))?.as_slice() else {
+        return None;
+    };
+    let [page] = world.clips.get(&wrapper.id)?.as_slice() else {
+        return None;
+    };
+    if wrapper.name != "body" || page.len() != 2 {
+        return None;
+    }
+    let banner = page.iter().find(|p| p.name.is_empty())?;
+    if world.clips.get(&banner.id)?.len() != 9 {
+        return None;
+    }
+    let body = page.iter().find(|p| p.name == "body")?;
+    let [digits] = world.clips.get(&body.id)?.as_slice() else {
+        return None;
+    };
+    (digits.len() == 3
+        && ["one", "ten", "hundred"].iter().all(|name| {
+            digits
+                .iter()
+                .any(|p| p.name == *name && world.frames(p.id) == 11)
+        }))
+    .then_some(())
 }
 impl Animation {
     pub fn select(&self, record: &Value, _age: u64) -> Option<Selected<'_>> {
+        self.select_with_effects(record, None)
+    }
+    pub fn select_with_effects(
+        &self,
+        record: &Value,
+        effects: Option<&crate::artwork::World>,
+    ) -> Option<Selected<'_>> {
         let number = |s: &str| u16::try_from(record[s].as_u64()?).ok();
         if number("frames")? != self.total {
             return None;
@@ -211,7 +276,7 @@ impl Animation {
                 return None;
             }
         }
-        if effect && is_popup(record) {
+        if effect && (is_popup(record) || popup_label(&pose.label)) {
             let id = format!(
                 "{}/{}",
                 record["context"].as_u64()?,
@@ -223,7 +288,23 @@ impl Animation {
                 record["display_critical"].as_bool()?,
                 palette,
             )?;
-            key = tile_key(index, code, 6000, 0);
+            key = popup_key(index, code);
+            if !pose.tiles.contains_key(&key) {
+                let old = tile_key(index, code, 6000, 0);
+                if !pose.tiles.get(&old)?.blank {
+                    if record["display_critical"] == true {
+                        return None;
+                    }
+                    legacy_digits(
+                        effects?,
+                        self.total,
+                        number("frame")?,
+                        pose.body_total,
+                        index,
+                    )?;
+                }
+                key = old;
+            }
         }
         if pose.period == 5 && pose.label == "swordlock" {
             if number("inner_frames") != Some(2) || number("child_frames") != Some(5) {
@@ -425,13 +506,66 @@ mod tests {
         assert!(f.select(&e, 0).is_none());
     }
     #[test]
+    fn popup_selector_rejects_legacy_banners_and_requires_measured_values() {
+        use crate::artwork::World;
+        let place = |id, name: &str| {
+            json!({
+                "id":id,"name":name,"depth":1,"mask":0,
+                "transform":[1,0,0,1,0,0],"tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}
+            })
+        };
+        let mut world: World = serde_json::from_value(json!({
+            "stage":[[place(11, "body")]],"items":[],"shapes":{}, "omitted":0, "rect":[0,0,10,10],
+            "clips":{
+                "11":[[place(12,"body")]],
+                "12":[[place(13,"body"),place(14,"critical")]],
+                "13":[[place(15,"one"),place(15,"ten"),place(15,"hundred")]],
+                "14":vec![json!([]);17],"15":vec![json!([]);11]
+            }
+        }))
+        .unwrap();
+        let mut record = json!({"context":10,"uid":2127,"role":"fx","frames":1,"frame":1,
+            "body_frames":1,"body_frame":1,"fx_label":"damage_val","display_number":112,"display_critical":false});
+        let code = popup_code(112, false, 1).unwrap();
+        let mut film = Animation {
+            total: 1,
+            poses: BTreeMap::from([(
+                1,
+                Pose {
+                    label: "damage_val".into(),
+                    body_total: 1,
+                    popup_palette: BTreeMap::from([("10/2127".into(), 1)]),
+                    tiles: BTreeMap::from([(tile_key(1, code, 6000, 0), tile())]),
+                    ..Default::default()
+                },
+            )]),
+        };
+        assert!(film.select(&record, 0).is_none());
+        assert!(film.select_with_effects(&record, Some(&world)).is_none());
+        world.clips.get_mut(&14).unwrap().truncate(9);
+        assert!(film.select_with_effects(&record, Some(&world)).is_none());
+        world.clips.get_mut(&12).unwrap()[0][1].name.clear();
+        assert!(film.select_with_effects(&record, Some(&world)).is_some());
+        film.poses
+            .get_mut(&1)
+            .unwrap()
+            .tiles
+            .insert(popup_key(1, code), tile());
+        assert!(film.select(&record, 0).is_some());
+        record["display_critical"] = Value::Null;
+        assert!(film.select(&record, 0).is_none());
+        record["display_number"] = Value::Null;
+        record["fx_label"] = json!("damage_val_big");
+        assert!(is_popup(&record));
+    }
+    #[test]
     fn no_critical_or_value_substitution() {
         let code = popup_code(10, false, 2).unwrap();
         let p = Pose {
             label: "beefycount".into(),
             body_total: 21,
             popup_palette: BTreeMap::from([("10/402".to_string(), 2)]),
-            tiles: BTreeMap::from([(1, tile()), (tile_key(1, code, 6000, 0), tile())]),
+            tiles: BTreeMap::from([(1, tile()), (popup_key(1, code), tile())]),
             ..Default::default()
         };
         let f = Animation {

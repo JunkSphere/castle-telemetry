@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
+
 use anyhow::{Context, Result};
 use castle_telemetry_studio::{container, parts, session::Session};
 use clap::{Parser, Subcommand};
@@ -334,7 +336,40 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+// Explorer, file associations and the updater launch a desktop application.
+// For explicit CLI commands only, reuse the invoking terminal when present.
+// Never allocate a console or take over a redirected pipe.
+#[cfg(all(windows, feature = "gui"))]
+fn cli_console() {
+    use clap::CommandFactory;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    let Some(first) = std::env::args_os().nth(1) else {
+        return;
+    };
+    let Some(arg) = first.to_str() else {
+        return;
+    };
+    if !arg.starts_with('-')
+        && !Args::command()
+            .get_subcommands()
+            .any(|c| c.get_name() == arg)
+    {
+        return;
+    }
+    // SAFETY: these APIs take only predefined identifiers. No owned handles
+    // are closed or replaced, and a missing parent console is harmless.
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_null() && GetStdHandle(STD_ERROR_HANDLE).is_null() {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(all(windows, feature = "gui"))]
+    cli_console();
     if let Err(e) = run() {
         eprintln!("{e:#}");
         #[cfg(feature = "gui")]

@@ -43,7 +43,9 @@ impl Report {
 }
 pub fn default_data(input: &Path) -> Option<PathBuf> {
     let mut dir = input.parent()?;
-    if dir.file_name()?.eq_ignore_ascii_case("with-artwork") || dir.file_name()?.eq_ignore_ascii_case("ready") {
+    if dir.file_name()?.eq_ignore_ascii_case("with-artwork")
+        || dir.file_name()?.eq_ignore_ascii_case("ready")
+    {
         dir = dir.parent()?;
     }
     if !dir.file_name()?.eq_ignore_ascii_case("telemetry-logs") {
@@ -233,7 +235,7 @@ impl Builder {
         let matched = if target.hashes.contains(hash) {
             "matched capture fingerprint"
         } else {
-            "matched by name"
+            "unverified local PAK (no recorded fingerprint)"
         };
         scene.source = format!(
             "Local PAK SHA-256 {hash}, {matched}, {symbol} {} frame {}",
@@ -272,6 +274,30 @@ fn preserves_poses(
     previous: &[crate::animation::Animation],
     next: &Manifest,
 ) -> bool {
+    use crate::animation::{Pose, popup_key, popup_label};
+    // FX rules share one atlas. Only a matching numeric FX rule licenses
+    // a selector migration, even when another rule checks that same atlas.
+    let popup_root = |s: &Sprite| -> Option<(usize, u16)> {
+        if !matches!(s.role.as_str(), "fx" | "impact") {
+            return None;
+        }
+        let id = s.animation?;
+        let old = previous.get(id)?;
+        let root = u16::try_from(s.properties.get("@frame")?.as_u64()?).ok()?;
+        (s.properties.get("@frames")?.as_u64()? == u64::from(old.total)
+            && popup_label(&old.poses.get(&root)?.label))
+        .then_some((id, root))
+    };
+    let popups: std::collections::BTreeSet<_> = rules.iter().filter_map(popup_root).collect();
+    // Old, unmeasured digit strips show arbitrary numbers. Only bare frame
+    // indices can be discarded. Value selectors must survive regeneration.
+    let strip = |pose: &Pose| {
+        !pose.tiles.is_empty()
+            && pose
+                .tiles
+                .keys()
+                .all(|k| (1..=u64::from(u16::MAX)).contains(k))
+    };
     let key = |s: &Sprite| {
         (
             s.role.clone(),
@@ -288,17 +314,27 @@ fn preserves_poses(
         let Some(id) = s.animation else {
             return true;
         };
-        let Some(new) = indexes.get(&key(s)).and_then(|&n| next.animations.get(n)) else {
+        let Some(old) = previous.get(id) else {
             return false;
         };
-        let old = &previous[id];
+        let Some(new) = indexes.get(&key(s)).and_then(|&n| next.animations.get(n)) else {
+            return popup_root(s).is_some_and(|(_, root)| strip(&old.poses[&root]));
+        };
         new.total == old.total
             && old.poses.iter().all(|(root, pose)| {
-                new.poses.get(root).is_some_and(|p| {
-                    p.period == pose.period
-                        && p.body_total == pose.body_total
-                        && pose.tiles.keys().all(|key| p.tiles.contains_key(key))
-                })
+                let popup = popups.contains(&(id, *root));
+                let Some(p) = new.poses.get(root) else {
+                    return popup && strip(pose);
+                };
+                p.period == pose.period
+                    && p.body_total == pose.body_total
+                    && pose.tiles.keys().all(|&k| {
+                        p.tiles.contains_key(&k)
+                            || (popup
+                                && p.label == pose.label
+                                && k >> 32 == 6000
+                                && p.tiles.contains_key(&popup_key(k as u16, (k >> 16) as u16)))
+                    })
             })
     })
 }
@@ -422,7 +458,10 @@ pub fn embed(
         && let Some(font) = super::ScreenFont::load(root)
     {
         builder.manifest.screen_font = Some(font);
-        builder.report.details.push("Embedded synjUnicode_20 text metrics and glyph coverage".into());
+        builder
+            .report
+            .details
+            .push("Embedded synjUnicode_20 text metrics and glyph coverage".into());
     }
     for id in &actors.field_ids {
         if let Some(label) = strings.get(id) {
@@ -651,4 +690,97 @@ pub fn finish(input: &Path) -> Result<Report> {
         let _ = writeln!(f, "{message}\n{timing}");
     }
     result
+}
+
+#[cfg(test)]
+mod regeneration_tests {
+    use super::*;
+    use crate::animation::{Animation, Pose, Tile, popup_key, tile_key};
+
+    fn fx(root: u16) -> Sprite {
+        Sprite {
+            animation: Some(0),
+            image: "fx".into(),
+            role: "fx".into(),
+            scene: String::new(),
+            properties: BTreeMap::from([
+                ("@frame".into(), root.into()),
+                ("@frames".into(), 249.into()),
+            ]),
+            size: [1.; 2],
+            pivot: [0.; 2],
+        }
+    }
+
+    fn pose(label: &str, keys: &[u64]) -> Pose {
+        let tile = Tile {
+            sheet: "fx".into(),
+            blank: false,
+            uv: [0., 0., 1., 1.],
+            bounds: [0., 0., 1., 1.],
+        };
+        Pose {
+            label: label.into(),
+            tiles: keys.iter().map(|&k| (k, tile.clone())).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn shared_fx_atlas_migrates_measured_popups_and_removes_only_unmeasured_strips() {
+        let rules = [fx(16), fx(34), fx(236)];
+        let old = [Animation {
+            total: 249,
+            poses: BTreeMap::from([
+                (16, pose("smokeblast", &[1, 2])),
+                (34, pose("damage_val", &[1, tile_key(1, 112, 6000, 0)])),
+                (236, pose("damage_val_big", &[1, 2])),
+            ]),
+        }];
+        let mut next = Manifest {
+            sprites: vec![fx(16), fx(34)],
+            animations: vec![Animation {
+                total: 249,
+                poses: BTreeMap::from([
+                    (16, pose("smokeblast", &[1, 2])),
+                    (34, pose("damage_val", &[1, popup_key(1, 112)])),
+                ]),
+            }],
+            ..Default::default()
+        };
+        assert!(preserves_poses(&rules, &old, &next));
+        next.animations[0]
+            .poses
+            .insert(16, pose("smokeblast", &[1]));
+        assert!(!preserves_poses(&rules, &old, &next));
+        next.animations[0]
+            .poses
+            .insert(16, pose("smokeblast", &[1, 2]));
+        next.animations[0]
+            .poses
+            .insert(34, pose("damage_val", &[1, popup_key(1, 113)]));
+        assert!(!preserves_poses(&rules, &old, &next));
+    }
+
+    #[test]
+    fn missing_rule_requires_the_exact_unmeasured_numeric_fx_root() {
+        let old = [Animation {
+            total: 249,
+            poses: BTreeMap::from([
+                (16, pose("smokeblast", &[1])),
+                (34, pose("damage_val", &[1, tile_key(1, 10, 6000, 0)])),
+                (236, pose("damage_val_big", &[1, 2])),
+            ]),
+        }];
+        let missing = |s| preserves_poses(&[s], &old, &Manifest::default());
+        assert!(!missing(fx(16)));
+        assert!(!missing(fx(34)));
+        assert!(!missing(fx(235)));
+        let mut wrong_role = fx(236);
+        wrong_role.role = "player".into();
+        assert!(!missing(wrong_role));
+        let mut wrong_total = fx(236);
+        wrong_total.properties.insert("@frames".into(), 248.into());
+        assert!(!missing(wrong_total));
+    }
 }

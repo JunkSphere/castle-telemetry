@@ -1,32 +1,73 @@
-//! A single blue tile for the welcome screen, the window and Windows Explorer.
+//! A single two-colour helmet for the welcome screen, window and Explorer.
 const BLUE: [u8; 3] = [99, 173, 246];
+const PANEL: [u8; 3] = [27; 3];
 
-pub fn rgba(n: usize) -> Vec<u8> {
-    // Radius is one quarter of the side. Antialias only the curved corners
-    // and keep the RGB values constant to avoid fringes on light backgrounds.
+// Work in units of helmet height. Fold along the centre line so the two
+// halves have exactly the same silhouette, even in the 16 px Windows icon.
+const HALF_WIDTH: f64 = 0.32;
+const SLOT: f64 = 0.11;
+const VISOR: f64 = 0.64;
+const JAW: f64 = 0.81;
+fn inside(x: f64, y: f64) -> bool {
+    if y < VISOR {
+        // A flat crown and parallel sides with a small radius at the top.
+        let r = 0.025;
+        x <= HALF_WIDTH
+            && (x <= HALF_WIDTH - r
+                || y >= r
+                || (x - HALF_WIDTH + r).powi(2) + (y - r).powi(2) <= r * r)
+    } else if y < JAW {
+        x <= HALF_WIDTH - 0.03 * ((y - VISOR) / (JAW - VISOR))
+    } else {
+        x <= 0.29 - 0.16 * ((y - JAW) / (1.0 - JAW))
+    }
+}
+
+fn cross(x: f64, y: f64) -> bool {
+    if y < VISOR {
+        x <= SLOT && y >= 0.20 - x
+    } else {
+        y < JAW || (x <= SLOT && y < 0.93)
+    }
+}
+
+// Independent shell coverage and ink weight keep antialiased edges clean
+// on any background. Precompute at build time, including at each ICO size.
+pub fn mask(n: usize) -> Vec<u8> {
     const S: usize = 8;
-    let radius = n as f64 / 4.0;
-    let mut pixels = Vec::with_capacity(n * n * 4);
+    let mut pixels = Vec::with_capacity(n * n * 2);
+    let scale = (n * S) as f64;
     for y in 0..n {
         for x in 0..n {
-            let u = x.min(n - x - 1) as f64;
-            let v = y.min(n - y - 1) as f64;
-            let alpha = if u >= radius || v >= radius {
-                255
-            } else {
-                let mut covered = 0usize;
-                for j in 0..S {
-                    let dy = (radius - v - (j as f64 + 0.5) / S as f64).max(0.0);
-                    for i in 0..S {
-                        let dx = (radius - u - (i as f64 + 0.5) / S as f64).max(0.0);
-                        covered += usize::from(dx * dx + dy * dy <= radius * radius);
+            let mut shell = 0usize;
+            let mut blue = 0usize;
+            for j in 0..S {
+                let v = ((y * S + j) as f64 + 0.5) / scale;
+                for i in 0..S {
+                    let u = ((x * S + i) as f64 + 0.5 - scale * 0.5).abs() / scale;
+                    if inside(u, v) {
+                        shell += 1;
+                        blue += usize::from(!cross(u, v));
                     }
                 }
-                ((covered * 255 + S * S / 2) / (S * S)) as u8
-            };
-            pixels.extend(BLUE);
-            pixels.push(alpha);
+            }
+            pixels.push(((blue * 255 + shell / 2) / shell.max(1)) as u8);
+            pixels.push(((shell * 255 + S * S / 2) / (S * S)) as u8);
         }
+    }
+    pixels
+}
+
+pub fn rgba(n: usize) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(n * n * 4);
+    for p in mask(n).chunks_exact(2) {
+        let a = u32::from(p[0]);
+        for k in 0..3 {
+            pixels.push(
+                ((u32::from(BLUE[k]) * a + u32::from(PANEL[k]) * (255 - a) + 127) / 255) as u8,
+            );
+        }
+        pixels.push(p[1]);
     }
     pixels
 }

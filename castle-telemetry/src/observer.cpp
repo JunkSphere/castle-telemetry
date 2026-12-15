@@ -36,6 +36,7 @@ static uint16_t map_key,main_key,level_path_key,level_id_key,loaded_key,main_fun
 static PlayerKeys tag_keys;
 static uint16_t insane_key;
 static uint16_t hit_keys[HitCount];
+static uint16_t shot_keys[ShotGateKeyCount];
 static uint16_t camera_keys[CameraFieldCount],world_keys[WorldKeyCount],stat_keys[3];
 static uint16_t appearance_keys[12],input_keys[20],meter_key,meter_target_key,boss_key,x_key,y_key;
 // Keep large zero-filled tables in virtual storage instead of the PE payload.
@@ -140,6 +141,7 @@ static void prepare_names() {
         tag_keys.local_get=add_wanted("GetLocalGamerTag");tag_keys.player_get=add_wanted("GetPlayerGamerTag");
     }
     for(unsigned i=0;i<HitCount;++i)hit_keys[i]=add_wanted(HitFields[i]);
+    for(unsigned i=0;i<ShotGateKeyCount;++i)shot_keys[i]=add_wanted(ShotGateKeys[i]);
     text_key=add_wanted("text");ntext_key=add_wanted("ntext");zone_key=add_wanted("zone");geyser_key=add_wanted("geyser");
     range_x_key=add_wanted("explosion_range_x");range_y_key=add_wanted("explosion_range_y");height_key=add_wanted("h");magic_type_key=add_wanted("magic_type");
     human_key=add_wanted("human");friendly_key=add_wanted("friendly_fire");main_menu_key=add_wanted("f_SetAnimalTimer");
@@ -734,10 +736,12 @@ static void observe_world(Context& c,Addr world,uint64_t stamp,uint64_t& spent,u
         if(e.parent_call)flags|=256;
         if(e.flags==DropBit)flush_drop(c,key-MaxAnimals,e);
         if(!publish(e))flags|=32;
+        // The digit and critical children have independent selectors. Custom
+        // dust is recoloured below its root, even on a one-frame clip.
         // A tagged FX whose token is the parent has no single child that
         // can describe it. Capture its actual children, including their
         // terminal empty frames. The parent can outlive all of its art.
-        else if((ordinary||shot||(effect&&!e.measured&&(fx_pose.inner_frames>1||sample.token==o)))&&config.motion&&config.scenery&&
+        else if((ordinary||shot||(effect&&(e.measured||effect==DustBit||fx_pose.inner_frames>1||sample.token==o)))&&config.motion&&config.scenery&&
                 !observe_visual(c,o,uid,limit?start+limit+(spent-previous):0))flags|=512;
     }
 }

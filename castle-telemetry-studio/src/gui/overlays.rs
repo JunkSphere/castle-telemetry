@@ -116,15 +116,21 @@ impl Style {
         {
             return;
         }
-        if self.fill {
-            p.add(egui::Shape::convex_polygon(
-                pts.to_vec(),
-                Self::colour(self.inside),
-                Stroke::NONE,
-            ));
-        }
-        for i in 0..4 {
-            self.segment(p, pts[i], pts[(i + 1) % 4]);
+        if pts[0] == pts[3] && pts[1] == pts[2] {
+            // A projectile with a measured height of zero is a segment.
+            // Avoid filling a degenerate polygon or stroking it twice.
+            self.segment(p, pts[0], pts[1]);
+        } else {
+            if self.fill {
+                p.add(egui::Shape::convex_polygon(
+                    pts.to_vec(),
+                    Self::colour(self.inside),
+                    Stroke::NONE,
+                ));
+            }
+            for i in 0..4 {
+                self.segment(p, pts[i], pts[(i + 1) % 4]);
+            }
         }
         if self.label && !label.is_empty() {
             let at = pts[0]

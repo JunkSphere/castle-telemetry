@@ -19,12 +19,15 @@ pub(super) struct Target {
     pub names: BTreeSet<String>,
     pub hashes: BTreeSet<String>,
     pub folders: BTreeSet<String>,
+    pub direct_level: bool,
     pub ambiguous: bool,
     pub unavailable: bool,
 }
 #[derive(Deserialize)]
 struct LevelPath {
     value: Option<serde_json::Value>,
+    status: Option<String>,
+    string_status: Option<u32>,
 }
 #[derive(Deserialize)]
 struct Event {
@@ -305,9 +308,19 @@ pub(super) fn scan_with_actors(
             target.names.insert(name);
             if let Some(path) = ev
                 .level_path
+                .filter(|p| {
+                    p.status.as_deref().is_none_or(|s| s == "ok")
+                        && p.string_status.is_none_or(|s| s == 1)
+                })
                 .and_then(|p| p.value)
                 .and_then(|v| v.as_str().map(str::to_owned))
             {
+                // Mirror Artwork::observe. Only the conventional movie path
+                // indicates the loader's direct levels/{name}.pak route.
+                target.direct_level |= stem.contains("level")
+                    && path
+                        .replace('\\', "/")
+                        .eq_ignore_ascii_case(&format!("../{stem}/{stem}.swf"));
                 let mut parts = path.rsplit(['/', '\\']).skip(1);
                 if let Some(folder) = parts.find(|s| key(s) && !s.eq_ignore_ascii_case(&stem)) {
                     target.folders.insert(folder.to_ascii_lowercase());
@@ -453,7 +466,27 @@ impl Library {
         if automatic && target.ambiguous && expected.is_none() && paths.len() == 1 {
             bail!("Several versions existed during capture. Choose a matching folder in Studio")
         }
-        if paths.len() > 1 && expected.is_none() && !target.folders.is_empty() {
+        if paths.len() > 1 && expected.is_none() && target.direct_level {
+            ensure!(
+                target.folders.is_empty(),
+                "Different level paths were captured for this scene"
+            );
+            // Do not follow the recorded relative path. Match a direct child
+            // of levels in the already enumerated tree, excluding backups.
+            let direct: Vec<_> = paths
+                .iter()
+                .filter(|p| {
+                    p.strip_prefix(&self.root)
+                        .ok()
+                        .and_then(Path::parent)
+                        .is_some_and(|dir| dir.as_os_str().eq_ignore_ascii_case("levels"))
+                })
+                .cloned()
+                .collect();
+            if !direct.is_empty() {
+                paths = direct;
+            }
+        } else if paths.len() > 1 && expected.is_none() && !target.folders.is_empty() {
             let matched: Vec<_> = paths
                 .iter()
                 .filter(|p| {
@@ -554,6 +587,51 @@ mod tests {
         let mut empty =
             capture("{\"event\":\"stopped\",\"stop_reason\":\"normal_process_exit\"}\n");
         assert!(scan(&mut empty, true).is_err());
+    }
+    #[test]
+    fn recorded_level_movie_distinguishes_direct_pak_from_nested_backups() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        for (dir, contents) in [
+            ("LeVeLs", "active"),
+            ("LeVeLs/Backup", "backup"),
+            ("game", "different"),
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("Level86.PAK"), contents).unwrap();
+        }
+        let scene = |path: &str| {
+            let mut log = capture(&format!(
+                "{}\n{}\n{}\n{}\n",
+                serde_json::json!({"event":"scene_state","scene":"level86","scene_status":"loaded",
+                    "level_path":{"status":"ok","string_status":1,"value":path}}),
+                r#"{"event":"art_source","scene":"level86","status":"ambiguous"}"#,
+                r#"{"event":"tick_end","scene":"level86"}"#,
+                r#"{"event":"stopped","stop_reason":"normal_process_exit"}"#,
+            ));
+            scan(&mut log, true).unwrap()
+        };
+        let targets = scene("../level86/level86.swf");
+        let lib = Library::open(&root, &targets).unwrap();
+        let target = &targets["level86"];
+        assert!(target.ambiguous && target.hashes.is_empty());
+        for automatic in [true, false] {
+            assert_eq!(lib.read("level86", target, automatic).unwrap().0, b"active");
+        }
+        let mut verified = target.clone();
+        verified.hashes.insert(hex(&Sha256::digest(b"backup")));
+        assert_eq!(lib.read("level86", &verified, true).unwrap().0, b"backup");
+        let nested = &scene(r"..\backup\level86\level86.swf")["level86"];
+        assert_eq!(lib.read("level86", nested, true).unwrap().0, b"backup");
+        let mut conflict = target.clone();
+        conflict.folders.clone_from(&nested.folders);
+        assert!(lib.read("level86", &conflict, true).is_err());
+        for invalid in ["../level86/other.swf", "../../level86/level86.swf", ""] {
+            assert!(
+                lib.read("level86", &scene(invalid)["level86"], true)
+                    .is_err()
+            );
+        }
     }
     #[test]
     fn nested_mod_version_chosen_by_path_or_matching_fingerprint() {

@@ -91,6 +91,8 @@ struct Settings {
     inactive: bool,
     health: bool,
     labels: bool,
+    hide_labels: bool,
+    gameplay_only: bool,
     hidden_labels: BTreeSet<String>,
     attributes: BTreeSet<Field>,
     by_slot: bool,
@@ -149,6 +151,8 @@ impl Default for Settings {
             inactive: false,
             health: true,
             labels: true,
+            hide_labels: false,
+            gameplay_only: false,
             hidden_labels: BTreeSet::new(),
             attributes: health_fields(),
             by_slot: false,
@@ -1292,7 +1296,7 @@ impl App {
             ("Scenery and HUD",&mut s.foreground,"Foreground (bg0)","Include the recorded foreground placements."),
             ("Scenery and HUD",&mut s.vignettes,"Vignettes","Include named vignette layers and matching menu vignette movies."),
             ("Scenery and HUD",&mut s.hud,"HUD","Draw the recorded screen display list over the camera."),
-            ("Scenery and HUD",&mut s.hud_values,"HP telemetry overlay","Separate readout of internal player health. This is a Studio annotation."),
+            ("Scenery and HUD",&mut s.hud_values,"HP telemetry overlay","Separate overlay with internal health and notices for unrecorded tally values."),
             ("Scenery and HUD",&mut s.menus,"Lobby and menus","Show captured lobby and menu screens in the absence of a gameplay world."),
             ("Camera and guides",&mut s.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
             ("Camera and guides",&mut s.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
@@ -1401,18 +1405,32 @@ impl App {
             .indices
             .get(self.cursor)
             .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick));
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(match target {
-                    Some(t) if t != detail.tick => {
-                        format!("Showing tick {} while loading tick {}…", detail.tick, t)
-                    }
-                    _ => format!("Showing tick {}", detail.tick),
-                })
-                .weak(),
-            )
-            .truncate(),
-        );
+        ui.horizontal_wrapped(|ui| {
+            let game = ui.toggle_value(&mut self.settings.gameplay_only, "Gameplay only")
+                .on_hover_text("Hide Studio annotations, guides and markers. Keep recorded game artwork, effects and HUD.");
+            let labels = ui.add_enabled_ui(!self.settings.gameplay_only, |ui| {
+                ui.toggle_value(&mut self.settings.hide_labels, "Hide labels")
+                    .on_hover_text("Hide entity information boxes and their lines. Keep health bars and other overlays.")
+            }).inner;
+            if game.changed() || labels.changed() {
+                self.settings.save();
+            }
+            ui.separator();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(match target {
+                        Some(t) if t != detail.tick => {
+                            format!("Showing tick {} while loading tick {}…", detail.tick, t)
+                        }
+                        _ => format!("Showing tick {}", detail.tick),
+                    })
+                    .weak(),
+                )
+                .truncate(),
+            );
+        });
+        let clean = self.settings.gameplay_only;
+        let cards = !clean && !self.settings.hide_labels;
         let bounds = detail.records.iter().find_map(session::camera);
         let scene_name = self
             .info
@@ -1505,10 +1523,12 @@ impl App {
             if self.follow {
                 self.center = [(b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5];
             }
-            ui.add(egui::Label::new(egui::RichText::new("Customise the camera frame and attack hitboxes in Overlays. Enable Screen shake in Display for camera rotation.").weak()).truncate());
-        } else if map {
+            if !clean {
+                ui.add(egui::Label::new(egui::RichText::new("Customise the camera frame and attack hitboxes in Overlays. Enable Screen shake in Display for camera rotation.").weak()).truncate());
+            }
+        } else if !clean && map {
             ui.weak("Map viewport unavailable on this tick. Fit level shows the full artwork.");
-        } else {
+        } else if !clean {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
@@ -1519,7 +1539,7 @@ impl App {
                 .truncate(),
             );
         }
-        if self.settings.player_inputs && !map {
+        if !clean && self.settings.player_inputs && !map {
             let rows = session::input_summary(detail);
             let mut message = rows
                 .iter()
@@ -1619,39 +1639,41 @@ impl App {
             }
         };
         painter.rect_filled(rect, 0, preferences::rgb(self.settings.ui.canvas));
-        // Keep the grid behind the illustration and all vector overlays.
-        // Choose a regular world distance with about 60–120 px between lines.
-        let target_step = 55. / scale;
-        let base = 10f64.powf(target_step.log10().floor());
-        let spacing = [1., 2., 5., 10.]
-            .into_iter()
-            .map(|step| step * base)
-            .find(|&step| step >= target_step)
-            .unwrap_or(10. * base);
-        let xmin = self.center[0] - self.span * 0.5;
-        let ymin = self.center[1] - rect.height() as f64 / scale * 0.5;
-        let grid = Stroke::new(1., preferences::rgb(self.settings.ui.grid));
-        for n in 0..=256 {
-            let x = (xmin / spacing).ceil() * spacing + n as f64 * spacing;
-            let a = stationary(x, ymin);
-            if a.x > rect.right() {
-                break;
+        if !clean {
+            // Keep the grid behind the illustration and all vector overlays.
+            // Choose a regular world distance with about 60–120 px between lines.
+            let target_step = 55. / scale;
+            let base = 10f64.powf(target_step.log10().floor());
+            let spacing = [1., 2., 5., 10.]
+                .into_iter()
+                .map(|step| step * base)
+                .find(|&step| step >= target_step)
+                .unwrap_or(10. * base);
+            let xmin = self.center[0] - self.span * 0.5;
+            let ymin = self.center[1] - rect.height() as f64 / scale * 0.5;
+            let grid = Stroke::new(1., preferences::rgb(self.settings.ui.grid));
+            for n in 0..=256 {
+                let x = (xmin / spacing).ceil() * spacing + n as f64 * spacing;
+                let a = stationary(x, ymin);
+                if a.x > rect.right() {
+                    break;
+                }
+                painter.line_segment(
+                    [Pos2::new(a.x, rect.top()), Pos2::new(a.x, rect.bottom())],
+                    grid,
+                );
             }
-            painter.line_segment(
-                [Pos2::new(a.x, rect.top()), Pos2::new(a.x, rect.bottom())],
-                grid,
-            );
-        }
-        for n in 0..=256 {
-            let y = (ymin / spacing).ceil() * spacing + n as f64 * spacing;
-            let a = stationary(xmin, y);
-            if a.y > rect.bottom() {
-                break;
+            for n in 0..=256 {
+                let y = (ymin / spacing).ceil() * spacing + n as f64 * spacing;
+                let a = stationary(xmin, y);
+                if a.y > rect.bottom() {
+                    break;
+                }
+                painter.line_segment(
+                    [Pos2::new(rect.left(), a.y), Pos2::new(rect.right(), a.y)],
+                    grid,
+                );
             }
-            painter.line_segment(
-                [Pos2::new(rect.left(), a.y), Pos2::new(rect.right(), a.y)],
-                grid,
-            );
         }
         let texture = |id: &str| {
             bundle
@@ -1719,7 +1741,7 @@ impl App {
         });
         let mut markers = Vec::with_capacity(points.len());
         let mut obstacles: Vec<_> = rendered.layers.iter()
-            .filter(|l| l.reserve)
+            .filter(|l| cards && l.reserve)
             .map(|l| l.bounds(&transform))
             .filter(|r| r.is_finite() && rect.intersects(*r))
             .collect();
@@ -1730,19 +1752,23 @@ impl App {
                     layers.next().unwrap().draw(&painter, &transform);
                 }
             }
-            if v["display_visible"] == false {
+            if v["display_visible"] == false || rendered.transparent(v) {
+                continue;
+            }
+            let branch = rendered.actor(v);
+            // Never use the uncoloured atlas for scripted dust without a
+            // matching measured display branch. The row stays inspectable.
+            if v["fx_label"] == "dust_custom" && branch.is_none() {
                 continue;
             }
             if castle_telemetry_studio::animation::is_popup(v) {
                 if !self.settings.damage_numbers {
                     continue;
                 }
-                let Some(n) = v["display_number"].as_i64() else {
-                    continue;
-                };
-                if !self.settings.characters || actor.animation.is_none() {
-                    // Older artwork did not contain value-specific frames.
-                    // Never play the default digit strip as a recorded number.
+                if actor.popup_needs_readout(branch, self.settings.characters) {
+                    let Some(n) = v["display_number"].as_i64() else {
+                        continue;
+                    };
                     let crit = v["display_critical"] == true;
                     painter.text(
                         transform(x, y),
@@ -1765,7 +1791,6 @@ impl App {
             // A local actor is an instance in the recorded level display list.
             // Paint that branch once at actor depth, preserving its playheads
             // and masks. Foreign actors use the actor atlas below.
-            let branch = rendered.actor(v);
             let prominent = actor.boss_name().is_some()
                 || actor.appearance()["properties"]["instance_name"]["value"]
                     .as_str().is_some_and(world::prominent)
@@ -1775,7 +1800,7 @@ impl App {
                     part.draw(&painter, &transform);
                     // Keep the click target local, but reserve actual rendered
                     // extents, including limbs beyond the actor's click target.
-                    if prominent || part.reserve || !actor.world_object() {
+                    if cards && (prominent || part.reserve || !actor.world_object()) {
                         let area = part.bounds(&transform);
                         if area.is_finite() && rect.intersects(area) {
                             obstacles.push(area);
@@ -1793,7 +1818,7 @@ impl App {
             if !on_screen && actor.effect() {
                 continue;
             }
-            let p = if on_screen {
+            let p = if on_screen || clean {
                 if shot { elevated } else { ground }
             } else {
                 let delta = elevated - rect.center();
@@ -1802,7 +1827,7 @@ impl App {
                 rect.center() + delta * factor
             };
             let mut body = Rect::from_center_size(p, Vec2::splat(14.));
-            if !on_screen {
+            if !clean && !on_screen {
                 let dir = (elevated - p).normalized();
                 painter.arrow(p - dir * 12., dir * 12., Stroke::new(2., color));
             } else {
@@ -1829,14 +1854,14 @@ impl App {
                             (shake.0, ground),
                         );
                     }
-                } else if !shot {
+                } else if !clean && !shot {
                     painter.circle_filled(
                         ground,
                         6.,
                         Color32::from_rgba_unmultiplied(0, 0, 0, 116),
                     );
                 }
-                if !shot && self.settings.height_guides && (ground.y - sprite.y).abs() > 3. {
+                if !clean && !shot && self.settings.height_guides && (ground.y - sprite.y).abs() > 3. {
                     if self.settings.styles.custom[overlays::HEIGHT - overlays::BSP] {
                         let st = &self.settings.styles.items[overlays::HEIGHT];
                         st.segment(&painter, ground, sprite);
@@ -1889,7 +1914,7 @@ impl App {
                         body = mesh.calc_bounds();
                         painter.add(egui::Shape::mesh(mesh));
                     } else {
-                        if actor.role() != "animal" {
+                        if !clean && actor.role() != "animal" {
                             painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
                         }
                         if let Some(rect) = layered_sprite(
@@ -1912,8 +1937,8 @@ impl App {
                             );
                         }
                     }
-                } else if actor.effect() {
-                    // Missing or loading art is not a visible particle.
+                } else if clean || actor.effect() {
+                    // Missing art cannot supply a sprite in gameplay-only mode.
                     // Position and identity remain available in Entities.
                     continue;
                 } else if shot {
@@ -1962,10 +1987,10 @@ impl App {
                     painter.circle_filled(sprite - Vec2::new(0., 19.), 5., color);
                 }
             }
-            if selected == Some(actor.id) {
+            if !clean && selected == Some(actor.id) {
                 painter.circle_stroke(p, 16., Stroke::new(2., Color32::WHITE));
             }
-            if prominent && actor.effect() && body.is_finite() && rect.intersects(body) {
+            if cards && prominent && actor.effect() && body.is_finite() && rect.intersects(body) {
                 obstacles.push(body);
             }
             markers.push(labels::Marker {
@@ -1973,9 +1998,9 @@ impl App {
                 anchor: p,
                 body,
                 on_screen,
-                label: self.settings.label_enabled(actor),
+                label: cards && self.settings.label_enabled(actor),
             });
-            if self.settings.health
+            if !clean && self.settings.health
                 && let (Some(h), Some(max)) = (
                     session::property(v, "health"),
                     session::property(v, "health_max"),
@@ -2000,15 +2025,15 @@ impl App {
         for line in &rendered.captions {
             line.draw(&painter, &transform)
         }
-        screen.draw(&painter, &stationary, detail, &self.settings);
-        if let Some(scene) = scene {
+        screen.draw(&painter, &stationary, detail, &self.settings, &mut obstacles);
+        if !clean && let Some(scene) = scene {
             self.world
                 .guides(&painter, &transform, scene, &self.settings);
         }
         let point = response
             .interact_pointer_pos()
             .filter(|_| response.clicked());
-        let hit_check = if self.settings.hitboxes
+        let hit_check = if !clean && self.settings.hitboxes
             && let Some(info) = self.info.as_deref()
         {
             hitboxes::draw(
@@ -2024,11 +2049,13 @@ impl App {
         } else {
             None
         };
-        guides::paint(&painter, rect, &stationary, bounds, &self.settings);
+        if !clean {
+            guides::paint(&painter, rect, &stationary, bounds, &self.settings);
+        }
         let pins: Vec<_> = self
             .attribute_list
             .iter()
-            .filter(|f| self.settings.attributes.contains(*f))
+            .filter(|f| cards && self.settings.attributes.contains(*f))
             .collect();
         let mut bounds = rect.shrink(5.);
         bounds.max.y -= 26.;
@@ -2107,10 +2134,13 @@ impl App {
             }
             self.select_actor(hit);
             ui.ctx().request_repaint();
-        } else {
+        } else if cards {
             let frequency = self.info.as_ref().map_or(0, |s| s.frequency);
             self.changes
                 .draw(ui.ctx(), detail, selected, card, frequency);
+        }
+        if clean {
+            return;
         }
         painter.text(
             rect.left_bottom() + Vec2::new(12., -12.),
@@ -2480,6 +2510,7 @@ impl App {
                     ui.separator();
                     ui.strong("Art library");
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. On the Art tab, click a sprite or shape to preview it. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. An unchecked row hides art from the view. Checking it never forces a hidden object to appear.");
+                    ui.label("Gameplay only hides Studio annotations. Hide labels removes the entity boxes while keeping health bars. Both preserve your individual display choices.");
                     ui.label("Use Display → Entity labels to hide text for individual categories. Level artwork controls scenery.");
                     ui.separator();
                     ui.strong("Inspect an enemy or a slot");
@@ -3394,6 +3425,64 @@ mod tests {
             }],
         );
     }
+    #[test]
+    fn quick_view_switches_preserve_individual_display_choices() {
+        let (ctx, mut app) = fixture();
+        app.settings.hidden_labels.insert("animal".into());
+        app.settings.height_values = false;
+        app.settings.waypoints = false;
+        app.settings.hitboxes = true;
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+        };
+        frame(&ctx, &mut app, vec![]);
+        let mut out = frame(&ctx, &mut app, vec![]);
+        let hp = "HP 60 / 100";
+        let bar = |out: &egui::FullOutput| {
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                if r.fill == Color32::DARK_GRAY && r.rect.size() == Vec2::new(32., 3.)))
+        };
+        let origin = "(0, 0)";
+        assert!(visible(&out, hp) && visible(&out, origin));
+        let mut expected = serde_json::to_value(&app.settings).unwrap();
+        for (switch, game, hide) in [
+            ("Hide labels", false, true),
+            ("Gameplay only", true, true),
+            ("Gameplay only", false, true),
+            ("Hide labels", false, false),
+            ("Gameplay only", true, false),
+            ("Gameplay only", false, false),
+        ] {
+            click(&ctx, &mut app, label_pos(&out, switch));
+            out = frame(&ctx, &mut app, vec![]);
+            assert_eq!(visible(&out, hp), !game && !hide, "{switch}");
+            assert_eq!(visible(&out, origin), !game, "{switch}");
+            assert_eq!(bar(&out), !game, "health bar after {switch}");
+            expected["gameplay_only"] = game.into();
+            expected["hide_labels"] = hide.into();
+            assert_eq!(
+                serde_json::to_value(&app.settings).unwrap(),
+                expected,
+                "{switch}"
+            );
+        }
+    }
+
+    #[test]
+    fn quick_view_switches_default_off_and_persist_independently() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.gameplay_only && !settings.hide_labels);
+        for (game, hide) in [(true, false), (false, true), (true, true), (false, false)] {
+            settings.gameplay_only = game;
+            settings.hide_labels = hide;
+            let saved = serde_json::to_vec(&settings).unwrap();
+            let restored: Settings = serde_json::from_slice(&saved).unwrap();
+            assert_eq!((restored.gameplay_only, restored.hide_labels), (game, hide));
+        }
+    }
+
     #[test]
     fn overlays_stay_open_for_multiple_toggles_and_close_outside() {
         let (ctx, mut app) = fixture();

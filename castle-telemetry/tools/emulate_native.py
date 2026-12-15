@@ -111,5 +111,33 @@ for offset,encoding,width in ((0x84,'utf-16-le',2),(0x88,'utf-8',1)):
             assert u.mem_read(storage,len(raw))==raw
             assert (r(field+0xc8)[0]&65535)==len(raw)//width-1
         else:assert r(field+0xf4,2)==(0,0)
+# The PC _width getter at 0x51bdfd computes the transformed rectangle of
+# a shape even when its local horizontal and vertical axes both affect X.
+# Exercise that code on synthetic objects without providing an implementation
+# of the getter, matrix composition or bounds propagation.
+clip,leaf,result=0x4100000,0x4100400,0x4100800
+u.mem_map(clip,0x1000)
+w(clip+0x18,0x400);w(clip+0xb8,0x11);w(clip+0xc8,leaf)
+w(leaf+0x18,0x10000);w(leaf+0xb8,1)
+u.mem_write(leaf+0x34,struct.pack('<6f',100,100,0,0,0,0))
+u.mem_write(leaf+0xc8,struct.pack('<4f',-31.9,31.35,-9.35,7.65))
+for a,b,c,d in [(1,0,0,1),(-1,0,0,1),(.6,.8,-.8,.6),(.5,.3,.75,-.5),(0,1,-1,0)]:
+    u.mem_write(clip+0x34,struct.pack('<6f',100*a,100*d,b,c,50,-25))
+    assert invoke(0x51bcb0,clip,[0x54,result])&255==1
+    assert r(result+4)==(16,)
+    width=struct.unpack('<f',u.mem_read(result+12,4))[0]
+    assert abs(width-(abs(a)*63.25+abs(c)*17))<0.0001
+# Exercise the colour compositor with a non-white parent, signed offsets
+# and both extremes of the renderer's clamp.
+colour,parent,rgba=0x101d000,0x101d100,0x101d200
+for channels,source,expected in (
+    ((255,255,255,0,0,0,255,0),(80,120,200,176),(80,120,200,176)),
+    ((255,100,25,-16,64,0,255,-255),(255,255,255,255),(239,164,25,0)),
+    ((51,255,127,10,200,-2,85,-1),(100,130,255,120),(30,255,125,39))):
+    u.mem_write(colour+0x20,struct.pack('<8h',*channels))
+    u.mem_write(parent,struct.pack('<4f',*source))
+    invoke(0x517760,colour,[rgba,parent])
+    actual=struct.unpack('<4f',u.mem_read(rgba,16))
+    assert all(abs(x-y)<0.0001 for x,y in zip(actual,expected)),(actual,expected)
 print(json.dumps({'status':'PASS','scope':'real x86 instructions on synthetic memory; not live gameplay',
-    'checks':['22 writes through both actual virtual setters and stack cleanup','six property cell types','missing property','linear/binary name search','register argument binding','ActionPush(register)','ActionReturn output buffer','custom dispatcher ABI/stack balance','MovieClip::CallMethod full fallback ABI/stack balance','scope/function/operand stacks restored','native text constructor and 16 UTF-8/UTF-16 setter and clear checks']},indent=2))
+    'checks':['22 writes through both actual virtual setters and stack cleanup','six property cell types','missing property','linear/binary name search','register argument binding','ActionPush(register)','ActionReturn output buffer','custom dispatcher ABI/stack balance','MovieClip::CallMethod full fallback ABI/stack balance','scope/function/operand stacks restored','native text constructor and 16 UTF-8/UTF-16 setter and clear checks','signed colour, opacity, parent modulation and clamping','_width from normal, mirrored, rotated, skewed and quarter-turn transforms']},indent=2))

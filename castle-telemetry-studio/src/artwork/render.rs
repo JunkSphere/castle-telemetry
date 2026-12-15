@@ -186,6 +186,19 @@ impl Plan<'_> {
                 {
                     continue;
                 }
+                if self.popup != 0 {
+                    // f_ShowVal selects the digits in body.body.body.
+                    // Siblings include a script-driven critical banner. Its
+                    // name, frame count and playhead are independent of the
+                    // recorded body. Only an actual visual tree can show it.
+                    match depth {
+                        0 | 1 if child.name != "body" => continue,
+                        2 if !matches!(child.name, "one" | "ten" | "hundred") => continue,
+                        3 if child.name == "outline" => {}
+                        3.. if !self.movie.shapes.contains_key(&child.id) => continue,
+                        _ => {}
+                    }
+                }
                 // The logged body frame is authoritative. Secondary timelines
                 // (e.g. a walking leg cycle) start at their placement in it.
                 // Never advance a script-selected outfit part as a free cycle.
@@ -303,12 +316,7 @@ impl Plan<'_> {
                 let mut shade = child.tint;
                 if let Some(code) = self.popup.checked_sub(1) {
                     let value = code % 1000;
-                    if depth == 1 && child.name.is_empty() && self.movie.count(child.id) == 9 {
-                        if (code / 1000) % 2 == 0 {
-                            continue;
-                        }
-                        selected = (clock + 1).min(8);
-                    } else if depth == 2 && matches!(child.name, "one" | "ten" | "hundred") {
+                    if depth == 2 && matches!(child.name, "one" | "ten" | "hundred") {
                         let place = match child.name {
                             "one" => 1,
                             "ten" => 10,
@@ -565,6 +573,31 @@ pub(super) fn level_bounds(movie: &Movie<'_>, view: View) -> Result<[f64; 4]> {
     let b = plan.bounds.context("No visible shapes")?;
     Ok([b.x0, b.y0, b.x1, b.y1].map(|x| x / 20.))
 }
+
+// The only supported bitmap fallback is the observed three-place
+// f_ShowVal layout. Unknown layouts are left for the live display tree
+// or the measured-value text readout. An empty body is a valid blank.
+fn digit_layout(movie: &Movie<'_>, view: View) -> Option<()> {
+    if movie.frame(view.id, view.frame)?.is_empty() {
+        return Some(());
+    }
+    let wrapper = movie.placed(view.id, view.frame, "body")?;
+    let digits = movie.placed(wrapper, 0, "body")?;
+    if movie.count(wrapper) != 1 || movie.count(digits) != 1 || movie.frame(digits, 0)?.len() != 3 {
+        return None;
+    }
+    for name in ["one", "ten", "hundred"] {
+        let strip = movie.placed(digits, 0, name)?;
+        if movie.count(strip) != 11 || !movie.frame(strip, 10)?.is_empty() {
+            return None;
+        }
+        let outline = movie.placed(strip, 0, "outline")?;
+        if movie.count(outline) != 10 {
+            return None;
+        }
+    }
+    Some(())
+}
 fn make_plan<'a>(
     movie: &'a Movie<'a>,
     view: View,
@@ -573,6 +606,9 @@ fn make_plan<'a>(
     actor: bool,
     animate: bool,
 ) -> Result<Plan<'a>> {
+    if playback.popup != 0 {
+        digit_layout(movie, view).context("No compatible measured digit layout")?;
+    }
     let mut plan = Plan {
         popup: playback.popup,
         face: playback.face,
@@ -781,6 +817,45 @@ pub(super) fn raster(
         rect,
         warnings: plan.warnings,
     })
+}
+
+#[test]
+#[ignore = "Set CT_POPUP_PAK to the local Vanilla or Troll Mod fx.pak"]
+fn popup_plan_only_uses_measured_digits_and_outlines() {
+    let path = std::env::var_os("CT_POPUP_PAK").unwrap();
+    let swf = super::pak::decode(&std::fs::read(path).unwrap()).unwrap();
+    let movie = Movie::for_actors(&swf).unwrap();
+    let root = movie.pose("damage_val").unwrap();
+    let id = movie.placed(movie.root, root, "body").unwrap();
+    for (step, value, expected) in [(9, 112, 6), (6, 10, 4), (2, 0, 2), (21, 112, 0)] {
+        for palette in [0, 1, 2] {
+            for critical in [true, false] {
+                let popup = crate::animation::popup_code(value, critical, palette).unwrap();
+                let plan = make_plan(
+                    &movie,
+                    View {
+                        id,
+                        frame: step - 1,
+                        map: false,
+                    },
+                    None,
+                    Playback {
+                        popup,
+                        ..Default::default()
+                    },
+                    true,
+                    true,
+                )
+                .unwrap();
+                assert_eq!(
+                    plan.draws.len(),
+                    expected,
+                    "body frame {step}, value {value}"
+                );
+                assert!(plan.warnings.is_empty());
+            }
+        }
+    }
 }
 
 #[test]

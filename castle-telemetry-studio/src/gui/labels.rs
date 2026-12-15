@@ -179,23 +179,25 @@ pub(super) fn draw(
     } else {
         0
     };
-    // The text filter only controls which cards are drawn. All visible
-    // subjects still occupy space, even if their own labels are disabled.
-    occupied.extend(
-        markers
-            .iter()
-            .filter(|m| !m.actor.effect() || Some(m.actor.id) == selected)
-            .flat_map(|m| {
-                [
-                    m.body,
-                    Rect::from_min_max(
-                        m.anchor - Vec2::new(15., 25.),
-                        m.anchor + Vec2::new(15., 12.),
-                    ),
-                ]
-            })
-            .filter(|r| r.is_finite() && bounds.intersects(*r)),
-    );
+    if limit > 0 {
+        // The text filter only controls which cards are drawn. All visible
+        // subjects still occupy space, even if their own labels are disabled.
+        occupied.extend(
+            markers
+                .iter()
+                .filter(|m| !m.actor.effect() || Some(m.actor.id) == selected)
+                .flat_map(|m| {
+                    [
+                        m.body,
+                        Rect::from_min_max(
+                            m.anchor - Vec2::new(15., 25.),
+                            m.anchor + Vec2::new(15., 12.),
+                        ),
+                    ]
+                })
+                .filter(|r| r.is_finite() && bounds.intersects(*r)),
+        );
+    }
     let mut cards = Vec::new();
     let mut skipped = if limit > 0 { eligible - limit } else { 0 };
     for marker in &markers[..limit] {
