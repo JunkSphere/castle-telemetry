@@ -407,6 +407,14 @@ impl App {
     }
     pub(super) fn after_file_open(&mut self, info: &Info, result: Option<Box<artwork::Report>>) {
         self.guide = Guide::after_open(self.guide.take(), info, result);
+        self.artwork_notice = (self.guide.is_none()
+            && self.settings.show_artwork_notice
+            && info.assets.is_none()
+            && !info.incomplete_container
+            && info.path.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("cctlog") || e.eq_ignore_ascii_case("cctpart")
+            }))
+        .then(|| Notice::new(info));
     }
     pub(super) fn file_guide(&mut self, ctx: &egui::Context) {
         let Some(mut guide) = self.guide.take() else {
@@ -644,4 +652,186 @@ mod tests {
         assert!(info.path.is_file());
         assert!(recovery_note(info).is_some());
     }
+}
+
+pub(super) struct Notice {
+    copy: Option<PathBuf>,
+    checked: Instant,
+    auto: Option<bool>,
+    interrupted: bool,
+}
+
+// Auto artwork preserves compressed telemetry frames and appends stream 3.
+// Check both ends of the recording and the stream boundary, without indexing
+// another long session just to offer a button. Opening still uses the full reader.
+fn looks_related(input: &Path, candidate: &Path) -> std::io::Result<bool> {
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut art = File::open(candidate)?;
+    let mut raw = File::open(input)?;
+    let len = raw.metadata()?.len();
+    if len <= 48 || art.metadata()?.len() <= len + 32 {
+        return Ok(false);
+    }
+    let mut header = [0u8; 16];
+    art.read_exact(&mut header)?;
+    if &header != b"CCTLOG02\x02\0\0\0\x10\0\0\0" {
+        return Ok(false);
+    }
+    let boundary = len - 32;
+    let n = (boundary - 16).min(4096) as usize;
+    let mut a = [0; 4096];
+    let mut b = [0; 4096];
+    for at in [16, boundary - n as u64] {
+        raw.seek(SeekFrom::Start(at))?;
+        art.seek(SeekFrom::Start(at))?;
+        raw.read_exact(&mut a[..n])?;
+        art.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
+    }
+    art.read_exact(&mut header)?;
+    if header[..4] != 3u32.to_le_bytes() {
+        return Ok(false);
+    }
+    art.seek(SeekFrom::End(-32))?;
+    art.read_exact(&mut header)?;
+    Ok(header == [0; 16])
+}
+fn find_artwork(input: &Path) -> Option<PathBuf> {
+    if !input.extension()?.eq_ignore_ascii_case("cctlog") {
+        return None;
+    }
+    let dst = artwork::ready_path(input).ok()?;
+    let dir = input.parent()?;
+    let file = dst.file_name()?;
+    let old = dir.join("ready").join(file);
+    let manual = dir.join(file);
+    [dst, old, manual]
+        .into_iter()
+        .find(|p| p.is_file() && looks_related(input, p).unwrap_or(false))
+}
+impl Notice {
+    fn new(info: &Info) -> Self {
+        Self {
+            copy: find_artwork(&info.path),
+            checked: Instant::now(),
+            auto: info
+                .metadata
+                .iter()
+                .find_map(|v| v["auto_artwork"].as_bool()),
+            interrupted: info.closed && !info.normal_exit || recovery_note(info).is_some(),
+        }
+    }
+}
+impl App {
+    pub(super) fn artwork_prompt(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.artwork_notice.take() else {
+            return;
+        };
+        let Some(info) = &self.info else { return };
+        if self.guide.is_some() {
+            return;
+        }
+        if state.copy.is_none()
+            && info
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("cctlog"))
+        {
+            if state.checked.elapsed() >= Duration::from_secs(2) {
+                state.copy = find_artwork(&info.path);
+                state.checked = Instant::now();
+            }
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
+        let (mut open, mut build, mut dismiss) = (false, false, false);
+        let mut hide = !self.settings.show_artwork_notice;
+        let rect = ctx.content_rect();
+        let modal = egui::Modal::new(egui::Id::unique("recording_without_art")).show(ctx, |ui| {
+            ui.set_width((rect.width()-64.).clamp(160.,485.));
+            ui.spacing_mut().item_spacing.y = 8.;
+            ui.heading("Recording without artwork");
+            egui::ScrollArea::vertical().max_height((rect.height()-190.).max(80.)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label("You opened the gameplay log. To see the level and character artwork, open the copy ending in -art.cctlog.");
+                if let Some(p) = &state.copy {
+                    ui.strong("Artwork copy found");
+                    Guide::path(ui, p);
+                } else {
+                    ui.strong(r"Look in CastleCrashers\telemetry-logs\with-artwork");
+                    ui.small("For a shared recording, ask the sender for the artwork copy.");
+                }
+                ui.label("After a normal game exit, the recorder closes the log and starts the artwork helper if enabled. The helper reads the game’s data folder and saves a separate copy. Studio can stay closed.");
+                if state.copy.is_none() {
+                    if state.interrupted {
+                        ui.label("An interrupted session may have no automatic copy. Use Auto artwork with the same game or mod files.");
+                    } else if state.auto == Some(false) {
+                        ui.label("Auto artwork was disabled or the helper was unavailable for this session. Use Auto artwork with the matching data folder.");
+                    } else {
+                        ui.label("If you just quit, wait for the helper to finish before changing mods. This window checks for the copy automatically. If it never appears, use Auto artwork with the original game or mod files.");
+                    }
+                }
+            });
+            ui.separator();
+            if ui.checkbox(&mut hide, "do not show this again").changed() {
+                self.settings.show_artwork_notice = !hide;
+                self.settings.save();
+            }
+            ui.horizontal_wrapped(|ui| {
+                if state.copy.is_some() {
+                    open = ui.add_enabled(!self.busy, egui::Button::new("Open artwork copy").fill(ui.visuals().selection.bg_fill)).clicked();
+                } else {
+                    build = ui.add_enabled(!self.busy,egui::Button::new("Auto artwork…")).clicked();
+                }
+                dismiss = ui.button("Continue without artwork").clicked();
+            });
+        });
+        if open {
+            if let Some(p) = state.copy {
+                self.open(p);
+            }
+        } else if build {
+            self.start_artwork();
+        } else if !dismiss && !modal.should_close() {
+            self.artwork_notice = Some(state);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn artwork_match_checks_stream_and_old_and_new_folders() {
+    use std::fs;
+    let t = tempfile::tempdir().unwrap();
+    let logs = t.path().join("telemetry-logs");
+    let data = t.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let raw = logs.join("telemetry-23.cctlog");
+    let art = artwork::ready_path(&raw).unwrap();
+    assert_eq!(art, logs.join("with-artwork/telemetry-23-art.cctlog"));
+    let old = logs.join("ready/telemetry-23-art.cctlog");
+    let side = logs.join("telemetry-23-art.cctlog");
+    fs::create_dir_all(art.parent().unwrap()).unwrap();
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    let mut w = container::Writer::new(Vec::new()).unwrap();
+    w.frame(1, b"gameplay").unwrap();
+    let src = w.finish().unwrap();
+    fs::write(&raw, &src).unwrap();
+    let mut copy = container::Writer::with_assets(Vec::new()).unwrap();
+    copy.frame(1, b"gameplay").unwrap();
+    copy.frame(3, b"art").unwrap();
+    let bytes = copy.finish().unwrap();
+    fs::write(&art, &bytes[..bytes.len() - 32]).unwrap();
+    assert_eq!(find_artwork(&raw), None);
+    for file in [side, old, art] {
+        fs::write(&file, &bytes).unwrap();
+        assert_eq!(artwork::default_data(&file), Some(data.clone()));
+        assert_eq!(find_artwork(&raw), Some(file));
+    }
+    let mut changed = src;
+    changed[40] ^= 1;
+    fs::write(&raw, changed).unwrap();
+    assert_eq!(find_artwork(&raw), None);
 }

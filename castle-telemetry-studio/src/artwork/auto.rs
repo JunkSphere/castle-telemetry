@@ -43,7 +43,7 @@ impl Report {
 }
 pub fn default_data(input: &Path) -> Option<PathBuf> {
     let mut dir = input.parent()?;
-    if dir.file_name()?.eq_ignore_ascii_case("ready") {
+    if dir.file_name()?.eq_ignore_ascii_case("with-artwork") || dir.file_name()?.eq_ignore_ascii_case("ready") {
         dir = dir.parent()?;
     }
     if !dir.file_name()?.eq_ignore_ascii_case("telemetry-logs") {
@@ -61,7 +61,7 @@ pub fn ready_path(input: &Path) -> Result<PathBuf> {
     Ok(input
         .parent()
         .context("Missing logs folder")?
-        .join("ready")
+        .join("with-artwork")
         .join(stem))
 }
 
@@ -607,7 +607,7 @@ pub fn finish(input: &Path) -> Result<Report> {
         "Expected a native telemetry capture"
     );
     let output = ready_path(input)?;
-    let ready = output.parent().context("Missing ready directory")?;
+    let ready = output.parent().context("Missing artwork directory")?;
     fs::create_dir_all(ready)?;
     ensure!(!output.exists(), "Artwork copy already exists");
     let data = dir

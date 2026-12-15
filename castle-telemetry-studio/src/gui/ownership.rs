@@ -2,6 +2,40 @@
 //! already has an entity record. Placement names alone cannot distinguish them.
 use super::super::tree::{inv, mul};
 use super::*;
+pub(super) fn name<'a>(w: &'a World, tree: &Tree, n: &super::super::tree::Node) -> &'a str {
+    let Some(p) = n.parent.and_then(|i| tree.nodes.get(i)) else {
+        return "Level";
+    };
+    let frame = (p.frame as usize).saturating_sub(1);
+    let items = if p.parent.is_none() && !p.game {
+        w.stage.get(frame)
+    } else if p.game && !w.clips.contains_key(&p.symbol) {
+        Some(&w.items)
+    } else {
+        w.clips.get(&p.symbol).and_then(|v| v.get(frame))
+    };
+    let Some(items) = items else { return "" };
+    let mut candidates = items
+        .iter()
+        .filter(|v| v.id == n.symbol && !v.name.is_empty());
+    if let Some(exact) = candidates
+        .clone()
+        .find(|v| i32::from(v.depth) - 16384 == n.depth)
+    {
+        return &exact.name;
+    }
+    if let Some(v) = candidates.next()
+        && candidates.next().is_none()
+    {
+        return &v.name;
+    }
+    ""
+}
+pub(crate) fn prominent(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("boss") || name.contains("paint") || name.contains("canvas")
+}
+
 pub(super) type ActorKey = (u32, i32);
 pub(super) fn actor_key(v: &Value) -> Option<ActorKey> {
     let cookie = u32::try_from(v["allocation_cookie"].as_u64()?).ok()?;
@@ -11,6 +45,7 @@ pub(super) fn actor_key(v: &Value) -> Option<ActorKey> {
 #[derive(Default, Clone)]
 pub(super) struct Ink {
     pub external: bool,
+    pub reserve: bool,
     pub actor: Option<ActorKey>,
     pub stencil: Option<usize>,
     pub opacity: f32,
@@ -79,6 +114,11 @@ impl Plan {
                     }
                 }
                 if !ink.external {
+                    // Clip children inherit this flag. Masks and hidden layers
+                    // never reach the drawn geometry used for label placement.
+                    if node.clip && !node.game && !ink.reserve {
+                        ink.reserve = prominent(name(w, tree, node));
+                    }
                     let symbol = (parent.parent.is_some() || parent.game).then_some(parent.symbol);
                     if let Some((end, opacity, colour)) =
                         w.paint_info(symbol, parent.frame, node.depth, node.symbol)
@@ -213,6 +253,14 @@ mod tests {
             .is_empty()
         );
         assert!(Plan::build(&w, &t, &[]).info[2].external);
+    }
+    #[test]
+    fn paintings_reserve_only_their_own_descendants() {
+        let (mut w, tree, _) = fixture();
+        w.clips.get_mut(&20).unwrap()[0][1].name = "e_Painting4".into();
+        let plan=Plan::build(&w,&tree,&[]);
+        assert!(plan.info[5].reserve && plan.info[6].reserve);
+        assert!(!plan.info[3].reserve && !plan.info[7].reserve);
     }
     #[test]
     fn mask_range_follows_depth_and_ancestor_visibility() {

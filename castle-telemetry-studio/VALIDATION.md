@@ -143,7 +143,7 @@ The headless Studio interface opened the right panel, selected artwork and stepp
 ### Testing in the game
 
 1. Close Castle Crashers. Replace only the old telemetry DLL and matching artwork helper in `plugins`. Leave the loader and ping fix alone. Check that `scenery=1` and `auto_artwork=1` if using a custom INI.
-2. Make a short recording with a visible background and a moving object. Exit normally. Open the new artwork copy from `telemetry-logs\ready` in the matching Studio.
+2. Make a short recording with a visible background and a moving object. Exit normally. Open the new artwork copy from `telemetry-logs\with-artwork` in the matching Studio.
 3. In **Positions → Art library → Placements**, check that the stage has siblings outside the inner gameplay clip. Look for nested frame changes while stepping. Compare against video. Check a previously collected pickup. A missing tree is inconclusive.
 4. In **Symbols → Shapes**, try an individual static shape. Check that disabling it hides all uses. Reset visibility. In **Placements**, disable one copy and leave another visible. Uncheck only **Animal orbs** in **Entity labels**. The sprite should remain selectable.
 5. Check **Session** for missing events. Inspect a tick using `castle-telemetry-studio-v0.6.8.exe tick recording.cctlog --context 10 --tick 859` with context and tick values from your recording. Look for `display_tree` and tick-end flag 1024. See FORMAT.md for page details. Raw logs are sufficient to diagnose missing samples.

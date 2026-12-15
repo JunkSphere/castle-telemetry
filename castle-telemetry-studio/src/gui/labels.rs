@@ -79,12 +79,11 @@ fn label_lines(
 
 /// Prefer the same position above the sprite every tick. Try a bounded number
 /// of alternatives when enemies group together or reach a camera edge.
-fn place(bounds: Rect, size: Vec2, marker: &Marker<'_>, occupied: &[Rect]) -> Option<Rect> {
+fn place(bounds: Rect, size: Vec2, a: Pos2, body: Rect, occupied: &[Rect]) -> Option<Rect> {
     if size.x > bounds.width() || size.y > bounds.height() {
         return None;
     }
-    let a = marker.anchor;
-    let above = marker.body.top().min(a.y - 23.) - size.y - 6.;
+    let above = body.top().min(a.y - 23.) - size.y - 6.;
     let below = a.y + 18.;
     let center = a.x - size.x * 0.5;
     let candidates = [
@@ -104,7 +103,19 @@ fn place(bounds: Rect, size: Vec2, marker: &Marker<'_>, occupied: &[Rect]) -> Op
         let y = a.y - 12. - size.y * 0.5 + row * (size.y + 6.);
         [(a.x - size.x - 68., y), (a.x + 68., y), (center, y)]
     });
-    for (x, y) in candidates.into_iter().chain(nearby) {
+    // A large multipart boss can cover every nearby candidate. Try both
+    // edges of the viewport before dropping the label. Never obscure the art.
+    let edges = [0., -1., 1., -2., 2.].into_iter().flat_map(|step| {
+        let y = a.y - 0.5 * size.y + step * (size.y + 6.);
+        let x = center + step * (size.x + 6.);
+        [
+            (bounds.left(), y),
+            (bounds.right() - size.x, y),
+            (x, bounds.top()),
+            (x, bounds.bottom() - size.y),
+        ]
+    });
+    for (x, y) in candidates.into_iter().chain(nearby).chain(edges) {
         let min = Pos2::new(
             x.clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left())),
             y.clamp(bounds.top(), (bounds.bottom() - size.y).max(bounds.top())),
@@ -121,6 +132,7 @@ pub(super) fn draw(
     painter: &Painter,
     bounds: Rect,
     markers: &mut [Marker<'_>],
+    mut occupied: Vec<Rect>,
     fields: &[&Field],
     labels: (bool, bool, bool),
     selected: Option<Identity>,
@@ -143,19 +155,23 @@ pub(super) fn draw(
     } else {
         0
     };
-    let mut occupied: Vec<_> = markers[..limit]
-        .iter()
-        .filter(|m| !m.actor.effect() || Some(m.actor.id) == selected)
-        .flat_map(|m| {
-            [
-                m.body,
-                Rect::from_min_max(
-                    m.anchor - Vec2::new(15., 25.),
-                    m.anchor + Vec2::new(15., 12.),
-                ),
-            ]
-        })
-        .collect();
+    // The text filter only controls which cards are drawn. All visible
+    // subjects still occupy space, even if their own labels are disabled.
+    occupied.extend(
+        markers
+            .iter()
+            .filter(|m| !m.actor.effect() || Some(m.actor.id) == selected)
+            .flat_map(|m| {
+                [
+                    m.body,
+                    Rect::from_min_max(
+                        m.anchor - Vec2::new(15., 25.),
+                        m.anchor + Vec2::new(15., 12.),
+                    ),
+                ]
+            })
+            .filter(|r| r.is_finite() && bounds.intersects(*r)),
+    );
     let mut cards = Vec::new();
     let mut skipped = if limit > 0 { eligible - limit } else { 0 };
     for marker in &markers[..limit] {
@@ -171,7 +187,7 @@ pub(super) fn draw(
         let width = lines.iter().map(|g| g.size().x).fold(0f32, f32::max);
         let height: f32 = lines.iter().map(|g| g.size().y).sum();
         let size = Vec2::new(width.ceil() + 18., height.ceil() + 10.);
-        let Some(rect) = place(bounds, size, marker, &occupied) else {
+        let Some(rect) = place(bounds, size, marker.anchor, marker.body, &occupied) else {
             skipped += 1;
             continue;
         };
@@ -232,4 +248,17 @@ pub(super) fn draw(
             .map(|(id, _)| id);
     }
     (hit, skipped, anchor)
+}
+
+#[cfg(test)]
+#[test]
+fn large_boss_and_painting_keep_label_space_even_at_screen_edges() {
+    let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1050., 480.));
+    let card = Vec2::new(114., 58.);
+    let boss = Rect::from_center_size(view.center(), Vec2::new(710., 470.));
+    let painting = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 480.));
+    let placed = place(view, card, view.center(), boss, &[boss, painting]).unwrap();
+    assert!(placed.left() > boss.right());
+    assert!(!placed.intersects(painting));
+    assert!(place(view, card, view.center(), boss, &[view]).is_none());
 }

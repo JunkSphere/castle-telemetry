@@ -1,8 +1,15 @@
-## Castle Telemetry 0.7.1 for Windows
+## Castle Telemetry 0.7.2 for Windows
 
-[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.1/castle-telemetry-windows.zip)
+[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.2/castle-telemetry-windows.zip)
 
-Studio, recorder, artwork helper and four resource packs for Windows.
+Studio, recorder, artwork helper and nine resource packs for Windows.
+
+## Changes since 0.7.1
+
+- Added five mod resource packs. The Resource packs menu lists all packs alphabetically. **Check for updates** offers the new packs with the updated programs.
+- Automatic artwork now goes in `telemetry-logs\with-artwork`. Opening a raw recording shows when the artwork is generated and offers to open the artwork copy. Tick **Do not show this again** to hide the prompt.
+- Entity labels avoid visible boss and painting artwork, including multipart sprites and entities with their own labels disabled.
+- Studio now uses a blue knight icon in File Explorer and on the taskbar.
 
 ## Features
 
@@ -18,9 +25,14 @@ Studio, recorder, artwork helper and four resource packs for Windows.
 
 ## Resource packs
 
-- Vanilla 3.3
-- Troll Mod 5.1.2
-- Crusades 2.1
 - BossR 2.0
+- Chaos Unleashed 4.0.7.4
+- Crusades 2.1
+- Industrial Prince Mod v5.1.5
+- Locked Level 1 1.1
+- Refracted 1.2.4
+- Troll Mod 5.1.2
+- Vanilla 3.3
+- Vanilla+ 2.6.6.2
 
-[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.1/START_HERE.md)
+[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.2/START_HERE.md)

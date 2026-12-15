@@ -30,7 +30,7 @@ Click a row to keep its preview selected. Static shapes each have their own row 
 
 ## Recording the scene
 
-A fresh recording with the matching plugin and helper gives the most complete data. Quit normally and leave the active mod installed until the artwork copy appears in `CastleCrashers\telemetry-logs\ready`. Open the file ending in `-art.cctlog`. Keep `scenery=1` and `auto_artwork=1`. No game scripts or PAKs need to change.
+A fresh recording with the matching plugin and helper gives the most complete data. Quit normally and leave the active mod installed until the artwork copy appears in `CastleCrashers\telemetry-logs\with-artwork`. Open the file ending in `-art.cctlog`. Keep `scenery=1` and `auto_artwork=1`. No game scripts or PAKs need to change.
 
 The plugin samples the level display list on each simulation tick. Each shape instance has its own transform and order. A clip can hide its descendants. The helper embeds reusable shape and sprite definitions from the matching PAK, including background siblings when available. Studio draws the visible leaves in the recorded tree. It does not advance scenery by elapsed time, assume that a pickup is present or manufacture missing bomb impacts.
 
@@ -62,8 +62,8 @@ closed. Automatic artwork needs no Python, Java, JPEXS or external asset tool.
 | Location below the game folder | What it contains |
 |---|---|
 | `telemetry-logs\telemetry-….cctlog` | Original gameplay and RNG capture |
-| `telemetry-logs\ready\telemetry-…-art.cctlog` | Shareable copy with available character sprites, backgrounds, BSPs and waypoints |
-| `telemetry-logs\ready\telemetry-…-art.txt` | Match method, dimensions, geometry counts and any skipped scenes |
+| `telemetry-logs\with-artwork\telemetry-…-art.cctlog` | Shareable copy with available character sprites, backgrounds, BSPs and waypoints |
+| `telemetry-logs\with-artwork\telemetry-…-art.txt` | Match method, dimensions, geometry counts and any skipped scenes |
 | `telemetry-logs\telemetry-….cctlog.artwork-error.txt` | Windows error code if starting the installed helper failed |
 
 Open the **-art.cctlog** in Studio 0.6.9. **Display** controls character sprites, level artwork and geometry

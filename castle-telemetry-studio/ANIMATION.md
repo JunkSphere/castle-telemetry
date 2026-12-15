@@ -4,7 +4,7 @@
 
 1. Install the telemetry DLL and artwork helper in the existing game `plugins` folder. Keep the loader, ping fix and INI. Extract Studio outside the game.
 2. Start the game, play a level and quit normally. Leave the active PAKs installed until the artwork report appears.
-3. Open the `-art.cctlog` copy from `CastleCrashers\telemetry-logs\ready` in Studio 0.6.9. The original capture preserves raw telemetry. Recipients of the artwork copy need no game files.
+3. Open the `-art.cctlog` copy from `CastleCrashers\telemetry-logs\with-artwork` in Studio 0.6.9. The original capture preserves raw telemetry. Recipients of the artwork copy need no game files.
 4. In **Display**, turn on **Character sprites**, **Character animations**, **Apply body height** and **Height guides**. These default to on. **Height numbers** defaults to off and controls numeric labels independently. Select a character to see its pose in **Inspect**. **Facing and frames** controls the counter text. Switching animations off returns to standing art. The other display controls still work independently.
 5. **Space** toggles playback. Tap **←** or **→** to step a simulation tick. Hold either arrow for continuous reverse or forward review. Scrubbing and stepping resolve a pose from the new tick each time. They do not play an independent loop.
 
