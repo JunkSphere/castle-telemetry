@@ -379,7 +379,11 @@ impl Index {
             {
                 // MAIN supplies the palette as an AS object. Use the verified
                 // call sites, never infer a crit from a large damage value.
-                let palette = if e.args.len() >= 4 {
+                let palette = if e.args.get(4).is_some_and(Cell::enabled) {
+                    // The fifth argument selects the custom colour sequence.
+                    // An AS object identity alone is not a measured RGB value.
+                    crate::animation::CUSTOM_POPUP
+                } else if e.args.len() >= 4 {
                     u16::from(e.args[1].number().is_some_and(|n| n <= 0.))
                 } else if self.heal_calls.contains(&(ctx, e.parent_call_id)) {
                     1

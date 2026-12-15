@@ -116,9 +116,12 @@ pub struct Selected<'a> {
 pub(crate) fn tile_key(step: u16, inner: u16, total: u16, laser: u16) -> u64 {
     u64::from(step) | (u64::from(inner) << 16) | (u64::from(total) << 32) | (u64::from(laser) << 48)
 }
+// A measured f_ShowVal custom-colour request does not itself describe
+// the live transform. Keep its blanks separate from normal red artwork.
+pub(crate) const CUSTOM_POPUP: u16 = 3;
 pub(crate) fn popup_code(n: i64, crit: bool, palette: u16) -> Option<u16> {
     let amount = n.unsigned_abs();
-    if amount > 999 || palette > 2 {
+    if amount > 999 || palette > CUSTOM_POPUP {
         return None;
     }
     Some(1 + amount as u16 + 1000 * u16::from(crit) + 2000 * palette)
@@ -133,7 +136,7 @@ pub(crate) fn popup_label(label: &str) -> bool {
 // marks tiles restricted to the numeral layers, as distinct from a child
 // clock or an atlas with an unobserved CRIT banner painted into the image.
 pub(crate) fn popup_key(step: u16, code: u16) -> u64 {
-    tile_key(step, code, 6000, 0xfff3)
+    tile_key(step, code, if code > 6000 { 8000 } else { 6000 }, 0xfff3)
 }
 
 fn legacy_digits(
@@ -289,6 +292,12 @@ impl Animation {
                 palette,
             )?;
             key = popup_key(index, code);
+            // Preserve the authored blank on a stationary terminal frame.
+            // Otherwise the recorded display tree or a numeric readout
+            // supplies the display, never a colour guessed from the value.
+            if palette == CUSTOM_POPUP && !pose.tiles.get(&key)?.blank {
+                return None;
+            }
             if !pose.tiles.contains_key(&key) {
                 let old = tile_key(index, code, 6000, 0);
                 if !pose.tiles.get(&old)?.blank {
@@ -557,6 +566,37 @@ mod tests {
         record["display_number"] = Value::Null;
         record["fx_label"] = json!("damage_val_big");
         assert!(is_popup(&record));
+    }
+    #[test]
+    fn popup_custom_palette_cannot_reuse_red_and_preserves_blanks() {
+        let custom = popup_code(37, false, CUSTOM_POPUP).unwrap();
+        let red = popup_code(37, false, 0).unwrap();
+        let mut blank = tile();
+        blank.blank = true;
+        let pose = Pose {
+            label: "damage_val".into(),
+            body_total: 42,
+            popup_palette: BTreeMap::from([("10/415".into(), CUSTOM_POPUP)]),
+            tiles: BTreeMap::from([
+                (popup_key(40, red), tile()),
+                (popup_key(40, custom), tile()),
+                (popup_key(42, custom), blank),
+            ]),
+            ..Default::default()
+        };
+        let film = Animation {
+            total: 249,
+            poses: BTreeMap::from([(34, pose)]),
+        };
+        let mut record = json!({"context":10,"uid":415,"role":"fx","frames":249,"frame":34,
+            "body_frames":42,"body_frame":40,"fx_label":"damage_val",
+            "display_number":37,"display_critical":false});
+        assert!(film.select(&record, 0).is_none());
+        record["uid"] = 416.into();
+        assert!(!film.select(&record, 0).unwrap().tile.blank);
+        record["uid"] = 415.into();
+        record["body_frame"] = 42.into();
+        assert!(film.select(&record, 0).unwrap().tile.blank);
     }
     #[test]
     fn no_critical_or_value_substitution() {

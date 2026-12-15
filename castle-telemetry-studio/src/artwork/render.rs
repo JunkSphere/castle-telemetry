@@ -343,6 +343,7 @@ impl Plan<'_> {
                         shade = Tint::colour(match code / 2000 {
                             1 => [-150., -50., -138.],
                             2 => [0., -15., -255.],
+                            crate::animation::CUSTOM_POPUP => [0.; 3],
                             _ => [0., -255., -255.],
                         });
                     }
@@ -828,7 +829,7 @@ fn popup_plan_only_uses_measured_digits_and_outlines() {
     let root = movie.pose("damage_val").unwrap();
     let id = movie.placed(movie.root, root, "body").unwrap();
     for (step, value, expected) in [(9, 112, 6), (6, 10, 4), (2, 0, 2), (21, 112, 0)] {
-        for palette in [0, 1, 2] {
+        for palette in [0, 1, 2, crate::animation::CUSTOM_POPUP] {
             for critical in [true, false] {
                 let popup = crate::animation::popup_code(value, critical, palette).unwrap();
                 let plan = make_plan(

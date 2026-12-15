@@ -146,7 +146,10 @@ pub(super) fn literal_field(
     } else if outlined {
         initial
     } else {
-        anyhow::bail!("No literal or numeric layout");
+        // Dynamic edit fields often contain a dummy authoring string
+        // (e.g. level100 or fixme). Keep the authored alignment and bounds
+        // for recorded text, even when no printable outline was exported.
+        ""
     };
     let x = match align {
         1 => right,
@@ -471,6 +474,25 @@ pub(super) fn pixels(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn map_placeholder_keeps_geometry_without_supplying_a_value() {
+        // Centred 20 px DefineEditText with a -40..5010 twip x range.
+        let mut field = vec![
+            1, 0, 0x77, 0xfb, 0x09, 0xc9, 0x7f, 0xb0, 0x11, 0x80, 0x8d, 0x21, 1, 0, 0x90, 1, 255,
+            255, 255, 255, 2, 0, 0, 0, 0, 0, 0, 40, 0, 0,
+        ];
+        field.extend_from_slice(b"level100\0");
+        let layout = literal_field(&field, None, false).unwrap();
+        assert!(layout.text.is_empty());
+        assert_eq!(
+            (layout.align, layout.height, layout.origin),
+            (2, 20., [124.25, 3.])
+        );
+        let live = literal_field(&field, Some("Localised name"), false).unwrap();
+        assert_eq!(live.text, "Localised name");
+        assert_eq!(live.origin, layout.origin);
+    }
+
     #[test]
     fn rejects_invalid_records() {
         assert!(bitmap(&[0; 12]).is_none());

@@ -606,3 +606,47 @@ fn troll_rotation_projectile_and_impact() {
         !first.blank && !second.blank && (first.sheet != second.sheet || first.uv != second.uv)
     );
 }
+
+#[test]
+#[ignore = "Set CT_CUSTOM_POPUP_SESSION to the 0.7.4 recording with colours at tick 1090"]
+fn popup_custom_colour_requests_follow_the_actual_destination() {
+    let path = std::env::var_os("CT_CUSTOM_POPUP_SESSION").unwrap();
+    let mut session = crate::session::Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+    let mut index = Index::default();
+    let mut requests = Vec::new();
+    let mut ordinary = Vec::new();
+    for tick in [1034, 1049, 1072, 1080, 1081, 1087, 1088, 1090] {
+        let i = session
+            .info
+            .ticks
+            .iter()
+            .position(|t| t.context == 10 && t.tick == tick)
+            .unwrap();
+        for v in session.detail(i).unwrap().records {
+            if v["event"] == "call_enter" && v["name"] == "f_ShowVal" {
+                feed(&mut index, v);
+            } else if tick == 1090 && v["event"] == "entity" && v["fx_label"] == "damage_val" {
+                feed(&mut index, v.clone());
+                let key = format!("10/{}", v["uid"]);
+                let palette = index
+                    .motion
+                    .palettes
+                    .get(&34)
+                    .and_then(|p| p.get(&key))
+                    .copied()
+                    .unwrap_or(0);
+                let amount = v["display_number"].as_i64().unwrap();
+                if palette == crate::animation::CUSTOM_POPUP {
+                    requests.push(amount);
+                } else {
+                    assert_eq!(palette, 0);
+                    ordinary.push(amount);
+                }
+            }
+        }
+    }
+    requests.sort_unstable();
+    ordinary.sort_unstable();
+    assert_eq!(requests, [6, 33, 33, 37]);
+    assert_eq!(ordinary, [2, 2, 2, 30]);
+}
