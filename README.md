@@ -29,10 +29,12 @@ The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\
 
 ## Resource packs in 0.7.1
 
+All mod packs reuse matching artwork and audio from Vanilla. The pack builder checks each resource against Vanilla and compares the bytes before omitting a duplicate. Keep Vanilla installed alongside your mod packs.
+
 | Pack | Contents |
 | --- | --- |
 | Vanilla 3.3 | Base art, sound effects, music and reference data |
-| Troll Mod 5.1.2 | Additional artwork. Matching sounds use the Vanilla pack. Custom sounds and level fingerprints are unavailable. |
+| Troll Mod 5.1.2 | Additional artwork only. This pack contains no custom audio or level fingerprints. |
 | Crusades 2.1 | Additional artwork, audio and reference data |
 | BossR 2.0 | Additional artwork, audio and reference data. Studio shows recorded weapon stats. Some expected stats cannot be determined from the weapon ID alone. |
 
