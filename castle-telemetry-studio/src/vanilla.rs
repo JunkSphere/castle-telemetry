@@ -66,7 +66,7 @@ impl Edition {
             Self::Vanilla0614 => "bf7f91f96217b6ce69032b00a18dd41a6698a9414d299c8071d2249371c35ebf",
             Self::Mod(_) => unreachable!("custom index has its own digest"),
             Self::Troll512v0614 => {
-                "8e8f592ed7405619ea0e8b5dbf70db64eed55fc5c4259228bcf047f601e127be"
+                "7ede854a2625d6ec80910436e942452c3d4a9b2be89cb2ce01c62dcb937e2733"
             }
         }
     }

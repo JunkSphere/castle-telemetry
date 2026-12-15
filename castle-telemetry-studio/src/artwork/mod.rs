@@ -172,7 +172,9 @@ mod actor_tests {
 // Same shape bodies that vanilla::copy compares after removing a symbol ID.
 pub(crate) fn mod_shapes(raw:&[u8])->anyhow::Result<Vec<Vec<u8>>>{
     let data=pak::decode(raw)?;
-    let movie=movie::Movie::for_actors(&data)?;
+    // Use the same colour planes as the world renderer. The actor-only
+    // reader omits the full-colour backgrounds stored in tag 148.
+    let movie = movie::Movie::localised(&data, &Default::default())?;
     Ok(movie.shapes.into_iter().filter_map(|(id,s)|{
         let b=s.bytes.strip_prefix(&id.to_le_bytes()).unwrap_or(&s.bytes);
         (b.len()>=96).then(||b.to_vec())
