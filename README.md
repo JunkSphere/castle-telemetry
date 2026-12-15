@@ -2,7 +2,7 @@
 
 **[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.1 release notes](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
 
-Castle Telemetry records Castle Crashers gameplay for offline analysis. Studio supports single-tick playback and entity tracking by ID or slot. Recorded data includes positions, inputs, damage and RNG state.
+Analyse a Castle Crashers play session tick by tick.
 
 The Windows ZIP contains Studio, the recorder, the artwork helper and four resource packs. The green **Code** menu downloads the project source. Players only need the Windows ZIP. The small `castle-telemetry-update.json` asset is for Studio’s updater.
 
