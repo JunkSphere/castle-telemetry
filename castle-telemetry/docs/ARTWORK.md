@@ -1,0 +1,356 @@
+# Automatic characters, level artwork and BSP geometry
+
+## Updating Studio
+
+For a viewer-only update, extract `castle-telemetry-studio-v0.6.9.exe` into a folder outside the game and launch it. Keep your installed v0.6.8 plugin and helper together. Open the existing `-art.cctlog` directly. There is no need to rebuild artwork, recapture the run or change your PAKs. For a new installation use the two matching files from the full Windows ZIP.
+
+## Enemy and boss rendering
+
+Studio compares the allocation cookie and recorded display depth of each actor with the level tree at that tick. When a loaded movie has a different frame count from its level placeholder, Studio excludes that branch from the level dictionary. This prevents unrelated level shapes from being drawn over an enemy. Character sprites still come from the matched actor artwork.
+
+For actors made from the level’s own symbols, the recorded display tree supplies the shape placements, transformations and nested frames. Studio draws these at the actor’s depth, once. Keep **Character sprites**, **Character animations** and **Apply body height** on for this view. **Level artwork** can be switched off independently. Hiding an entity category also hides its corresponding level branch.
+
+An authored mask clips subsequent siblings through the specified depth. It does not draw as a visible shape. The Art library marks mask rows. A mask can be previewed independently of the game view. Masked leaves use the active paths and their relative transforms. If the viewer cannot use a required mask, the affected art may be absent. External movies with an indistinguishable symbol layout and script-only colour changes can still be ambiguous.
+
+## Art library
+
+Open **Positions → Art library**. The panel docks on the right. Drag its left edge to resize it. The preview stays above the list. Select **Sprites** for movie clips or **Shapes** for individual pieces of vector art. You can search by name or numeric ID, including unnamed objects.
+
+| Control | Effect |
+| --- | --- |
+| **Symbols** | Lists the definitions embedded for this scene. Uncheck one to hide all its uses in the world. |
+| **Placements** | Lists the level objects on the selected tick in hierarchy order. Incompatible movies are excluded. Uncheck a row to hide just that placement and its children. Hover over it for depth, parent and coordinates. |
+| **Show matches**, **Hide matches** | Change the rows matching your search and type filter in this tab. |
+| **Reset visibility** | Clear the current scene’s symbol and placement filters. Recorded visibility still applies. |
+| **First**, **Prev**, **Play** or **Pause**, **Next** | Control the selected artwork independently. Scrub the frame bar, change speed or turn off **Loop** to stop at the last frame. |
+
+Click a row to keep its preview selected. Static shapes each have their own row and preview. If a single-frame container has a moving child, the selector above the preview lets you inspect that child inside its parent. A preview can show art that was hidden during play. Preview controls never alter the recording, its playhead or the game. Filters reset on scene change or file open.
+
+**Level artwork** is on by default. **Display → Entity labels** controls text separately for each category. Uncheck **Animal orbs**, for example, to keep their sprites visible without names. The master **Labels** switch can still hide all labels.
+
+## Recording the scene
+
+A fresh recording with the matching plugin and helper gives the most complete data. Quit normally and leave the active mod installed until the artwork copy appears in `CastleCrashers\telemetry-logs\ready`. Open the file ending in `-art.cctlog`. Keep `scenery=1` and `auto_artwork=1`. No game scripts or PAKs need to change.
+
+The plugin samples the level display list on each simulation tick. Each shape instance has its own transform and order. A clip can hide its descendants. The helper embeds reusable shape and sprite definitions from the matching PAK, including background siblings when available. Studio draws the visible leaves in the recorded tree. It does not advance scenery by elapsed time, assume that a pickup is present or manufacture missing bomb impacts.
+
+Earlier captures can have a limited art list, a single image, or just named direct clips. A new artwork copy can add definitions from matching files. It cannot add unrecorded placements, hidden states, camera positions or playheads. A missing or incomplete tree leaves a gap. A missing picture alone is never evidence that an object was absent in the game.
+
+The placement reader is experimental. Check the first new recording against the game before relying on it. Some external sky movies, bitmap fills, masks, text, colour effects and objects loaded from other PAKs can be missing or look different.
+
+
+
+
+**Live values** opens alongside **Positions** when more than four additional fields are selected. **Focus** shows one actor and **Compare** displays several. Follow by slot or by individual ID. The display checklist changes only the viewer.
+
+
+
+The viewer uses measured damage numbers and explicit critical status when available. It omits unavailable numbers instead of cycling digits. Supported hit faces use the recorded `face_hit1` or `face_hit2` selection. Sword locks require both recorded anonymous child playheads. Rebuilding artwork cannot restore readings absent from the recording.
+
+For Studio 0.6.9, see [body height and animation playback](ANIMATION.md) for the controls, frame selection and optional unnamed clip readings.
+
+For the 0.5.0 additions, see [actor attributes, targeting rules, weapon stats, frames and pickups](ATTRIBUTES.md). The recording adds optional fields and property changes to the existing container.
+
+## What the player does
+
+Install `castle-telemetry-v0.6.9.dll` and `castle-telemetry-art-v0.6.9.exe` together under
+`CastleCrashers\plugins`. Run the game with your chosen mod and quit normally.
+Leave its active data folder in place until the report appears. No setup beyond
+these two files is needed with a working cc-plugins installation. Studio can stay
+closed. Automatic artwork needs no Python, Java, JPEXS or external asset tool.
+
+| Location below the game folder | What it contains |
+|---|---|
+| `telemetry-logs\telemetry-….cctlog` | Original gameplay and RNG capture |
+| `telemetry-logs\ready\telemetry-…-art.cctlog` | Shareable copy with available character sprites, backgrounds, BSPs and waypoints |
+| `telemetry-logs\ready\telemetry-…-art.txt` | Match method, dimensions, geometry counts and any skipped scenes |
+| `telemetry-logs\telemetry-….cctlog.artwork-error.txt` | Windows error code if starting the installed helper failed |
+
+Open the **-art.cctlog** in Studio 0.6.9. **Display** controls character sprites, level artwork and geometry
+independently. Use **Fit level** to see the full illustration. **Session** shows
+each embedded scene's PAK digest, matching method, symbol and frame. The recipient
+only needs Studio and this file or all split parts. No PAKs are inside it.
+
+To retry an original log or process an older one, use **Auto artwork…**. Select
+the active `data` directory or the exact mod folder containing the desired files.
+Choose a new filename. Some legacy recordings lack character fingerprints, so check the mod
+version before using their artwork for analysis. Use the original file for a
+second attempt. Existing outputs are never overwritten.
+
+```powershell
+.\castle-telemetry-studio-v0.6.9.exe auto-art "D:\runs\session.cctlog" --data "C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\data" -o "D:\runs\session-art.cctlog"
+```
+
+## How the match works
+
+- The DLL looks for a companion beside itself at startup. The optional setting
+  `auto_artwork=0` under `[telemetry]` disables lookup and launch. There is no
+  polling service, shell command or network call.
+- On the first scene or character lookup, the writer indexes PAKs directly under `data` and
+  below `data\levels`, `data\game` and `data\maps`. Subfolders such as
+  `data\levels\My Mod\chapter1\level86.pak` are supported. Lookup skips
+  reparse points and is bounded at eight directory levels and 80,000 entries.
+  Filenames are compared without the extension, ignoring ASCII case. A script
+  folder component can distinguish same-name candidates. Script strings never
+  become filesystem paths or executable names.
+- For a unique candidate the DLL records a SHA-256 digest. The writer caches
+  it by path, file size and last-write time. This is file matching evidence,
+  not proof of which bytes the game loaded. Do not change mods during a session.
+  The helper checks captured digests and rejects changes. Without a digest,
+  conflicting versions are skipped unless the recorded folder resolves them.
+  Identical duplicates are accepted. The report distinguishes name matches.
+- Once the writer has drained and closed the file on normal exit, it requests
+  one local below-normal-priority process and closes its process handles.
+  There is no wait for rendering. The existing three-second writer shutdown
+  limit still applies. If the helper is missing the original capture works
+  alone. The helper requires a clean terminator, a normal exit record and
+  gameplay tick ends. Failures leave the original untouched.
+- Each distinct visited scene is processed once. Unsupported or missing scenes
+  are reported individually. If a scene or character contributes usable content,
+  a new file is published from a temporary file in the output directory. If
+  nothing is usable, only the original recording and diagnostic report remain.
+  The helper copies the compressed gameplay and RNG frames directly.
+
+## What the built-in renderer can reproduce
+
+The reader verifies one bounded Steam ZIP/NREC member and its checksums in
+memory. It reads FWS and CWS display lists. Some files declare a short FWS
+length, so parsing follows tag sizes inside the verified container. Some nested
+clips have inaccurate frame counts. The reader uses the actual ShowFrame tags,
+plus a single implicit frame for a clip containing placements and an End tag.
+The root frame count must still agree.
+
+The helper reads vector shapes and sprite display lists, including the outer stage. The selected `game` frame supplies the scene bounds and the direct-item index. Stage symbols are kept separately so a background can be inspected even when it is a sibling of the world. A static shape can have many distinct placements. A sprite may reuse the same shape over multiple frames. Studio draws recorded leaf instances with the composed transform and inherited visibility at that tick. The isolated preview uses the selected definition and playhead. It can step through frames while the session is stopped. No ActionScript runs.
+
+Level frame 2 supplies the authored collision segments (`bsp1` and `bsp2`)
+and waypoints (`trailnode`). The parser recognizes two simple literal
+`n_type` assignments. Unrecognized types default to zero. These lines precede
+runtime preprocessing. The automatic path does not merge separate native BSP
+PAKs or model collision changes. A map may contain no lines.
+
+The PAK and its decoded member are each limited to 32 MiB. The world texture cache has a 192 MiB target. A shape raster is limited to 2,048 pixels per side and roughly 2.1 megapixels. Sprites in the independent preview have a 512-pixel cap. Large assets can look soft at high zoom. The local build requires no game files.
+
+## Character sprites
+
+The following steps describe standing fallback art. The helper collects
+active appearances from tick snapshots, keyed by context
+and actor UID. It uses the last appearance for that life. Recording the same
+appearance for another slot or another UID never transfers the old state.
+Players and NPC allies use their own role when matching. Enemy slots and
+boss slots remain compatible with **Follow slot**.
+
+1. For player-family actors and human enemies, prefer `data/game/player.pak`.
+   The parser looks up the root frame label `stand` or `beefy_stand` and its
+   named `body` instance. It freezes the first pose and follows nested
+   transforms, masks and tints. No ActionScript is executed.
+2. The supplied player movie contains literal calls of the form
+   `_root.f_Weapon(this)`. The reader recognizes the complete instruction
+   pattern. The supplied MAIN defines the following one-based selectors.
+
+   | Callback | Recorded property |
+   |---|---|
+   | f_Helmet | helmet |
+   | f_Shield | shield |
+   | f_Belt and f_Emblem | emblem |
+   | f_Weapon | weapon, for normal poses only |
+
+   Beefy actors always omit the weapon. Changing only their weapon does not
+   create another image. A normal weapon change selects a different pose at
+   the recorded tick. No weapon identity is inferred from the helmet.
+3. A compatible `player_new.pak` can supply unresolved poses. The fallback
+   portrait uses the classic helmet frame of `hud1.pic.pic` in MAIN. The
+   graphics mode, scripted repaints, runtime colour changes, animation
+   timing and facing are not reconstructed. Custom or obfuscated callbacks
+   can prevent recognition.
+4. Special characters use their recorded spawn family or clip instance name.
+   Older logs can recover a family from the paired entry and return of
+   `f_NewEnemy`. The common `e_troll` to `etroll.pak` convention is also
+   supported for other e_ names, with an explicit scorpion alias verified in
+   MAIN. The renderer tries stand, idle, walk, normal and wait labels in order,
+   taking one static frame. A previously unseen layout can still need a custom
+   manifest. Characters without a suitable match retain their labelled marker.
+5. The inspector recognizes the War Machine and Barbarian Boss. A readable
+   boss meter or true boolean boss property can identify other bosses.
+   Health and slot number alone never classify one. The displayed camera
+   centre and positions still come from telemetry.
+
+The supplied Crusades 2.1 level 5 provides a narrowly scoped compatibility
+case for logs predating instance names. Its PAK SHA-256 is
+`b076f00b53681dbdeb9483a08d7404bd744d1c0019a0b828c6cd99d909f8d9bb`.
+In the decoded frame-1 script the sixth waypoint spawns the War Machine at
+(4500, −500) and Barbarian Boss at (4600, −500). Waypoint 13 spawns another
+Barbarian Boss at (11700, −900). The two creation functions attach
+`e_warmach2` and `e_barboss2` and load their identically stemmed movies
+without the underscore. These matches require this exact level fingerprint,
+the correct scene, a successful insertion on that tick, exact coordinates
+and absent identifying appearance fields. They are inferred from script
+evidence. New captures read the clip name directly.
+
+Only required poses are embedded. Full-body standing sprites use a maximum side of
+144 pixels, special sprites 240 and portraits 104. Identical PNGs share a
+blob across roles and lives. There is no run-wide count cutoff for standing
+outfits, character lives, families or generated rules. Assets are processed
+after exit. During capture the writer records candidate fingerprints.
+
+### Level actors and alternate file names
+
+If an actor is a direct named placement in the recorded level's game clip,
+the helper checks the level fingerprint, unambiguous symbol name and frame
+count. It renders a nonempty observed pose for the preview and excludes
+the matched instance from freshly built backgrounds. A frame with several
+unmeasured moving children shows the recorded outer pose only.
+
+Some vanilla scripts attach a placeholder and load a differently named movie.
+The following rules require the recorded script owner and matching asset hashes.
+An incompatible replacement cannot silently use the known vanilla rule.
+The source lists the fingerprints in `src/artwork/aliases.rs`.
+
+| Script owner | Instance | Loaded asset |
+|---|---|---|
+| Level 10 | `e_cornboss` | `ecorn.pak` |
+| Level 21 | `e_poop` pool | `ebatboss.pak` |
+| Level 50 | `e_boss` | `ewizard.pak` |
+| Level 53 | `e_boss` | `epainter.pak` |
+| Level 55 | `e_boss` | `eundead.pak` |
+| MAIN | `e_scorpion` pool | `escorp.pak` |
+| MAIN | `ufo` pool | `ufo.pak` |
+
+Use **Auto artwork…** with matching data to make a new copy. An old embedded scene is eligible for a symbol-table refresh only when the recorded PAK fingerprint, local bytes and previous source agree. Rebuilding artwork cannot add readings to an older log.
+
+## Custom artwork
+
+Choose **Embed artwork…** for hand-authored manifests.
+Sprite-only manifests replace sprite rules while keeping the existing scene
+layers and geometry. If any selected manifest specifies scenes, Studio builds
+a fresh asset set from the selection. Include every desired scene in that
+case. Manifests for the same scene combine their layers and geometry. The
+first matching sprite rule wins. Select the correct mod assets for each ID.
+
+### Optional developer tools for custom manifests
+
+The commands below refer to the separate Python workflow included in the
+source package. Use it to select custom symbols and fine-tune artwork.
+
+For this optional workflow, install Python 3, the `blowfish` Python package, Java, and a
+Castle-Crashers-capable JPEXS build (the tested one is worstcc's 26.6.0 nightly
+3741 fork). The standard profile is appropriate only for ordinary example SWFs.
+The helper vendors ethteck's MIT-licensed PAK decoder with its license. See
+`tools/vendor/LICENSE.ethteck`. No PAK is changed and no ActionScript is executed.
+
+Example for an actual local level (substitute the paths):
+
+```
+python tools/prepare_art.py "data/levels/level21.pak" --ffdec "ffdec/ffdec.jar" --scene level21 --output prepared-level21
+```
+
+It finds nested authored `game` instances, exports one static frame (3 if it
+exists, otherwise 1), and extracts BSP endpoint objects/waypoints from frame 2.
+`prepare_art.py` in 0.2.1 also handles retail PAKs whose embedded FWS length
+ends before the game sprite. It verifies the top-level tag boundaries and frame
+count and corrects the length in the temporary SWF copy used for export.
+`--frame` and `--sprite-id` override the selection. Generated images are scaled
+to at most 4096 pixels per side while retaining their world bounds.
+
+The generated manifest contains `art.png` and positions in game world units,
+positive Y down. PNG crop alignment is based on static shape/display-list bounds;
+verify it against a live capture. Filters, masks, text, script-created scenery,
+external assets and unusual custom tags can require an adjusted manifest.
+Frame-2 geometry is the authored geometry before snapping/BSP preprocessing.
+The helper recognizes endpoint children named `bsp1`/`bsp2` and waypoint children
+named `trailnode`. Simple literal `n_type` initializers are decoded as constants;
+other initializers remain type 0. It does not run those initializers.
+
+For native collision geometry, pass a BSP PAK to the same helper; it produces a
+decrypted `.pdag`. Then:
+
+```
+castle-telemetry-studio import-bsp prepared-bsp/level21.pdag --scene level21 --output collision-level21.json
+```
+
+Choose the collision manifest together with a level-image manifest when embedding.
+Use the native geometry instead of duplicate authored lines when both are present.
+Native PDAG parsing supports both endian variants and includes waypoint positions;
+it does not capture runtime waypoint hit state or dynamic collision changes.
+
+For a static entity sprite, explicitly select a symbol/frame from the matching PAK:
+
+```
+python tools/prepare_art.py PLAYER.pak --ffdec ffdec/ffdec.jar --sprite-id VERIFIED_ID --frame VERIFIED_FRAME --role player --match "{\"p_type\":1}" --size 45 65 --output prepared-player
+```
+
+`VERIFIED_ID` and `VERIFIED_FRAME` are placeholders to replace after inspecting that
+PAK. No universal ID is claimed. Enemy/allied rules use roles `enemy` and `ally`.
+A single static neutral pose can be used for every appearance of that type.
+The rule can test any recorded appearance property; it never follows animation.
+A composite character assembled by scripts may need an explicitly prepared PNG.
+
+## Manifest example
+
+```
+{
+  "version": 1,
+  "images": [{"id": "knight", "file": "knight.png"}],
+  "sprites": [{
+    "image": "knight", "role": "player", "properties": {"p_type": 1},
+    "size": [45, 65], "pivot": [0.5, 1.0]
+  }],
+  "scenes": []
+}
+```
+
+An optional sprite `scene` restricts it to a scene name. Empty properties match
+any entity of that role; put specific rules first. Size is in world units, pivot
+is normalized within the PNG. Scene names match the recorded asset name exactly.
+A scene layer is `{"image":"id","rect":[left,top,right,bottom]}`.
+Lines use `{"a":[x1,y1],"b":[x2,y2],"kind":2,"label":"optional"}`.
+Points use `{"xy":[x,y],"label":"Waypoint 0"}`. Layers and geometry stay aligned
+with the same camera-centred coordinates and drag/zoom controls as the actors.
+
+PNG paths must resolve inside the manifest's folder. Shared bundles strip these
+paths. The metadata manifest can occupy up to 128 MiB. Each PNG can occupy up
+to 64 MiB with at most 8,192 pixels per side and 33,554,432 pixels in total.
+Studio verifies hashes when opening a file and on page reads. These checks apply
+to individual images regardless of how many are in a session.
+
+The recent texture cache targets 96 MiB. The selected view can pin up to
+256 MiB of decoded RGBA pixels. GPU overhead, the old frame during a seek,
+the manifest, the timeline and temporary buffers are additional. Conversion
+requires space for the output and temporary PNG data. If disk space runs out,
+keep the original and retry with sufficient free space.
+
+Command-line bundling:
+
+```
+castle-telemetry-studio bundle capture.cctlog --manifest level/manifest.json player/manifest.json --output session-with-art.cctlog
+castle-telemetry-studio split session-with-art.cctlog --output parts
+```
+
+## Large level images
+
+Use Studio 0.2.2 or later for images and manifests larger than 1 MiB.
+The viewer reads large assets over multiple container frames. If the GPU
+requires smaller textures, the viewer scales its display copy and keeps the
+world rectangle and original PNG intact. Where the computed SWF bounds disagree
+with the PNG dimensions, the Python importer checks the frame origin against JPEXS’s
+unit-zoom SVG export. This corrects the nested-clip extent in level 14.
+
+## Verified and pending
+
+Levels 14, 40 and 58 were checked with their matching BSP PAKs. The offline
+reader found the frame-3 static sprite and frame-2 geometry in each level.
+The authored overlays contain 45, 8 and 114 segments respectively. Their
+inline integer assignments supply the line types shown in the viewer.
+Their packaged BSPs contain 61, 11 and 233 segments respectively, with 0, 6 and
+8 waypoint records before the terminator. The non-console branch of the level
+scripts selects frame 2 and calls `f_InitLevelBSP`. The separately packaged BSP
+segments are a reference overlay. Exact agreement with live movement and
+camera framing still needs a recording from these levels.
+
+The supplied worstcc LEVELBSP example exported one static image, 51 authored
+segments and three waypoints. The accompanying bspexample PAK also decrypted and
+parsed through the native geometry path. Format tests cover embedding, image
+byte deduplication, splitting, round-trip reconstruction and overwrite refusal.
+The release includes a clearly synthetic artwork demo, with no Castle Crashers art.
+
+For the character and recording checks, see VALIDATION.md. Static image
+alignment with a live camera in every graphics mode remains unverified.

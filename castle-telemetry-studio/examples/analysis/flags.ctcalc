@@ -1,0 +1,4 @@
+on event call_enter
+plot target_nohit = hit_state.target.nohit
+plot target_jumping = hit_state.target.jumping
+plot target_timer = hit_state.target.invincible_timer

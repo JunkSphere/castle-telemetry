@@ -1,0 +1,4132 @@
+use castle_telemetry_studio::{
+    artwork, assets, container, parts, scenes,
+    session::{self, Detail, Info, Session},
+    slots::{Occupant, Slot},
+};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+mod analysis;
+mod attributes;
+mod changes;
+mod coherence;
+mod eligibility;
+mod equipment;
+mod file_guide;
+mod graphs;
+mod guides;
+mod hitboxes;
+mod inspect;
+mod label_options;
+mod labels;
+mod live;
+mod overlays;
+mod pages;
+mod playback;
+mod preferences;
+mod random_view;
+mod selection;
+mod sounds;
+mod mods;
+mod navigation;
+mod update_view;
+mod tree;
+mod world;
+#[cfg(test)]
+use attributes::actors;
+use attributes::{Actor, Field, Identity, health_fields};
+use inspect::Sidebar;
+use castle_telemetry_studio::names;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+pub(crate) use world::audit::run as audit;
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    play_sounds:bool,
+    audio_gain:f32,
+    ui: preferences::Layout,
+    limit: u64,
+    hidden: BTreeSet<String>,
+    players: bool,
+    enemies: bool,
+    allies: bool,
+    animals: bool,
+    drops: bool,
+    projectiles: bool,
+    splash: bool,
+    magic_jump: bool,
+    aura: bool,
+    dust: bool,
+    boomerang_trails: bool,
+    explosions: bool,
+    impacts: bool,
+    other_fx: bool,
+    damage_numbers: bool,
+    player_inputs: bool,
+    motion: bool,
+    origin: bool,
+    artwork: bool,
+    sky: bool,
+    background: bool,
+    foreground: bool,
+    vignettes: bool,
+    hud: bool,
+    menus: bool,
+    hud_values: bool,
+    characters: bool,
+    bosses: bool,
+    geometry: bool,
+    waypoints: bool,
+    frame2_other: bool,
+    screen_shake: bool,
+    orb_shadows: bool,
+    inactive: bool,
+    health: bool,
+    labels: bool,
+    hidden_labels: BTreeSet<String>,
+    attributes: BTreeSet<Field>,
+    by_slot: bool,
+    compare_slot: bool,
+    camera: bool,
+    hitboxes: bool,
+    styles: overlays::Styles,
+    #[serde(rename = "elevated_sprites")]
+    body_height: bool,
+    height_guides: bool,
+    height_values: bool,
+    animations: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            ui: Default::default(),
+            play_sounds:false,
+            audio_gain:0.55,
+            limit: parts::DEFAULT_LIMIT,
+            hidden: BTreeSet::new(),
+            players: true,
+            enemies: true,
+            allies: true,
+            animals: true,
+            drops: true,
+            projectiles: true,
+            splash: true,
+            magic_jump: true,
+            aura: true,
+            dust: true,
+            boomerang_trails: true,
+            explosions: true,
+            impacts: true,
+            other_fx: true,
+            damage_numbers: true,
+            player_inputs: true,
+            motion: true,
+            origin: true,
+            artwork: true,
+            sky: true,
+            background: true,
+            foreground: true,
+            vignettes: true,
+            hud: true,
+            menus: true,
+            hud_values: true,
+            characters: true,
+            bosses: true,
+            geometry: true,
+            waypoints: true,
+            frame2_other: false,
+            screen_shake: false,
+            orb_shadows: true,
+            inactive: false,
+            health: true,
+            labels: true,
+            hidden_labels: BTreeSet::new(),
+            attributes: health_fields(),
+            by_slot: false,
+            compare_slot: true,
+            camera: true,
+            hitboxes: false,
+            styles: Default::default(),
+            body_height: true,
+            height_guides: true,
+            height_values: false,
+            animations: true,
+        }
+    }
+}
+struct ActorLayout {
+    size: Vec2,
+    pivot: Vec2,
+    offset: Vec2,
+    mirrored: bool,
+}
+#[cfg(test)]
+fn actor_layout(v: &Value, rule: &assets::Sprite, zoom: f64, show_facing: bool) -> ActorLayout {
+    layout(v, rule, zoom, show_facing, None)
+}
+fn layout(
+    v: &Value,
+    rule: &assets::Sprite,
+    zoom: f64,
+    show_facing: bool,
+    frame: Option<castle_telemetry_studio::animation::Selected<'_>>,
+) -> ActorLayout {
+    let property = |key: &str, otherwise: f64| {
+        v[key]
+            .as_f64()
+            .filter(|f| f.is_finite() && f.abs() <= 10000.)
+            .unwrap_or(otherwise)
+    };
+    let portrait = rule.source_id().starts_with("actor-portrait-");
+    let world = matches!(rule.role.as_str(), "animal" | "drop");
+    let local = frame.map_or(
+        world || rule.role == "projectile" || rule.properties.contains_key("helmet"),
+        |f| f.pose.body_total > 0,
+    );
+    let (size, pivot) = if let Some(f) = frame {
+        let [x, y, u, v] = f.tile.bounds.map(f64::from);
+        ([u - x, v - y], [-x / (u - x), -y / (v - y)])
+    } else {
+        (rule.size, rule.pivot)
+    };
+    let mut factor = [1., 1.];
+    let mut offset = [0., 0.];
+    if !portrait {
+        for (i, axis) in ["x", "y"].into_iter().enumerate() {
+            let root = property(&format!("{axis}_scale"), 100.) / 100.;
+            let body = property(&format!("body_{axis}_scale"), 100.) / 100.;
+            let selector = property(&format!("selector_{axis}_scale"), 100.) / 100.;
+            // External NPC sprites already include the authored body transform.
+            // Human stand artwork starts in body space. Orbs and drops start
+            // one level deeper, at the type selector.
+            factor[i] = root.abs()
+                * if local { body.abs() } else { 1. }
+                * if world { selector.abs() } else { 1. };
+            if world {
+                offset[i] = zoom
+                    * root
+                    * (property(&format!("body_offset_{axis}"), 0.)
+                        + body * property(&format!("selector_offset_{axis}"), 0.));
+            }
+        }
+    }
+    let mirrored = show_facing && !portrait && rule.role != "drop" && v["facing"] == "left";
+    let pivot_x = if mirrored { 1. - pivot[0] } else { pivot[0] };
+    // Click targets and labels are screen-space. The artwork is world-space.
+    ActorLayout {
+        size: Vec2::new(
+            (zoom * size[0] * factor[0]).min(1e6) as f32,
+            (zoom * size[1] * factor[1]).min(1e6) as f32,
+        ),
+        pivot: Vec2::new(pivot_x as f32, pivot[1] as f32),
+        offset: Vec2::new(
+            offset[0].clamp(-1e6, 1e6) as f32,
+            offset[1].clamp(-1e6, 1e6) as f32,
+        ),
+        mirrored,
+    }
+}
+
+// The y coordinate is the ground contact. body_y and body._y describe
+// the same displacement in two spaces and must never be added together.
+fn lift(v: &Value, enabled: bool) -> [f64; 2] {
+    if !enabled || matches!(v["role"].as_str(), Some("drop" | "animal")) {
+        return [0.; 2];
+    }
+    let value = |n: &str| v[n].as_f64().filter(|x| x.is_finite() && x.abs() <= 10000.);
+    let sx = value("x_scale").unwrap_or(100.) / 100.;
+    let sy = value("y_scale").unwrap_or(100.) / 100.;
+    // A root animation with an unnamed child replaces the body. The last
+    // physics body_y may survive the transition, even during a ground fall.
+    if v["child_frames"].as_u64().is_some_and(|n| n > 0)
+        && v.get("body_frame").is_none()
+        && value("body_offset_y").is_none()
+    {
+        return [0.; 2];
+    }
+    let local_y = value("body_offset_y")
+        .or_else(|| session::property(v, "body_y"))
+        .unwrap_or_default();
+    [
+        sx * value("body_offset_x").unwrap_or_default(),
+        sy * local_y,
+    ]
+}
+// A verified enterFrame binding can rotate a nested visual while the root
+// playhead stays fixed. The pivot is in the same local space as the tile.
+fn bound_rotation(
+    v: &Value,
+    frame: Option<castle_telemetry_studio::animation::Selected<'_>>,
+    rect: Rect,
+    mirrored: bool,
+) -> Option<(f32, Pos2)> {
+    let f = frame?;
+    let binding = f.pose.rotation.as_ref()?;
+    let degrees = session::property(v, &binding.property)?;
+    let [l, t, r, b] = f.tile.bounds;
+    let [x, y] = binding.pivot;
+    let px = (x - l) / (r - l);
+    let py = (y - t) / (b - t);
+    let pivot = rect.min + Vec2::new(if mirrored { 1. - px } else { px }, py) * rect.size();
+    let angle = ((degrees % 360.).to_radians()
+        * if mirrored != binding.reflected {
+            -1.
+        } else {
+            1.
+        }) as f32;
+    Some((angle, pivot))
+}
+// Body rotation comes from the explicit Flash _rotation getter. Mirroring
+// the parent reverses the angle. Rotate about the body's registration point.
+fn shot_angle(v: &Value, mirrored: bool) -> f32 {
+    let value = v["body_rotation"]
+        .as_f64()
+        .filter(|x| x.is_finite())
+        .unwrap_or_default();
+    ((value % 360.).to_radians() * if mirrored { -1. } else { 1. }) as f32
+}
+fn uv(frame: Option<castle_telemetry_studio::animation::Selected<'_>>, mirror: bool) -> Rect {
+    let [l, t, r, b] = frame.map_or([0., 0., 1., 1.], |f| f.tile.uv);
+    Rect::from_min_max(
+        Pos2::new(if mirror { r } else { l }, t),
+        Pos2::new(if mirror { l } else { r }, b),
+    )
+}
+// Align each separated part to the same registration point as the whole
+// body. If a sheet is unavailable the caller draws the original whole pose.
+fn draw_sprite(
+    p: &egui::Painter,
+    id: egui::TextureId,
+    rect: Rect,
+    coords: Rect,
+    rotation: (f32, Pos2),
+) -> Rect {
+    let (angle, at) = rotation;
+    if angle == 0. {
+        p.image(id, rect, coords, Color32::WHITE);
+        rect
+    } else {
+        let mut m = egui::Mesh::with_texture(id);
+        m.add_rect_with_uv(rect, coords, Color32::WHITE);
+        m.rotate(egui::emath::Rot2::from_angle(angle), at);
+        let bounds = m.calc_bounds();
+        p.add(m);
+        bounds
+    }
+}
+fn layered_sprite(
+    painter: &egui::Painter,
+    frame: Option<castle_telemetry_studio::animation::Selected<'_>>,
+    record: &Value,
+    base: Rect,
+    mirror: bool,
+    rotation: (f32, Pos2),
+    texture: impl Fn(&str) -> Option<egui::TextureId>,
+) -> Option<Rect> {
+    let frame = frame?;
+    let layers = frame.layers(record)?;
+    let [x, y, u, v] = frame.tile.bounds;
+    let sx = base.width() / (u - x);
+    let sy = base.height() / (v - y);
+    let mut bounds = Rect::NOTHING;
+    let mut parts = Vec::with_capacity(layers.len());
+    for (tile, [dx, dy]) in layers {
+        if tile.blank {
+            continue;
+        }
+        let [l, t, r, b] = tile.bounds;
+        let left = if mirror {
+            base.right() - (r + dx - x) * sx
+        } else {
+            base.left() + (l + dx - x) * sx
+        };
+        let top = base.top() + (t + dy - y) * sy;
+        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new((r - l) * sx, (b - t) * sy));
+        let coords = uv(
+            Some(castle_telemetry_studio::animation::Selected { tile, ..frame }),
+            mirror,
+        );
+        parts.push((texture(&tile.sheet)?, rect, coords));
+        bounds = bounds.union(rect);
+    }
+    for (id, rect, coords) in parts {
+        draw_sprite(painter, id, rect, coords, rotation);
+    }
+    Some(if bounds.is_positive() { bounds } else { base })
+}
+fn settings_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("org", "CastleCrashersCommunity", "CastleTelemetryStudio")
+        .map(|d| d.config_dir().join("settings.json"))
+}
+impl Settings {
+    fn load() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
+        settings_path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|data| {
+                let mut s: Self = serde_json::from_slice(&data).ok()?;
+                s.sanitize().ok()?;
+                Some(s)
+            })
+            .unwrap_or_default()
+    }
+    fn save(&self) {
+        let _ = self.local_save();
+    }
+}
+enum Work {
+    Open(PathBuf),
+    Seek(usize),
+    Ahead(usize),
+    Reference(Slot, Occupant),
+    Global(usize),
+    Split(PathBuf, PathBuf, u64),
+    Selection(u32, u64, u64, PathBuf),
+    Recover(PathBuf, PathBuf),
+    PackMod(PathBuf,String),
+    Vanilla(
+        PathBuf,
+        PathBuf,
+        Option<castle_telemetry_studio::vanilla::Edition>,
+    ),
+    Compact(PathBuf, PathBuf),
+    Convert(PathBuf, PathBuf),
+    Extract(PathBuf),
+    AutoArt(PathBuf, PathBuf, PathBuf),
+    Bundle(PathBuf, Vec<PathBuf>, PathBuf),
+}
+enum Reply {
+    Progress(String),
+    Opened(Arc<Info>, Option<Box<artwork::Report>>),
+    Interrupted(PathBuf, String),
+    Detail(Detail, pages::Textures),
+    Ahead(usize, Option<(Detail, pages::Textures)>),
+    Reference(Slot, Occupant, Arc<Detail>),
+    Global(Vec<Value>),
+    Done(String),
+    Error(String),
+}
+fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) {
+    let (tx, rx) = mpsc::sync_channel::<Work>(2);
+    let (otx, orx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("telemetry-reader".into())
+        .spawn(move || {
+            let mut session: Option<Session> = None;
+            let mut cache = pages::Cache::default();
+            while let Ok(work) = rx.recv() {
+                let result = (|| -> anyhow::Result<Reply> {
+                    Ok(match work {
+                        Work::Open(path) => {
+                            let next = match Session::open(&path, |s| {
+                                let _ = otx.send(Reply::Progress(s.into()));
+                                ctx.request_repaint();
+                            }) {
+                                Ok(next) => next,
+                                Err(e)
+                                    if path
+                                        .extension()
+                                        .is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
+                                        && path.is_file()
+                                        && !container::Container::open(&path)
+                                            .is_ok_and(|c| c.clean) =>
+                                {
+                                    return Ok(Reply::Interrupted(path, format!("{e:#}")));
+                                }
+                                Err(e) => return Err(e),
+                            };
+                            let info = next.info.clone();
+                            cache = pages::Cache::default();
+                            session = Some(next);
+                            Reply::Opened(info, None)
+                        }
+                        Work::Ahead(index) => {
+                            let prepared = session.as_mut().and_then(|reader| {
+                                let detail = reader.detail(index).ok()?;
+                                let textures = cache.for_tick(&ctx, reader, index, &detail).ok()?;
+                                Some((detail, textures))
+                            });
+                            Reply::Ahead(index, prepared)
+                        }
+                        Work::Seek(index) => {
+                            let reader = session
+                                .as_mut()
+                                .ok_or_else(|| anyhow::anyhow!("Open a session first"))?;
+                            let detail = reader.detail(index)?;
+                            let textures = cache.for_tick(&ctx, reader, index, &detail)?;
+                            Reply::Detail(detail, textures)
+                        }
+                        Work::Reference(key, run) => {
+                            let s = session
+                                .as_mut()
+                                .ok_or_else(|| anyhow::anyhow!("Open a session first"))?;
+                            Reply::Reference(key, run, Arc::new(s.slot_sample(key, run)?))
+                        }
+                        Work::Global(page) => {
+                            let s = session
+                                .as_mut()
+                                .ok_or_else(|| anyhow::anyhow!("Open a session first"))?;
+                            let mut records = if page == 0 {
+                                s.info.metadata.clone()
+                            } else {
+                                vec![]
+                            };
+                            records.extend(s.unscoped(page * 100)?);
+                            for &off in s.info.unscoped_rng.iter().skip(page * 100).take(100) {
+                                records.push(
+                                    castle_telemetry_studio::rng::Record::parse(
+                                        &s.container.read_stream(1, off, 128)?,
+                                    )?
+                                    .json(),
+                                );
+                            }
+                            Reply::Global(records)
+                        }
+                        Work::Selection(context, first, last, out) => {
+                            let reader = session
+                                .as_mut()
+                                .ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
+                            let bytes =
+                                reader.export_selection(context, first, last, &out, |s| {
+                                    let _ = otx.send(Reply::Progress(s.into()));
+                                    ctx.request_repaint();
+                                })?;
+                            Reply::Done(format!(
+                                "Saved ticks {first}–{last} · {:.2} MB · {}",
+                                bytes as f64 / 1_000_000.,
+                                out.display()
+                            ))
+                        }
+                        Work::Recover(path, out) => {
+                            castle_telemetry_studio::recovery::recover(&path, &out, |s| {
+                                let _ = otx.send(Reply::Progress(s.into()));
+                                ctx.request_repaint();
+                            })?;
+                            let next = Session::open(&out, |s| {
+                                let _ = otx
+                                    .send(Reply::Progress(format!("Opening recovered copy · {s}")));
+                                ctx.request_repaint();
+                            })?;
+                            let info = next.info.clone();
+                            cache = pages::Cache::default();
+                            session = Some(next);
+                            Reply::Opened(info, None)
+                        }
+                        Work::PackMod(dir,label)=>Reply::Done(castle_telemetry_studio::mod_pack::build(&dir,&label,&castle_telemetry_studio::mod_pack::folder()?,|s|{let _=otx.send(Reply::Progress(s.into()));ctx.request_repaint();})?),
+                        Work::Vanilla(path, out, restore) => Reply::Done(
+                            castle_telemetry_studio::vanilla::copy(&path, &out, restore, |msg| {
+                                let _ = otx.send(Reply::Progress(msg.into()));
+                                ctx.request_repaint();
+                            })?,
+                        ),
+                        Work::Compact(path, out) => {
+                            castle_telemetry_studio::compact::copy(&path, &out, |s| {
+                                let _ = otx.send(Reply::Progress(s.into()));
+                                ctx.request_repaint();
+                            })?;
+                            let next = Session::open(&out, |s| {
+                                let _ = otx
+                                    .send(Reply::Progress(format!("Opening compact copy · {s}")));
+                                ctx.request_repaint();
+                            })?;
+                            let info = next.info.clone();
+                            cache = pages::Cache::default();
+                            session = Some(next);
+                            Reply::Opened(info, None)
+                        }
+                        Work::Split(path, out, limit) => {
+                            let paths = parts::split(&path, &out, limit)?;
+                            Reply::Done(format!(
+                                "Saved {} parts to {}. All parts are required to open the session.",
+                                paths.len(),
+                                out.display()
+                            ))
+                        }
+                        Work::Convert(path, out) => {
+                            let rng = path.with_extension("rng");
+                            container::convert(
+                                &path,
+                                rng.is_file().then_some(rng.as_path()),
+                                &out,
+                            )?;
+                            let next = Session::open(&out, |s| {
+                                let _ = otx.send(Reply::Progress(s.into()));
+                                ctx.request_repaint();
+                            })?;
+                            let info = next.info.clone();
+                            cache = pages::Cache::default();
+                            session = Some(next);
+                            Reply::Opened(info, None)
+                        }
+                        Work::Extract(dir) => {
+                            std::fs::create_dir(&dir)?;
+                            let s = session
+                                .as_mut()
+                                .ok_or_else(|| anyhow::anyhow!("Open a session first"))?;
+                            s.container.extract(0, &dir.join("session.jsonl"))?;
+                            if s.info.rng_bytes > 0 {
+                                s.container.extract(1, &dir.join("session.rng"))?;
+                            }
+                            if s.container.lengths[2] > 0 {
+                                s.container.extract(2, &dir.join("session.assets"))?;
+                            }
+                            Reply::Done(format!("Lossless streams exported to {}", dir.display()))
+                        }
+                        Work::AutoArt(path, data, out) => {
+                            let report = artwork::embed(&path, &data, &out, false, |progress| {
+                                let _ = otx.send(Reply::Progress(progress.to_string()));
+                                ctx.request_repaint();
+                            })?;
+                            let mut next = Session::open(&out, |s| {
+                                let _ = otx
+                                    .send(Reply::Progress(format!("Opening artwork copy · {s}")));
+                                ctx.request_repaint();
+                            })?;
+                            if !report.skipped.is_empty() {
+                                Arc::make_mut(&mut next.info).warnings.extend(
+                                    report
+                                        .skipped
+                                        .iter()
+                                        .map(|s| format!("Skipped art for {s}")),
+                                );
+                            }
+                            let info = next.info.clone();
+                            cache = pages::Cache::default();
+                            session = Some(next);
+                            Reply::Opened(info, Some(Box::new(report)))
+                        }
+                        Work::Bundle(path, manifest, out) => {
+                            assets::bundle_many(
+                                &path,
+                                &manifest.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
+                                &out,
+                            )?;
+                            let next = Session::open(&out, |_| {})?;
+                            let info = next.info.clone();
+                            cache = pages::Cache::default();
+                            session = Some(next);
+                            Reply::Opened(info, None)
+                        }
+                    })
+                })();
+                let _ = otx.send(match result {
+                    Ok(r) => r,
+                    Err(e) => {
+                        cache = pages::Cache::default();
+                        Reply::Error(format!("{e:#}"))
+                    }
+                });
+                ctx.request_repaint();
+            }
+        })
+        .expect("create telemetry reader thread");
+    (tx, orx)
+}
+#[derive(Clone, Copy)]
+struct ArrowHold {
+    mods: egui::Modifiers,
+    reverse: bool,
+    key: egui::Key,
+    from: usize,
+    start: f64,
+}
+
+// Match the actual slider handle positions, including the half-handle inset.
+// A scene starts halfway between the previous tick and its first tick.
+fn tick_center(rect: Rect, index: usize, count: usize) -> f32 {
+    if count <= 1 {
+        return rect.center().x;
+    }
+    let inset = rect.height() / 2.5;
+    rect.left() + inset + (rect.width() - 2. * inset) * (index as f32 / (count - 1) as f32)
+}
+fn scene_edge(rect: Rect, at: usize, count: usize) -> f32 {
+    if at == 0 {
+        rect.left()
+    } else if at >= count {
+        rect.right()
+    } else {
+        (tick_center(rect, at - 1, count) + tick_center(rect, at, count)) * 0.5
+    }
+}
+pub struct App {
+    mod_choice:castle_telemetry_studio::reference::Select,
+    graphs: graphs::Panel,
+    analysis: analysis::Window,
+    targets: eligibility::Panel,
+    prefs: preferences::Dialog,
+    guide: Option<file_guide::Guide>,
+    random: random_view::Panel,
+    live: live::Live,
+    world: world::Browser,
+    settings: Settings,
+    tx: mpsc::SyncSender<Work>,
+    rx: mpsc::Receiver<Reply>,
+    busy: bool,
+    status: String,
+    error: bool,
+    info: Option<Arc<Info>>,
+    detail: Option<Detail>,
+    context: u32,
+    indices: Vec<usize>,
+    scenes: Vec<scenes::SceneSpan>,
+    cursor: usize,
+    requested: Option<usize>,
+    playing: bool,
+    playback: playback::Playback,
+    audio:sounds::Player,
+    held: Option<ArrowHold>,
+    speed: f64,
+    play_at: Instant,
+    play_cursor: usize,
+    search: String,
+    event_search: String,
+    tab: usize,
+    global: Vec<Value>,
+    global_page: usize,
+    global_requested: Option<usize>,
+    last_view_scene: String,
+    follow: bool,
+    center: [f64; 2],
+    span: f64,
+    fit: bool,
+    changes: changes::Panel,
+    selected: Option<Identity>,
+    selected_slot: Option<Slot>,
+    equal_only: bool,
+    reference: Option<(Slot, Occupant, Arc<Detail>)>,
+    requested_reference: Option<(Slot, Occupant)>,
+    sidebar: Sidebar,
+    attribute_list: Vec<Field>,
+    reference_fields: Vec<Field>,
+    actor_search: String,
+    attribute_search: String,
+    show_auxiliary: bool,
+    raw_entities: bool,
+    all_columns: bool,
+    entity_search: String,
+    selection: Option<selection::Selection>,
+    updates: update_view::Panel,
+    pack_form: Option<(PathBuf,String)>,
+    show_help: bool,
+    textures: BTreeMap<String, egui::TextureHandle>,
+}
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+        Self::from_context(cc.egui_ctx.clone(), path)
+    }
+    fn from_context(ctx: egui::Context, path: Option<PathBuf>) -> Self {
+        ctx.set_visuals(egui::Visuals::dark());
+        let (tx, rx) = spawn(ctx.clone());
+        let mut app = Self {
+            settings: Settings::load(),
+            tx,
+            rx,
+            busy: false,
+            status: "Open a .cctlog, .cctpart, or legacy .jsonl recording".into(),
+            error: false,
+            info: None,
+            detail: None,
+            context: 0,
+            indices: vec![],
+            scenes: vec![],
+            cursor: 0,
+            requested: None,
+            playing: false,
+            playback: Default::default(),
+            audio:Default::default(),
+            held: None,
+            speed: 1.,
+            play_at: Instant::now(),
+            play_cursor: 0,
+            search: String::new(),
+            event_search: String::new(),
+            tab: 0,
+            global: vec![],
+            global_page: 0,
+            global_requested: None,
+            last_view_scene: String::new(),
+            follow: true,
+            center: [0., 0.],
+            span: 1500.,
+            fit: true,
+            changes: Default::default(),
+            selected: None,
+            selected_slot: None,
+            equal_only: false,
+            reference: None,
+            requested_reference: None,
+            sidebar: Sidebar::Display,
+            attribute_list: vec![],
+            reference_fields: Field::reference(&[]),
+            actor_search: String::new(),
+            attribute_search: String::new(),
+            show_auxiliary: false,
+            raw_entities: false,
+            all_columns: false,
+            entity_search: String::new(),
+            graphs: Default::default(),
+            analysis: Default::default(),
+            mod_choice:Default::default(),
+            targets: Default::default(),
+            prefs: Default::default(),
+            guide: None,
+            random: Default::default(),
+            live: Default::default(),
+            world: Default::default(),
+            selection: None,
+            updates: update_view::Panel::new(&ctx),
+            pack_form: None,
+            show_help: false,
+            textures: BTreeMap::new(),
+        };
+        app.restore_layout();
+        if let Some(path) = path {
+            app.open(path);
+        }
+        app
+    }
+    fn work(&mut self, job: Work) {
+        if self.tx.try_send(job).is_ok() {
+            self.busy = true;
+            self.error = false;
+            self.status = "Working…".into();
+        }
+    }
+    fn open(&mut self, path: PathBuf) {
+        self.targets = Default::default();
+        self.random = Default::default();
+        self.world = Default::default();
+        self.restore_layout();
+        self.held = None;
+        self.playing = false;
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
+        {
+            if let Some(out) = rfd::FileDialog::new()
+                .set_title("Convert legacy capture to a new compressed file")
+                .set_file_name(
+                    path.with_extension("cctlog")
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                )
+                .add_filter("Telemetry", &["cctlog"])
+                .save_file()
+            {
+                self.work(Work::Convert(path, out));
+            }
+        } else {
+            self.work(Work::Open(path));
+        }
+    }
+    fn select_context(&mut self, c: u32) {
+        self.audio=Default::default();
+        self.selection = None;
+        self.analysis = Default::default();
+        self.graphs = Default::default();
+        self.held = None;
+        self.context = c;
+        self.playback = Default::default();
+        self.changes = Default::default();
+        self.selected = None;
+        self.selected_slot = None;
+        self.equal_only = false;
+        self.reference = None;
+        self.requested_reference = None;
+        self.attribute_search.clear();
+        self.actor_search.clear();
+        self.entity_search.clear();
+        self.attribute_list = self
+            .info
+            .as_deref()
+            .map(Field::discover)
+            .unwrap_or_default();
+        self.reference_fields = Field::reference(&self.attribute_list);
+        if self.sidebar == Sidebar::Inspect {
+            self.sidebar = Sidebar::Display;
+        }
+        self.indices = self
+            .info
+            .as_ref()
+            .map(|s| {
+                let start = s.ticks.partition_point(|t| t.context < c);
+                let end = s.ticks.partition_point(|t| t.context <= c);
+                (start..end).collect()
+            })
+            .unwrap_or_default();
+        self.scenes = self
+            .info
+            .as_ref()
+            .map(|s| scenes::spans(&s.ticks, &self.indices))
+            .unwrap_or_default();
+        self.cursor = 0;
+        self.requested = None;
+        self.detail = None;
+        self.playing = false;
+        self.fit = true;
+        self.follow = true;
+    }
+    fn poll(&mut self) {
+        while let Ok(reply) = self.rx.try_recv() {
+            match reply {
+                Reply::Progress(s) => self.status = s,
+                Reply::Interrupted(path, message) => {
+                    self.busy = false;
+                    self.playing = false;
+                    self.error = true;
+                    self.status = format!("The file could not be opened. {message}");
+                    self.guide = Some(file_guide::Guide::recover(path));
+                }
+                Reply::Opened(info, report) => {
+                    self.after_file_open(&info, report);
+                    self.textures.clear();
+                    self.show_auxiliary = false;
+                    self.busy = false;
+                    self.status = format!(
+                        "Opened {} • {} indexed ticks",
+                        info.path.file_name().unwrap_or_default().to_string_lossy(),
+                        info.ticks.len()
+                    );
+                    let context = info.preferred_context();
+                    self.mod_choice=Default::default();
+                    self.info = Some(info);
+                    self.global_requested = None;
+                    self.global.clear();
+                    self.global_page = 0;
+                    self.select_context(context);
+                }
+                Reply::Ahead(index, frame) => self.accept_ahead(index, frame),
+                Reply::Detail(d, textures) => {
+                    self.busy = false;
+                    if d.context == self.context {
+                        self.textures = textures;
+                        self.detail = Some(d);
+                    }
+                    self.status = "Ready".into();
+                }
+                Reply::Reference(slot, run, detail) => {
+                    self.busy = false;
+                    if slot.context == self.context {
+                        self.reference = Some((slot, run, detail));
+                    }
+                    self.status = "Ready".into();
+                }
+                Reply::Global(v) => {
+                    self.busy = false;
+                    self.global = v;
+                    self.status = "Ready".into();
+                }
+                Reply::Done(s) => {
+                    self.audio=Default::default();
+                    self.busy = false;
+                    self.status = s;
+                }
+                Reply::Error(e) => {
+                    if let Some(guide) = &mut self.guide {
+                        guide.fail(&e);
+                    }
+                    self.busy = false;
+                    self.status = e;
+                    self.error = true;
+                    self.playing = false;
+                }
+            }
+        }
+        // Unscoped data can be the only thing in a diagnostics file.
+        if !self.busy
+            && self.info.is_some()
+            && self.tab == 5
+            && self.global_requested != Some(self.global_page)
+        {
+            self.global_requested = Some(self.global_page);
+            self.work(Work::Global(self.global_page));
+        }
+    }
+    fn toggle_play(&mut self) {
+        self.held = None;
+        self.audio.stop();
+        self.playing = !self.playing;
+        if self.playing && self.cursor + 1 >= self.indices.len() {
+            self.cursor = 0;
+        }
+        self.play_at = Instant::now();
+        self.play_cursor = self.cursor;
+    }
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let Some(info) = self.info.clone() else {
+            return;
+        };
+        if self.indices.is_empty() {
+            ui.label(
+                info.no_ticks_reason
+                    .as_deref()
+                    .unwrap_or("No simulation ticks in the selected context."),
+            );
+            return;
+        }
+        if let Some(report) = info
+            .metadata
+            .iter()
+            .rev()
+            .find(|v| v["event"] == "recovery")
+        {
+            ui.horizontal_wrapped(|ui|{
+                ui.colored_label(egui::Color32::from_rgb(202,126,25),report["summary"].as_str().unwrap_or("Recovered recording"))
+                    .on_hover_text("Last verified boundary on disk. The game may have continued beyond this point. See Session for recovery details.");
+                if info.assets.is_none() && ui.add_enabled(!self.busy, egui::Button::new("Add artwork…").small()).clicked() {
+                    self.start_artwork();
+                }
+                if ui.small_button("Go to last verified tick").clicked()
+                   && let (Some(c),Some(t))=(report["last_context"].as_u64(),report["last_tick"].as_u64()){
+                    if c!=self.context as u64 {self.select_context(c as u32);}
+                    if let Ok(pos)=self.indices.binary_search_by_key(&t,|&i|info.ticks[i].tick){
+                        self.playing=false;self.cursor=pos;
+                    }
+                }
+            });
+        }
+        self.clock(ui.ctx(), &info);
+        ui.horizontal(|ui| {
+            let old = self.context;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            let playable=info.gameplay_contexts().count();
+            let aux=info.contexts.len()-playable;
+            let is_world=|id|info.context_details.get(&id).is_some_and(session::ContextDetail::gameplay);
+            let title=if is_world(self.context){"Gameplay"}else{"Auxiliary"};
+            egui::ComboBox::from_id_salt("context")
+                .selected_text(format!("{title} {}", self.context)).width(123.)
+                .show_ui(ui, |ui| {
+                    ui.set_min_width(260.);
+                    ui.strong("Gameplay contexts");
+                    if playable==0{ui.weak("No world snapshots. Showing all contexts.");}
+                    for id in info.gameplay_contexts(){
+                        let d=&info.context_details[&id];
+                        let levels=d.levels.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                        let text=if levels.is_empty(){format!("Context {id} · {} snapshots",d.snapshots)}else{format!("Context {id} · {levels}")};
+                        ui.selectable_value(&mut self.context,id,text).on_hover_text(format!("{} snapshots · {} ticks with entities",d.snapshots,d.entity_ticks));
+                    }
+                    if aux>0 && playable>0 {
+                        ui.separator();
+                        if ui.checkbox(&mut self.show_auxiliary,format!("Show {aux} auxiliary contexts")).changed()
+                           && !self.show_auxiliary && !is_world(self.context){self.context=info.preferred_context();}
+                    }
+                    if self.show_auxiliary || playable==0 {
+                        for &id in &info.contexts {
+                            if !is_world(id){ui.selectable_value(&mut self.context,id,format!("Auxiliary {id} · no world snapshots"));}
+                        }
+                    }
+                }).response.on_hover_text("A context is one ActionScript runtime and root lifetime. It can span several scenes. Auxiliary contexts have no world snapshots.");
+            if self.context != old {
+                self.select_context(self.context);
+            }
+            if ui
+                .button(if self.playing { "Pause" } else { "Play" })
+                .clicked()
+            {
+                self.toggle_play();
+            }
+            if ui.button("Previous tick").clicked() {
+                self.cursor = self.cursor.saturating_sub(1);
+                self.playing = false;
+            }
+            if ui.button("Next tick").clicked() {
+                self.cursor = (self.cursor + 1).min(self.indices.len() - 1);
+                self.playing = false;
+            }
+            egui::ComboBox::from_id_salt("speed")
+                .selected_text(format!("{}×", self.speed))
+                .show_ui(ui, |ui| {
+                    for speed in [0.25, 0.5, 1., 2., 4., 8.] {
+                        if ui
+                            .selectable_value(&mut self.speed, speed, format!("{speed}×"))
+                            .changed()
+                        {
+                            self.play_at = Instant::now();
+                            self.play_cursor = self.cursor;
+                        }
+                    }
+                });
+            ui.label("Index");
+            if ui
+                .add(egui::DragValue::new(&mut self.cursor).range(0..=self.indices.len() - 1))
+                .on_hover_text("Recorded tick index")
+                .changed()
+            {
+                self.playing = false;
+            }
+            let t = &info.ticks[self.indices[self.cursor]];
+            ui.label(format!(
+                "Tick {} • {}",
+                t.tick,
+                if t.scene().is_empty() {
+                    "scene unavailable"
+                } else {
+                    t.scene()
+                }
+            ));
+        });
+        let track = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = ui.available_width();
+                let response = ui.add(
+                    egui::Slider::new(&mut self.cursor, 0..=self.indices.len() - 1)
+                        .show_value(false)
+                        .handle_shape(egui::style::HandleShape::Circle),
+                );
+                if response.changed() {
+                    self.playing = false;
+                }
+                response.rect
+            })
+            .inner;
+        self.selection_editor(ui, &info, track);
+        // Precomputed visits: no full-session scan while playing. Narrow visits still
+        // have a divider and can be selected precisely from the scene menu.
+        let (bar, painter) =
+            ui.allocate_painter(Vec2::new(track.width(), 26.), egui::Sense::click());
+        let n = self.indices.len();
+        for (i, scene) in self.scenes.iter().enumerate() {
+            let x = scene_edge(track, scene.start, n);
+            let right = scene_edge(track, scene.end, n);
+            let r = Rect::from_min_max(
+                Pos2::new(x, bar.rect.top()),
+                Pos2::new(right, bar.rect.bottom()),
+            );
+            painter.rect_filled(
+                r,
+                0,
+                if i % 2 == 0 {
+                    preferences::rgb(self.settings.ui.plot)
+                } else {
+                    preferences::rgb(self.settings.ui.inactive)
+                },
+            );
+            painter.line_segment(
+                [r.left_top(), r.left_bottom()],
+                Stroke::new(1., Color32::LIGHT_BLUE),
+            );
+            let name = if scene.name.is_empty() {
+                "Unknown scene"
+            } else {
+                &scene.name
+            };
+            if r.width() > 55. {
+                painter.with_clip_rect(r.shrink(3.)).text(
+                    r.left_center() + Vec2::new(5., 0.),
+                    Align2::LEFT_CENTER,
+                    name,
+                    FontId::proportional(12.),
+                    Color32::WHITE,
+                );
+            }
+            if bar.hover_pos().is_some_and(|p| r.contains(p)) {
+                bar.clone().on_hover_text(format!(
+                    "{} · visit {} · ticks {}–{} · click to jump",
+                    name,
+                    i + 1,
+                    info.ticks[self.indices[scene.start]].tick,
+                    info.ticks[self.indices[scene.end - 1]].tick
+                ));
+                if bar.clicked() {
+                    self.cursor = scene.start;
+                    self.playing = false;
+                }
+            }
+        }
+        let x = tick_center(track, self.cursor, n);
+        painter.line_segment(
+            [
+                Pos2::new(x, bar.rect.top()),
+                Pos2::new(x, bar.rect.bottom()),
+            ],
+            Stroke::new(2., Color32::WHITE),
+        );
+        ui.horizontal_wrapped(|ui| {
+            let visit = self
+                .scenes
+                .partition_point(|s| s.start <= self.cursor)
+                .saturating_sub(1);
+            if ui
+                .add_enabled(visit > 0, egui::Button::new("Previous scene"))
+                .clicked()
+            {
+                self.cursor = self.scenes[visit - 1].start;
+                self.playing = false;
+            }
+            if ui
+                .add_enabled(
+                    visit + 1 < self.scenes.len(),
+                    egui::Button::new("Next scene"),
+                )
+                .clicked()
+            {
+                self.cursor = self.scenes[visit + 1].start;
+                self.playing = false;
+            }
+            egui::ComboBox::from_id_salt("scene_visit")
+                .selected_text(format!("Scene visit {} / {}", visit + 1, self.scenes.len()))
+                .show_ui(ui, |ui| {
+                    for (i, s) in self.scenes.iter().enumerate() {
+                        let name = if s.name.is_empty() {
+                            "Unknown scene"
+                        } else {
+                            &s.name
+                        };
+                        if ui
+                            .selectable_label(
+                                i == visit,
+                                format!(
+                                    "{} · {} · tick {}",
+                                    i + 1,
+                                    name,
+                                    info.ticks[self.indices[s.start]].tick
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.cursor = s.start;
+                            self.playing = false;
+                        }
+                    }
+                });
+            ui.separator();
+            let selected = &info.ticks[self.indices[self.cursor]];
+            let label = match selected.insane_mode() {
+                Some(true) => egui::RichText::new("Insane mode").strong(),
+                Some(false) => egui::RichText::new("Normal mode"),
+                None => egui::RichText::new("Mode unknown").weak(),
+            };
+            ui.label(label).on_hover_text(format!(
+                "Recorded difficulty at tick {} (_root.insane_mode). Missing values stay unknown.",
+                selected.tick
+            ));
+        });
+        self.present(&info);
+        let t = &info.ticks[self.indices[self.cursor]];
+        let first = &info.ticks[self.indices[0]];
+        ui.horizontal(|ui| {
+            self.dropped_readout(ui);
+            ui.separator();
+            ui.weak(format!(
+                "{:.3} s from first tick • QPC {} • {} entities • flags 0x{:x}",
+                t.qpc.saturating_sub(first.qpc) as f64 / info.frequency as f64,
+                t.qpc,
+                t.entities,
+                t.flags()
+            ));
+            let map_without_level = t.flags() == 2
+                && info.assets.as_ref().is_some_and(|a| {
+                    a.manifest.scenes.iter().any(|s| {
+                        s.name == t.scene()
+                            && s.world.as_ref().and_then(artwork::World::map_id).is_some()
+                    })
+                });
+            if t.flags() != 0 && !map_without_level {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    "Snapshot has capture flags; inspect details",
+                );
+            }
+        });
+    }
+    fn display_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        changed |= self.settings.label_options(ui, &self.attribute_search);
+        let s = &mut self.settings;
+        let searching=!self.attribute_search.trim().is_empty();
+        let mut choices = [
+            ("Actors and items",&mut s.players,"Players",""),
+            ("Actors and items",&mut s.enemies,"Enemies",""),
+            ("Actors and items",&mut s.bosses,"Bosses","Identified boss actors retain their enemy slot and ID. Unresolved roles stay under Enemies."),
+            ("Actors and items",&mut s.allies,"NPC allies",""),
+            ("Actors and items",&mut s.animals,"Animal orbs",""),
+            ("Actors and items",&mut s.orb_shadows,"Animal orb shadows","Ground layer from the matching animal pose."),
+            ("Actors and items",&mut s.drops,"Item drops",""),
+            ("Actors and items",&mut s.inactive,"Inactive objects",""),
+            ("Animation and height",&mut s.characters,"Character sprites","Draw embedded sprites with recorded equipment. Select an actor for a larger preview."),
+            ("Animation and height",&mut s.animations,"Character animations","Select the embedded pose at this tick. Uncheck to use the standing artwork."),
+            ("Animation and height",&mut s.body_height,"Apply body height","Raise the body from the ground point. Uses the recorded body offset, falling back to body_y."),
+            ("Animation and height",&mut s.height_guides,"Height guides","Draw a line from the ground point to the airborne sprite."),
+            ("Animation and height",&mut s.height_values,"Height numbers","Show nonzero height above ground on the map. Inspect shows the signed body_y as well."),
+            ("Animation and height",&mut s.motion,"Facing and frames","Show the facing direction and both recorded frame counters."),
+            ("Combat and effects",&mut s.projectiles,"Projectiles","Live shots in the FX pool. Requires a recording with projectile samples."),
+            ("Combat and effects",&mut s.boomerang_trails,"Boomerang trails","Fading copies behind each throw."),
+            ("Combat and effects",&mut s.impacts,"Projectile impacts","Impact sprites including ground hits and contact flashes."),
+            ("Combat and effects",&mut s.damage_numbers,"Damage numbers","Recorded floating damage, healing and gold amounts. This only changes the display."),
+            ("Combat and effects",&mut s.explosions,"Bomb explosions","Detonations and related explosion effects."),
+            ("Combat and effects",&mut s.splash,"Splash magic","Area attacks, their chained effects and the end of a tornado. The spinning character uses Character animations."),
+            ("Combat and effects",&mut s.magic_jump,"Magic jumps","Show the takeoff effect from generaljump."),
+            ("Combat and effects",&mut s.aura,"Magic auras","Show glow effects while magic is held."),
+            ("Combat and effects",&mut s.dust,"Footstep dust","Show dust effects from steps, slides and landings."),
+            ("Combat and effects",&mut s.other_fx,"Other FX","Additional visual effects in the game’s FX pool, including mod-defined effects."),
+            ("Scenery and HUD",&mut s.artwork,"Level artwork",""),
+            ("Scenery and HUD",&mut s.sky,"Sky","Loaded sky movie. Requires the corresponding PAK when embedding artwork."),
+            ("Scenery and HUD",&mut s.background,"Background layers","Named background placements behind the playfield."),
+            ("Scenery and HUD",&mut s.foreground,"Foreground (bg0)","Include the recorded foreground placements."),
+            ("Scenery and HUD",&mut s.vignettes,"Vignettes","Include named vignette layers and matching menu vignette movies."),
+            ("Scenery and HUD",&mut s.hud,"HUD","Draw the recorded screen display list over the camera."),
+            ("Scenery and HUD",&mut s.hud_values,"HUD readout","Player values from telemetry. Also works on older recordings without screen placements."),
+            ("Scenery and HUD",&mut s.menus,"Lobby and menus","Show captured lobby and menu screens in the absence of a gameplay world."),
+            ("Camera and guides",&mut s.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
+            ("Camera and guides",&mut s.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
+            ("Camera and guides",&mut s.origin,"World origin (0, 0)","Mark world zero. When outside the view an arrow points toward it."),
+            ("Camera and guides",&mut s.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
+            ("Camera and guides",&mut s.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
+            ("Camera and guides",&mut s.frame2_other,"Other frame 2 guides","Show other shapes added or changed on the second game frame."),
+            ("Camera and guides",&mut s.hitboxes,"Attack hitboxes","Recorded melee, projectile, spell, blast and fire checks. Adjust colours and lines under Overlays."),
+            ("Readouts",&mut s.health,"Health bars",""),
+            ("Readouts",&mut s.labels,"Entity IDs",""),
+            ("Readouts",&mut s.player_inputs,"Player inputs","Buttons the game read from each player on this tick."),
+        ];
+        for group in ["Actors and items","Animation and height","Combat and effects","Scenery and HUD","Camera and guides","Readouts"] {
+            let all = attributes::matches_words(&self.attribute_search,group);
+            let mut rows=choices.iter_mut().filter(|(g,_,label,_)|*g==group && (all || attributes::matches_words(&self.attribute_search, label)
+                || attributes::matches_words(
+                    &self.attribute_search,
+                    match *label {
+                        "Splash magic" => "Tornado wind",
+                        "Projectile impacts" => "floor ground collision projectile hit",
+                        "Damage numbers" => "damage popup floating numbers gold healing crits",
+                        "Other FX" => "visual effects particles smoke sparks mod",
+                        "Bomb explosions" => "detonation explosion",
+                        "Boomerang trails" => "trail afterimage",
+                        "Player inputs" => "buttons controls keys",
+                        "Apply body height" => "body_y elevation",
+                        _ => "",
+                    },
+                ))).peekable();
+            if rows.peek().is_none(){continue}
+            let mut header=egui::CollapsingHeader::new(egui::RichText::new(group).strong())
+                .id_salt(("display-group",group)).default_open(matches!(group,"Actors and items"|"Camera and guides"));
+            if searching {header=header.open(Some(true));}
+            header.show(ui,|ui|{
+                for (_,value,label,hint) in rows {
+                    let r=ui.checkbox(value,*label);changed|=r.changed();
+                    if !hint.is_empty(){r.on_hover_text(*hint);}
+                }
+            });
+        }
+        changed
+    }
+    fn raw_fields(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        ui.label("Fields in raw records");
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search recorded fields"));
+        if let Some(info) = &self.info {
+            ui.horizontal(|ui| {
+                if ui.small_button("Show all").clicked() {
+                    self.settings.hidden.clear();
+                    changed = true;
+                }
+                if ui.small_button("Hide all").clicked() {
+                    self.settings.hidden = info.fields.clone();
+                    changed = true;
+                }
+            });
+            let fields: Vec<&String> = info
+                .fields
+                .iter()
+                .filter(|s| s.to_lowercase().contains(&self.search.to_lowercase()))
+                .collect();
+            egui::ScrollArea::vertical().id_salt("fields").show_rows(
+                ui,
+                21.,
+                fields.len(),
+                |ui, range| {
+                    for i in range {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        let name = fields[i];
+                        let mut show = !self.settings.hidden.contains(name);
+                        if ui.checkbox(&mut show, name).on_hover_text(name).changed() {
+                            if show {
+                                self.settings.hidden.remove(name);
+                            } else {
+                                self.settings.hidden.insert(name.clone());
+                            }
+                            changed = true;
+                        }
+                    }
+                },
+            );
+        }
+        if changed {
+            self.settings.save();
+        }
+    }
+    fn viewport(&mut self, ui: &mut egui::Ui) {
+        let Some(detail) = self.detail.as_ref() else {
+            ui.centered_and_justified(|ui| {
+                if let Some(info) = &self.info {
+                    if info.ticks.is_empty() {
+                        if ui.button("View recording diagnostics in Session").clicked() {
+                            self.tab = 4;
+                        }
+                    } else {
+                        ui.label("Loading selected tick…");
+                    }
+                } else {
+                    ui.label("Open a recording to explore player and enemy positions.");
+                }
+            });
+            return;
+        };
+        let target = self
+            .indices
+            .get(self.cursor)
+            .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(match target {
+                    Some(t) if t != detail.tick => {
+                        format!("Showing tick {} while loading tick {}…", detail.tick, t)
+                    }
+                    _ => format!("Showing tick {}", detail.tick),
+                })
+                .weak(),
+            )
+            .truncate(),
+        );
+        let bounds = detail.records.iter().find_map(session::camera);
+        let scene_name = self
+            .info
+            .as_deref()
+            .map_or("", |info| self.world.resolve_scene(info, detail));
+        let bundle = self.info.as_ref().and_then(|s| s.assets.as_deref());
+        let scene = bundle.and_then(|b| b.manifest.scenes.iter().find(|s| s.name == scene_name));
+        let mut rendered = scene
+            .zip(self.info.as_deref())
+            .map_or_else(world::Rendered::default, |(s, info)| {
+                self.world.view(ui, s, detail, info, &self.settings)
+            });
+        if self.settings.characters
+            && self.settings.animations
+            && let Some(cat) = bundle
+        {
+            self.world
+                .draw_visuals(ui.ctx(), detail, cat, &self.settings, &mut rendered);
+        }
+        let map = scene
+            .and_then(|s| s.world.as_ref())
+            .and_then(artwork::World::map_id)
+            .is_some();
+        let bounds = if map { rendered.map_bounds } else { bounds };
+        let screen = self.world.screen(
+            ui.ctx(),
+            detail,
+            bundle,
+            &self.settings,
+            bounds,
+            scene.is_some(),
+        );
+        let bounds = bounds.or(screen.bounds);
+        let mut layers = rendered.layers.iter().peekable();
+        let level_bounds = scene.and_then(|s| {
+            if let Some(w) = &s.world {
+                return Some(w.rect);
+            }
+            s.layers.iter().map(|l| l.rect).reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+        });
+        if self.last_view_scene != scene_name {
+            if map {
+                self.fit = true;
+            }
+            self.last_view_scene = scene_name.to_owned();
+            if self.follow {
+                self.fit = true;
+            }
+        }
+        let mut fit_level = false;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(bounds.is_some(), egui::Button::new("Centre on camera"))
+                .clicked()
+            {
+                self.follow = true;
+                self.fit = true;
+            }
+            if ui.button("Fit all entities").clicked() {
+                self.follow = false;
+                self.fit = true;
+            }
+            if level_bounds.is_some() && ui.button("Fit level").clicked() {
+                self.follow = false;
+                fit_level = true;
+                self.fit = true;
+            }
+            if ui.checkbox(&mut self.follow, "Follow camera").changed() && self.follow {
+                self.fit = true;
+            }
+            if ui.button("−").clicked() {
+                self.span = (self.span * 1.25).min(1e9);
+            }
+            if ui.button("+").clicked() {
+                self.span = (self.span / 1.25).max(10.);
+            }
+            ui.add(
+                egui::Label::new(egui::RichText::new("Drag to pan • scroll to zoom").weak())
+                    .truncate(),
+            );
+        });
+        if let Some(b) = bounds {
+            if self.follow {
+                self.center = [(b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5];
+            }
+            ui.add(egui::Label::new(egui::RichText::new("Customise the camera frame and attack hitboxes in Overlays. Enable Screen shake in Display for camera rotation.").weak()).truncate());
+        } else if map {
+            ui.weak("Map viewport unavailable on this tick. Fit level shows the full artwork.");
+        } else {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Camera not recorded or invalid for this tick. Showing world positions.",
+                    )
+                    .color(Color32::YELLOW),
+                )
+                .truncate(),
+            );
+        }
+        if self.settings.player_inputs && !map {
+            let rows = session::input_summary(detail);
+            let mut message = rows
+                .iter()
+                .map(|p| match names::at(&detail.records,p.slot){Some(n)=>format!("P{}   {}   {}",p.slot,n,p.summary()),None=>format!("P{}   {}", p.slot, p.summary())})
+                .collect::<Vec<_>>()
+                .join("     ·     ");
+            if message.is_empty() {
+                message = "No active player on this tick".to_string();
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&message).color(Color32::from_rgb(110, 222, 247)),
+                )
+                .truncate(),
+            )
+            .on_hover_text(message);
+        }
+        let (response, painter) = ui.allocate_painter(
+            ui.available_size().max(Vec2::splat(20.)),
+            egui::Sense::click_and_drag(),
+        );
+        let rect = response.rect;
+        let samples = attributes::styled(detail, self.info.as_deref());
+        let selected = self.resolve_actor(&samples).map(|actor| actor.id);
+        let mut points: Vec<(Actor<'_>, f64, f64)> = samples
+            .into_iter()
+            .filter(|actor| self.settings.visible(*actor))
+            .filter_map(|actor| {
+                let (x, y) = session::display_position(actor.record)?;
+                Some((actor, x, y))
+            })
+            .collect();
+        if self.fit {
+            if self.follow
+                && let Some(b) = bounds
+            {
+                self.span = ((b[1] - b[0]) * 1.7)
+                    .max((b[3] - b[2]) * 1.7 * rect.width() as f64 / rect.height().max(1.) as f64)
+                    .max(10.);
+            } else if (fit_level || points.is_empty())
+                && let Some([left, top, right, bottom]) = level_bounds
+            {
+                self.center = [(left + right) * 0.5, (top + bottom) * 0.5];
+                self.span = ((right - left)
+                    .max((bottom - top) * rect.width() as f64 / rect.height().max(1.) as f64)
+                    * 1.06)
+                    .max(10.);
+            } else if !points.is_empty() {
+                let xmin = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+                let xmax = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+                let mut ymin = f64::INFINITY;
+                let mut ymax = f64::NEG_INFINITY;
+                for (a, _, y) in &points {
+                    let dy = lift(
+                        a.record,
+                        self.settings.body_height || a.effect() || a.role() == "projectile",
+                    )[1];
+                    ymin = ymin.min(y + dy.min(0.));
+                    ymax = ymax.max(y + dy.max(0.));
+                }
+                self.center = [(xmin + xmax) * 0.5, (ymin + ymax) * 0.5];
+                self.span = ((xmax - xmin)
+                    .max((ymax - ymin) * rect.width() as f64 / rect.height().max(1.) as f64)
+                    * 1.4)
+                    .max(800.);
+            }
+            self.fit = false;
+        }
+        if response.dragged() {
+            let delta = response.drag_delta();
+            self.center[0] -= delta.x as f64 * self.span / rect.width().max(1.) as f64;
+            self.center[1] -= delta.y as f64 * self.span / rect.width().max(1.) as f64;
+            self.follow = false;
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0. {
+                self.span = (self.span * (-scroll as f64 * 0.002).exp()).clamp(10., 1e9);
+            }
+        }
+        let scale = rect.width() as f64 / self.span;
+        let stationary = |x: f64, y: f64| {
+            Pos2::new(
+                rect.center().x + ((x - self.center[0]) * scale) as f32,
+                rect.center().y + ((y - self.center[1]) * scale) as f32,
+            )
+        };
+        let shake = guides::rotation(&detail.records, self.settings.screen_shake);
+        let pivot = stationary(shake.1, shake.2);
+        let turn = egui::emath::Rot2::from_angle(shake.0);
+        let transform = |x: f64, y: f64| {
+            let q = stationary(x, y);
+            if shake.0 == 0. {
+                q
+            } else {
+                pivot + turn * (q - pivot)
+            }
+        };
+        painter.rect_filled(rect, 0, preferences::rgb(self.settings.ui.canvas));
+        // Keep the grid behind the illustration and all vector overlays.
+        // Choose a regular world distance with about 60–120 px between lines.
+        let target_step = 55. / scale;
+        let base = 10f64.powf(target_step.log10().floor());
+        let spacing = [1., 2., 5., 10.]
+            .into_iter()
+            .map(|step| step * base)
+            .find(|&step| step >= target_step)
+            .unwrap_or(10. * base);
+        let xmin = self.center[0] - self.span * 0.5;
+        let ymin = self.center[1] - rect.height() as f64 / scale * 0.5;
+        let grid = Stroke::new(1., preferences::rgb(self.settings.ui.grid));
+        for n in 0..=256 {
+            let x = (xmin / spacing).ceil() * spacing + n as f64 * spacing;
+            let a = stationary(x, ymin);
+            if a.x > rect.right() {
+                break;
+            }
+            painter.line_segment(
+                [Pos2::new(a.x, rect.top()), Pos2::new(a.x, rect.bottom())],
+                grid,
+            );
+        }
+        for n in 0..=256 {
+            let y = (ymin / spacing).ceil() * spacing + n as f64 * spacing;
+            let a = stationary(xmin, y);
+            if a.y > rect.bottom() {
+                break;
+            }
+            painter.line_segment(
+                [Pos2::new(rect.left(), a.y), Pos2::new(rect.right(), a.y)],
+                grid,
+            );
+        }
+        let texture = |id: &str| {
+            bundle
+                .and_then(|b| b.image(id))
+                .and_then(|i| self.textures.get(&i.sha256))
+        };
+        if let Some(paper) = rendered.paper
+            && let Some([l, t, r, b]) = level_bounds
+        {
+            painter.rect_filled(
+                Rect::from_two_pos(transform(l, t), transform(r, b)),
+                0,
+                paper,
+            );
+        }
+        while layers.peek().is_some_and(|l| l.depth < i32::MIN as i64) {
+            layers.next().unwrap().draw(&painter, &transform);
+        }
+        if self.settings.artwork
+            && let Some(scene) = scene
+        {
+            for l in &scene.layers {
+                let r = Rect::from_two_pos(
+                    transform(l.rect[0], l.rect[1]),
+                    transform(l.rect[2], l.rect[3]),
+                );
+                if r.intersects(rect)
+                    && let Some(t) = texture(&l.image)
+                {
+                    painter.image(
+                        t.id(),
+                        r,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
+        // Draw rear actors first. Stable IDs break ties without jitter.
+        points.sort_by(|a, b| {
+            if let (Some(da), Some(db)) = (
+                a.0.record["display_depth"].as_i64(),
+                b.0.record["display_depth"].as_i64(),
+            ) {
+                return da
+                    .cmp(&db)
+                    .then_with(|| a.0.record["uid"].as_u64().cmp(&b.0.record["uid"].as_u64()));
+            }
+            if a.0.record["display_depth"].is_number() != b.0.record["display_depth"].is_number() {
+                return a.0.record["display_depth"]
+                    .is_number()
+                    .cmp(&b.0.record["display_depth"].is_number());
+            }
+            // Magic glows are placed behind the actor in MAIN.
+            let depth = |actor: Actor<'_>, y: f64| match actor.role() {
+                "aura" => y - 6.,
+                "boomerang_trail" => y - 1.,
+                "explosion" | "impact" | "fx" => y + 1.,
+                "magic_jump" => y + 1.,
+                _ => y,
+            };
+            depth(a.0, a.2)
+                .total_cmp(&depth(b.0, b.2))
+                .then_with(|| a.0.record["uid"].as_u64().cmp(&b.0.record["uid"].as_u64()))
+        });
+        let mut markers = Vec::with_capacity(points.len());
+        for (actor, x, y) in points {
+            let v = actor.record;
+            if let Some(depth) = v["display_depth"].as_i64() {
+                while layers.peek().is_some_and(|l| l.depth <= depth) {
+                    layers.next().unwrap().draw(&painter, &transform);
+                }
+            }
+            if v["display_visible"] == false {
+                continue;
+            }
+            if castle_telemetry_studio::animation::is_popup(v) {
+                if !self.settings.damage_numbers {
+                    continue;
+                }
+                let Some(n) = v["display_number"].as_i64() else {
+                    continue;
+                };
+                if !self.settings.characters || actor.animation.is_none() {
+                    // Older artwork did not contain value-specific frames.
+                    // Never play the default digit strip as a recorded number.
+                    let crit = v["display_critical"] == true;
+                    painter.text(
+                        transform(x, y),
+                        Align2::CENTER_BOTTOM,
+                        if crit {
+                            format!("{} !", n.unsigned_abs())
+                        } else {
+                            n.unsigned_abs().to_string()
+                        },
+                        FontId::proportional(if crit { 21. } else { 17. }),
+                        if crit || v["fx_label"] == "beefycount" {
+                            Color32::GOLD
+                        } else {
+                            Color32::WHITE
+                        },
+                    );
+                    continue;
+                }
+            }
+            // A local actor is an instance in the recorded level display list.
+            // Paint that branch once at actor depth, preserving its playheads
+            // and masks. Foreign actors use the actor atlas below.
+            let branch = rendered.actor(v);
+            if let Some(parts) = branch {
+                for part in parts {
+                    part.draw(&painter, &transform);
+                }
+            }
+            let ground = transform(x, y);
+            let shot = actor.role() == "projectile" || actor.effect();
+            let [dx, dy] = lift(v, self.settings.body_height || shot);
+            let elevated = transform(x + dx, y + dy);
+            let color = inspect::color(actor);
+            let on_screen =
+                rect.shrink(12.).contains(elevated) || (!shot && rect.shrink(12.).contains(ground));
+            if !on_screen && actor.effect() {
+                continue;
+            }
+            let p = if on_screen {
+                if shot { elevated } else { ground }
+            } else {
+                let delta = elevated - rect.center();
+                let factor = ((rect.width() * 0.5 - 20.).max(0.) / delta.x.abs().max(1.))
+                    .min((rect.height() * 0.5 - 20.).max(0.) / delta.y.abs().max(1.));
+                rect.center() + delta * factor
+            };
+            let mut body = Rect::from_center_size(p, Vec2::splat(14.));
+            if !on_screen {
+                let dir = (elevated - p).normalized();
+                painter.arrow(p - dir * 12., dir * 12., Stroke::new(2., color));
+            } else {
+                let sprite = elevated;
+                if actor.role() == "animal" {
+                    if self.settings.characters
+                        && self.settings.orb_shadows
+                        && let Some(rule) =
+                            bundle.and_then(|b| b.manifest.sprites.iter().find(|s| s.orb_shadow(v)))
+                        && let Some(t) = texture(&rule.image)
+                    {
+                        let sx = v["x_scale"].as_f64().unwrap_or(100.) / 100.;
+                        let sy = v["y_scale"].as_f64().unwrap_or(100.) / 100.;
+                        let size = Vec2::new(
+                            (rule.size[0] * scale * sx.abs()) as f32,
+                            (rule.size[1] * scale * sy.abs()) as f32,
+                        );
+                        let pivot = Vec2::new(rule.pivot[0] as f32, rule.pivot[1] as f32);
+                        draw_sprite(
+                            &painter,
+                            t.id(),
+                            Rect::from_min_size(ground - size * pivot, size),
+                            uv(None, sx < 0.),
+                            (shake.0, ground),
+                        );
+                    }
+                } else if !shot {
+                    painter.circle_filled(
+                        ground,
+                        6.,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 116),
+                    );
+                }
+                if !shot && self.settings.height_guides && (ground.y - sprite.y).abs() > 3. {
+                    if self.settings.styles.custom[overlays::HEIGHT - overlays::BSP] {
+                        let st = &self.settings.styles.items[overlays::HEIGHT];
+                        st.segment(&painter, ground, sprite);
+                        st.marker(&painter, ground, 6.);
+                    } else {
+                        painter.line_segment(
+                            [ground, sprite],
+                            Stroke::new(1.4, color.gamma_multiply(0.85)),
+                        );
+                        painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
+                    }
+                }
+                let frame = if self.settings.animations || actor.effect() {
+                    actor.animation
+                } else {
+                    None
+                };
+                if let Some(parts) = branch {
+                    let limit = Rect::from_center_size(
+                        sprite,
+                        Vec2::splat((scale as f32 * 520.).clamp(60., 440.)),
+                    );
+                    body = Rect::from_center_size(sprite, Vec2::splat(20.));
+                    for layer in parts {
+                        let bounds = layer.bounds(&transform);
+                        if bounds.is_finite() && bounds.intersects(limit) {
+                            body = body.union(bounds.intersect(limit));
+                        }
+                    }
+                } else if self.settings.characters
+                    && let Some(rule) = actor.sprite
+                    && let Some(t) =
+                        texture(frame.map_or(rule.image.as_str(), |f| f.tile.sheet.as_str()))
+                {
+                    let layout = layout(v, rule, scale, true, frame);
+                    let min = sprite + layout.offset - layout.pivot * layout.size;
+                    body = Rect::from_min_size(min, layout.size);
+                    let rotation = if shot {
+                        Some((shot_angle(v, layout.mirrored), sprite))
+                    } else {
+                        bound_rotation(v, frame, body, layout.mirrored)
+                    };
+                    if let Some((angle, pivot)) = rotation {
+                        let mut mesh = egui::epaint::Mesh::with_texture(t.id());
+                        mesh.add_rect_with_uv(body, uv(frame, layout.mirrored), Color32::WHITE);
+                        mesh.rotate(egui::emath::Rot2::from_angle(angle), pivot);
+                        if shake.0 != 0. {
+                            mesh.rotate(turn, sprite);
+                        }
+                        body = mesh.calc_bounds();
+                        painter.add(egui::Shape::mesh(mesh));
+                    } else {
+                        if actor.role() != "animal" {
+                            painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
+                        }
+                        if let Some(rect) = layered_sprite(
+                            &painter,
+                            frame,
+                            v,
+                            body,
+                            layout.mirrored,
+                            (shake.0, sprite),
+                            |id| texture(id).map(|t| t.id()),
+                        ) {
+                            body = rect;
+                        } else {
+                            body = draw_sprite(
+                                &painter,
+                                t.id(),
+                                body,
+                                uv(frame, layout.mirrored),
+                                (shake.0, sprite),
+                            );
+                        }
+                    }
+                } else if actor.effect() {
+                    // Missing or loading art is not a visible particle.
+                    // Position and identity remain available in Entities.
+                    continue;
+                } else if shot {
+                    body = Rect::from_center_size(sprite, Vec2::splat(22.));
+                    let velocity = Vec2::new(
+                        session::property(v, "speed_x").unwrap_or(0.) as f32,
+                        (session::property(v, "speed_y").unwrap_or(0.)
+                            + session::property(v, "speed_z").unwrap_or(0.))
+                            as f32,
+                    );
+                    if velocity.is_finite() && velocity.length_sq() > 0.0001 {
+                        let dir = velocity.normalized();
+                        for stroke in [Stroke::new(5., Color32::BLACK), Stroke::new(2.5, color)] {
+                            painter.arrow(sprite - dir * 10., dir * 20., stroke);
+                        }
+                    } else {
+                        painter.circle_filled(sprite, 6., color);
+                        painter.circle_stroke(sprite, 6., Stroke::new(1.5, Color32::BLACK));
+                    }
+                } else if actor.world_object() {
+                    let q = sprite - Vec2::new(0., if actor.role() == "animal" { 0. } else { 10. });
+                    body = Rect::from_center_size(q, Vec2::splat(21.));
+                    if actor.role() == "animal" {
+                        painter.circle_filled(q, 9., color);
+                        painter.circle_filled(q - Vec2::splat(3.), 3., Color32::WHITE);
+                        painter.circle_stroke(q, 11., Stroke::new(1., color));
+                    } else {
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                q - Vec2::Y * 10.,
+                                q + Vec2::X * 8.,
+                                q + Vec2::Y * 10.,
+                                q - Vec2::X * 8.,
+                            ],
+                            color,
+                            Stroke::new(1., Color32::WHITE),
+                        ));
+                    }
+                } else {
+                    body = Rect::from_center_size(sprite - Vec2::new(0., 12.), Vec2::new(14., 24.));
+                    painter.rect_filled(
+                        Rect::from_center_size(sprite - Vec2::new(0., 7.), Vec2::new(13., 16.)),
+                        3,
+                        color,
+                    );
+                    painter.circle_filled(sprite - Vec2::new(0., 19.), 5., color);
+                }
+            }
+            if selected == Some(actor.id) {
+                painter.circle_stroke(p, 16., Stroke::new(2., Color32::WHITE));
+            }
+            markers.push(labels::Marker {
+                actor,
+                anchor: p,
+                body,
+                on_screen,
+                label: self.settings.label_enabled(actor),
+            });
+            if self.settings.health
+                && let (Some(h), Some(max)) = (
+                    session::property(v, "health"),
+                    session::property(v, "health_max"),
+                )
+                && max > 0.
+            {
+                let bar = Rect::from_min_size(p + Vec2::new(-16., 8.), Vec2::new(32., 3.));
+                painter.rect_filled(bar, 0, Color32::DARK_GRAY);
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        bar.min,
+                        Vec2::new(32. * (h / max).clamp(0., 1.) as f32, 3.),
+                    ),
+                    0,
+                    color,
+                );
+            }
+        }
+        for layer in layers {
+            layer.draw(&painter, &transform);
+        }
+        for line in &rendered.captions {
+            line.draw(&painter, &transform)
+        }
+        screen.draw(&painter, &stationary, detail, &self.settings);
+        if let Some(scene) = scene {
+            self.world
+                .guides(&painter, &transform, scene, &self.settings);
+        }
+        let point = response
+            .interact_pointer_pos()
+            .filter(|_| response.clicked());
+        let hit_check = if self.settings.hitboxes
+            && let Some(info) = self.info.as_deref()
+        {
+            hitboxes::draw(
+                &painter,
+                &transform,
+                detail,
+                info,
+                scene,
+                &self.settings.styles,
+                point,
+                info.references.resolve(self.mod_choice),
+            )
+        } else {
+            None
+        };
+        guides::paint(&painter, rect, &stationary, bounds, &self.settings);
+        let pins: Vec<_> = self
+            .attribute_list
+            .iter()
+            .filter(|f| self.settings.attributes.contains(*f))
+            .collect();
+        let mut bounds = rect.shrink(5.);
+        bounds.max.y -= 26.;
+        let click = response
+            .interact_pointer_pos()
+            .filter(|_| response.clicked());
+        let (hit, skipped, card) = labels::draw(
+            &painter,
+            bounds,
+            &mut markers,
+            &pins,
+            (
+                self.settings.labels,
+                self.settings.motion,
+                self.settings.height_values,
+            ),
+            selected,
+            click,
+        );
+        if click.is_some() {
+            if card.is_none()
+                && let Some(id) = hit_check
+            {
+                self.targets.open = true;
+                self.targets.focus = Some((detail.context, detail.tick, id));
+                self.playing = false;
+                self.held = None;
+                ui.ctx().request_repaint();
+                return;
+            }
+            if self.settings.ui.art_click
+                && card.is_none()
+                && let Some(pos) = click
+                && let Some(w) = scene.and_then(|s| s.world.as_ref())
+            {
+                let own = hit
+                    .and_then(|id| markers.iter().find(|m| m.actor.id == id))
+                    .and_then(|m| rendered.actor(m.actor.record));
+                let pick = own
+                    .or_else(|| hit.is_none().then_some(rendered.layers.as_slice()))
+                    .and_then(|layers| {
+                        layers.iter().rev().find_map(|l| l.clicked(pos, &transform))
+                    });
+                if let Some(node) = pick
+                    && self.world.reveal_placement(
+                        w,
+                        node,
+                        ui.input(|i| i.modifiers.shift),
+                        ui.input(|i| i.time),
+                    )
+                {
+                    self.playing = false;
+                    self.held = None;
+                    self.playback.pause();
+                    ui.ctx().request_repaint();
+                    if hit.is_none() {
+                        return;
+                    }
+                }
+            }
+            self.changes.click(card);
+            if card.is_some() {
+                self.playing = false;
+                self.held = None;
+                self.playback.pause();
+                // Freeze the tick the user actually clicked, even if
+                // playback was still waiting for its next seek.
+                if let Some(info) = &self.info
+                    && let Ok(i) = self
+                        .indices
+                        .binary_search_by_key(&detail.tick, |&j| info.ticks[j].tick)
+                {
+                    self.cursor = i;
+                }
+            }
+            self.select_actor(hit);
+            ui.ctx().request_repaint();
+        } else {
+            let frequency = self.info.as_ref().map_or(0, |s| s.frequency);
+            self.changes
+                .draw(ui.ctx(), detail, selected, card, frequency);
+        }
+        painter.text(
+            rect.left_bottom() + Vec2::new(12., -12.),
+            Align2::LEFT_BOTTOM,
+            if skipped > 0 {
+                format!("{skipped} overlapping labels · Live values shows selected fields")
+            } else {
+                format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {:.0} units across", self.span)
+            },
+            FontId::proportional(12.),
+            Color32::GRAY,
+        );
+    }
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        if self.info.is_none(){self.home(ui);return}
+        self.session_tabs(ui);
+        if self.tab == 0 {
+            self.viewport(ui);
+            return;
+        }
+        if self.tab == 1 {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.raw_entities, false, "Values");
+                ui.selectable_value(&mut self.raw_entities, true, "Raw records");
+            });
+            if !self.raw_entities {
+                self.entity_table(ui);
+                return;
+            }
+        }
+        if self.tab == 7 { self.sounds(ui);return; }
+        if self.tab == 4 {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if let Some(info) = &self.info {
+                    let count=info.gameplay_contexts().count();
+                    ui.strong(format!("Contexts    {count} gameplay · {} auxiliary",info.contexts.len()-count));
+                    ui.weak("A context follows one ActionScript runtime and root movie. It can include several scenes. Auxiliary contexts contain no world snapshots and may retain timing or RNG evidence.");
+                    if let Some(header)=info.metadata.iter().find(|m|m["event"]=="session"){
+                        if header["paranoid"]==true{
+                            ui.colored_label(Color32::YELLOW,"Paranoid capture. Check private text and embedded scripts before sharing.");
+                        }
+                        {
+                            if let Some(cat)=info.assets.as_deref().filter(|c|!c.manifest.scripts.is_empty() || !c.manifest.script_gaps.is_empty()){
+                                ui.collapsing(format!("SWF code · {} movies · {} gaps",cat.manifest.scripts.len(),cat.manifest.script_gaps.len()),|ui|{
+                                    ui.weak("Standard logs include matching MAIN and scene DoAction blocks. Use export-code to save the unexecuted bytecode and index. Check mod permissions before sharing.");
+                                    for (key,m) in &cat.manifest.scripts{
+                                        ui.monospace(format!("{key}   {} tags   {} bytes   {}   {}",m.tags,m.bytes,m.evidence,m.scope.as_deref().unwrap_or("all action tags")));
+                                    }
+                                    for line in &cat.manifest.script_gaps{ui.colored_label(Color32::YELLOW,line);}
+                                });
+                            }else{ui.label("No script archive embedded. Use Auto artwork on the full recording with the matching data folder.");}
+                        }
+                        if let Some(compacted)=header.get("compact_copy"){
+                            ui.strong("Compact copy");
+                            ui.label(format!("{} auxiliary RNG boundaries removed. Capture counters describe the original file.",compacted["removed_rng_markers"].as_u64().unwrap_or_default()));
+                        }
+                        if !header["splash_magic"].is_null() || !info.effect_samples.is_empty() {
+                            for (role,name,flag) in [("boomerang_trail","Boomerang trails","boomerang_trails"),("explosion","Bomb explosions","explosions"),("impact","Projectile impacts","projectile_impacts"),("fx","Other FX","other_fx"),("splash","Splash magic","splash_magic"),("magic_jump","Magic jumps","magic_jump"),("aura","Magic auras","magic_aura"),("dust","Dust","dust")] {
+                                let n=info.effect_samples.get(role).copied().unwrap_or_default();
+                                let rules=info.assets.as_ref().map_or(0,|bundle|bundle.manifest.sprites.iter().filter(|s|s.role==role).count());
+                                if header[flag]==false {ui.weak(format!("{name} capture disabled"));}
+                                else{ui.label(format!("{name}   {n} samples · {rules} embedded clips"));}
+                            }
+                        } else {
+                            ui.weak("This recording predates splash, jump, aura and dust capture. New effects require a fresh recording.");
+                        }
+                        if info.projectile_samples>0 || header["projectiles"]==true {
+                            let rules=info.assets.as_ref().map_or(0,|bundle|bundle.manifest.sprites.iter().filter(|s|s.role=="projectile").count());
+                            ui.label(format!("{} projectile samples · {rules} embedded projectile poses",info.projectile_samples));
+                        }else if header["projectiles"]==false {
+                            ui.weak("Projectile capture was disabled.");
+                        }else{
+                            ui.weak("No projectile data. For shots in flight, record a new session with the updated plugin.");
+                        }
+                    }
+                    if info.attributes.samples>0 {
+                        ui.strong("Actor attributes");
+                        ui.label(format!("{} recorded names · {} snapshots · up to {} fields on one actor",info.attributes.observed.len(),info.attributes.samples,info.attributes.max_per_actor));
+                        if info.attributes.partial!=0{
+                            ui.colored_label(Color32::YELLOW,format!("{} partial snapshots · {}",info.attributes.partial,castle_telemetry_studio::attributes::issue_text(info.attributes.issues)));
+                        }else{ui.label("No partial attribute snapshots reported.");}
+                    }else if info.counts.contains_key("entity"){
+                        ui.weak("No dynamic attribute snapshots. Only fields present in this recording have values.");
+                    }
+                    if let Some(bundle) = &info.assets {
+                        ui.collapsing(
+                            format!(
+                                "Embedded artwork · {} scenes · {} images · {} character rules",
+                                bundle.manifest.scenes.len(),
+                                bundle.sources.len(),
+                                bundle.manifest.sprites.len()
+                            ),
+                            |ui| {
+                                let sets=&bundle.manifest.animations;
+                                let count=sets.iter().flat_map(|a|a.poses.values()).map(|p|p.tiles.len()).sum::<usize>();
+                                ui.label(format!("{count} embedded animation frames across {} sets",sets.len()));
+                                for scene in &bundle.manifest.scenes {
+                                    ui.strong(format!(
+                                        "{}  ·  {} layers  ·  {} BSP lines  ·  {} waypoints",
+                                        scene.name,
+                                        scene.layers.len(),
+                                        scene.lines.len(),
+                                        scene.points.len()
+                                    ));
+                                    if !scene.source.is_empty() {
+                                        ui.label(&scene.source);
+                                    }
+                                }
+                            },
+                        );
+                    }
+                    for warning in &info.warnings {
+                        ui.colored_label(Color32::YELLOW, warning);
+                    }
+                    ui.monospace(serde_json::to_string_pretty(&info.summary()).unwrap_or_default());
+                    for v in &info.metadata {
+                        render_record(ui, v, &self.settings.hidden);
+                    }
+                }
+            });
+            return;
+        }
+        if self.tab != 6 {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.event_search)
+                    .hint_text("Filter records by name, UID or call ID"),
+            );
+        }
+        if self.tab == 5 {
+            ui.horizontal(|ui| {
+                if ui.button("Previous page").clicked() {
+                    self.global_page = self.global_page.saturating_sub(1);
+                }
+                ui.label(format!(
+                    "Page {} (100 gameplay + 100 RNG records per page)",
+                    self.global_page + 1
+                ));
+                let count = self
+                    .info
+                    .as_ref()
+                    .map(|i| i.unscoped_json.len().max(i.unscoped_rng.len()))
+                    .unwrap_or(0);
+                if ui
+                    .add_enabled(
+                        (self.global_page + 1) * 100 < count,
+                        egui::Button::new("Next page"),
+                    )
+                    .clicked()
+                {
+                    self.global_page += 1;
+                }
+            });
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for v in &self.global {
+                    if self.event_search.is_empty()
+                        || v.to_string()
+                            .to_lowercase()
+                            .contains(&self.event_search.to_lowercase())
+                    {
+                        render_record(ui, v, &self.settings.hidden);
+                    }
+                }
+            });
+            return;
+        }
+        if let Some(d) = &self.detail {
+            if self
+                .indices
+                .get(self.cursor)
+                .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick))
+                != Some(d.tick)
+            {
+                ui.weak("Loading selected tick…");
+                return;
+            }
+            if self.tab == 3 {
+                self.random_inspector(ui);
+                return;
+            }
+            ui.label(format!("Context {} · tick {}", d.context, d.tick));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.tab==6 {
+                    for slot in 1..=4 {
+                        if let Some(name)=names::at(&d.records,slot){ui.strong(format!("P{slot}   {name}"));}
+                    }
+                    let buttons=session::input_summary(d);
+                    if buttons.is_empty(){ui.weak("No active player on this tick");}
+                    for p in buttons{
+                        egui::Frame::group(ui.style()).show(ui,|ui|{
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui|{
+                            ui.heading(format!("P{}",p.slot));
+                            if p.read.is_empty(){ui.label(p.summary());}
+                            for key in &p.read{egui::Frame::new().fill(Color32::from_rgb(18,86,103)).inner_margin(7.).corner_radius(5).show(ui,|ui|{
+                            ui.label(egui::RichText::new(*key).size(16.).color(Color32::WHITE));});}
+                            });
+                            if !p.read.is_empty() && !p.held_only.is_empty() && p.queries {ui.weak(format!("Held but unchecked    {}",p.held_only.join(" + ")));}
+                            if !p.changed.is_empty(){ui.weak(format!("Changed during tick    {}",p.changed.join(" + ")));}
+                            if p.partial && p.available{ui.weak("Some button states are unknown.");}
+                        });
+                    }
+                    ui.weak("Highlighted buttons returned true when the game checked them on this tick. A held button can appear on several ticks.");
+                    ui.weak("Held but unchecked means the button was down at the start or end of the tick, with no check recorded for it. No input means no positive check and no unchecked hold among the mapped buttons.");
+                    ui.weak("Shared bindings cannot identify who made a particular check. Remote controls are visible only when the local game exposes them.");
+                    ui.collapsing("Raw button codes, checks and player names", |ui|{
+                    for v in session::player_inputs(d) {render_record(ui,&v,&self.settings.hidden);}
+                    for v in &d.records {if matches!(v["event"].as_str(),Some("input_mapping"|"key_queries"|"input_state"|"player_name")){render_record(ui,v,&self.settings.hidden);}}
+                    });
+                    return;
+                }
+                let records=&d.records;
+                for v in records {
+                    let event = v["event"].as_str().unwrap_or("");
+                    let matches = match self.tab {
+                        1 => {
+                            event == "entity"
+                                || event == "appearance"
+                                || event == "camera_state"
+                                || event == "tick_end"
+                                || event == "scene_state"
+                        }
+                        2 => event == "call_enter" || event == "call_exit" || event == "identity",
+                        6 => matches!(event,"input_state"|"key_queries"|"input_mapping"),
+                        _ => true,
+                    };
+                    if matches
+                        && (self.event_search.is_empty()
+                            || v.to_string()
+                                .to_lowercase()
+                                .contains(&self.event_search.to_lowercase()))
+                    {
+                        render_record(ui, v, &self.settings.hidden);
+                    }
+                }
+            });
+        }
+    }
+}
+fn render_record(ui: &mut egui::Ui, v: &Value, hidden: &BTreeSet<String>) {
+    let event = v["event"].as_str().unwrap_or("record");
+    let label = format!(
+        "{}  {}  {}  {}",
+        event,
+        v.get("name")
+            .or_else(|| v.get("role"))
+            .unwrap_or(&Value::Null),
+        v.get("uid")
+            .or_else(|| v.get("call_id"))
+            .unwrap_or(&Value::Null),
+        v.get("seq").map(|x| format!("seq {x}")).unwrap_or_default()
+    );
+    ui.push_id((event, v["seq"].to_string(), v["qpc"].to_string()), |ui| {
+        ui.collapsing(label, |ui| {
+            if let Some(filtered) = session::filter(v, event, hidden) {
+                ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());
+            } else {
+                ui.weak("All fields hidden by display checklist");
+            }
+        });
+    });
+}
+impl App {
+    fn render(&mut self, ui: &mut egui::Ui) {
+        if self.updates.working(){ui.disable();}
+        self.theme(ui.ctx());
+        if self.guide.is_none() && !self.updates.working() {
+            self.shortcuts(ui.ctx());
+        } else {
+            self.prefs.call.clear();
+        }
+        self.poll();
+        if !self.busy && self.guide.is_none() {
+            let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+            if let Some(p) = drop {
+                self.open(p);
+            }
+        }
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        if self.settings.ui.status && (self.info.is_some() || self.error || self.busy || !self.status.starts_with("Open a .cctlog")) {
+            egui::Panel::bottom("status")
+                .exact_size(28.)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui(Vec2::splat(18.), |ui| {
+                            if self.busy {
+                                ui.spinner();
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&self.status).color(
+                                if self.error {
+                                    Color32::LIGHT_RED
+                                } else {
+                                    Color32::GRAY
+                                },
+                            ))
+                            .truncate(),
+                        );
+                    });
+                });
+        }
+        if self.info.is_some() && (self.settings.ui.timeline || self.selection.is_some()) {
+            egui::Panel::bottom("timeline")
+                .exact_size(if self.selection.is_some() {
+                    if ui.available_width() < 1000. {
+                        232.
+                    } else {
+                        208.
+                    }
+                } else {
+                    150.
+                })
+                .show(ui, |ui| self.timeline(ui));
+        } else if let Some(i) = self.info.clone()
+            && !self.indices.is_empty()
+        {
+            self.clock(ui.ctx(), &i);
+            self.present(&i);
+        }
+        if self.settings.ui.sidebar && self.info.is_some() {
+            (if self.settings.ui.swap {
+                egui::Panel::right("display-reverse")
+            } else {
+                egui::Panel::left("display")
+            })
+            .default_size(260.)
+            .min_size(205.)
+            .resizable(true)
+            .show(ui, |ui| self.checklist(ui));
+        }
+        if self.info.is_some(){self.art_panel(ui);self.live_panel(ui);}
+        egui::CentralPanel::default().show(ui, |ui| self.inspector(ui));
+        if (!self.playing || !self.settings.play_sounds || self.busy) && self.audio.active() { self.audio.stop(); }
+        self.analysis_window(ui);
+        self.graph_window(ui.ctx());
+        self.target_panel(ui.ctx());
+        self.preferences(ui.ctx());
+        self.file_guide(ui.ctx());
+        self.pack_editor(ui.ctx());
+        self.updates.show(ui.ctx(),self.busy||self.playing||self.guide.is_some());
+        if self.show_help {
+            egui::Window::new("Using Telemetry Studio")
+                .open(&mut self.show_help)
+                .vscroll(true)
+                .default_width(455.)
+                .show(ui.ctx(), |ui| {
+                    if ui.button("Check for updates").clicked(){self.updates.check(ui.ctx(),true)}
+                    ui.label("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound.");
+                    ui.strong("Recover and add artwork");
+                    ui.label("After the game exits, choose Recover log… and pick the interrupted .cctlog. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork.");
+                    ui.label("Auto artwork… uses the game’s data folder with the original mod or vanilla PAKs. Check the detected location or choose the folder, then select Build artwork copy. Files in resource_packs are for recordings already linked to them.");
+                    ui.separator();
+                    ui.strong("Open and navigate");
+                    ui.label("Drop a recording here or use Open recording. Keep all split parts together. When converting JSONL, Studio includes any same-named RNG file.");
+                    ui.label("Space plays or pauses. Tap ← or → for one tick. Hold an arrow to shuttle at the selected speed and release to pause.");
+                    ui.label("Priority number is recorded directly. AI role interprets the per-target priority. Current prey matches the reference to an actor in this tick.");
+                    ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
+                    ui.label("Click an actor label to inspect ordered property changes in a new recording. In the Art library use ↑ and ↓ to move between selected results.");
+                    ui.label("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline.");
+                    ui.label("Sounds lists the current tick’s audio requests. Turn on Sound playback for forward playback or preview a single verified clip. Inputs shows player names where the game exposed them.");
+                    ui.label("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings.");
+                    ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
+                    ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
+                    ui.label("Drag to pan and scroll to zoom. Centre on camera follows recorded bounds when available. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
+                    ui.label("Use the -art.cctlog from telemetry-logs/ready. Auto artwork can add animations to a static 0.5 recording using the matching data folder. Older recordings without frame counters keep standing poses. Embed artwork accepts custom manifests.");
+                    ui.separator();
+                    ui.strong("Art library");
+                    ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. On the Art tab, click a sprite or shape to preview it. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. An unchecked row hides art from the view. Checking it never forces a hidden object to appear.");
+                    ui.label("Use Display → Entity labels to hide text for individual categories. Level artwork controls scenery.");
+                    ui.separator();
+                    ui.strong("Inspect an enemy or a slot");
+                    ui.label("Display lists fields seen anywhere in this recording. The vanilla reference also lists absent script names for lookup. Search for wander or magic_timer and pin values from Inspect. A dash means there is no observed value.");
+                    ui.label("Click a marker, label or Entities row. E1 means enemy slot 1. #40 means recorded ID 40. Follow enemy stays with the ID. Follow slot stays with E1 when that ID changes.");
+                    ui.label("Next ID jumps to the next occupant’s first sample. Previous ID goes to the preceding occupant’s last sample. First tick returns to the start of the current occupant.");
+                    ui.label("Compare with shows the previous occupant’s final observed values next to current ones. Equal readings start with =. A dash means a value was absent.");
+                    ui.label("Check attributes under Display or Inspect to show them on the map and in Entities. Raw fields filters the expanded records. These settings affect the viewer only.");
+                    ui.separator();
+                    ui.label("Recordings stay local. The default sharing limit of 19,000,000 bytes includes each part’s header.");
+                });
+        }
+    }
+}
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render(ui);
+    }
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sync_layout();
+        self.settings.save();
+    }
+}
+pub fn run(path: Option<PathBuf>) -> anyhow::Result<()> {
+    eframe::run_native(
+        "Castle Telemetry Studio",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title(crate::APP_TITLE)
+                .with_inner_size([1360., 860.])
+                .with_min_inner_size([900., 600.]),
+            ..Default::default()
+        },
+        Box::new(move |cc| Ok(Box::new(App::new(cc, path)))),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton};
+    #[test]
+    #[ignore = "Set CT_UI_SESSION to the 213044 recording with revision 2 artwork"]
+    fn original_level6_guides() {
+        let mut session = Session::open(
+            std::path::Path::new(&std::env::var_os("CT_UI_SESSION").unwrap()),
+            |_| {},
+        )
+        .unwrap();
+        let info = session.info.clone();
+        let manifest = &info.assets.as_ref().unwrap().manifest;
+        let w = &manifest
+            .scenes
+            .iter()
+            .find(|s| s.name == "level6")
+            .unwrap()
+            .world
+            .as_ref()
+            .unwrap();
+        let guides = w.guides();
+        assert_eq!(
+            guides
+                .iter()
+                .filter(|g| g.kind == artwork::GuideKind::Bsp)
+                .count(),
+            24
+        );
+        assert_eq!(
+            guides
+                .iter()
+                .filter(|g| g.kind == artwork::GuideKind::Waypoint)
+                .count(),
+            5
+        );
+        let map = manifest
+            .scenes
+            .iter()
+            .find(|s| s.name == "map")
+            .unwrap()
+            .world
+            .as_ref()
+            .unwrap();
+        assert_eq!(map.map_paper(), Some([153, 153, 102, 255]));
+        let (ctx, mut app) = fixture();
+        app.info = Some(info.clone());
+        app.select_context(10);
+        let mut cache = pages::Cache::default();
+        app.cursor = app
+            .indices
+            .iter()
+            .position(|&i| info.ticks[i].tick == 990)
+            .unwrap();
+        let idx = app.indices[app.cursor];
+        app.requested = Some(idx);
+        let d = session.detail(idx).unwrap();
+        let orb = d.records.iter().find(|v| v["role"] == "animal").unwrap();
+        let shadow = manifest.sprites.iter().find(|s| s.orb_shadow(orb)).unwrap();
+        app.textures = cache.for_tick(&ctx, &mut session, idx, &d).unwrap();
+        let sid = app.textures[&info
+            .assets
+            .as_ref()
+            .unwrap()
+            .image(&shadow.image)
+            .unwrap()
+            .sha256]
+            .id();
+        app.detail = Some(d);
+        app.fit = true;
+        app.follow = true;
+        for (bsp, wp, orb) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            app.settings.geometry = bsp;
+            app.settings.waypoints = wp;
+            app.settings.orb_shadows = orb;
+            let _ = frame(&ctx, &mut app, vec![]);
+            let out = frame(&ctx, &mut app, vec![]);
+            let ids = out
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Mesh(m) = &s.shape {
+                        Some(m.texture_id)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<BTreeSet<_>>();
+            assert_eq!(orb, ids.contains(&sid));
+            for (kind, on) in [
+                (artwork::GuideKind::Bsp, bsp),
+                (artwork::GuideKind::Waypoint, wp),
+            ] {
+                let live = app.world.overlay_ids(kind);
+                assert!(!live.is_empty());
+                assert_eq!(on, !ids.is_disjoint(&live));
+            }
+        }
+    }
+    #[test]
+    fn projectile_filter_and_body_registration_survive_late_seeks() {
+        use castle_telemetry_studio::slots::Slot;
+        let (ctx, mut app) = fixture();
+        let mut shot = serde_json::json!({"event":"entity","role":"projectile","uid":90,"slot":3,"frame":45,"frames":227,
+            "body_frame":3,"body_frames":15,"body_rotation":-18.0,"x_scale":-100.,"body_x_scale":50.,
+            "body_offset_x":5.,"body_offset_y":-70.,"properties":{"x":{"status":"ok","value":35},"y":{"status":"ok","value":-160},
+            "item_type":{"status":"ok","value":"arrow"},"active":{"status":"ok","value":false},"speed_x":{"status":"ok","value":-12}}});
+        let slot = Slot::from_record(10, &shot);
+        assert_eq!(slot.unwrap().label(), "FX3");
+        assert_eq!(lift(&shot, true), [-5., -70.]);
+        assert!((shot_angle(&shot, true).to_degrees() - 18.).abs() < 0.01);
+        assert!((shot_angle(&shot, false).to_degrees() + 18.).abs() < 0.01);
+        let rule = assets::Sprite {
+            role: "projectile".into(),
+            image: "fx".into(),
+            properties: BTreeMap::new(),
+            size: [60., 8.],
+            pivot: [0.25, 0.5],
+            animation: None,
+            scene: String::new(),
+        };
+        let layout = actor_layout(&shot, &rule, 1., true);
+        assert_eq!(layout.offset, Vec2::ZERO);
+        assert_eq!(layout.size, Vec2::new(30., 8.));
+        app.detail.as_mut().unwrap().records.push(shot.clone());
+        let list = actors(app.detail.as_ref().unwrap());
+        let projectile = *list.last().unwrap();
+        assert!(projectile.name().contains("arrow"));
+        assert_eq!(projectile.height(), Some(70.));
+        assert!(app.settings.visible(projectile));
+        app.settings.projectiles = false;
+        assert!(!app.settings.visible(projectile));
+        assert!(app.settings.visible(list[0]));
+        shot["role"] = "drop".into();
+        assert_eq!(slot, Slot::from_record(10, &shot));
+        app.settings.projectiles = true;
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(!out.shapes.is_empty());
+    }
+    #[test]
+    fn replaced_body_does_not_carry_air_height_into_a_root_fall() {
+        let mut v = serde_json::json!({"role":"enemy","frame":6,"child_frames":53,"child_frame":1,
+            "properties":{"body_y":{"status":"ok","value":-196.5}}});
+        assert_eq!(lift(&v, true), [0., 0.]);
+        v["body_offset_y"] = (-210.5).into();
+        assert_eq!(lift(&v, true), [0., -210.5]);
+        v.as_object_mut().unwrap().remove("body_offset_y");
+        v.as_object_mut().unwrap().remove("child_frames");
+        assert_eq!(lift(&v, true), [0., -196.5]);
+    }
+    #[test]
+    fn height_uses_one_local_displacement_and_keeps_the_ground() {
+        let mut a = serde_json::json!({"role":"player","x_scale":-100.,"y_scale":100.,
+            "body_offset_x":4., "body_offset_y":-140.,"properties":{"body_y":{"status":"ok","value":-140.}}});
+        assert_eq!(lift(&a, true), [-4., -140.]);
+        assert_eq!(lift(&a, false), [0., 0.]);
+        a["body_offset_y"] = (-142.5).into();
+        assert_eq!(lift(&a, true), [-4., -142.5]);
+        a["body_offset_y"] = Value::Null;
+        a["y_scale"] = 125.into();
+        assert_eq!(lift(&a, true), [-4., -175.]);
+        a["role"] = "animal".into();
+        assert_eq!(lift(&a, true), [0., 0.]);
+    }
+    #[test]
+    fn animated_pose_uses_the_real_pivot_and_never_samples_the_whole_sheet() {
+        use castle_telemetry_studio::animation::{Pose, Selected, Tile};
+        let pose = Pose {
+            body_total: 13,
+            ..Default::default()
+        };
+        let tile = Tile {
+            sheet: "a".into(),
+            blank: false,
+            uv: [0.125, 0.25, 0.5, 0.75],
+            bounds: [16., -115., 96., -15.],
+        };
+        let rule = assets::Sprite {
+            animation: Some(1),
+            image: "actor-player-test".into(),
+            role: "enemy".into(),
+            scene: String::new(),
+            properties: BTreeMap::new(),
+            size: [20., 10.],
+            pivot: [0., 0.],
+        };
+        let f = Some(Selected {
+            pose: &pose,
+            index: 4,
+            tile: &tile,
+            estimated: false,
+            cycle: 0,
+        });
+        let v = serde_json::json!({"facing":"left","x_scale":-100.,"body_x_scale":50.});
+        let visual = layout(&v, &rule, 2., true, f);
+        assert_eq!(visual.size, Vec2::new(80., 200.));
+        assert_eq!(visual.pivot, Vec2::new(1.2, 1.15));
+        let mirrored = uv(f, true);
+        assert_eq!(mirrored.min, Pos2::new(0.5, 0.25));
+        assert_eq!(mirrored.max, Pos2::new(0.125, 0.75));
+    }
+    #[test]
+    fn world_dimensions_and_pivot_survive_zoom_and_mirroring() {
+        let mut rule = assets::Sprite {
+            animation: None,
+            image: "actor-player-test".into(),
+            role: "player".into(),
+            scene: String::new(),
+            properties: BTreeMap::from([("helmet".into(), 1.into())]),
+            size: [80., 120.],
+            pivot: [0.25, 1.],
+        };
+        let sample = serde_json::json!({"facing":"left","x_scale":-125.,"y_scale":80.,"body_x_scale":50.,"body_y_scale":100.});
+        let a = actor_layout(&sample, &rule, 0.125, true);
+        assert_eq!(a.size, Vec2::new(6.25, 12.));
+        assert!(a.mirrored);
+        assert_eq!(a.pivot.x, 0.75);
+        let b = actor_layout(&sample, &rule, 8., false);
+        assert!(!b.mirrored);
+        assert_eq!(b.size, Vec2::new(400., 768.));
+        rule.properties.clear();
+        rule.role = "enemy".into();
+        assert_eq!(actor_layout(&sample, &rule, 1., false).size.x, 100.);
+        rule.role = "animal".into();
+        let orb = serde_json::json!({"body_y_scale":50.,"selector_y_scale":50.,"body_offset_y":-60.,"selector_offset_y":10.});
+        let c = actor_layout(&orb, &rule, 2., true);
+        assert_eq!(c.size.y, 60.);
+        assert_eq!(c.offset.y, -110.);
+    }
+    #[test]
+    fn reference_and_custom_fields_follow_the_file() {
+        let open = |name: &str| {
+            Session::open(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("examples")
+                    .join(name),
+                |_| {},
+            )
+            .unwrap()
+        };
+        let s = open("synthetic-attributes.cctlog");
+        let current = Field::discover(&s.info);
+        assert!(current.iter().any(|v| v.name() == "mod_wave"));
+        assert!(
+            current
+                .iter()
+                .any(|v| v.name() == "weapon_critical" && v.matches_search("crit chance"))
+        );
+        assert!(
+            current
+                .iter()
+                .any(|v| v.name() == "defense" && v.matches_search("defence"))
+        );
+        let old = Field::discover(&open("synthetic-slot-demo.cctlog").info);
+        let absent = Field::reference(&old);
+        assert!(absent.iter().any(|v| v.name() == "magic_timer"));
+        assert!(!old.iter().chain(&absent).any(|v| v.name() == "mod_wave"));
+    }
+
+    #[test]
+    fn prepared_tick_is_never_shown_early() {
+        let (_, mut app) = fixture();
+        let info = app.info.clone().unwrap();
+        app.toggle_play();
+        app.present(&info);
+        assert_eq!(app.detail.as_ref().unwrap().tick, 1);
+        let next = Detail {
+            context: 10,
+            tick: 2,
+            records: vec![],
+            rng: vec![],
+            state: None,
+            state_phase: String::new(),
+        };
+        app.accept_ahead(1, Some((next, Default::default())));
+        app.present(&info);
+        assert_eq!(app.detail.as_ref().unwrap().tick, 1);
+        app.cursor = 1;
+        app.present(&info);
+        assert_eq!(app.detail.as_ref().unwrap().tick, 2);
+        assert!(!app.playing && !app.busy);
+    }
+    #[test]
+    fn click_tag_shows_global_order_and_actor_filter() {
+        let (ctx, mut app) = fixture();
+        let d = app.detail.as_mut().unwrap();
+        d.records.push(serde_json::json!({"event":"attribute_writes","changes":[[1,101,2,"mod_mode",[2,0],[2,1]],[2,102,1,"health",[4,60],[4,42]],[3,103,2,"mod_mode",[2,1],[2,0]]]}));
+        d.records
+            .push(serde_json::json!({"event":"tick_end","writes":3,"begin_qpc":100}));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Dropped frames  0");
+        click(&ctx, &mut app, label_pos(&out, "E2  #2"));
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(app.changes.open);
+        label_pos(&out, "#001  mod_mode   false → true");
+        label_pos(&out, "#003  mod_mode   true → false");
+        click(&ctx, &mut app, label_pos(&out, "All actors"));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "#002  P1  #1  health   60 → 42");
+    }
+    #[test]
+    #[ignore = "Set CT_UI_SESSION to the level6 and level58 regression recording"]
+    fn terrain_and_real_combat() {
+        let mut session = Session::open(
+            std::path::Path::new(&std::env::var_os("CT_UI_SESSION").unwrap()),
+            |_| {},
+        )
+        .unwrap();
+        let info = session.info.clone();
+        let p = &info.analysis.report(10, 1723, 7110).players[0];
+        assert_eq!(
+            (p.dealt, p.effective, p.zero, p.unmeasured_hits),
+            (Some(20001.), Some(7067.), Some(11483.), 1)
+        );
+        let event = info
+            .analysis
+            .matches(10, 2491, 2491)
+            .find(|e| e.uid == 747)
+            .unwrap();
+        assert_eq!(
+            (event.slot, event.start, event.end, event.stop),
+            (4, 2230, 2491, Some(2492))
+        );
+        let (ctx, mut app) = fixture();
+        app.info = Some(info.clone());
+        app.select_context(10);
+        let mut cache = pages::Cache::default();
+        for tick in [1550, 3461] {
+            app.cursor = app
+                .indices
+                .iter()
+                .position(|&i| info.ticks[i].tick == tick)
+                .unwrap();
+            let idx = app.indices[app.cursor];
+            app.requested = Some(idx);
+            let d = session.detail(idx).unwrap();
+            app.textures = cache.for_tick(&ctx, &mut session, idx, &d).unwrap();
+            app.detail = Some(d);
+            app.fit = true;
+            app.follow = true;
+            for (camera, geometry) in [(true, true), (false, true), (true, false)] {
+                app.settings.geometry = geometry;
+                app.settings.camera = camera;
+                let _ = frame(&ctx, &mut app, vec![]);
+                let out = frame(&ctx, &mut app, vec![]);
+                let last=out.shapes.iter().rposition(|s|matches!(&s.shape,egui::Shape::Mesh(m) if m.texture_id!=egui::TextureId::Managed(0))).unwrap();
+                let over = &out.shapes[last + 1..];
+                let dots=over.iter().filter(|s|matches!(&s.shape,egui::Shape::Circle(c) if c.fill==Color32::from_rgb(154,208,255))).count();
+                let ids = app.world.overlay_ids(artwork::GuideKind::Bsp);
+                let bsp = out
+                    .shapes
+                    .iter()
+                    .filter(
+                        |s| matches!(&s.shape,egui::Shape::Mesh(m) if ids.contains(&m.texture_id)),
+                    )
+                    .count();
+                println!("tick {tick}   {dots} camera dots and {bsp} visible BSP symbols");
+                assert_eq!(dots > 10, camera);
+                assert_eq!(bsp > 0, geometry);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "Set CT_UI_SESSION to the 201231 session with rebuilt artwork"]
+    fn verified_art_and_crit() {
+        let mut session = Session::open(
+            std::path::Path::new(&std::env::var_os("CT_UI_SESSION").unwrap()),
+            |_| {},
+        )
+        .unwrap();
+        let info = session.info.clone();
+        let p = &info.analysis.report(10, 1723, 7110).players[0].critical;
+        assert_eq!((p.rolls, p.crits, p.shown, p.on_zero), (487, 7, 7, 5));
+        assert!((p.p_value.unwrap() - 0.514524919129811).abs() < 1e-10);
+        let mut popups = 0;
+        let mut smoke = 0;
+        let mut fires = 0;
+        let mut crits = 0;
+        for tick in [1638, 1640, 1646, 1883, 1884, 2490, 2573, 5200] {
+            let idx = info
+                .ticks
+                .iter()
+                .position(|t| t.context == 10 && t.tick == tick)
+                .unwrap();
+            let d = session.detail(idx).unwrap();
+            for actor in attributes::styled(&d, Some(&info)) {
+                let v = actor.record;
+                if tick == 5200 {
+                    match v["fx_label"].as_str() {
+                        Some("smokefade") => smoke += 1,
+                        Some("fire" | "fire_fx2") => fires += 1,
+                        _ => continue,
+                    }
+                } else if v["display_number"].as_i64().is_some() {
+                    popups += 1;
+                    crits += usize::from(v["display_critical"] == true);
+                } else {
+                    continue;
+                }
+                assert!(
+                    actor.animation.is_some(),
+                    "unmatched record at tick {tick} {v:?}"
+                );
+            }
+        }
+        println!(
+            "{popups} popup placements including {crits} marked critical, {smoke} smoke and {fires} fire clips matched"
+        );
+        assert!(popups >= 3 && crits > 0);
+        assert_eq!((smoke, fires), (15, 5));
+    }
+    #[test]
+    #[ignore = "Set CT_BENCH_LOG to a local recording for a read-only CPU playback benchmark"]
+    fn session_benchmark() {
+        let path = std::path::PathBuf::from(std::env::var_os("CT_BENCH_LOG").unwrap());
+        let context = std::env::var("CT_BENCH_CONTEXT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(24);
+        let start = Instant::now();
+        let mut session =
+            Session::open(&path, |message| println!("{:?} {message}", start.elapsed())).unwrap();
+        println!(
+            "Open {:?}  {} ticks  {} types",
+            start.elapsed(),
+            session.info.ticks.len(),
+            session.info.counts.len()
+        );
+        let (ctx, mut app) = fixture();
+        app.info = Some(session.info.clone());
+        app.select_context(context);
+        let mut cache = pages::Cache::default();
+        for first in [24950, 25100, 25100] {
+            let mut times = [Duration::ZERO; 4];
+            let mut count = 0;
+            for tick in first..first + 150 {
+                let Ok(cursor) = app
+                    .indices
+                    .binary_search_by_key(&tick, |&i| session.info.ticks[i].tick)
+                else {
+                    continue;
+                };
+                let idx = app.indices[cursor];
+                app.cursor = cursor;
+                app.requested = Some(idx);
+                let at = Instant::now();
+                let d = session.detail(idx).unwrap();
+                times[0] += at.elapsed();
+                let at = Instant::now();
+                app.textures = cache.for_tick(&ctx, &mut session, idx, &d).unwrap();
+                times[1] += at.elapsed();
+                app.detail = Some(d);
+                let at = Instant::now();
+                let f = frame(&ctx, &mut app, vec![]);
+                times[2] += at.elapsed();
+                let at = Instant::now();
+                let _ = ctx.tessellate(f.shapes, f.pixels_per_point);
+                times[3] += at.elapsed();
+                count += 1;
+            }
+            println!(
+                "{first}  {count} ticks  details/pages/frame/mesh {times:?}  total {:?}",
+                times.iter().sum::<Duration>()
+            );
+        }
+    }
+    fn fixture() -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.settings = Settings::default();
+        let p = |v: f64| serde_json::json!({"status":"ok","value":v});
+        let camera = serde_json::json!({"event":"camera_state","frame_valid":true,"properties":{"left":p(-424.),"right":p(424.),"top":p(-480.),"bottom":p(0.)}});
+        let mut records = vec![camera];
+        for (i, x, y) in [(1, -130., -180.), (2, 200., -160.), (3, 650., -140.)] {
+            records.push(serde_json::json!({"event":"entity","role":if i==1{"player"}else{"enemy"},"slot":i,"uid":i,"properties":{"x":p(x),"y":p(y),"health":p(60.),"health_max":p(100.),"active":p(1.)}}));
+        }
+        let ticks = vec![
+            session::Tick {
+                context: 10,
+                tick: 1,
+                qpc: 10_000,
+                snapshot: Some(
+                    session::Snapshot {
+                        scene: "synthetic-camera-demo".into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+                entities: 3,
+                ..Default::default()
+            },
+            session::Tick {
+                context: 10,
+                tick: 2,
+                qpc: 20_000,
+                ..Default::default()
+            },
+        ];
+        app.info = Some(Arc::new(Info {
+            contexts: vec![10],
+            ticks,
+            fields: [
+                "entity.properties.x.value",
+                "entity.properties.y.value",
+                "entity.properties.active.value",
+                "entity.properties.health.value",
+                "entity.properties.health_max.value",
+                "entity.uid",
+                "entity.role",
+                "entity.slot",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            frequency: 1_000_000,
+            ..Default::default()
+        }));
+        app.select_context(10);
+        app.requested = Some(0);
+        app.detail = Some(Detail {
+            context: 10,
+            tick: 1,
+            records,
+            rng: vec![],
+            state: None,
+            state_phase: String::new(),
+        });
+        (ctx, app)
+    }
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360., 860.))),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        output.textures_delta.clear();
+        output
+    }
+    #[test]
+    fn space_tap_hold_reverse_release_and_text_focus() {
+        use egui::Key::{ArrowLeft, ArrowRight, Space};
+        let (ctx, mut app) = fixture();
+        app.indices = (0..90).collect();
+        app.cursor = 30;
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let step = |app: &mut App, time: f64, events: Vec<Event>, focused: bool| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    focused,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.shortcuts(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+        };
+        step(&mut app, 0., vec![key(Space, true)], true);
+        assert!(app.playing);
+        step(&mut app, 0.03, vec![key(Space, false)], true);
+        step(
+            &mut app,
+            0.04,
+            vec![key(Space, true), key(Space, false)],
+            true,
+        );
+        assert!(!app.playing);
+        step(
+            &mut app,
+            0.1,
+            vec![key(ArrowRight, true), key(ArrowRight, false)],
+            true,
+        );
+        assert_eq!(app.cursor, 31);
+        assert!(app.held.is_none());
+        step(&mut app, 0.2, vec![key(ArrowLeft, true)], true);
+        assert_eq!(app.cursor, 30);
+        step(&mut app, 0.29, vec![], true);
+        assert_eq!(app.cursor, 30);
+        step(&mut app, 0.5, vec![key(ArrowLeft, true)], true);
+        assert_eq!(app.cursor, 26);
+        step(&mut app, 0.52, vec![key(ArrowLeft, false)], true);
+        step(&mut app, 1.52, vec![], true);
+        assert_eq!(app.cursor, 26);
+        step(&mut app, 1.53, vec![key(ArrowRight, true)], true);
+        step(&mut app, 1.94, vec![], true);
+        assert!(app.cursor > 30);
+        step(&mut app, 2., vec![], false);
+        assert!(app.held.is_none() && !app.playing);
+        let where_now = app.cursor;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.1),
+                ..Default::default()
+            },
+            |ui| {
+                ui.text_edit_singleline(&mut app.actor_search)
+                    .request_focus();
+            },
+        );
+        output.textures_delta.clear();
+        step(
+            &mut app,
+            2.2,
+            vec![key(ArrowLeft, true), key(Space, true)],
+            true,
+        );
+        assert_eq!(app.cursor, where_now);
+        assert!(!app.playing);
+    }
+    #[test]
+    fn timeline_edges_align_with_the_slider_at_any_length() {
+        let rect = Rect::from_min_size(Pos2::new(8., 3.), Vec2::new(760., 20.));
+        for n in [1, 2, 5, 73] {
+            assert_eq!(scene_edge(rect, 0, n), rect.left());
+            assert_eq!(scene_edge(rect, n, n), rect.right());
+            for tick in 0..n {
+                let center = tick_center(rect, tick, n);
+                assert!(
+                    center >= scene_edge(rect, tick, n) && center <= scene_edge(rect, tick + 1, n)
+                );
+            }
+        }
+        assert_eq!(tick_center(rect, 0, 5), 16.);
+        assert_eq!(tick_center(rect, 4, 5), 760.);
+    }
+    #[test]
+    fn graphs_and_palette_panels_open() {
+        let (ctx, mut app) = fixture();
+        app.open_graph(true);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Copy code");
+        label_pos(&out, "Run");
+        app.graphs = Default::default();
+        app.prefs.open = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Colour scheme");
+    }
+    fn handoff_fixture() -> (egui::Context, App) {
+        use castle_telemetry_studio::analysis::Instance;
+        let (ctx, mut app) = fixture();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        info.analysis.instances.push(Instance {
+            context: 10,
+            scene: "test".into(),
+            visit: 1,
+            origin_slot: 2,
+            origin_uid: 2,
+            source_slot: 2,
+            source_uid: 2,
+            slot: 2,
+            uid: 3,
+            role: 1,
+            generation: 1,
+            moved: 1,
+            death: 2,
+            start: 2,
+            end: 2,
+            stop: None,
+            reason: "End of recording",
+            direction: [1., 0.],
+            verified: false,
+        });
+        (ctx, app)
+    }
+    #[test]
+    fn range_search_includes_prior_spawn_and_jumps_to_selection() {
+        use castle_telemetry_studio::analysis::NAME;
+        let (ctx, mut app) = handoff_fixture();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        let event = &mut info.analysis.instances[0];
+        event.start = 1;
+        event.death = 1;
+        let press = |app: &mut App, name: &str| {
+            frame(&ctx, app, vec![]);
+            let out = frame(&ctx, app, vec![]);
+            click(&ctx, app, label_pos(&out, name));
+        };
+        press(&mut app, "Analysis");
+        press(&mut app, NAME);
+        press(&mut app, "Tick range");
+        press(&mut app, "Whole context");
+        app.cursor = 1;
+        press(&mut app, "Start here");
+        app.cursor = 0;
+        press(&mut app, "In range 2");
+        assert_eq!(app.cursor, 1);
+        assert_eq!(
+            app.selected,
+            Some(Identity::Tracked {
+                context: 10,
+                uid: 3
+            })
+        );
+        press(&mut app, "Spawned in range");
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "0 observed   ·   0 candidates");
+        press(&mut app, "Active in range");
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "0 observed   ·   1 candidates");
+        press(&mut app, "Entire recording");
+        press(&mut app, "Spawn 1");
+        assert_eq!(app.cursor, 0);
+    }
+    #[test]
+    fn analysis_jumps_keep_live_values_visible() {
+        use castle_telemetry_studio::analysis::NAME;
+        let (ctx, mut app) = handoff_fixture();
+        app.settings.attributes.extend(
+            [
+                "x",
+                "y",
+                "wander",
+                "priority",
+                "temp_speed_x",
+                "temp_speed_y",
+            ]
+            .map(|s| Field::Property(s.into())),
+        );
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Live values");
+        label_pos(&out, "Positions");
+        click(&ctx, &mut app, label_pos(&out, "Analysis"));
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, NAME));
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Entire recording");
+        click(&ctx, &mut app, label_pos(&out, "Spawn 2"));
+        assert_eq!(app.cursor, 1);
+        assert_eq!(app.tab, 0);
+        assert_eq!(
+            app.selected,
+            Some(Identity::Tracked {
+                context: 10,
+                uid: 3
+            })
+        );
+        assert!(!app.playing);
+    }
+    #[test]
+    fn difficulty_follows_timeline_instead_of_pending_detail() {
+        let (ctx, mut app) = fixture();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        Arc::make_mut(info.ticks[0].snapshot.as_mut().unwrap()).insane_mode = Some(true);
+        info.ticks[1].snapshot = Some(Arc::new(session::Snapshot {
+            scene: "synthetic-camera-demo".into(),
+            insane_mode: Some(false),
+            ..Default::default()
+        }));
+        app.scenes = scenes::spans(&info.ticks, &app.indices);
+        let out = frame(&ctx, &mut app, vec![]);
+        let scene_y = label_pos(&out, "Next scene").y;
+        let label = label_pos(&out, "Insane mode");
+        assert!((label.y - scene_y).abs() < 5.);
+        assert!(label.x > label_pos(&out, "Next scene").x);
+        app.cursor = 1;
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!((label_pos(&out, "Normal mode").y - scene_y).abs() < 5.);
+        Arc::make_mut(app.info.as_mut().unwrap()).ticks[1].snapshot = None;
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!((label_pos(&out, "Mode unknown").y - scene_y).abs() < 5.);
+    }
+    #[test]
+    fn hidden_orb_text_does_not_hide_or_disable_the_orb() {
+        let (ctx, mut app) = fixture();
+        let d = app.detail.as_mut().unwrap();
+        d.records[2]["role"] = "animal".into();
+        let orb = actors(d)
+            .into_iter()
+            .find(|a| a.role() == "animal")
+            .unwrap();
+        assert!(app.settings.visible(orb));
+        assert!(app.settings.label_enabled(orb));
+        app.settings.hidden_labels.insert("animal".into());
+        assert!(!app.settings.label_enabled(orb));
+        assert!(app.settings.visible(orb));
+        let mut m = [labels::Marker {
+            actor: orb,
+            anchor: Pos2::new(180., 180.),
+            body: Rect::from_center_size(Pos2::new(180., 180.), Vec2::splat(24.)),
+            on_screen: true,
+            label: app.settings.label_enabled(orb),
+        }];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (hit, skipped, _) = labels::draw(
+                ui.painter(),
+                Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.)),
+                &mut m,
+                &[],
+                (true, true, true),
+                Some(orb.id),
+                Some(Pos2::new(180., 180.)),
+            );
+            assert_eq!(hit, Some(orb.id));
+            assert_eq!(skipped, 0);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|v| matches!(&v.shape, egui::Shape::Text(_)))
+        );
+    }
+
+    fn label_pos(out: &egui::FullOutput, label: &str) -> Pos2 {
+        out.shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    (t.galley.text() == label).then_some(t.visual_bounding_rect().center())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("Missing UI text: {label}"))
+    }
+    fn click(ctx: &egui::Context, app: &mut App, p: Pos2) {
+        frame(
+            ctx,
+            app,
+            vec![
+                Event::PointerMoved(p),
+                Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+        );
+        frame(
+            ctx,
+            app,
+            vec![Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
+        );
+    }
+    #[test]
+    fn both_file_tools_explain_the_next_step_before_the_picker() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("demo.cctlog");
+        std::fs::write(&input, b"ui-only").unwrap();
+        Arc::make_mut(app.info.as_mut().unwrap()).path = input.clone();
+        frame(&ctx, &mut app, vec![]);
+        let before = frame(&ctx, &mut app, vec![]);
+        click(&ctx,&mut app,label_pos(&before,"File"));
+        frame(&ctx,&mut app,vec![]);
+        let menu=frame(&ctx,&mut app,vec![]);
+        click(&ctx,&mut app,label_pos(&menu,"Recover log…"));
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(label_pos(&out, "Choose recording…").y < label_pos(&out, "Recover copy").y);
+        click(&ctx, &mut app, label_pos(&out, "Cancel"));
+        assert!(app.guide.is_none());
+        frame(&ctx, &mut app, vec![]);
+        let before = frame(&ctx, &mut app, vec![]);
+        click(&ctx,&mut app,label_pos(&before,"File"));
+        frame(&ctx,&mut app,vec![]);
+        let menu=frame(&ctx,&mut app,vec![]);
+        click(&ctx,&mut app,label_pos(&menu,"Auto artwork…"));
+        frame(&ctx, &mut app, vec![]);
+        let view = frame(&ctx, &mut app, vec![]);
+        assert!(
+            label_pos(&view, "Default Steam location").y < label_pos(&view, "Build artwork copy").y
+        );
+        assert!(view.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("CastleCrashers\\data"))));
+        click(&ctx, &mut app, label_pos(&view, "Cancel"));
+        assert!(app.guide.is_none());
+        assert_eq!(app.info.as_ref().unwrap().path, input);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn recovered_art_prompt_is_optional_even_on_a_small_window() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        info.path = tmp.path().join("test-recovered.cctlog");
+        std::fs::write(&info.path, b"ui-only").unwrap();
+        info.metadata.push(serde_json::json!({"event":"recovery","summary":"Recovered through level18 · context 10 · tick 22485 · interrupted at context 10, tick 22486"}));
+        app.start_artwork();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 500.))),
+                    ..Default::default()
+                },
+                |ui| app.render(ui),
+            );
+            out.textures_delta.clear();
+        }
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 500.))),
+                ..Default::default()
+            },
+            |ui| app.render(ui),
+        );
+        out.textures_delta.clear();
+        assert!(label_pos(&out, "Recording recovered").y > 0.);
+        let close = label_pos(&out, "Continue without artwork");
+        assert!(
+            close.x < 800. && close.y < 500. && close.y > 0.,
+            "{close:?}"
+        );
+        app.guide = None;
+        let out = frame(&ctx, &mut app, vec![]);
+        let trigger = label_pos(&out, "Add artwork…");
+        click(&ctx, &mut app, trigger);
+        assert!(app.guide.is_some());
+    }
+    #[test]
+    fn distinct_labels_for_overlapping_enemies_and_exact_values_in_table() {
+        let (ctx, mut app) = fixture();
+        let records = &mut app.detail.as_mut().unwrap().records;
+        records[3]["properties"] = records[2]["properties"].clone();
+        records[2]["properties"]["health"]["value"] = serde_json::json!(37.625);
+        records[3]["properties"]["health"]["value"] = serde_json::json!(0);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let a = label_pos(&out, "HP 37.625 / 100");
+        let b = label_pos(&out, "HP 0 / 100");
+        assert!(a.distance(b) > 30.);
+        click(&ctx, &mut app, a);
+        assert_eq!(
+            app.selected,
+            Some(Identity::Tracked {
+                context: 10,
+                uid: 2
+            })
+        );
+        assert!(app.sidebar == Sidebar::Inspect);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "37.625");
+        click(&ctx, &mut app, label_pos(&out, "x"));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "x  200");
+        app.tab = 1;
+        let out = frame(&ctx, &mut app, vec![]);
+        let first = label_pos(&out, "E3  #3");
+        assert!(first.y < label_pos(&out, "P1  #1").y);
+        click(&ctx, &mut app, first);
+        assert_eq!(
+            app.selected,
+            Some(Identity::Tracked {
+                context: 10,
+                uid: 3
+            })
+        );
+        app.select_context(15);
+        assert!(app.selected.is_none() && app.selected_slot.is_none());
+    }
+
+    #[test]
+    fn following_id_and_slot_are_independent_even_after_a_gap() {
+        let (ctx, mut app) = fixture();
+        app.select_actor(Some(Identity::Tracked {
+            context: 10,
+            uid: 2,
+        }));
+        let detail = app.detail.as_mut().unwrap();
+        detail.tick = 2;
+        detail.records[2]["uid"] = serde_json::json!(71);
+        detail.records[2]["slot"] = serde_json::json!(1);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "No sample for #2 at tick 2.");
+        click(&ctx, &mut app, label_pos(&out, "Follow slot"));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "No sample for E2 at tick 2.");
+        let records = &mut app.detail.as_mut().unwrap().records;
+        records[1]["slot"] = serde_json::json!(2); // P2 is a different slot.
+        records[2]["slot"] = serde_json::json!(2);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert_eq!(
+            app.selected,
+            Some(Identity::Tracked {
+                context: 10,
+                uid: 71
+            })
+        );
+        click(&ctx, &mut app, label_pos(&out, "Follow enemy"));
+        assert!(!app.settings.by_slot);
+        app.detail.as_mut().unwrap().records[2]["uid"] = serde_json::json!(83);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "No sample for #71 at tick 2.");
+    }
+
+    #[test]
+    #[ignore = "Open a large local recording in the UI worker, set CT_LARGE_SESSION"]
+    fn large_recording_timeline_and_worker() {
+        let ctx = egui::Context::default();
+        let path = PathBuf::from(std::env::var_os("CT_LARGE_SESSION").expect("CT_LARGE_SESSION"));
+        let mut app = App::from_context(ctx.clone(), Some(path));
+        app.settings = Settings::default();
+        let ready = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(600);
+            loop {
+                let out = frame(&ctx, app, vec![]);
+                assert!(!app.error && Instant::now() < deadline, "{}", app.status);
+                if !app.busy
+                    && let Some(d) = &app.detail
+                {
+                    let info = app.info.as_ref().unwrap();
+                    let t = &info.ticks[app.indices[app.cursor]];
+                    if (d.context, d.tick) == (app.context, t.tick) {
+                        assert!(!out.shapes.is_empty());
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        ready(&mut app);
+        let info = app.info.clone().unwrap();
+        assert!(info.ticks.len() > 2_000_000);
+        let preferred = info.preferred_context();
+        assert_eq!(app.context, preferred);
+        let mut animated = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        for &context in info.contexts.iter().chain(std::iter::once(&preferred)) {
+            app.select_context(context);
+            let n = app.indices.len();
+            assert!(n > 0);
+            assert_eq!(app.scenes.first().unwrap().start, 0);
+            assert_eq!(app.scenes.last().unwrap().end, n);
+            let mut seeks = vec![0, n - 1, n / 2, 2_000_000.min(n - 1), 0];
+            if context == preferred && info.assets.is_some() {
+                seeks.extend(app.scenes.iter().map(|s| (s.start + s.end - 1) / 2));
+                seeks.extend([n / 2, n - 1, 0]);
+            }
+            for cursor in seeks {
+                app.cursor = cursor;
+                ready(&mut app);
+                if let Some(bundle) = &info.assets {
+                    let current = info.ticks[app.indices[cursor]].scene();
+                    let mut check = |id: &str| {
+                        let hash = &bundle.image(id).unwrap().sha256;
+                        assert!(app.textures.contains_key(hash), "{current} lacks {id}");
+                        seen.insert(hash.clone());
+                    };
+                    if let Some(scene) = bundle.manifest.scenes.iter().find(|s| s.name == current) {
+                        for layer in &scene.layers {
+                            check(&layer.image);
+                        }
+                    }
+                    for actor in attributes::styled(app.detail.as_ref().unwrap(), Some(&info)) {
+                        if let Some(sprite) = actor.sprite {
+                            check(&sprite.image);
+                        }
+                        if let Some(frame) = actor.animation {
+                            check(&frame.tile.sheet);
+                            animated += 1;
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "Context {context}  {n} ticks across {} visits",
+                app.scenes.len()
+            );
+        }
+        if let Some(bundle) = &info.assets {
+            eprintln!(
+                "Loaded {} different textures and selected {animated} animated frames",
+                seen.len()
+            );
+            if !bundle.manifest.animations.is_empty() {
+                assert!(animated > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn slot_navigation_uses_the_preceding_occupant_in_both_directions() {
+        let ctx = egui::Context::default();
+        let demo =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-slot-demo.cctlog");
+        let mut app = App::from_context(ctx.clone(), Some(demo));
+        app.settings = Settings::default();
+        let ready = |app: &mut App, tick| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let out = frame(&ctx, app, vec![]);
+                if !app.busy && app.detail.as_ref().is_some_and(|d| d.tick == tick) {
+                    return out;
+                }
+                assert!(!app.error && Instant::now() < deadline, "{}", app.status);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let out = ready(&mut app, 1);
+        click(&ctx, &mut app, label_pos(&out, "HP 89 / 90"));
+        let out = ready(&mut app, 1);
+        click(&ctx, &mut app, label_pos(&out, "Follow slot"));
+        let out = ready(&mut app, 1);
+        click(&ctx, &mut app, label_pos(&out, "Next ID"));
+        let out = ready(&mut app, 100);
+        label_pos(&out, "Compare with #17 at tick 90");
+        label_pos(&out, "0 → 125");
+        label_pos(&out, "= 7");
+        click(&ctx, &mut app, label_pos(&out, "Only matching values"));
+        let out = ready(&mut app, 100);
+        label_pos(&out, "= 7");
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="0 → 125"))
+        );
+        click(&ctx, &mut app, label_pos(&out, "Only matching values"));
+        app.cursor = 108;
+        let out = ready(&mut app, 109);
+        label_pos(&out, "0 → 113.75");
+        click(&ctx, &mut app, label_pos(&out, "First tick"));
+        let out = ready(&mut app, 100);
+        click(&ctx, &mut app, label_pos(&out, "Next ID"));
+        let out = ready(&mut app, 201);
+        label_pos(&out, "7 → 0");
+        click(&ctx, &mut app, label_pos(&out, "Previous ID"));
+        let out = ready(&mut app, 200);
+        label_pos(&out, "Compare with #17 at tick 90");
+        label_pos(&out, "= 7");
+        click(&ctx, &mut app, label_pos(&out, "Previous ID"));
+        let out = ready(&mut app, 90);
+        label_pos(&out, "HP 0 / 90");
+    }
+
+    #[test]
+    fn camera_pan_and_recentre_controls() {
+        let (ctx, mut app) = fixture();
+        let out = frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.center, [0., -240.]);
+        assert!(out.shapes.len() > 30);
+        let p = Pos2::new(850., 400.);
+        frame(
+            &ctx,
+            &mut app,
+            vec![
+                Event::PointerMoved(p),
+                Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+        );
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(p + Vec2::new(100., 40.))],
+        );
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerButton {
+                pos: p + Vec2::new(100., 40.),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
+        );
+        assert!(!app.follow);
+        assert!(app.center[0] < 0.);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Centre on camera"));
+        assert!(app.follow);
+        assert_eq!(app.center, [0., -240.]);
+    }
+    #[test]
+    fn camera_missing_message_and_all_inspectors_render() {
+        let (ctx, mut app) = fixture();
+        app.detail.as_mut().unwrap().records.remove(0);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(
+            &out,
+            "Camera not recorded or invalid for this tick. Showing world positions.",
+        );
+        for tab in 1..=5 {
+            app.tab = tab;
+            app.global_requested = Some(0);
+            let out = frame(&ctx, &mut app, vec![]);
+            let meshes = ctx.tessellate(out.shapes, out.pixels_per_point);
+            assert!(!meshes.is_empty());
+        }
+    }
+    #[test]
+    fn tick_step_button_selects_next_recorded_tick() {
+        let (ctx, mut app) = fixture();
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Next tick"));
+        assert_eq!(app.cursor, 1);
+        assert!(!app.playing);
+    }
+    #[test]
+    fn loading_status_does_not_move_the_world_canvas() {
+        let (ctx, mut app) = fixture();
+        let canvas = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == Color32::from_rgb(14, 21, 31) => Some(r.rect),
+                    _ => None,
+                })
+                .expect("world canvas")
+        };
+        frame(&ctx, &mut app, vec![]);
+        let ready = canvas(&frame(&ctx, &mut app, vec![]));
+        app.busy = true;
+        app.cursor = 1;
+        app.status = "Working…".into();
+        let pending = canvas(&frame(&ctx, &mut app, vec![]));
+        assert_eq!(ready, pending);
+        app.busy = false;
+        app.requested = Some(1);
+        app.detail.as_mut().unwrap().tick = 2;
+        assert_eq!(pending, canvas(&frame(&ctx, &mut app, vec![])));
+    }
+    #[test]
+    fn next_scene_jumps_to_visit_boundary() {
+        let (ctx, mut app) = fixture();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Next scene"));
+        assert_eq!(app.cursor, 1);
+        assert!(!app.playing);
+    }
+    #[test]
+    fn level_fit_centres_art_without_a_camera_and_never_overrides_manual_pan() {
+        let (ctx, mut app) = fixture();
+        let mut info = (**app.info.as_ref().unwrap()).clone();
+        info.assets = Some(Arc::new(assets::Catalog::new(assets::Manifest {
+            scenes: vec![assets::Scene {
+                name: "synthetic-camera-demo".into(),
+                layers: vec![assets::Layer {
+                    rect: [100., -1000., 4100., 500.],
+                    image: "test".into(),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })));
+        app.info = Some(Arc::new(info));
+        app.detail.as_mut().unwrap().records.clear();
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.center, [2100., -250.]);
+        assert!(app.span >= 4000.);
+        app.follow = false;
+        app.center = [381., -100.];
+        let out = frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.center, [381., -100.]);
+        click(&ctx, &mut app, label_pos(&out, "Fit level"));
+        assert_eq!(app.center, [2100., -250.]);
+    }
+    fn browse_art(w: artwork::World) -> (egui::Context, App, egui::FullOutput) {
+        let (ctx, mut app) = fixture();
+        let mut info = (**app.info.as_ref().unwrap()).clone();
+        info.assets = Some(Arc::new(assets::Catalog::new(assets::Manifest {
+            scenes: vec![assets::Scene {
+                name: "synthetic-camera-demo".into(),
+                world: Some(w),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })));
+        app.info = Some(Arc::new(info));
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Art library"));
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(label_pos(&out, "Symbols").x > 930.);
+        label_pos(&out, "Placements");
+        (ctx, app, out)
+    }
+    #[test]
+    fn side_library_switches_to_sounds_and_back() {
+        let (ctx,mut app,out)=browse_art(artwork::World{rect:[0.,0.,2.,2.],..Default::default()});
+        let pos=out.shapes.iter().filter_map(|s|match &s.shape{
+            egui::Shape::Text(t) if t.galley.text()=="Sounds"=>Some(t.visual_bounding_rect().center()),
+            _=>None
+        }).max_by(|a,b|a.x.total_cmp(&b.x)).unwrap();
+        click(&ctx,&mut app,pos);
+        let out=frame(&ctx,&mut app,vec![]);
+        assert!(app.world.sound_tab);
+        label_pos(&out,"Sound playback");
+        click(&ctx,&mut app,label_pos(&out,"Art"));
+        let out=frame(&ctx,&mut app,vec![]);
+        label_pos(&out,"Symbols");
+        assert_eq!(app.tab,0);
+    }
+    #[test]
+    fn arrow_navigation_is_local_to_the_selected_art_list() {
+        let mut w = artwork::World {
+            rect: [0., 0., 2., 2.],
+            ..Default::default()
+        };
+        for id in 17..85 {
+            w.clips.insert(id, vec![vec![], vec![]]);
+        }
+        let (ctx, mut app, out) = browse_art(w);
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        click(&ctx, &mut app, label_pos(&out, "Sprite #17  ·  2 frames"));
+        for (arrow, expect) in [
+            (egui::Key::ArrowDown, 18),
+            (egui::Key::ArrowUp, 17),
+            (egui::Key::ArrowUp, 17),
+        ] {
+            frame(&ctx, &mut app, vec![key(arrow)]);
+            let out = frame(&ctx, &mut app, vec![]);
+            label_pos(&out, &format!("Preview #{expect}"));
+        }
+        frame(&ctx, &mut app, vec![key(egui::Key::ArrowDown); 40]);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Preview #57");
+        label_pos(&out, "Sprite #57  ·  2 frames");
+        assert!(!app.playing);
+        assert_eq!(app.cursor, 0);
+    }
+    #[test]
+    fn right_library_selection_never_seeks_the_recording() {
+        let mut w = artwork::World {
+            rect: [0., 0., 2., 2.],
+            ..Default::default()
+        };
+        w.clips.insert(17, vec![vec![], vec![]]);
+        let (ctx, mut app, out) = browse_art(w);
+        let tick = app.detail.as_ref().unwrap().tick;
+        click(&ctx, &mut app, label_pos(&out, "Sprite #17  ·  2 frames"));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Preview #17");
+        click(&ctx, &mut app, label_pos(&out, "First"));
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Next"));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "2 / 2");
+        click(&ctx, &mut app, label_pos(&out, "Placements"));
+        assert!(!app.playing);
+        assert_eq!(app.detail.as_ref().unwrap().tick, tick);
+    }
+    #[test]
+    #[ignore = "CT_WORLD_JSON and CT_SYMBOL_SEARCH from a local artwork recording"]
+    fn inspect_local_art_preview() {
+        let w: artwork::World = serde_json::from_slice(
+            &std::fs::read(std::env::var_os("CT_WORLD_JSON").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let query = std::env::var("CT_SYMBOL_SEARCH").unwrap();
+        let (ctx, mut app, out) = browse_art(w);
+        click(&ctx, &mut app, label_pos(&out, "Search sprites and shapes"));
+        let out = frame(&ctx, &mut app, vec![Event::Text(query.clone())]);
+        let hit = out
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    let text = t.galley.text();
+                    ((text.starts_with("Sprite #") || text.starts_with("Shape #"))
+                        && text.to_lowercase().contains(&query))
+                    .then(|| t.visual_bounding_rect().center())
+                } else {
+                    None
+                }
+            })
+            .expect("matching symbol");
+        click(&ctx, &mut app, hit);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Mesh(m) if m.calc_bounds().center().x>950. && m.calc_bounds().height()>1.)),"no preview texture");
+    }
+    #[test]
+    fn large_art_fits_the_renderer_and_keeps_original_bytes() {
+        let bytes = include_bytes!("../examples/art/world.png");
+        let original = bytes.to_vec();
+        let data = pages::decode(bytes, 8).unwrap();
+        let size = data.resolution();
+        assert_eq!(size[0].max(size[1]), 8);
+        assert_eq!(&original, bytes);
+    }
+    #[test]
+    fn embedded_png_decodes_and_draws_as_a_static_texture() {
+        use castle_telemetry_studio::assets;
+        use sha2::{Digest, Sha256};
+        let (ctx, mut app) = fixture();
+        let png = include_bytes!("../examples/art/player.png").to_vec();
+        let hash = container::hex(&Sha256::digest(&png));
+        let mut info = (**app.info.as_ref().unwrap()).clone();
+        info.assets = Some(Arc::new(assets::Catalog::new(assets::Manifest {
+            version: 1,
+            images: vec![assets::Image {
+                id: "player".into(),
+                sha256: hash.clone(),
+                ..Default::default()
+            }],
+            sprites: vec![assets::Sprite {
+                animation: None,
+                image: "player".into(),
+                role: "player".into(),
+                scene: String::new(),
+                properties: BTreeMap::new(),
+                size: [40., 60.],
+                pivot: [0.5, 1.],
+            }],
+            ..Default::default()
+        })));
+        let image = pages::decode(&png, ctx.input(|i| i.max_texture_side)).unwrap();
+        app.textures.insert(
+            hash.clone(),
+            ctx.load_texture(hash, image, egui::TextureOptions::LINEAR),
+        );
+        app.info = Some(Arc::new(info));
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(out.shapes.iter().any(
+            |s| matches!(&s.shape,egui::Shape::Mesh(m) if m.texture_id!=egui::TextureId::Managed(0))
+        ));
+    }
+    #[test]
+    #[ignore = "Set CT_UI_SESSION for a real recording. Times CPU work, with no window or GPU."]
+    fn playback_cpu_profile() {
+        let path = std::env::var_os("CT_UI_SESSION").unwrap();
+        let mut session = Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let (ctx, mut app) = fixture();
+        app.info = Some(session.info.clone());
+        app.select_context(session.preferred_context());
+        let mut cache = pages::Cache::default();
+        let mut samples = vec![];
+        let start = std::env::var("CT_FIRST")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(3370u64);
+        let count = std::env::var("CT_COUNT")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(240usize);
+        let begin = app
+            .indices
+            .iter()
+            .position(|&idx| session.info.ticks[idx].tick == start)
+            .unwrap();
+        for cursor in begin..(begin + count).min(app.indices.len()) {
+            let idx = app.indices[cursor];
+            let clock = Instant::now();
+            let d = session.detail(idx).unwrap();
+            let at = clock.elapsed();
+            app.textures = cache.for_tick(&ctx, &mut session, idx, &d).unwrap();
+            let decoded = clock.elapsed();
+            app.requested = Some(idx);
+            app.cursor = cursor;
+            app.detail = Some(d);
+            let mut output = frame(&ctx, &mut app, vec![]);
+            let drawn = clock.elapsed();
+            let _ = ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+            let end = clock.elapsed();
+            let task = [at, decoded - at, drawn - decoded, end - drawn, end]
+                .map(|d| d.as_secs_f64() * 1000.);
+            samples.push(task);
+            if end > Duration::from_secs_f64(1. / 30.) {
+                println!("slow tick {}  {:.2?}", session.info.ticks[idx].tick, task);
+            }
+        }
+        let n = samples.len();
+        println!(
+            "{n} samples, {} over 33.33 ms, including cold start",
+            samples.iter().filter(|s| s[4] > 1000. / 30.).count()
+        );
+        for (i, name) in ["detail", "textures", "draw", "tessellate", "total"]
+            .iter()
+            .enumerate()
+        {
+            let mut v = samples.iter().map(|s| s[i]).collect::<Vec<_>>();
+            v.sort_by(f64::total_cmp);
+            println!(
+                "{name} ms    mean {:.2}    p50 {:.2}    p95 {:.2}    max {:.2}",
+                v.iter().sum::<f64>() / n as f64,
+                v[n / 2],
+                v[n * 95 / 100],
+                v[n - 1]
+            );
+        }
+    }
+    #[test]
+    #[ignore = "Exports native UI meshes for local software rendering; set CT_UI_DUMP_DIR"]
+    fn export_ui_meshes() {
+        let dir = PathBuf::from(std::env::var("CT_UI_DUMP_DIR").expect("CT_UI_DUMP_DIR"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ctx, mut app) = fixture();
+        if let Ok(path) = std::env::var("CT_UI_SESSION") {
+            let mut session = Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+            let context = std::env::var("CT_UI_CONTEXT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| session.preferred_context());
+            app.info = Some(session.info.clone());
+            app.select_context(context);
+            if let Ok(tick) = std::env::var("CT_UI_TICK") {
+                let tick = tick.parse::<u64>().unwrap();
+                app.cursor = app
+                    .indices
+                    .iter()
+                    .position(|i| session.info.ticks[*i].tick == tick)
+                    .unwrap();
+            }
+            app.world.map_preview = std::env::var_os("CT_UI_MAP_ART").is_some();
+            app.settings.screen_shake = std::env::var_os("CT_UI_SHAKE").is_some();
+            if std::env::var_os("CT_UI_NO_GUIDES").is_some() {
+                app.settings.waypoints = false;
+                app.settings.geometry = false;
+            }
+            if std::env::var_os("CT_UI_SELECTION").is_some() {
+                app.selection = Some(app.current_scene_range());
+            }
+            if let Some(&index) = app.indices.get(app.cursor) {
+                app.requested = Some(index);
+                let d = session.detail(index).unwrap();
+                app.textures = pages::Cache::default()
+                    .for_tick(&ctx, &mut session, index, &d)
+                    .unwrap();
+                app.detail = Some(d);
+                if let Ok(text) = std::env::var("CT_UI_SEARCH") {
+                    app.attribute_search = text;
+                }
+                if std::env::var_os("CT_UI_INPUTS").is_some() {
+                    app.tab = 6;
+                }
+                if std::env::var_os("CT_UI_AI").is_some() {
+                    app.settings.attributes.extend([
+                        Field::Property("priority".into()),
+                        Field::Record("ai_role".into()),
+                        Field::Record("prey_target".into()),
+                    ]);
+                }
+                if std::env::var_os("CT_UI_TABLE").is_some() {
+                    app.tab = 1;
+                    app.all_columns = true;
+                }
+                if let Ok(target) = std::env::var("CT_UI_ACTOR") {
+                    let id = actors(app.detail.as_ref().unwrap())
+                        .into_iter()
+                        .find(|a| {
+                            a.role()
+                                == if target.starts_with('p') {
+                                    "player"
+                                } else {
+                                    "enemy"
+                                }
+                                && a.record["slot"]
+                                    == target.trim_start_matches('p').parse::<u64>().unwrap()
+                        })
+                        .unwrap()
+                        .id;
+                    app.select_actor(Some(id));
+                    if std::env::var_os("CT_UI_SLOT").is_some() {
+                        app.settings.by_slot = true;
+                        let slot = app.selected_slot.unwrap();
+                        let tick = app.detail.as_ref().unwrap().tick;
+                        if let Identity::Tracked { uid, .. } = id
+                            && let Some(prior) =
+                                session.info.slots.neighbors(slot, tick, Some(uid)).previous
+                        {
+                            let reference = session.slot_sample(slot, prior).unwrap();
+                            app.reference = Some((slot, prior, Arc::new(reference)));
+                        }
+                    }
+                }
+            }
+            if let Ok(key)=std::env::var("CT_UI_ANALYSIS"){app.open_analysis(&key);}
+            app.status = format!("{} indexed ticks", session.info.ticks.len());
+        }
+        if std::env::var_os("CT_UI_HOME").is_some(){
+            app=App::from_context(ctx.clone(),None);
+        }
+        if std::env::var_os("CT_UI_UPDATES").is_some(){app.updates.preview()}
+        let width=std::env::var("CT_UI_WIDTH").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(1360);
+        let height=std::env::var("CT_UI_HEIGHT").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(860);
+        let menu=std::env::var("CT_UI_MENU").ok();
+        let mut target=None;
+        let mut textures = vec![];
+        let passes=if menu.is_some()||std::env::var_os("CT_UI_ANALYSIS").is_some(){8}else{4};
+        for pass in 0..passes {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width as f32, height as f32))),
+                    events:if let Some(pos)=target{
+                        if matches!(pass,2|3){vec![Event::PointerMoved(pos),Event::PointerButton{pos,button:PointerButton::Primary,pressed:pass==2,modifiers:Modifiers::NONE}]}else{vec![]}
+                    }else{vec![]},
+                    time: if passes>3{Some(pass as f64*0.12)}else{None},
+                    ..Default::default()
+                },
+                |ui| app.render(ui),
+            );
+            if pass==1 && let Some(m)=&menu {target=Some(label_pos(&out,m))}
+            for (id, deltas) in &out.textures_delta.set {
+                for (n, delta) in deltas.iter().enumerate() {
+                    let egui::epaint::ImageData::Color(image) = &delta.image;
+                    let name = format!("texture-{pass}-{id:?}-{n}.rgba");
+                    std::fs::write(
+                        dir.join(&name),
+                        image
+                            .pixels()
+                            .iter()
+                            .flat_map(|p| p.to_array())
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap();
+                    textures.push(serde_json::json!({"id":format!("{id:?}"),"size":image.resolution(),"pos":delta.pos,"file":name}));
+                }
+            }
+            out.textures_delta.clear();
+            if pass + 1 == passes {
+                let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
+                let meshes=primitives.into_iter().filter_map(|p|if let egui::epaint::Primitive::Mesh(m)=p.primitive {Some(serde_json::json!({"clip":[p.clip_rect.min.x,p.clip_rect.min.y,p.clip_rect.max.x,p.clip_rect.max.y],"texture":format!("{:?}",m.texture_id),"indices":m.indices,"vertices":m.vertices.iter().map(|v|serde_json::json!([v.pos.x,v.pos.y,v.uv.x,v.uv.y,v.color.to_array()])).collect::<Vec<_>>()}))}else{None}).collect::<Vec<_>>();
+                std::fs::write(dir.join("meshes.json"),serde_json::to_vec(&serde_json::json!({"width":width,"height":height,"textures":textures,"meshes":meshes})).unwrap()).unwrap();
+            }
+        }
+    }
+}

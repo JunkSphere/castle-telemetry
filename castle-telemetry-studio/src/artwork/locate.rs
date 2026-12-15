@@ -1,0 +1,614 @@
+//! A scene is a lookup key, never a path. Only enumerate a caller-selected
+//! data tree. In particular, never resolve ".." components from script paths.
+use super::{actors::Index, pak::LIMIT};
+use crate::{
+    assets::read_limited,
+    container::{Container, hex},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Default, Clone)]
+pub(super) struct Target {
+    pub names: BTreeSet<String>,
+    pub hashes: BTreeSet<String>,
+    pub folders: BTreeSet<String>,
+    pub ambiguous: bool,
+    pub unavailable: bool,
+}
+#[derive(Deserialize)]
+struct LevelPath {
+    value: Option<serde_json::Value>,
+}
+#[derive(Deserialize)]
+struct Event {
+    event: String,
+    context: Option<u32>,
+    tick: Option<u64>,
+    pak: Option<String>,
+    scene: Option<String>,
+    scene_status: Option<String>,
+    level_path: Option<LevelPath>,
+    sha256: Option<String>,
+    status: Option<String>,
+    stop_reason: Option<String>,
+}
+fn key(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c.is_control() || r#"\/:"*?<>|"#.contains(c))
+}
+
+// Decode independent frames and parse the high-volume entity rows in
+// parallel. Fold results in input order so cross-frame records, aliases,
+// actor lifetimes and call nesting all see the exact original sequence.
+fn scan_lines(
+    c: &mut Container,
+    mut visit: impl FnMut(&[u8], Option<super::actors::Parsed>) -> Result<()>,
+) -> Result<()> {
+    use crate::container::MAX_FRAME;
+    let mut pending = Vec::new();
+    let mut sequence = c
+        .stream_frames(0)
+        .iter()
+        .map(|&k| (k, true))
+        .chain(c.stream_frames(1).iter().map(|&k| (k, false)))
+        .collect::<Vec<_>>();
+    sequence.sort_unstable_by_key(|a| a.0);
+    super::work::ordered(
+        sequence.len(),
+        |i| {
+            let (id, json) = sequence[i];
+            Ok((c.packet(id)?, json))
+        },
+        |(packet, json)| {
+            let bytes = packet.decode()?;
+            let mut rows = Vec::new();
+            if !json {
+                return Ok((Vec::new(), rows));
+            }
+            let mut start = 0;
+            for last in memchr::memchr_iter(b'\n', &bytes) {
+                let end = last + 1;
+                let line = &bytes[start..end];
+                ensure!(
+                    line.len() <= MAX_FRAME,
+                    "JSON row is larger than the frame format"
+                );
+                // The first line can be a continuation. It is always parsed by
+                // the ordered consumer. No row is ever parsed speculatively.
+                if start > 0 && line.starts_with(br#"{"event":"entity","#) {
+                    if let Some(record) = super::actors::Parsed::read(line) {
+                        rows.push((end, record));
+                    }
+                }
+                start = end;
+            }
+            Ok((bytes, rows))
+        },
+        |(bytes, rows)| {
+            let mut start = 0;
+            let mut rows = rows.into_iter().peekable();
+            for last in memchr::memchr_iter(b'\n', &bytes) {
+                let end = last + 1;
+                let line = &bytes[start..end];
+                ensure!(pending.len() + line.len() <= MAX_FRAME, "Oversize JSON row");
+                if !pending.is_empty() {
+                    pending.extend_from_slice(line);
+                    visit(&pending, None)?;
+                    pending.clear();
+                } else if line.len() > 1 {
+                    let prepared = rows.next_if(|(at, _)| *at == end).map(|(_, record)| record);
+                    visit(line, prepared)?;
+                }
+                start = end;
+            }
+            ensure!(
+                pending.len() + bytes.len() - start <= MAX_FRAME,
+                "Oversize JSON row"
+            );
+            pending.extend_from_slice(&bytes[start..]);
+            Ok(())
+        },
+    )?;
+    if !pending.is_empty() {
+        c.warnings
+            .push("Incomplete final JSON record discarded".into());
+    }
+    Ok(())
+}
+#[cfg(test)]
+fn scan(c: &mut Container, automatic: bool) -> Result<BTreeMap<String, Target>> {
+    scan_with_actors(c, automatic, &mut Index::default())
+}
+pub(super) fn scan_with_actors(
+    c: &mut Container,
+    automatic: bool,
+    actors: &mut Index,
+) -> Result<BTreeMap<String, Target>> {
+    ensure!(
+        c.clean,
+        "Recording has no clean end. Wait until Castle Crashers exits normally."
+    );
+    ensure!(
+        !automatic || c.lengths[2] == 0,
+        "This file already includes assets. Open the original recording to regenerate them."
+    );
+    let mut scenes = BTreeMap::<String, Target>::new();
+    let mut closed = false;
+    let mut ticks = 0;
+    scan_lines(c, |line, preparsed| {
+        if let Some(e) = preparsed {
+            actors.prepared(e);
+            return Ok(());
+        }
+        // Native pages keep event first. Selection exports and converted
+        // JSON can reorder keys or add whitespace. Keep the native path
+        // allocation-free without requiring that layout from other writers.
+        let parsed;
+        let canonical = line
+            .strip_prefix(b"{\"event\":\"")
+            .and_then(|s| s.get(..memchr::memchr(b'"', s)?))
+            .filter(|s| !s.contains(&b'\\'));
+        let event = match canonical {
+            Some(kind) => std::str::from_utf8(kind)?,
+            None => {
+                parsed = serde_json::from_slice::<Event>(line)?;
+                &parsed.event
+            }
+        };
+        if event == "display_text" {
+            let row = serde_json::from_slice::<serde_json::Value>(line)?;
+            if let Some(id) = crate::assets::field_id(&row) {
+                actors.field_ids.insert(id);
+            }
+            return Ok(());
+        }
+        if event == "session" {
+            actors.paranoid =
+                serde_json::from_slice::<serde_json::Value>(line)?["paranoid"] == true;
+            return Ok(());
+        }
+        if actors.paranoid
+            && matches!(event, "call_enter" | "vm_args")
+            && memchr::memchr_iter(b'.', line).any(|i| {
+                line.get(i..i + 4)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(b".swf"))
+            })
+        {
+            let v = serde_json::from_slice::<serde_json::Value>(line)?;
+            for cell in v["args"].as_array().into_iter().flatten() {
+                if cell["status"] == "ok"
+                    && cell["string_status"] == 1
+                    && let Some(file) = cell["value"].as_str()
+                    && let Some(stem) = file
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .strip_suffix(".swf")
+                    && key(stem)
+                {
+                    actors.recorded_movies.insert(stem.to_owned());
+                }
+            }
+        }
+        if event == "visual_tree" {
+            actors.visual_trees = true;
+            return Ok(());
+        }
+        if event == "attack_tree" {
+            actors.attack_trees = true;
+            return Ok(());
+        }
+        if event == "screen_tree" {
+            actors.screens = true;
+            return Ok(());
+        }
+        if event == "display_tree" {
+            // Only inspect the first page. Match a possible sky movie by
+            // length here and verify the actual placement sequence at draw time.
+            const PREFIX: &[u8] = b"\"first\":0,\"nodes\":\"";
+            let raw;
+            let data = if let Some(pos) = memchr::memmem::find(line, PREFIX) {
+                &line[pos + PREFIX.len()..]
+            } else if canonical.is_none()
+                || !line.starts_with(b"{\"event\":\"display_tree\",\"seq\":")
+                || memchr::memmem::find(line, b"\"first\":0").is_some()
+            {
+                raw = serde_json::from_slice::<serde_json::Value>(line)?;
+                if raw["first"] != 0 {
+                    return Ok(());
+                }
+                raw["nodes"].as_str().unwrap_or_default().as_bytes()
+            } else {
+                return Ok(());
+            };
+            if let Some(bytes) = data.get(88 + 20..88 + 24)
+                && let Ok(text) = std::str::from_utf8(bytes)
+                && let Ok(total) = u16::from_str_radix(text, 16)
+            {
+                actors.sky_lengths.insert(total.swap_bytes());
+            }
+            return Ok(());
+        }
+        match event {
+            "entity" | "appearance" | "identity" | "call_enter" | "call_exit" => {
+                actors.observe(line);
+                return Ok(());
+            }
+            "tick_end" | "scene_state" | "art_source" | "actor_source" | "stopped" => {}
+            _ => return Ok(()),
+        }
+        let ev: Event = serde_json::from_slice(line)?;
+        match ev.event.as_str() {
+            "stopped" => {
+                closed = ev.stop_reason.as_deref() == Some("normal_process_exit");
+                return Ok(());
+            }
+            "tick_end" => {
+                ticks += 1;
+                actors.tick(
+                    ev.context.unwrap_or_default(),
+                    ev.tick.unwrap_or_default(),
+                    ev.scene.as_deref(),
+                );
+            }
+            "actor_source" => {
+                if let Some(pak) = ev.pak.filter(|p| key(p)) {
+                    let source = actors.sources.entry(pak.to_ascii_lowercase()).or_default();
+                    if let Some(hash) = ev.sha256 {
+                        ensure!(
+                            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                            "Invalid character PAK fingerprint"
+                        );
+                        source.hashes.insert(hash.to_ascii_lowercase());
+                    }
+                    source.ambiguous |= ev.status.as_deref() == Some("ambiguous");
+                    source.unavailable |=
+                        matches!(ev.status.as_deref(), Some("missing" | "unreadable"));
+                }
+                return Ok(());
+            }
+            "scene_state" | "art_source" => {}
+            _ => return Ok(()),
+        }
+        if ev.scene_status.as_deref().is_some_and(|s| s != "loaded") {
+            return Ok(());
+        }
+        let Some(name) = ev.scene.filter(|n| key(n)) else {
+            return Ok(());
+        };
+        let stem = name.to_ascii_lowercase();
+        let target = scenes.entry(stem.clone()).or_default();
+        if ev.event == "art_source" {
+            if let Some(hash) = ev.sha256 {
+                ensure!(
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "Invalid asset fingerprint"
+                );
+                target.hashes.insert(hash.to_ascii_lowercase());
+            }
+            target.ambiguous |= ev.status.as_deref() == Some("ambiguous");
+            target.unavailable |= matches!(ev.status.as_deref(), Some("missing" | "unreadable"));
+        } else {
+            target.names.insert(name);
+            if let Some(path) = ev
+                .level_path
+                .and_then(|p| p.value)
+                .and_then(|v| v.as_str().map(str::to_owned))
+            {
+                let mut parts = path.rsplit(['/', '\\']).skip(1);
+                if let Some(folder) = parts.find(|s| key(s) && !s.eq_ignore_ascii_case(&stem)) {
+                    target.folders.insert(folder.to_ascii_lowercase());
+                }
+            }
+        }
+        Ok(())
+    })?;
+    ensure!(!automatic || closed, "Session did not close normally");
+    ensure!(ticks > 0, "No gameplay ticks in this recording");
+    actors.complete(&scenes);
+    scenes.retain(|_, s| !s.names.is_empty());
+    ensure!(
+        !scenes.is_empty() || actors.needed() || actors.screens,
+        "No loaded scene names in this recording"
+    );
+    Ok(scenes)
+}
+
+pub(super) struct Library {
+    root: PathBuf,
+    paths: BTreeMap<String, Vec<PathBuf>>,
+}
+fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+impl Library {
+    pub fn open(root: &Path, targets: &BTreeMap<String, Target>) -> Result<Self> {
+        ensure!(
+            !linked(
+                &root
+                    .symlink_metadata()
+                    .context("Select the active CastleCrashers data folder")?
+            ),
+            "Choose the real data folder instead of a link"
+        );
+        let root = root
+            .canonicalize()
+            .context("Select the active CastleCrashers data folder")?;
+        ensure!(root.is_dir(), "The selected data path is not a directory");
+        let mut files = Self {
+            root: root.clone(),
+            paths: BTreeMap::new(),
+        };
+        let mut dirs = vec![(root.clone(), 0)];
+        while let Some((dir, depth)) = dirs.pop() {
+            for item in fs::read_dir(&dir).context("Cannot read the level folder")? {
+                let file = item?;
+                let path = file.path();
+                let meta = path.symlink_metadata()?;
+                if linked(&meta) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    let name = file.file_name().to_string_lossy().to_ascii_lowercase();
+                    if depth > 0
+                        || matches!(name.as_str(), "levels" | "game" | "maps")
+                        || !root
+                            .file_name()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("data"))
+                    {
+                        dirs.push((path, depth + 1));
+                    }
+                } else if meta.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("pak"))
+                {
+                    let Some(name) = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_ascii_lowercase)
+                    else {
+                        continue;
+                    };
+                    if targets.contains_key(&name)
+                        || matches!(
+                            name.as_str(),
+                            "player" | "player_new" | "main" | "animals" | "fx" | "ufo"
+                        )
+                        || name.starts_with('e')
+                        || name.starts_with("sky")
+                        || matches!(
+                            name.as_str(),
+                            "lobby"
+                                | "menu"
+                                | "menu_vignettes"
+                                | "select"
+                                | "pause"
+                                | "results"
+                                | "amenu"
+                        )
+                    {
+                        let paths = files.paths.entry(name).or_default();
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+        Ok(files)
+    }
+    pub fn has(&self, stem: &str) -> bool {
+        self.paths.contains_key(stem)
+    }
+    pub fn screens(&self) -> impl Iterator<Item = &str> {
+        self.paths.keys().map(String::as_str).filter(|k| {
+            k.starts_with("sky")
+                || matches!(
+                    *k,
+                    "main"
+                        | "lobby"
+                        | "menu"
+                        | "menu_vignettes"
+                        | "select"
+                        | "pause"
+                        | "results"
+                        | "amenu"
+                )
+        })
+    }
+    pub fn read(&self, stem: &str, target: &Target, automatic: bool) -> Result<(Vec<u8>, String)> {
+        ensure!(
+            target.hashes.len() <= 1,
+            "Different PAK fingerprints were captured for this scene"
+        );
+        ensure!(
+            !automatic || !target.unavailable || !target.hashes.is_empty(),
+            "The active PAK could not be verified during gameplay"
+        );
+        let mut paths = self
+            .paths
+            .get(stem)
+            .context("PAK not found under data")?
+            .clone();
+        let expected = target.hashes.first();
+        if automatic && target.ambiguous && expected.is_none() && paths.len() == 1 {
+            bail!("Several versions existed during capture. Choose a matching folder in Studio")
+        }
+        if paths.len() > 1 && expected.is_none() && !target.folders.is_empty() {
+            let matched: Vec<_> = paths
+                .iter()
+                .filter(|p| {
+                    p.strip_prefix(&self.root).ok().is_some_and(|rel| {
+                        rel.parent().is_some_and(|parent| {
+                            parent.iter().any(|c| {
+                                target
+                                    .folders
+                                    .contains(&c.to_string_lossy().to_ascii_lowercase())
+                            })
+                        })
+                    })
+                })
+                .cloned()
+                .collect();
+            if !matched.is_empty() {
+                paths = matched;
+            }
+        }
+        let mut choice: Option<(Vec<u8>, String)> = None;
+        for path in paths {
+            let real = path.canonicalize()?;
+            ensure!(
+                real.starts_with(&self.root),
+                "PAK outside the selected folder"
+            );
+            let bytes = read_limited(&real, LIMIT as u64)?;
+            let hash = hex(&Sha256::digest(&bytes));
+            if let Some(needed) = expected {
+                if needed == &hash {
+                    return Ok((bytes, hash));
+                }
+            } else {
+                if let Some((_, old)) = &choice {
+                    ensure!(
+                        old == &hash,
+                        "Multiple different PAKs match. Select the active mod subfolder in Studio"
+                    );
+                }
+                choice = Some((bytes, hash));
+            }
+        }
+        choice.context("PAK changed since recording. Restore the matching mod and retry")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::Writer;
+    use std::io::Cursor;
+
+    fn capture(json: &str) -> Container {
+        let mut w = Writer::new(Vec::new()).unwrap();
+        w.frame(1, json.as_bytes()).unwrap();
+        Container::from_source(Box::new(Cursor::new(w.finish().unwrap()))).unwrap()
+    }
+    #[test]
+    fn exported_and_spaced_rows_preserve_visual_streams_and_script_evidence() {
+        let mut input = capture(concat!(
+            "{\"paranoid\":true,\"event\":\"session\"}\n",
+            "{\"event\":\"display_text\",\"ntext\":{\"status\":\"ok\",\"value\":155.0}}\n",
+            "{\"ntext\":{\"status\":\"missing\",\"value\":77},\"event\":\"display_text\"}\n",
+            "{\"event\": \"visual_tree\", \"uid\":5}\n",
+            "{\"call_id\":6,\"event\":\"attack_tree\"}\n",
+            "{\"context\":1,\"event\":\"screen_tree\"}\n",
+            "{\"args\":[{\"status\":\"ok\",\"string_status\":1,\"value\":\"test.SwF\"}],\"event\":\"vm_args\"}\n",
+            "{\"event\":\"tick_end\",\"scene\":\"map\"}\n",
+            "{\"event\":\"stopped\"}\n"
+        ));
+        let mut index = Index::default();
+        scan_with_actors(&mut input, false, &mut index).unwrap();
+        assert!(index.paranoid && index.visual_trees && index.attack_trees && index.screens);
+        assert!(index.recorded_movies.contains("test"));
+        assert_eq!(index.field_ids, BTreeSet::from([155u16]));
+    }
+    #[test]
+    fn events_filter_unloaded_and_unsafe_names_and_merge_revisits() {
+        let mut log = capture(concat!(
+            "{\"event\":\"tick_end\",\"scene\":\"../private\"}\n",
+            "{\"event\":\"tick_end\",\"scene\":\"map\",\"scene_status\":\"loading\"}\n",
+            "{\"event\":\"scene_state\",\"scene\":\"Level5\",\"level_path\":{\"value\":\"../Mod X/level5/level5.swf\"}}\n",
+            "{\"scene\":\"level5\",\"event\":\"tick_end\"}\n",
+            "{\"event\":\"tick_end\",\"scene\":\"level5\"}\n",
+            "{\"event\":\"stopped\",\"stop_reason\":\"normal_process_exit\"}\n"
+        ));
+        let targets = scan(&mut log, true).unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets["level5"].names.len(), 2);
+        assert!(targets["level5"].folders.contains("mod x"));
+    }
+    #[test]
+    fn cannot_auto_process_manual_or_empty_sessions() {
+        let mut manual =
+            capture("{\"event\":\"tick_end\",\"scene\":\"map\"}\n{\"event\":\"stopped\"}\n");
+        assert!(scan(&mut manual, true).is_err());
+        assert!(scan(&mut manual, false).is_ok());
+        let mut empty =
+            capture("{\"event\":\"stopped\",\"stop_reason\":\"normal_process_exit\"}\n");
+        assert!(scan(&mut empty, true).is_err());
+    }
+    #[test]
+    fn nested_mod_version_chosen_by_path_or_matching_fingerprint() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        let mod_dir = root.join("LeVeLs/Mod X/levels");
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::write(root.join("LeVeLs/level5.pak"), b"first").unwrap();
+        let other = mod_dir.join("Level5.PAK");
+        fs::write(&other, b"second").unwrap();
+        let mut targets = BTreeMap::from([("level5".to_owned(), Target::default())]);
+        let lib = Library::open(&root, &targets).unwrap();
+        let target = targets.get_mut("level5").unwrap();
+        assert!(lib.read("level5", target, true).is_err());
+        target.folders.insert("mod x".into());
+        assert_eq!(lib.read("level5", target, true).unwrap().0, b"second");
+        target.hashes.insert(hex(&Sha256::digest(b"first")));
+        assert_eq!(lib.read("level5", target, true).unwrap().0, b"first");
+        fs::write(root.join("LeVeLs/level5.pak"), b"changed").unwrap();
+        assert!(lib.read("level5", target, true).is_err());
+        assert!(lib.read("level5", target, false).is_err());
+        target.hashes.insert(hex(&Sha256::digest(b"second")));
+        assert!(lib.read("level5", target, true).is_err());
+    }
+    #[test]
+    fn byte_identical_duplicates_are_safe_and_missing_is_explicit() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        for dir in ["game", "levels/modpack"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("map.pak"), b"same").unwrap();
+        }
+        let targets = BTreeMap::from([("map".to_owned(), Target::default())]);
+        let lib = Library::open(&root, &targets).unwrap();
+        let mut target = Target {
+            ambiguous: true,
+            ..Default::default()
+        };
+        assert_eq!(lib.read("map", &target, true).unwrap().0, b"same");
+        target.unavailable = true;
+        assert!(lib.read("map", &target, true).is_err());
+        assert!(lib.read("map", &target, false).is_ok());
+        assert!(lib.read("unknown", &target, false).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_outside_tree_are_not_candidates() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        fs::create_dir_all(root.join("levels")).unwrap();
+        let outside = temp.path().join("private.pak");
+        fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("levels/level1.pak")).unwrap();
+        let targets = BTreeMap::from([("level1".to_owned(), Target::default())]);
+        let lib = Library::open(&root, &targets).unwrap();
+        assert!(lib.read("level1", &targets["level1"], false).is_err());
+    }
+}

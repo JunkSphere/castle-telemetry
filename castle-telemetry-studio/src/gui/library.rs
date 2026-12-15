@@ -1,0 +1,764 @@
+//! Scene-local artwork controls. Only the two visibility sets cross into
+//! playback. The preview owns its playhead and never seeks the session.
+use super::*;
+
+impl App {
+    pub(in super::super) fn art_panel(&mut self, ui: &mut egui::Ui) {
+        if self.tab != 0 || !self.world.open {
+            return;
+        }
+        let max = (ui.available_width() - 270.).clamp(282., 760.);
+        (if self.settings.ui.swap{egui::Panel::left("scene-art-reverse")}else{egui::Panel::right("scene-art-library")})
+            .default_size(344.)
+            .size_range(282. ..= max)
+            .resizable(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.world.sound_tab,false,"Art");
+                    ui.selectable_value(&mut self.world.sound_tab,true,"Sounds");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Close").clicked() {self.world.open=false;}
+                    });
+                });
+                if self.world.sound_tab { self.sound_library(ui); return; }
+                let Some((info, d))=self.info.as_deref().zip(self.detail.as_ref()) else {
+                    ui.weak("Open an artwork recording and select a tick.");
+                    return;
+                };
+                let scene_name=self.world.resolve_scene(info, d);
+                let Some((scene, w)) = info.assets.as_ref()
+                    .and_then(|b| b.manifest.scenes.iter().find(|s| s.name==scene_name))
+                    .and_then(|s| s.world.as_ref().map(|w|(s,w))) else {
+                    ui.label("This scene has no embedded symbol library.");
+                    ui.weak("Open the matching -art.cctlog or run Auto artwork with the data folder used for this session. Older recordings can lack placement samples.");
+                    return;
+                };
+                let sample=self.world.prepare(scene,w,d,info);
+                if !self.settings.artwork {
+                    ui.weak("Level artwork is off in Display.");
+                }
+                self.world.objects(ui,w,&sample);
+            });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Selection {
+    id: u16,
+    key: Option<u64>,
+}
+struct Row {
+    selection: Selection,
+    title: String,
+    search: String,
+    index: Option<usize>,
+}
+impl Row {
+    fn new(id: u16, key: Option<u64>, title: String, index: Option<usize>) -> Self {
+        let search = title.to_lowercase();
+        Self {
+            selection: Selection { id, key },
+            title,
+            search,
+            index,
+        }
+    }
+}
+#[derive(Default)]
+pub(super) struct Library {
+    command: String,
+    nav_step: isize,
+    reveal: bool,
+    placements: bool,
+    kind: u8,
+    query: String,
+    symbols: Vec<Row>,
+    instances: Vec<Row>,
+    updated: Option<(u32, u64)>,
+    selected: Option<Selection>,
+    list_window: Option<(f32, f32)>,
+    tracks: Vec<(u16, String)>,
+    player: Player,
+}
+#[derive(Debug)]
+struct Player {
+    track: u16,
+    frame: usize,
+    playing: bool,
+    repeat: bool,
+    speed: f64,
+    since: f64,
+    bounds: Option<[f64; 4]>,
+}
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            track: 0,
+            frame: 0,
+            playing: false,
+            repeat: true,
+            speed: 1.,
+            since: 0.,
+            bounds: None,
+        }
+    }
+}
+impl Player {
+    fn seek(&mut self, frame: usize) {
+        self.frame = frame;
+        self.playing = false;
+    }
+    fn play(&mut self, now: f64, count: usize) {
+        if count <= 1 {
+            return;
+        }
+        if self.frame + 1 >= count {
+            self.frame = 0;
+        }
+        self.playing = true;
+        self.since = now;
+    }
+    fn advance(&mut self, now: f64, count: usize) {
+        if !self.playing || count <= 1 {
+            return;
+        }
+        let fps = self.speed * 30.;
+        let steps = ((now - self.since) * fps).floor() as usize;
+        if steps == 0 {
+            return;
+        }
+        self.since += steps as f64 / fps;
+        let next = self.frame.saturating_add(steps);
+        if !self.repeat && next >= count - 1 {
+            self.seek(count - 1);
+        } else {
+            self.frame = next % count;
+        }
+    }
+}
+impl Library {
+    fn set_track(&mut self, w: &World, root: u16, track: u16, now: f64) {
+        self.player.track = track;
+        self.player.frame = 0;
+        self.player.bounds = w.preview_bounds(root, track);
+        self.player.playing = w.frames(track) > 1;
+        self.player.since = now;
+    }
+    fn select(&mut self, w: &World, selection: Selection, now: f64) {
+        if self.selected == Some(selection) {
+            return;
+        }
+        self.selected = Some(selection);
+        let id = selection.id;
+        self.tracks = vec![(id, format!("Symbol #{id}"))];
+        // A static container may hold an animated body. Offer each reachable
+        // playhead explicitly. Stop below animations whose children can change.
+        let mut queue = vec![id];
+        let mut seen = BTreeSet::from([id]);
+        while let Some(parent) = queue.pop() {
+            if w.frames(parent) != 1 {
+                continue;
+            }
+            let Some(frame) = w.clips.get(&parent).and_then(|f| f.first()) else {
+                continue;
+            };
+            for p in frame {
+                if !w.clips.contains_key(&p.id) || !seen.insert(p.id) {
+                    continue;
+                }
+                if w.frames(p.id) > 1 {
+                    let name = if p.name.is_empty() { "Sprite" } else { &p.name };
+                    self.tracks.push((p.id, format!("{name} #{}", p.id)));
+                } else {
+                    queue.push(p.id);
+                }
+            }
+        }
+        let track = self.tracks.get(1).map_or(id, |t| t.0);
+        self.set_track(w, id, track, now);
+    }
+    fn rows(&mut self, w: &World, sample: &Sample) {
+        if self.symbols.is_empty() {
+            let mut names = BTreeMap::<u16, BTreeSet<&str>>::new();
+            for p in w
+                .items
+                .iter()
+                .chain(w.stage.iter().flatten())
+                .chain(w.clips.values().flatten().flatten())
+            {
+                if !p.name.is_empty() {
+                    names.entry(p.id).or_default().insert(&p.name);
+                }
+            }
+            for &id in w.clips.keys().chain(w.shapes.keys()) {
+                let mut title = if w.shapes.contains_key(&id) {
+                    format!("Shape #{id}")
+                } else {
+                    format!("Sprite #{id}")
+                };
+                let count = w.frames(id);
+                if let Some(labels) = names.get(&id) {
+                    title.push_str("  ·  ");
+                    title.push_str(
+                        &labels
+                            .iter()
+                            .copied()
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                }
+                if count > 1 {
+                    title.push_str(&format!("  ·  {count} frames"));
+                }
+                let mut row = Row::new(id, None, title, None);
+                if let Some(labels) = names.get(&id) {
+                    for name in labels.iter().skip(3) {
+                        row.search.push(' ');
+                        row.search.push_str(&name.to_lowercase());
+                    }
+                }
+                self.symbols.push(row);
+            }
+        }
+        if !self.placements || self.updated == Some(sample.at) {
+            return;
+        }
+        self.updated = Some(sample.at);
+        self.instances.clear();
+        let tree = &sample.tree;
+        for (i, n) in tree.nodes.iter().enumerate() {
+            let ink = sample.plan.info.get(i);
+            if ink.is_some_and(|p| p.external) {
+                continue;
+            }
+            let label = if sample.legacy {
+                w.items.get(n.key as usize).map_or("", |p| p.name.as_str())
+            } else {
+                name(w, tree, n)
+            };
+            let kind = if n.game {
+                "Game"
+            } else if n.clip {
+                "Sprite"
+            } else {
+                "Shape"
+            };
+            let mut title = format!(
+                "{}{kind} #{}",
+                "  ".repeat(n.level.min(8) as usize),
+                n.symbol
+            );
+            if !label.is_empty() {
+                title.push_str(&format!("  ·  {label}"));
+            }
+            if ink.is_some_and(|p| p.stencil.is_some()) {
+                title.push_str("  ·  mask");
+            }
+            if !n.own_visible {
+                title.push_str("  ·  hidden");
+            } else if !n.visible {
+                title.push_str("  ·  parent hidden");
+            }
+            if n.total > 0 {
+                title.push_str(&format!("  ·  {}/{}", n.frame, n.total));
+            }
+            title.push_str(&format!("  ·  depth {}", n.depth));
+            self.instances
+                .push(Row::new(n.symbol, Some(n.key), title, Some(i)));
+        }
+    }
+}
+
+impl Browser {
+    pub(in super::super) fn reveal_placement(
+        &mut self,
+        w: &World,
+        index: usize,
+        leaf: bool,
+        now: f64,
+    ) -> bool {
+        let Some(sample) = self.sample.as_ref() else {
+            return false;
+        };
+        let Some(mut node) = sample.tree.nodes.get(index) else {
+            return false;
+        };
+        if !leaf {
+            let mut parent = node.parent;
+            while let Some(i) = parent {
+                let Some(n) = sample.tree.nodes.get(i) else {
+                    break;
+                };
+                if n.game || sample.plan.info.get(i).is_some_and(|p| p.external) {
+                    break;
+                }
+                if w.clips.contains_key(&n.symbol) {
+                    node = n;
+                    break;
+                }
+                parent = n.parent;
+            }
+        }
+        if !w.clips.contains_key(&node.symbol) && !w.shapes.contains_key(&node.symbol) {
+            return false;
+        }
+        let sel = Selection {
+            id: node.symbol,
+            key: Some(node.key),
+        };
+        let lib = &mut self.library;
+        lib.placements = true;
+        lib.kind = 0;
+        lib.query.clear();
+        lib.select(w, sel, now);
+        lib.reveal = true;
+        self.open = true;
+        self.sound_tab = false;
+        true
+    }
+    fn objects(&mut self, ui: &mut egui::Ui, w: &World, sample: &Sample) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!(
+                    "{}   ·   {} sprites   ·   {} shapes",
+                    self.scene,
+                    w.clips.len(),
+                    w.shapes.len()
+                ))
+                .weak(),
+            )
+            .truncate(),
+        );
+        let h = (ui.available_height() * 0.35)
+            .min(ui.available_height() - 300.)
+            .clamp(62., 310.);
+        self.preview(ui, w, h);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.library.placements, false, "Symbols")
+                .on_hover_text("A checkbox controls every copy of the symbol.");
+            ui.selectable_value(&mut self.library.placements, true, "Placements")
+                .on_hover_text("Each checkbox controls one instance and its descendants.");
+            if ui.small_button("Reset visibility").clicked() {
+                self.hidden.clear();
+                self.blocked.clear();
+            }
+        });
+        let lib = &mut self.library;
+        lib.rows(w, sample);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut lib.kind, 0, "All");
+            ui.selectable_value(&mut lib.kind, 1, "Sprites");
+            ui.selectable_value(&mut lib.kind, 2, "Shapes");
+        });
+        let mut reset_scroll = false;
+        ui.horizontal(|ui| {
+            let text = if lib.placements {
+                "Name, ID or depth"
+            } else {
+                "Search sprites and shapes"
+            };
+            reset_scroll = ui
+                .add(
+                    egui::TextEdit::singleline(&mut lib.query)
+                        .hint_text(text)
+                        .desired_width((ui.available_width() - 52.).max(70.)),
+                )
+                .changed();
+            if ui.small_button("Clear").clicked() {
+                lib.query.clear();
+                reset_scroll = true;
+            }
+        });
+        let list = if lib.placements {
+            &lib.instances
+        } else {
+            &lib.symbols
+        };
+        let query = lib.query.trim().to_lowercase();
+        let rows: Vec<_> = list
+            .iter()
+            .filter(|row| match lib.kind {
+                1 => row.index.map_or_else(
+                    || w.clips.contains_key(&row.selection.id),
+                    |i| sample.tree.nodes[i].clip,
+                ),
+                2 => row.index.map_or_else(
+                    || w.shapes.contains_key(&row.selection.id),
+                    |i| !sample.tree.nodes[i].clip,
+                ),
+                _ => true,
+            })
+            .filter(|row| query.split_whitespace().all(|q| row.search.contains(q)))
+            .collect();
+        let mut picked = None;
+        let mut bulk = None;
+        ui.horizontal(|ui| {
+            ui.weak(format!("{} / {}", rows.len(), list.len()));
+            let hint = if lib.placements {
+                "All matching placements and their children"
+            } else {
+                "Every copy of each matching symbol"
+            };
+            if ui
+                .small_button("Show matches")
+                .on_hover_text(hint)
+                .clicked()
+            {
+                bulk = Some(true);
+            }
+            if ui
+                .small_button("Hide matches")
+                .on_hover_text(hint)
+                .clicked()
+            {
+                bulk = Some(false);
+            }
+        });
+        if lib.placements && !sample.status.is_empty() {
+            ui.weak(sample.status);
+        }
+        if rows.is_empty() {
+            ui.weak(if list.is_empty() {
+                "No entries at this tick."
+            } else {
+                "No matches."
+            });
+            return;
+        }
+        if let Some(show) = bulk {
+            for r in &rows {
+                set_allowed(&mut self.blocked, &mut self.hidden, r.selection, show);
+            }
+        }
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        // Navigate in visible order. A search or tab change can leave the
+        // old preview selected outside this list. Do not jump to another item.
+        let nav = std::mem::take(&mut lib.command);
+        let step = std::mem::take(&mut lib.nav_step);
+        if let Some(selected) = lib.selected
+            && let Some(current) = rows.iter().position(|r| r.selection == selected)
+        {
+            let player = &mut lib.player;
+            let count = w.frames(player.track).max(1);
+            match nav.as_str() {
+                "art_play" => {
+                    if player.playing {
+                        player.playing = false;
+                    } else {
+                        player.play(ui.input(|i| i.time), count);
+                    }
+                }
+                "art_back" => player.seek(player.frame.saturating_sub(1)),
+                "art_next" => player.seek((player.frame + 1).min(count - 1)),
+                "art_hide" => {
+                    let hidden = selected.key.map_or_else(
+                        || self.blocked.contains(&selected.id),
+                        |k| self.hidden.contains(&k),
+                    );
+                    set_allowed(&mut self.blocked, &mut self.hidden, selected, hidden);
+                }
+                _ => {}
+            }
+            let next = current.saturating_add_signed(step).min(rows.len() - 1);
+            if next != current || std::mem::take(&mut lib.reveal) {
+                picked = Some(rows[next].selection);
+                let pitch = 21. + ui.spacing().item_spacing.y;
+                let top = next as f32 * pitch;
+                let (offset, height) = lib.list_window.unwrap_or((0., ui.available_height()));
+                let offset = offset.min(top).max(top + pitch - height.max(pitch));
+                scroll = scroll.vertical_scroll_offset(offset);
+            }
+        }
+        let visible = scroll
+            .id_salt(("art-rows", lib.placements, lib.kind, &self.scene))
+            .show_rows(ui, 21., rows.len(), |ui, range| {
+                for index in range {
+                    let r = rows[index];
+                    let sel = r.selection;
+                    let mut show = sel.key.map_or_else(
+                        || !self.blocked.contains(&sel.id),
+                        |k| !self.hidden.contains(&k),
+                    );
+                    ui.push_id((sel.id, sel.key), |ui| {
+                        ui.horizontal(|ui| {
+                            let hint = if lib.placements {
+                                "Allow this recorded placement and its children"
+                            } else {
+                                "Allow all placements of this symbol"
+                            };
+                            if ui.checkbox(&mut show, "").on_hover_text(hint).changed() {
+                                set_allowed(&mut self.blocked, &mut self.hidden, sel, show);
+                            }
+                            let selected = lib.selected == Some(sel);
+                            let rich = egui::RichText::new(&r.title);
+                            let color = if !show || self.blocked.contains(&sel.id) {
+                                rich.weak()
+                            } else {
+                                rich
+                            };
+                            let line = ui.add(egui::Button::selectable(selected, color).truncate());
+                            if line.clicked() {
+                                picked = Some(sel);
+                            }
+                            if let Some(i) = r.index {
+                                let n = &sample.tree.nodes[i];
+                                line.on_hover_text(format!(
+                                    "{}\nInstance {}   ·   parent {}\nWorld x {:.3}   y {:.3}\n{}",
+                                    r.title.trim(),
+                                    i + 1,
+                                    n.parent.map_or(0, |p| p + 1),
+                                    n.matrix[4],
+                                    n.matrix[5],
+                                    if self.blocked.contains(&sel.id) {
+                                        "Disabled in Symbols"
+                                    } else if !n.visible {
+                                        "Hidden in the recording"
+                                    } else {
+                                        "Recorded as visible"
+                                    }
+                                ));
+                            } else {
+                                line.on_hover_text(&r.title);
+                            }
+                        });
+                    });
+                }
+            });
+        lib.list_window = Some((
+            visible.state.clamped_offset().y,
+            visible.inner_rect.height(),
+        ));
+        if let Some(sel) = picked {
+            lib.select(w, sel, ui.input(|i| i.time));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+fn set_allowed(
+    blocked: &mut BTreeSet<u16>,
+    hidden: &mut BTreeSet<u64>,
+    sel: Selection,
+    show: bool,
+) {
+    if let Some(key) = sel.key {
+        if show {
+            hidden.remove(&key);
+        } else {
+            hidden.insert(key);
+        }
+    } else if show {
+        blocked.remove(&sel.id);
+    } else {
+        blocked.insert(sel.id);
+    }
+}
+
+impl Browser {
+    pub(in super::super) fn art_shortcut(&mut self, s: &str) {
+        match s {
+            "art_up" => self.library.nav_step = self.library.nav_step.saturating_sub(1),
+            "art_down" => self.library.nav_step = self.library.nav_step.saturating_add(1),
+            _ => self.library.command = s.into(),
+        }
+    }
+    fn preview(&mut self, ui: &mut egui::Ui, w: &World, height: f32) {
+        let now = ui.input(|i| i.time);
+        let lib = &mut self.library;
+        let root = lib.selected.map_or(0, |sel| sel.id);
+        ui.horizontal(|ui| {
+            if root == 0 {
+                ui.strong("Artwork preview");
+            } else {
+                ui.strong(format!("Preview #{root}"));
+                if lib.tracks.len() > 1 {
+                    let mut track = lib.player.track;
+                    let current = lib
+                        .tracks
+                        .iter()
+                        .find(|t| t.0 == track)
+                        .map_or("", |t| t.1.as_str());
+                    egui::ComboBox::from_id_salt("art-playhead")
+                        .width((ui.available_width() - 2.).max(88.))
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (id, label) in &lib.tracks {
+                                ui.selectable_value(&mut track, *id, label);
+                            }
+                        });
+                    if track != lib.player.track {
+                        lib.set_track(w, root, track, now);
+                    }
+                }
+            }
+        });
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), height),
+            egui::Sense::hover(),
+        );
+        let p = &mut lib.player;
+        let count = w.frames(p.track);
+        p.advance(now, count);
+        ui.add_enabled_ui(count > 1, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().slider_width = (ui.available_width() - 80.).max(90.);
+                let mut frame = p.frame + 1;
+                if ui
+                    .add(egui::Slider::new(&mut frame, 1..=count).show_value(false))
+                    .changed()
+                {
+                    p.seek(frame - 1);
+                }
+                ui.monospace(format!("{} / {count}", p.frame + 1));
+            });
+            ui.horizontal(|ui| {
+                if ui.button("First").clicked() {
+                    p.seek(0);
+                }
+                if ui.button("Prev").clicked() {
+                    p.seek(if p.frame == 0 && p.repeat {
+                        count - 1
+                    } else {
+                        p.frame.saturating_sub(1)
+                    });
+                }
+                if ui
+                    .button(if p.playing { "Pause" } else { "Play" })
+                    .clicked()
+                {
+                    if p.playing {
+                        p.playing = false;
+                    } else {
+                        p.play(now, count);
+                    }
+                }
+                if ui.button("Next").clicked() {
+                    p.seek(if p.repeat {
+                        (p.frame + 1) % count
+                    } else {
+                        (p.frame + 1).min(count - 1)
+                    });
+                }
+                ui.checkbox(&mut p.repeat, "Loop");
+                egui::ComboBox::from_id_salt("art-speed")
+                    .width(50.)
+                    .selected_text(format!("{}×", p.speed))
+                    .show_ui(ui, |ui| {
+                        for speed in [0.25, 0.5, 1., 2.] {
+                            if ui
+                                .selectable_value(&mut p.speed, speed, format!("{speed}×"))
+                                .changed()
+                            {
+                                p.since = now;
+                            }
+                        }
+                    });
+            });
+        });
+        if p.playing {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(1. / (30. * p.speed)));
+        }
+        let key = (root, p.track, p.frame);
+        let bounds = p.bounds;
+        let painter = ui.painter_at(rect);
+        let base = Color32::from_rgb(41, 53, 69);
+        painter.rect_filled(rect, 4., base);
+        let msg = if root == 0 {
+            "Click a sprite or shape below"
+        } else if let Some(tile) = self.tile(ui.ctx(), w, key) {
+            let [l, t, r, b] = bounds.unwrap_or(tile.rect);
+            let zoom = (f64::from(rect.width() - 16.) / (r - l))
+                .min(f64::from(rect.height() - 16.) / (b - t))
+                .clamp(0.001, 12.);
+            let [x0, y0, x1, y1] = tile.rect;
+            let point = |x: f64, y: f64| {
+                rect.center()
+                    + Vec2::new(
+                        ((x - (l + r) * 0.5) * zoom) as f32,
+                        ((y - (t + b) * 0.5) * zoom) as f32,
+                    )
+            };
+            let target = Rect::from_two_pos(point(x0, y0), point(x1, y1));
+            if target.is_finite() {
+                painter.image(
+                    tile.image.id(),
+                    target,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                    Color32::WHITE,
+                );
+            }
+            return;
+        } else {
+            "Empty frame or unavailable artwork"
+        };
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            msg,
+            FontId::proportional(13.),
+            Color32::from_rgb(206, 218, 231),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn independent_preview_clamps_loops_and_steps() {
+        let mut p = Player::default();
+        p.play(1., 28);
+        p.advance(1.25, 28);
+        assert_eq!(p.frame, 7);
+        p.seek(8);
+        p.advance(2., 28);
+        assert_eq!(p.frame, 8);
+        p.speed = 0.5;
+        p.play(2., 28);
+        p.advance(3., 28);
+        assert_eq!(p.frame, 23);
+        p.advance(4., 28);
+        assert_eq!(p.frame, 10);
+        p.repeat = false;
+        p.advance(6., 28);
+        assert!(!p.playing && p.frame == 27);
+        p.play(7., 28);
+        assert_eq!(p.frame, 0);
+    }
+    #[test]
+    fn named_and_unnamed_placements_are_separate_from_symbol_toggles() {
+        let w:World=serde_json::from_value(serde_json::json!({
+            "items":[{"depth":19,"id":11,"name":"floor_plate","transform":[1.,0.,0.,1.,0.,0.],"tint":{"multiplier":[1.,1.,1.,1.],"offset":[0.,0.,0.,0.]},"mask":0}],
+            "clips":{"11":[[],[]],"12":[[]]},"shapes":{},"rect":[0.,0.,1.,1.],"omitted":0
+        })).unwrap();
+        let mut lib = Library::default();
+        let sample = Sample {
+            at: (1, 1),
+            tree: Tree::default(),
+            legacy: false,
+            plan: Plan::default(),
+            status: "",
+        };
+        lib.rows(&w, &sample);
+        assert_eq!(lib.symbols.len(), 2);
+        assert!(lib.symbols[0].search.contains("floor_plate"));
+        assert!(lib.symbols[1].search.contains("#12"));
+        let mut all = BTreeSet::new();
+        let mut one = BTreeSet::new();
+        let a = Selection {
+            id: 11,
+            key: Some(22),
+        };
+        set_allowed(&mut all, &mut one, a, false);
+        set_allowed(&mut all, &mut one, lib.symbols[0].selection, false);
+        set_allowed(&mut all, &mut one, a, true);
+        assert!(one.is_empty() && all.contains(&11));
+    }
+}

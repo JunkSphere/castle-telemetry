@@ -1,0 +1,566 @@
+//! Main menu, navigation between session views and the empty workspace.
+use super::*;
+use castle_telemetry_studio::{pack_info, vanilla::Edition};
+
+impl App {
+    fn menu_action(&self, ui: &mut egui::Ui, cmd: &str, label: &str, hint: &str) -> bool {
+        let ok = !self.busy
+            && match cmd {
+                "open" | "recover" => true,
+                "auto" => self
+                    .info
+                    .as_ref()
+                    .is_some_and(|s| !s.ticks.is_empty() || s.incomplete_container),
+                "compact" => self.info.as_ref().is_some_and(|s| {
+                    s.closed && !s.metadata.iter().any(|v| v.get("compact_copy").is_some())
+                }),
+                _ => self.info.is_some(),
+            };
+        let mut button = egui::Button::new(label);
+        if let Some(bind) = self.settings.ui.bindings.get(cmd) {
+            button = button.shortcut_text(bind)
+        }
+        if ui.add_enabled(ok, button).on_hover_text(hint).clicked() {
+            ui.close();
+            true
+        } else {
+            false
+        }
+    }
+    fn file_action(&mut self, cmd: &str) {
+        if self.busy {
+            return;
+        }
+        let unique = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        };
+        match cmd {
+            "open" => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Telemetry", &["cctlog", "cctpart", "jsonl"])
+                    .pick_file()
+                {
+                    self.open(p)
+                }
+            }
+            "recover" => self.start_recovery(),
+            "auto" => self.start_artwork(),
+            "extract" if self.info.is_some() => {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Choose a destination for the original streams")
+                    .pick_folder()
+                {
+                    self.work(Work::Extract(
+                        dir.join(format!("telemetry-export-{}", unique())),
+                    ))
+                }
+            }
+            _ => {
+                if let Some(info) = self.info.as_ref() {
+                    let path = info.path.clone();
+                    match cmd {
+                        "split" => {
+                            if let Some(parent) = rfd::FileDialog::new()
+                                .set_title("Choose a destination for the new folder of parts")
+                                .pick_folder()
+                            {
+                                self.work(Work::Split(
+                                    path,
+                                    parent.join(format!("telemetry-parts-{}", unique())),
+                                    self.settings.limit,
+                                ))
+                            }
+                        }
+                        "compact"
+                            if info.closed
+                                && !info
+                                    .metadata
+                                    .iter()
+                                    .any(|v| v.get("compact_copy").is_some()) =>
+                        {
+                            let name = format!(
+                                "{}-compact.cctlog",
+                                path.file_stem().unwrap_or_default().to_string_lossy()
+                            );
+                            if let Some(out) = rfd::FileDialog::new()
+                                .set_title("Save a compact recording")
+                                .set_file_name(name)
+                                .add_filter("Telemetry", &["cctlog"])
+                                .save_file()
+                            {
+                                self.work(Work::Compact(path, out))
+                            }
+                        }
+                        "embed" => {
+                            if let Some(manifest) = rfd::FileDialog::new()
+                                .set_title("Choose artwork manifests")
+                                .add_filter("Artwork manifest", &["json"])
+                                .pick_files()
+                                && let Some(out) = rfd::FileDialog::new()
+                                    .set_title("Save recording with embedded artwork")
+                                    .set_file_name("session-with-art.cctlog")
+                                    .add_filter("Telemetry", &["cctlog"])
+                                    .save_file()
+                            {
+                                self.work(Work::Bundle(path, manifest, out))
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let loaded = self.info.is_some();
+        let width = ui.available_width();
+        let mut action = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = if self.settings.ui.compact { 21. } else { 26. };
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                ui.menu_button("File", |ui| {
+                    ui.set_min_width(218.);
+                    for (key, name, why) in [
+                        (
+                            "open",
+                            "Open recording…",
+                            "Open a log or any one part of a complete set.",
+                        ),
+                        (
+                            "recover",
+                            "Recover log…",
+                            "Recover an interrupted recording to a separate file.",
+                        ),
+                    ] {
+                        if self.menu_action(ui, key, name, why) {
+                            action = Some(key)
+                        }
+                    }
+                    ui.separator();
+                    ui.strong("Recording artwork");
+                    for (key, name, why) in [
+                        (
+                            "auto",
+                            "Auto artwork…",
+                            "Find artwork in the matching game data folder.",
+                        ),
+                        (
+                            "embed",
+                            "Embed artwork…",
+                            "Use one or more existing JSON manifests.",
+                        ),
+                    ] {
+                        if self.menu_action(ui, key, name, why) {
+                            action = Some(key)
+                        }
+                    }
+                });
+                self.config_menu(ui);
+                ui.menu_button("Export", |ui| {
+                    ui.set_min_width(246.);
+                    self.selection_button(ui, true);
+                    for (key, name, why) in [
+                        (
+                            "extract",
+                            "Export original streams…",
+                            "Write the original telemetry streams to a new folder.",
+                        ),
+                        (
+                            "compact",
+                            "Compact copy…",
+                            "Reduce redundant timing records in auxiliary contexts.",
+                        ),
+                    ] {
+                        if self.menu_action(ui, key, name, why) {
+                            action = Some(key)
+                        }
+                    }
+                    ui.separator();
+                    ui.strong("Sharing");
+                    if self.menu_action(
+                        ui,
+                        "split",
+                        "Split for sharing…",
+                        "Choose where to save the complete set of parts.",
+                    ) {
+                        action = Some("split")
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Bytes per part");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut self.settings.limit)
+                                    .range(129..=10_000_000_000u64)
+                                    .speed(100_000),
+                            )
+                            .changed()
+                        {
+                            self.settings.save()
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Reset to 19 MB").clicked() {
+                            self.settings.limit = parts::DEFAULT_LIMIT;
+                            self.settings.save()
+                        }
+                        ui.weak("Includes headers");
+                    });
+                    ui.weak("All parts are needed to open the recording.");
+                });
+                self.resource_menu(ui);
+                ui.separator();
+                self.analysis_menu(ui);
+                self.mod_menu(ui);
+                overlays::menu(ui, &mut self.settings);
+                if width >= 765. {
+                    ui.separator();
+                    if ui.button("Settings").clicked() {
+                        self.prefs.open = true
+                    }
+                    if ui.button("Help").clicked() {
+                        self.show_help ^= true
+                    }
+                } else {
+                    ui.menu_button("More", |ui| {
+                        if ui.button("Settings").clicked() {
+                            self.prefs.open = true;
+                            ui.close()
+                        }
+                        if ui.button("Help").clicked() {
+                            self.show_help = true;
+                            ui.close()
+                        }
+                        if ui.button("Check for updates").clicked() {
+                            self.updates.check(ui.ctx(), true);
+                            ui.close()
+                        }
+                    });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if width >= 765.
+                        && ui
+                            .button("Check for updates")
+                            .on_hover_text("Check GitHub releases and configure startup checks.")
+                            .clicked()
+                    {
+                        self.updates.check(ui.ctx(), true)
+                    }
+                    if loaded && self.settings.ui.file_tools && ui.available_width() > 229. {
+                        ui.separator();
+                        self.selection_button(ui, false);
+                        if ui
+                            .add_enabled(!self.busy, egui::Button::new("Open recording…"))
+                            .clicked()
+                        {
+                            action = Some("open")
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(cmd) = action {
+            self.file_action(cmd)
+        } else if !self.prefs.call.is_empty() {
+            let cmd = std::mem::take(&mut self.prefs.call);
+            self.file_action(&cmd)
+        }
+    }
+    fn resource_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Resource packs", |ui| {
+            ui.set_min_width(308.);
+            ui.set_max_width(370.);
+            let packs = pack_info::installed();
+            ui.strong("Installed packs");
+            ui.add_space(3.);
+            egui::ScrollArea::vertical()
+                .id_salt("pack-list")
+                .max_height(215.)
+                .show(ui, |ui| {
+                    egui::Grid::new("pack-status")
+                        .num_columns(2)
+                        .spacing([14., 6.])
+                        .min_col_width(68.)
+                        .show(ui, |ui| {
+                            for row in &packs {
+                                let hint = row.path.display().to_string();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(199., 20.),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(egui::Label::new(&row.label).truncate())
+                                            .on_hover_text(format!("{}\n{}", row.label, hint));
+                                    },
+                                );
+                                let color = if row.present {
+                                    if ui.visuals().dark_mode {
+                                        Color32::from_rgb(127, 214, 169)
+                                    } else {
+                                        Color32::from_rgb(20, 109, 68)
+                                    }
+                                } else {
+                                    ui.visuals().warn_fg_color
+                                };
+                                ui.colored_label(
+                                    color,
+                                    if row.present { "Found" } else { "Missing" },
+                                )
+                                .on_hover_text(hint);
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(4.);
+            ui.separator();
+            ui.add(egui::Label::new("Hover over a pack to see its file path.").wrap());
+            ui.separator();
+            if ui
+                .add_enabled(
+                    !self.busy,
+                    egui::Button::new("Build resource pack from data folder…"),
+                )
+                .clicked()
+            {
+                ui.close();
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Select the mod’s data folder")
+                    .pick_folder()
+                {
+                    let dir = if folder
+                        .file_name()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("data"))
+                    {
+                        folder.parent().unwrap_or(&folder)
+                    } else {
+                        &folder
+                    };
+                    let label = dir
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    self.pack_form = Some((folder, label));
+                }
+            }
+            if ui.button("Check for updates").clicked() {
+                self.updates.check(ui.ctx(), true);
+                ui.close()
+            }
+            let Some(cat) = self.info.as_ref().and_then(|i| i.assets.as_ref()) else {
+                return;
+            };
+            let linked = cat
+                .sources
+                .values()
+                .filter(|(off, _)| *off == u64::MAX)
+                .count();
+            let current = !cat.linked.packs.is_empty();
+            ui.separator();
+            ui.strong("This recording");
+            if current {
+                let names = cat
+                    .linked
+                    .packs
+                    .iter()
+                    .map(|p| p.display_name())
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                ui.add(
+                    egui::Label::new(format!(
+                        "Requires {names} · {linked} images and {} shapes linked",
+                        cat.linked.count
+                    ))
+                    .wrap(),
+                );
+            } else {
+                ui.weak("Self-contained artwork");
+            }
+            ui.menu_button("Save smaller copy", |ui| {
+                let Some(base) = packs.iter().find(|r| r.id == Edition::Vanilla0614) else {
+                    return;
+                };
+                for r in &packs {
+                    let name = if r.id == base.id {
+                        r.label.clone()
+                    } else {
+                        format!("{} + {}", base.label, r.label)
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.busy && base.present && r.present,
+                            egui::Button::new(format!("{name}…")),
+                        )
+                        .on_hover_text("Link only identical artwork. The original stays intact.")
+                        .clicked()
+                    {
+                        ui.close();
+                        self.vanilla_copy(Some(r.id))
+                    }
+                }
+            });
+            if ui
+                .add_enabled(
+                    !self.busy && current,
+                    egui::Button::new("Save self-contained copy…"),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.vanilla_copy(None)
+            }
+        });
+    }
+    pub(super) fn pack_editor(&mut self, ctx: &egui::Context) {
+        let Some((dir, label)) = &mut self.pack_form else {
+            return;
+        };
+        let mut save = false;
+        let mut cancel = false;
+        let mut open = true;
+        egui::Window::new("Build resource pack")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(385.);
+                ui.label(dir.display().to_string());
+                ui.separator();
+                ui.label("Display name including version");
+                ui.text_edit_singleline(label);
+                ui.weak("For example, Troll Mod 5.1.2. Studio stores this name in the pack.");
+                ui.horizontal(|ui| {
+                    save = ui
+                        .add_enabled(
+                            !self.busy && !label.trim().is_empty() && label.len() <= 240,
+                            egui::Button::new("Build pack"),
+                        )
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if save {
+            let (dir, label) = self.pack_form.take().unwrap();
+            self.work(Work::PackMod(dir, label))
+        } else if !open || cancel {
+            self.pack_form = None
+        }
+    }
+    pub(super) fn home(&mut self, ui: &mut egui::Ui) {
+        let top = (ui.available_height() * 0.5 - 121.).max(8.);
+        ui.add_space(top);
+        ui.vertical_centered(|ui| {
+            let accent = ui.visuals().hyperlink_color;
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(56.), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(r, 14., accent.gamma_multiply(0.16));
+            let c = r.center();
+            for (i, h) in [10., 23., 35., 18., 28., 11.].into_iter().enumerate() {
+                let x = c.x - 17.5 + 7. * i as f32;
+                p.line_segment(
+                    [Pos2::new(x, c.y - h / 2.), Pos2::new(x, c.y + h / 2.)],
+                    Stroke::new(3., accent),
+                );
+            }
+            ui.add_space(10.);
+            ui.heading(
+                egui::RichText::new("Castle Telemetry Studio")
+                    .size(24.)
+                    .strong(),
+            );
+            ui.add_space(5.);
+            if self.busy {
+                ui.spinner();
+                ui.label(&self.status);
+                return;
+            }
+            ui.label("Drop a recording here or open one from your computer.");
+            ui.add_space(14.);
+            if ui
+                .add_sized(
+                    [200., 34.],
+                    egui::Button::new(egui::RichText::new("Open recording…").strong())
+                        .selected(true),
+                )
+                .clicked()
+            {
+                self.file_action("open")
+            }
+            ui.add_space(5.);
+            if ui.link("Recover an interrupted recording…").clicked() {
+                self.start_recovery()
+            }
+            ui.add_space(11.);
+            ui.weak("Supported files   .cctlog   ·   .cctpart   ·   .jsonl");
+        });
+    }
+    pub(super) fn session_tabs(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let labels = [
+                "Positions",
+                "Entities",
+                "AS calls",
+                "RNG",
+                "Session",
+                "Unscoped / stats",
+                "Inputs",
+                "Sounds",
+            ];
+            for (i, s) in labels.into_iter().enumerate().take(if w < 675. {
+                if w < 355. { 1 } else { 3 }
+            } else {
+                8
+            }) {
+                if ui.selectable_label(self.tab == i, s).clicked() {
+                    self.tab = i
+                }
+            }
+            if w < 675. {
+                let first = if w < 355. { 1 } else { 3 };
+                ui.menu_button(
+                    if self.tab >= first {
+                        labels[self.tab]
+                    } else {
+                        "More views"
+                    },
+                    |ui| {
+                        for (i, s) in labels.into_iter().enumerate().skip(first) {
+                            if ui.selectable_value(&mut self.tab, i, s).clicked() {
+                                ui.close()
+                            }
+                        }
+                    },
+                );
+            }
+            if self.tab == 0 {
+                ui.separator();
+                let mut panels = |ui: &mut egui::Ui| {
+                    ui.checkbox(&mut self.world.open, "Art library")
+                        .on_hover_text("Preview sprites and sounds on the right.");
+                    let mut live = self.live_visible();
+                    if ui.checkbox(&mut live, "Live values").changed() {
+                        self.live.mode = Some(live)
+                    }
+                    if ui
+                        .checkbox(&mut self.targets.open, "Hitbox targets")
+                        .on_hover_text("Check each candidate assuming contact.")
+                        .changed()
+                        && self.targets.open
+                    {
+                        self.settings.hitboxes = true;
+                    }
+                };
+                if w >= 902. {
+                    panels(ui)
+                } else {
+                    ui.menu_button("Panels", panels);
+                }
+            }
+        });
+        ui.separator();
+    }
+}

@@ -1,0 +1,295 @@
+//! Two independent, inclusive endpoints in the active context's cursor space.
+use super::*;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+enum Side {
+    #[default]
+    Left,
+    Right,
+}
+#[derive(Default, Debug, Clone, Copy)]
+pub(super) struct Selection {
+    lo: usize,
+    hi: usize,
+    drag: Option<Side>,
+}
+impl Selection {
+    fn set(&mut self, side: Side, i: usize) -> usize {
+        match side {
+            Side::Left => {
+                self.lo = i.min(self.hi);
+                self.lo
+            }
+            Side::Right => {
+                self.hi = i.max(self.lo);
+                self.hi
+            }
+        }
+    }
+    fn choose(&self, x: f32, a: f32, b: f32) -> Side {
+        if x < (a + b) * 0.5 {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    }
+    fn track(&mut self, ui: &mut egui::Ui, track: Rect, n: usize, cursor: usize) -> Option<usize> {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(track.width(), 24.), egui::Sense::click_and_drag());
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text(
+                "Drag the left or right marker to preview that endpoint. Both ticks are included.",
+            );
+        let at = |i| tick_center(track, i, n);
+        let mut jump = None;
+        if (response.drag_started() || response.clicked())
+            && let Some(p) = ui
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| response.interact_pointer_pos())
+        {
+            self.drag = Some(self.choose(p.x, at(self.lo), at(self.hi)));
+        }
+        if (response.dragged() || response.clicked() || response.drag_stopped())
+            && let (Some(side), Some(p)) = (self.drag, response.interact_pointer_pos())
+        {
+            jump = Some(self.set(side, snap(track, n, p.x)));
+        }
+        if !response.is_pointer_button_down_on() {
+            self.drag = None;
+        }
+        let (a, b, mid) = (at(self.lo), at(self.hi), rect.center().y);
+        let paint = ui.painter();
+        let rail = Rect::from_min_max(
+            Pos2::new(rect.left(), mid - 3.),
+            Pos2::new(rect.right(), mid + 3.),
+        );
+        paint.rect_filled(rail, 3., ui.visuals().extreme_bg_color);
+        paint.rect_filled(
+            Rect::from_min_max(Pos2::new(a, mid - 4.), Pos2::new(b.max(a + 1.), mid + 4.)),
+            1.,
+            Color32::from_rgb(43, 135, 170),
+        );
+        // Outward grips keep both ends accessible even at a one-tick selection.
+        for (x, dir, side, col) in [
+            (a, -1., Side::Left, Color32::from_rgb(92, 210, 232)),
+            (b, 1., Side::Right, Color32::from_rgb(254, 183, 88)),
+        ] {
+            let x2 = x + dir * 7.;
+            let grip = Rect::from_two_pos(Pos2::new(x, mid - 10.), Pos2::new(x2, mid + 10.));
+            paint.rect_filled(
+                grip,
+                2.,
+                if self.drag == Some(side) {
+                    Color32::WHITE
+                } else {
+                    col
+                },
+            );
+            paint.vline(
+                grip.center().x,
+                mid - 5.0..=mid + 5.,
+                Stroke::new(1., Color32::from_black_alpha(156)),
+            );
+        }
+        paint.vline(
+            at(cursor),
+            mid - 7.0..=mid + 7.,
+            Stroke::new(1., Color32::WHITE),
+        );
+        jump
+    }
+}
+fn snap(rect: Rect, n: usize, x: f32) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    let a = tick_center(rect, 0, n);
+    let width = (tick_center(rect, n - 1, n) - a).max(1.);
+    (((x - a) / width).clamp(0., 1.) * (n - 1) as f32).round() as usize
+}
+fn nearest(indices: &[usize], info: &Info, tick: u64) -> usize {
+    let i = indices.partition_point(|j| info.ticks[*j].tick < tick);
+    if i == 0 {
+        return 0;
+    }
+    if i == indices.len()
+        || tick - info.ticks[indices[i - 1]].tick <= info.ticks[indices[i]].tick - tick
+    {
+        i - 1
+    } else {
+        i
+    }
+}
+impl App {
+    pub(super) fn current_scene_range(&self) -> Selection {
+        let n = self
+            .scenes
+            .partition_point(|s| s.start <= self.cursor)
+            .saturating_sub(1);
+        if let Some(s) = self.scenes.get(n) {
+            Selection {
+                lo: s.start,
+                hi: s.end.saturating_sub(1),
+                drag: None,
+            }
+        } else {
+            Selection {
+                lo: 0,
+                hi: self.indices.len().saturating_sub(1),
+                drag: None,
+            }
+        }
+    }
+    pub(super) fn mark_endpoint(&mut self, left: bool) {
+        let mut s = self.selection.unwrap_or_else(|| self.current_scene_range());
+        if left {
+            s.hi = s.hi.max(self.cursor);
+            s.lo = self.cursor;
+        } else {
+            s.lo = s.lo.min(self.cursor);
+            s.hi = self.cursor;
+        }
+        self.selection = Some(s);
+        self.playing = false;
+    }
+    pub(super) fn selection_button(&mut self, ui: &mut egui::Ui, in_menu: bool) {
+        let active = self.selection.is_some();
+        if ui
+            .add_enabled(
+                !self.busy && !self.indices.is_empty(),
+                egui::Button::new("Export selection").selected(active),
+            )
+            .on_hover_text("Save an inclusive range. The copy includes embedded MAIN and scripts for scenes in the selection.")
+            .clicked()
+        {
+            if in_menu{ui.close()}
+            self.playing = false;
+            self.held = None;
+            self.selection = (!active).then(|| self.current_scene_range());
+        }
+    }
+    pub(super) fn selection_editor(&mut self, ui: &mut egui::Ui, info: &Info, track: Rect) {
+        let Some(mut s) = self.selection else {
+            return;
+        };
+        let n = self.indices.len();
+        if s.hi >= n || n == 0 {
+            self.selection = None;
+            return;
+        }
+        let mut jump = s.track(ui, track, n, self.cursor);
+        let tick = |i: usize| info.ticks[self.indices[i]].tick;
+        let mut save = false;
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            for (side, name, i, color) in [
+                (Side::Left, "Left", s.lo, Color32::from_rgb(70, 192, 223)),
+                (Side::Right, "Right", s.hi, Color32::from_rgb(239, 168, 70)),
+            ] {
+                let mut v = tick(i);
+                ui.colored_label(color, name);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut v)
+                            .range(tick(0)..=tick(n - 1))
+                            .speed(1.),
+                    )
+                    .on_hover_text("Enter a tick number or drag to adjust")
+                    .changed()
+                {
+                    jump = Some(s.set(side, nearest(&self.indices, info, v)));
+                }
+                if ui
+                    .small_button("Set here")
+                    .on_hover_text(format!("Set {name} to the current tick"))
+                    .clicked()
+                {
+                    // When placing an endpoint beyond the other one, move both.
+                    if side == Side::Left {
+                        s.hi = s.hi.max(self.cursor);
+                    } else {
+                        s.lo = s.lo.min(self.cursor);
+                    }
+                    s.set(side, self.cursor);
+                }
+                ui.separator();
+            }
+            if ui.button("Current scene").clicked() {
+                s = self.current_scene_range();
+            }
+            if ui.button("All ticks").clicked() {
+                s = Selection {
+                    lo: 0,
+                    hi: n - 1,
+                    drag: None,
+                };
+            }
+            let count = s.hi - s.lo + 1;
+            ui.strong(format!(
+                "{count} {} · inclusive",
+                if count == 1 { "tick" } else { "ticks" }
+            ));
+            save = ui
+                .add_enabled(!self.busy, egui::Button::new("Save selection…"))
+                .clicked();
+            close = ui.button("Close").clicked();
+        });
+        self.selection = (!close).then_some(s);
+        if let Some(i) = jump {
+            self.cursor = i;
+            self.playing = false;
+            self.held = None;
+        }
+        if save {
+            self.playing = false;
+            self.held = None;
+            let (first, last) = (tick(s.lo), tick(s.hi));
+            let name = format!("selection-c{}-{first}-{last}.cctlog", self.context);
+            if let Some(mut path) = rfd::FileDialog::new()
+                .set_title("Save selection as a new recording")
+                .set_file_name(name)
+                .add_filter("Telemetry", &["cctlog"])
+                .save_file()
+            {
+                if path.extension().is_none() {
+                    path.set_extension("cctlog");
+                }
+                self.work(Work::Selection(self.context, first, last, path));
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inclusive_and_draggable_together() {
+        let mut s = Selection {
+            lo: 1,
+            hi: 8,
+            drag: None,
+        };
+        assert_eq!(s.set(Side::Left, 20), 8);
+        assert_eq!(s.hi - s.lo + 1, 1);
+        assert_eq!(s.choose(59., 60., 60.), Side::Left);
+        assert_eq!(s.choose(61., 60., 60.), Side::Right);
+        let r = Rect::from_min_size(Pos2::new(30., 20.), Vec2::new(913., 18.));
+        for n in [1, 2, 61, 1000, 100000] {
+            for i in [0, n / 2, n - 1] {
+                assert_eq!(snap(r, n, tick_center(r, i, n)), i);
+            }
+        }
+        let info = Info {
+            ticks: [10, 11, 20]
+                .into_iter()
+                .map(|tick| session::Tick {
+                    tick,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(nearest(&[0, 1, 2], &info, 17), 2);
+    }
+}

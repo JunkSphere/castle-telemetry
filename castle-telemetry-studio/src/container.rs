@@ -1,0 +1,602 @@
+//! CCTLOG01 is a lossless, interleaved pair of independently compressed streams.
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    collections::VecDeque,
+    fs::{File, OpenOptions},
+    io::{self, BufWriter},
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
+    sync::Arc,
+};
+pub const CHUNK: usize = 256 * 1024;
+pub const MAX_FRAME: usize = 1024 * 1024;
+pub trait ReadSeek: Read + Seek + Send {}
+impl<T: Read + Seek + Send> ReadSeek for T {}
+pub fn u32le(b: &[u8], n: usize) -> u32 {
+    u32::from_le_bytes(b[n..n + 4].try_into().unwrap())
+}
+pub fn u64le(b: &[u8], n: usize) -> u64 {
+    u64::from_le_bytes(b[n..n + 8].try_into().unwrap())
+}
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub offset: u64,
+    pub logical: u64,
+    pub raw: usize,
+    stored: usize,
+    codec: u32,
+    crc: u32,
+}
+pub struct Container {
+    source: Box<dyn ReadSeek>,
+    pub frames: Vec<Frame>,
+    streams: [Vec<usize>; 3],
+    pub lengths: [u64; 3],
+    cache: VecDeque<(usize, Arc<Vec<u8>>)>,
+    cache_bytes: usize,
+    pub warnings: Vec<String>,
+    pub clean: bool,
+}
+impl Container {
+    /// Both the recorder and Studio put artwork after gameplay and RNG.
+    /// Never truncate an unusual file with art interleaved between records.
+    pub(crate) fn recording_size(&self) -> Option<u64> {
+        let count = self.streams[0].len() + self.streams[1].len();
+        if self.streams[2].first().is_some_and(|&at| at != count) {
+            return None;
+        }
+        Some(
+            48 + self.frames[..count]
+                .iter()
+                .map(|f| 32 + f.stored as u64)
+                .sum::<u64>(),
+        )
+    }
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::from_source(crate::parts::open_source(path)?)
+    }
+    pub fn from_source(source: Box<dyn ReadSeek>) -> Result<Self> {
+        Self::scan(source, false)
+    }
+    /// Recovery alone is allowed to use the verified prefix after damage.
+    pub(crate) fn verified_prefix(path: &Path) -> Result<Self> {
+        Self::scan(crate::parts::open_source(path)?, true)
+    }
+    fn scan(mut source: Box<dyn ReadSeek>, salvage: bool) -> Result<Self> {
+        let size = source.seek(SeekFrom::End(0))?;
+        source.seek(SeekFrom::Start(0))?;
+        let mut h = [0u8; 16];
+        source
+            .read_exact(&mut h)
+            .context("Missing CCTLOG01 header")?;
+        let version = u32le(&h, 8);
+        ensure!(
+            ((&h[..8] == b"CCTLOG01" && version == 1) || (&h[..8] == b"CCTLOG02" && version == 2))
+                && u32le(&h, 12) == 16,
+            "Unsupported telemetry container"
+        );
+        let mut this = Self {
+            source,
+            frames: vec![],
+            streams: [vec![], vec![], vec![]],
+            lengths: [0; 3],
+            cache: VecDeque::new(),
+            cache_bytes: 0,
+            warnings: vec![],
+            clean: false,
+        };
+        let mut offset = 16;
+        let mut seq = 1;
+        let headers: Result<()> = (|| {
+            while offset < size {
+                if size - offset < 32 {
+                    this.warnings
+                        .push("Partial final frame header discarded".into());
+                    break;
+                }
+                this.source.seek(SeekFrom::Start(offset))?;
+                let mut b = [0u8; 32];
+                this.source.read_exact(&mut b)?;
+                let stream = u32le(&b, 0);
+                let codec = u32le(&b, 4);
+                let raw = u32le(&b, 8) as usize;
+                let stored = u32le(&b, 12) as usize;
+                ensure!(
+                    u64le(&b, 16) == seq && u32le(&b, 28) == 0,
+                    "Invalid frame sequence/reserved field at byte {offset}"
+                );
+                seq += 1;
+                if stream == 0 {
+                    ensure!(
+                        codec == 0
+                            && raw == 0
+                            && stored == 0
+                            && u32le(&b, 24) == 0
+                            && offset + 32 == size,
+                        "Invalid end frame or trailing bytes"
+                    );
+                    this.clean = true;
+                    break;
+                }
+                ensure!(
+                    (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
+                        && codec <= 1
+                        && raw > 0
+                        && raw <= MAX_FRAME
+                        && stored > 0
+                        && stored <= MAX_FRAME + 65536,
+                    "Invalid or oversized frame at byte {offset}"
+                );
+                ensure!(codec != 0 || raw == stored, "Raw frame length mismatch");
+                if offset + 32 + stored as u64 > size {
+                    this.warnings
+                        .push("Partial final frame payload discarded".into());
+                    break;
+                }
+                let s = (stream - 1) as usize;
+                this.frames
+                    .try_reserve(1)
+                    .context("Insufficient memory for frame index")?;
+                this.streams[s]
+                    .try_reserve(1)
+                    .context("Insufficient memory for stream index")?;
+                this.streams[s].push(this.frames.len());
+                this.frames.push(Frame {
+                    offset: offset + 32,
+                    logical: this.lengths[s],
+                    raw,
+                    stored,
+                    codec,
+                    crc: u32le(&b, 24),
+                });
+                this.lengths[s] += raw as u64;
+                offset += 32 + stored as u64;
+            }
+            Ok(())
+        })();
+        if salvage {
+            if let Err(e) = headers {
+                this.warnings
+                    .push(format!("Invalid header at byte {offset} • {e}"))
+            }
+            for id in 0..this.frames.len() {
+                if let Err(e) = this.frame(id) {
+                    this.warnings.push(format!(
+                        "Invalid block at byte {} • {e}",
+                        this.frames[id].offset - 32
+                    ));
+                    this.clean = false;
+                    this.frames.truncate(id);
+                    for (i, seq) in this.streams.iter_mut().enumerate() {
+                        seq.truncate(seq.partition_point(|&x| x < id));
+                        this.lengths[i] = seq
+                            .last()
+                            .map_or(0, |&j| this.frames[j].logical + this.frames[j].raw as u64);
+                    }
+                    break;
+                }
+            }
+        } else {
+            headers?
+        }
+        if !this.clean {
+            this.warnings
+                .push("Container has no clean end marker; buffered tail may be missing".into());
+        }
+        Ok(this)
+    }
+    pub(crate) fn packet(&mut self, id: usize) -> Result<Packet> {
+        let f = &self.frames[id];
+        self.source.seek(SeekFrom::Start(f.offset))?;
+        let mut packed = vec![0; f.stored];
+        self.source.read_exact(&mut packed)?;
+        Ok(Packet {
+            frame: f.clone(),
+            packed,
+        })
+    }
+    pub(crate) fn stream_frames(&self, index: usize) -> &[usize] {
+        &self.streams[index]
+    }
+    fn frame(&mut self, id: usize) -> Result<Arc<Vec<u8>>> {
+        if let Some(i) = self.cache.iter().position(|(k, _)| *k == id) {
+            let entry = self.cache.remove(i).unwrap();
+            let data = entry.1.clone();
+            self.cache.push_back(entry);
+            return Ok(data);
+        }
+        let data = self.packet(id)?.decode()?;
+        while self.cache_bytes + data.len() > 8 * 1024 * 1024 {
+            if let Some((_, old)) = self.cache.pop_front() {
+                self.cache_bytes -= old.len();
+            } else {
+                break;
+            }
+        }
+        self.cache_bytes += data.len();
+        let data = Arc::new(data);
+        self.cache.push_back((id, data.clone()));
+        Ok(data)
+    }
+    pub fn read_stream(&mut self, stream: usize, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.append_stream(stream, offset, len, &mut out)?;
+        Ok(out)
+    }
+    pub(crate) fn append_stream(
+        &mut self,
+        stream: usize,
+        offset: u64,
+        len: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        ensure!(
+            stream < 3
+                && len <= MAX_FRAME
+                && offset
+                    .checked_add(len as u64)
+                    .is_some_and(|end| end <= self.lengths[stream]),
+            "Logical stream read out of range"
+        );
+        out.try_reserve(len)
+            .context("Unable to allocate stream range")?;
+        let end = out.len() + len;
+        let mut at = offset;
+        while out.len() < end {
+            let pos = self.streams[stream].partition_point(|id| self.frames[*id].logical <= at);
+            ensure!(pos > 0, "Missing stream frame");
+            let id = self.streams[stream][pos - 1];
+            let start = (at - self.frames[id].logical) as usize;
+            let data = self.frame(id)?;
+            let n = (end - out.len()).min(data.len() - start);
+            ensure!(n > 0, "Empty stream segment");
+            out.extend_from_slice(&data[start..start + n]);
+            at += n as u64;
+        }
+        Ok(())
+    }
+    pub fn visit_json(
+        &mut self,
+        mut visit: impl FnMut(u64, u32, serde_json::Value) -> Result<()>,
+    ) -> Result<()> {
+        self.visit_lines(|logical, bytes| {
+            let value = serde_json::from_slice(bytes)
+                .with_context(|| format!("Invalid JSON at logical byte {logical}"))?;
+            visit(logical, bytes.len() as u32, value)
+        })
+    }
+    pub(crate) fn visit_lines(
+        &mut self,
+        mut visit: impl FnMut(u64, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut pending = Vec::new();
+        let mut logical = 0u64;
+        for id in self.streams[0].clone() {
+            let data = self.frame(id)?;
+            let mut start = 0;
+            for end in memchr::memchr_iter(b'\n', &data) {
+                let segment = &data[start..=end];
+                let size = pending.len() + segment.len();
+                ensure!(size <= MAX_FRAME, "JSON record exceeds 1 MiB limit");
+                if pending.is_empty() {
+                    if size > 1 {
+                        visit(logical, segment)?;
+                    }
+                } else {
+                    pending.extend_from_slice(segment);
+                    visit(logical, &pending)?;
+                    pending.clear();
+                }
+                logical += size as u64;
+                start = end + 1;
+            }
+            ensure!(
+                pending.len() + data.len() - start <= MAX_FRAME,
+                "JSON record exceeds 1 MiB limit"
+            );
+            pending.extend_from_slice(&data[start..]);
+        }
+        if !pending.is_empty() {
+            self.warnings
+                .push("Incomplete final JSON record discarded".into());
+        }
+        Ok(())
+    }
+    pub fn extract(&mut self, stream: usize, output: &Path) -> Result<()> {
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output)?;
+        for id in self.streams[stream].clone() {
+            out.write_all(&self.frame(id)?)?;
+        }
+        out.flush()?;
+        Ok(())
+    }
+}
+pub struct Writer<W: Write> {
+    output: W,
+    seq: u64,
+    max_stream: u32,
+}
+impl<W: Write> Writer<W> {
+    pub fn new(mut output: W) -> Result<Self> {
+        output.write_all(b"CCTLOG01\x01\0\0\0\x10\0\0\0")?;
+        Ok(Self {
+            output,
+            seq: 0,
+            max_stream: 2,
+        })
+    }
+    pub fn with_assets(mut output: W) -> Result<Self> {
+        output.write_all(b"CCTLOG02\x02\0\0\0\x10\0\0\0")?;
+        Ok(Self {
+            output,
+            seq: 0,
+            max_stream: 3,
+        })
+    }
+    /// Preserve already-compressed gameplay and RNG frames byte-for-byte.
+    /// Only the outer header, asset stream and final end frame are new.
+    pub(crate) fn copy_recording(&mut self, input: &mut Container) -> Result<()> {
+        ensure!(self.seq == 0 && input.clean, "Expected a closed recording");
+        let len = input.recording_size().context("Artwork is interleaved")? - 48;
+        input.source.seek(SeekFrom::Start(16))?;
+        let copied = std::io::copy(&mut input.source.by_ref().take(len), &mut self.output)?;
+        ensure!(copied == len, "Recording changed while copying");
+        self.seq = (input.streams[0].len() + input.streams[1].len()) as u64;
+        Ok(())
+    }
+    pub fn frame(&mut self, stream: u32, raw: &[u8]) -> Result<()> {
+        self.frame_at_level(stream, raw, 1)
+    }
+    pub(crate) fn frame_at_level(&mut self, stream: u32, raw: &[u8], level: i32) -> Result<()> {
+        ensure!(
+            (1..=self.max_stream).contains(&stream) && !raw.is_empty() && raw.len() <= MAX_FRAME,
+            "Invalid writer frame"
+        );
+        let packed = zstd::bulk::compress(raw, level)?;
+        let codec = u32::from(packed.len() < raw.len());
+        let data = if codec == 1 { &packed[..] } else { raw };
+        self.emit(stream, codec, raw, data)
+    }
+    fn emit(&mut self, stream: u32, codec: u32, raw: &[u8], data: &[u8]) -> Result<()> {
+        self.seq += 1;
+        let mut h = Vec::with_capacity(32);
+        for n in [stream, codec, raw.len() as u32, data.len() as u32] {
+            h.extend(n.to_le_bytes());
+        }
+        h.extend(self.seq.to_le_bytes());
+        h.extend(crc32fast::hash(raw).to_le_bytes());
+        h.extend(0u32.to_le_bytes());
+        self.output.write_all(&h)?;
+        self.output.write_all(data)?;
+        Ok(())
+    }
+    pub fn stream(&mut self, stream: u32, mut input: impl Read) -> Result<()> {
+        let mut b = vec![0; CHUNK];
+        loop {
+            let mut n = 0;
+            while n < b.len() {
+                let x = input.read(&mut b[n..])?;
+                if x == 0 {
+                    break;
+                }
+                n += x;
+            }
+            if n == 0 {
+                break;
+            }
+            self.frame(stream, &b[..n])?;
+        }
+        Ok(())
+    }
+    pub fn finish(mut self) -> Result<W> {
+        let mut h = [0; 32];
+        h[16..24].copy_from_slice(&(self.seq + 1).to_le_bytes());
+        self.output.write_all(&h)?;
+        self.output.flush()?;
+        Ok(self.output)
+    }
+}
+pub fn convert(json: &Path, rng: Option<&Path>, output: &Path) -> Result<()> {
+    // Check pairing before creating any output. We never silently combine unrelated sessions.
+    let mut line = String::new();
+    {
+        use std::io::BufRead;
+        std::io::BufReader::new(File::open(json)?)
+            .take(MAX_FRAME as u64 + 1)
+            .read_line(&mut line)?;
+        ensure!(
+            line.len() <= MAX_FRAME,
+            "Legacy session header exceeds 1 MiB"
+        );
+    }
+    let session: serde_json::Value = serde_json::from_str(&line)?;
+    ensure!(
+        session["event"] == "session",
+        "Expected a session JSONL file"
+    );
+    if let Some(path) = rng {
+        let mut h = [0; 64];
+        File::open(path)?.read_exact(&mut h)?;
+        ensure!(
+            &h[..8] == b"CCTRNG01" && u32le(&h, 8) == 1 && u32le(&h, 12) == 128,
+            "Unsupported RNG sidecar"
+        );
+        ensure!(
+            session["pid"].as_u64() == Some(u32le(&h, 24) as u64)
+                && session["qpc_frequency"].as_u64() == Some(u64le(&h, 16)),
+            "JSON/RNG session identity mismatch"
+        );
+        if let Some(expected) = session["expected_exe_sha256"].as_str() {
+            ensure!(
+                expected == hex(&h[32..64]),
+                "JSON/RNG executable identity mismatch"
+            );
+        }
+    }
+    let output_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .context("Output already exists or cannot be created")?;
+    let result = (|| {
+        let mut w = Writer::new(std::io::BufWriter::new(output_file))?;
+        w.stream(1, File::open(json)?)?;
+        if let Some(p) = rng {
+            w.stream(2, File::open(p)?)?;
+        }
+        w.finish()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    result
+}
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|v| format!("{v:02x}")).collect()
+}
+pub fn sniff(path: &Path) -> Result<[u8; 8]> {
+    let mut b = [0; 8];
+    File::open(path)?.read_exact(&mut b)?;
+    Ok(b)
+}
+pub fn require_cct(path: &Path) -> Result<()> {
+    if !matches!(&sniff(path)?, b"CCTLOG01" | b"CCTLOG02") {
+        bail!("Split requires a .cctlog file; convert legacy JSONL and RNG first");
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_art_preserves_packed_records_and_sequences() {
+    use std::io::Cursor;
+    let mut input = Writer::with_assets(Vec::new()).unwrap();
+    input.frame_at_level(1, &vec![b'a'; 8192], 9).unwrap();
+    input.frame(2, b"rng").unwrap();
+    input.frame(1, b"tail").unwrap();
+    input.frame(3, b"old").unwrap();
+    input.frame(3, b"art").unwrap();
+    let src = input.finish().unwrap();
+    let mut c = Container::from_source(Box::new(Cursor::new(src.clone()))).unwrap();
+    let end = c.recording_size().unwrap() as usize - 32;
+    let mut output = Writer::with_assets(Vec::new()).unwrap();
+    output.copy_recording(&mut c).unwrap();
+    output.frame(3, b"new").unwrap();
+    let dst = output.finish().unwrap();
+    assert_eq!(src[..end], dst[..end]);
+    let mut test = Container::from_source(Box::new(Cursor::new(dst))).unwrap();
+    assert!(test.clean);
+    assert_eq!(test.read_stream(2, 0, 3).unwrap(), b"new");
+    let mut input = Writer::with_assets(Vec::new()).unwrap();
+    input.frame(1, b"head").unwrap();
+    input.frame(3, b"art").unwrap();
+    input.frame(2, b"tail").unwrap();
+    let unusual = Container::from_source(Box::new(Cursor::new(input.finish().unwrap()))).unwrap();
+    assert!(unusual.recording_size().is_none());
+}
+
+// Keep the original u32 length for ordinary bundles. JSON permits leading
+// whitespace, so both encodings occupy a fixed 12-byte, raw frame which can
+// be patched in place after a single streaming serialization. Zero is not
+// a valid JSON document length. It introduces an extended u64 byte count.
+fn manifest_prefix(len: u64) -> [u8; 12] {
+    let mut bytes = [b' '; 12];
+    if let Some(small) = len.checked_add(8).and_then(|n| u32::try_from(n).ok()) {
+        bytes[..4].copy_from_slice(&small.to_le_bytes());
+    } else {
+        bytes[..4].fill(0);
+        bytes[4..].copy_from_slice(&len.to_le_bytes());
+    }
+    bytes
+}
+struct ManifestOutput<'a, W: Write> {
+    dest: &'a mut Writer<W>,
+    n: u64,
+}
+impl<W: Write> Write for ManifestOutput<'_, W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = data.len().min(MAX_FRAME);
+        if n > 0 {
+            self.dest.frame(3, &data[..n]).map_err(io::Error::other)?;
+            self.n = self
+                .n
+                .checked_add(n as u64)
+                .ok_or_else(|| io::Error::other("Manifest length overflow"))?;
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl<W: Write + Seek> Writer<W> {
+    pub(crate) fn manifest(&mut self, m: &crate::assets::Manifest) -> Result<u64> {
+        ensure!(self.max_stream == 3, "Expected an artwork stream");
+        let pos = self.output.stream_position()?;
+        let old_seq = self.seq;
+        self.emit(3, 0, &[0; 12], &[0; 12])?;
+        let mut sink = ManifestOutput { dest: self, n: 0 };
+        {
+            let mut buf = BufWriter::with_capacity(MAX_FRAME, &mut sink);
+            serde_json::to_writer(&mut buf, m)?;
+            buf.flush()?;
+        }
+        let n = sink.n;
+        let end = self.output.stream_position()?;
+        let seq = self.seq;
+        self.output.seek(SeekFrom::Start(pos))?;
+        self.seq = old_seq;
+        let bytes = manifest_prefix(n);
+        self.emit(3, 0, &bytes, &bytes)?;
+        self.seq = seq;
+        self.output.seek(SeekFrom::Start(end))?;
+        Ok(n)
+    }
+}
+#[cfg(test)]
+#[test]
+fn manifest_width_is_lossless() {
+    for n in [
+        20,
+        134217729,
+        u32::MAX as u64 - 8,
+        u32::MAX as u64 - 7,
+        1 << 34,
+        u64::MAX,
+    ] {
+        let bytes = manifest_prefix(n);
+        let short = u32le(&bytes, 0);
+        if short == 0 {
+            assert_eq!(u64le(&bytes, 4), n)
+        } else {
+            assert_eq!(u64::from(short) - 8, n);
+            assert_eq!(&bytes[4..], b"        ");
+        }
+    }
+}
+
+/// Compressed data and its already bounds-checked frame header.
+pub(crate) struct Packet {
+    frame: Frame,
+    packed: Vec<u8>,
+}
+impl Packet {
+    pub(crate) fn decode(self) -> Result<Vec<u8>> {
+        let Self { frame: f, packed } = self;
+        let data = if f.codec == 0 {
+            packed
+        } else {
+            zstd::bulk::decompress(&packed, f.raw).context("Invalid Zstandard frame")?
+        };
+        ensure!(
+            data.len() == f.raw && crc32fast::hash(&data) == f.crc,
+            "Frame checksum or decoded length mismatch at byte {}",
+            f.offset
+        );
+
+        Ok(data)
+    }
+}

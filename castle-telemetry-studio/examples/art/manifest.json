@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "images": [
+    {
+      "id": "world",
+      "file": "world.png"
+    },
+    {
+      "id": "player",
+      "file": "player.png"
+    },
+    {
+      "id": "enemy",
+      "file": "enemy.png"
+    },
+    {
+      "id": "ally",
+      "file": "ally.png"
+    }
+  ],
+  "scenes": [
+    {
+      "name": "SYNTHETIC-CAMERA-DEMO",
+      "source": "SYNTHETIC TEST ART; NOT FROM CASTLE CRASHERS",
+      "layers": [
+        {
+          "image": "world",
+          "rect": [
+            -600,
+            -500,
+            1800,
+            200
+          ]
+        }
+      ],
+      "lines": [
+        {
+          "a": [
+            -500,
+            -400
+          ],
+          "b": [
+            1600,
+            -400
+          ],
+          "kind": 2
+        },
+        {
+          "a": [
+            -500,
+            40
+          ],
+          "b": [
+            1600,
+            40
+          ],
+          "kind": 400
+        }
+      ],
+      "points": [
+        {
+          "xy": [
+            300,
+            -220
+          ],
+          "label": "Synthetic waypoint"
+        }
+      ]
+    },
+    {
+      "name": "SYNTHETIC-SECOND-SCENE",
+      "source": "SYNTHETIC TEST ART; NOT FROM CASTLE CRASHERS",
+      "layers": [
+        {
+          "image": "world",
+          "rect": [
+            -600,
+            -500,
+            1800,
+            200
+          ]
+        }
+      ],
+      "lines": [
+        {
+          "a": [
+            -500,
+            -400
+          ],
+          "b": [
+            1600,
+            -400
+          ],
+          "kind": 2
+        },
+        {
+          "a": [
+            -500,
+            40
+          ],
+          "b": [
+            1600,
+            40
+          ],
+          "kind": 400
+        }
+      ],
+      "points": [
+        {
+          "xy": [
+            300,
+            -220
+          ],
+          "label": "Synthetic waypoint"
+        }
+      ]
+    }
+  ],
+  "sprites": [
+    {
+      "image": "player",
+      "role": "player",
+      "properties": {},
+      "size": [
+        36,
+        60
+      ],
+      "pivot": [
+        0.5,
+        1.0
+      ]
+    },
+    {
+      "image": "enemy",
+      "role": "enemy",
+      "properties": {},
+      "size": [
+        36,
+        60
+      ],
+      "pivot": [
+        0.5,
+        1.0
+      ]
+    },
+    {
+      "image": "ally",
+      "role": "ally",
+      "properties": {},
+      "size": [
+        36,
+        60
+      ],
+      "pivot": [
+        0.5,
+        1.0
+      ]
+    }
+  ]
+}

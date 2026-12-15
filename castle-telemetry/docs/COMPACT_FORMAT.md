@@ -1,0 +1,262 @@
+## 0.6.14 optional fields and linked artwork
+
+* A tick-end event can carry the original typed `insane_mode` cell from the active root. Only a successful read is emitted. A missing cell is unknown.
+* With hitboxes enabled, supported dispatch records can carry `hit_state`. Its two groups use the field order in `src/hit_state.hpp` of the native source. The low ten bits describe the attacker and the rest describe the target. The `absent` mask distinguishes a missing or explicitly undefined member from an unsuccessful read. The owner and victim flags compare the object with the prospective target. A zero is a real observation. Always retain the call ID and order when interpreting multiple checks on one tick.
+* The optional art stream has a length-prefixed JSON manifest followed by blobs. Shared image pages have offset u64::MAX, a pack edition, a SHA-256 digest and a length. A shared vector body has an empty data field plus a `shared_shapes` entry keyed by local symbol ID. Its tuple stores the pack edition, digest, byte count and whether to prepend the original little-endian ID. Bounds, type, local timelines, transforms and references remain in the log. Unknown shapes, unmatched assets and short payloads stay local.
+* An art pack begins with the eight bytes `CCTVAN01`, a little-endian 32-bit entry count, then entries sorted by binary digest. Each entry contains a 32-byte SHA-256 and a little-endian 32-bit length. Payloads follow in that order. The viewer pins the hash of the header and index for each edition. It checks every referenced blob against its digest on use. Only the two known filenames beside Studio are accepted. A recording cannot supply a file path.
+* A linked copy retains the original gameplay and RNG payloads. Re-embedding may change container compression and manifest encoding. Use the restored copy when sharing without the packs. Neither operation changes the source log.
+
+# Capture and sharing formats, version 1
+
+## Version 0.6.13
+
+For a verified `f_FX("item")` checkout, the DLL keeps the outer FX object and body allocation as its identity across selector swaps. The first observation still needs a live item selector. A subsequent blank selector requires the same verified checkout, previous tick, root frame, body, cookie and type. New checkout resets this identity even on immediate slot reuse. A recorded display tree determines what is drawn. The serializer never fills a gap from another tick. Earlier recordings may assign more than one UID through landing or blinking. The item table preserves those historical IDs.
+
+### Tick detail
+
+The container still has gameplay, RNG and optional embedded assets. New JSON events are scoped by the existing context and simulation tick. Use the tick index for time and do not advance an unseen playhead.
+
+* `display_tree` describes the recorded level and now supports separate external actor dictionaries. Match the entity to a unique visible branch by allocation cookie and depth. Verify the pose and stage length, then match direct child depths and symbol IDs in the source movie. The inner transform includes both off-diagonal matrix entries. A mirrored parent is already represented.
+* `screen_tree` uses stage coordinates and excludes the level loader while the world is present. A movie needs a unique dictionary match. `display_text` links a tree and node index to readable `text` and `ntext` cells. Live strings win where their placement can be established. Runtime labels use a substitute font and approximate registration. Some fields are native, obfuscated or populated without a readable property.
+* `visual_tree` describes the current drop or layered FX checkout. Join by context, tick, UID, allocation cookie and depth. Each page contains up to 28 nodes. The root matrix remains in the parent world. The recording of a blank terminal clip takes precedence over the default sprite. Missing or broken pages do not supply playheads. `display_x` and `display_y` distinguish a moving drop from its gameplay position. Display pages have end bit 1, partial bit 2 and direct world root bit 4. Only a complete tree is eligible.
+* `drop_origin` is attached to the first sampled drop by its checkout address, cookie, slot and UID. `checkout_tick` records the checkout. `callers` stores up to 12 observed enclosing dispatch names, nearest first, excluding the allocating FX call. `source_uid` may identify the first argument of a known outer routine. A value of zero means unavailable. Flags 1 and 2 report dispatch truncation and unreadable names. Recursion beyond 64 levels cannot supply a reliable chain. A call name is evidence of a path through code. It does not establish that a particular random draw selected the item. Registration can fail when a native or custom allocator bypasses this dispatch.
+* `attack_tree` is keyed by the collision call ID. Geometry is sampled at the call, independently of the end-of-tick display. `hazard` holds additional measured fields. The viewer draws the explicit edges of `f_MeleeCheckHit` and the measured ranges of `f_ExplosionCheckHit`. It gates the projectile height bands, magic area, stomp and fire rules on the supplied MAIN fingerprint. The projectile and fire tests also need the corresponding movie geometry. Rotated shapes with uncertain horizontal extents are rejected. Boxes show the recorded checks, with no persistent reach before or after them.
+* `vm_tree`, `vm_fields`, `vm_name`, `vm_args`, `vm_set` and `vm_snapshot` are diagnostic events. The snapshot traverses reachable tables and arrays from the stage and shared roots. It visits display clips, follows object references once and reports queue and traversal issues. Setter order covers the observed setter during active simulation, including before, proposed and resulting values when readable. `vm_args` continues long argument lists after the initial 12 cells. `vm_snapshot` includes visited and queued counts, field count, setter count and issue flags.
+
+Paranoid mode still has a 20 ms VM scan target, a maximum of 16,384 reachable objects per scan, 4,096 entries per object, 64 VM contexts, 8,192 display nodes per tree, bounded string buffers and a finite event queue. Individual capture paths also have deadlines. Slow ticks, skipped events, inaccessible cells, helper errors and incomplete pages require attention. A zero error count does not prove that every code path was observed. This cannot see arbitrary native writes, every stack temporary, every bytecode instruction, every write outside observed simulation or objects created and discarded between samples.
+
+### SWF code archive
+
+When the original session has `paranoid=true`, Auto artwork looks up available scene and actor PAKs with their recorded SHA-256 digests, observed SWF argument names, MAIN, actor bindings and matching stage candidates. The helper reads the active game data directory offline. Digest mismatches are rejected. Candidate matches are labelled and can include a stage that was available but never shown. Missing, ambiguous and unsupported movies can leave gaps. Dynamically loaded movies without any observed name or binding can be absent. This is a static archive of matching movies and cannot prove that individual scripts executed.
+
+The optional `scripts` map in the asset manifest stores Zstandard-compressed hexadecimal blocks. Each entry records its movie, PAK and action digests, the basis for matching, byte count and tag count. `script_gaps` lists extraction errors. A full-session split preserves the archive. Selection exports omit it to avoid silently sharing code from outside the chosen section.
+
+`export-code FILE -o NEW_FOLDER` checks every decoded action digest and creates `index.json` plus numbered files. A filename is never taken from a recording. Each `.ctactions` begins with ASCII `CTACT001` and one byte for the SWF version. Repeated little-endian `<HIIHI` headers give the enclosing sprite ID (0 for stage), one-based frame, one-based tag ordinal within that timeline, SWF tag code and payload length. Exactly that many original payload bytes follow each header. The archive includes DoAction, DoInitAction, button records, ABC tags and clip-action-bearing placements, including nested sprites. Button and placement payloads include their binding context. It preserves the on-disk bytecode inside those tags, including any obfuscation. It does not contain decompiled source, arbitrary custom tag formats or the whole SWF. Studio does not execute this data.
+
+### Recovery and compression
+
+A ready copy may use CTPIX001 lossless RGBA sheets and compressed vector payloads. PNG and earlier vector forms remain readable. The helper repacks logical gameplay and RNG bytes into larger blocks. It never drops fields from those streams to save space. The raw DLL writer uses a separate low-latency compression setting.
+
+Recover log validates the consecutive block sequence, sizes, compression and checksums. It accepts complete gameplay records up to a closed tick boundary, discards incomplete trailing RNG records and keeps artwork only if it can be validated. The new `recovery` record stores the last verified scene, context, tick and QPC, available stream lengths, interrupted tick IDs, stop evidence and source issues. If there is no verified tick, recovery fails without replacing the input. Damage in the middle stops recovery at the verified prefix. The last observable point may precede the actual crash by more than the configured flush interval.
+
+
+## Studio 0.6.9
+
+The recording format is unchanged. In a display tree the pair of clip allocation cookie and signed depth links a level actor with the entity snapshot at the same tick. A foreign timeline invalidates shape lookup through that branch. Exact authored placement depth and symbol select mask ranges and opacity in the local PAK. Masks use a maximum of eight active levels and 128 visible vector components per target. The viewer skips targets with unavailable clip paths.
+
+## 0.6.8 level display lists
+
+The 0.6.8 writer replaces duplicate direct `scenery` rows with `display_tree` pages. It reads the loader only if native parent links connect it to the world. The existing CCTLOG02 streams and part format are unchanged. The session header includes `display_tree_v1` and `placement_budget_us`. The writer emits `display_tree` rows with the same context and tick as the entity snapshot. Each page has a zero-based `first` index, `flags` and `nodes`. Decode the latter as consecutive 44-byte little-endian records in lowercase hex, at most 28 nodes per page. Outer container compression applies to the stream.
+
+| Byte offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | u16 | Parent index plus one. Zero identifies the root. |
+| 2 | u16 | Source dictionary symbol. The root uses zero. |
+| 4 | i32 | Native depth within the parent. |
+| 8, 10 | u16 × 2 | One-based playhead and frame count. Both zero for shapes or an unavailable timeline. |
+| 12 | u16 | Raw field at native +0xb4, meaning unconfirmed. |
+| 14 | u16 | Bit values 1 clip, 2 own visibility, 4 world anchor, 8 root. |
+| 16 | f32 × 6 | Native a × 100, d × 100, b, c, tx, ty. Conversion to world units uses the inverse world anchor and ancestor matrices. |
+| 40 | u32 | Clip allocation cookie when available. Zero for shapes. |
+
+A sample starts at index zero, follows preorder and ends on page flag 1. Flag 2 marks a partial sample. Flag 4 means the outer stage could not be reached. Tick-end bit 1024 signals placement loss or an incomplete traversal. Inconsistent, incomplete and corrupt trees are omitted. No previous tick is copied across the gap. Each tick can be decoded directly after a seek. The maximum traversal is 8,192 visits and 48 nested levels. The soft time guard defaults to 1,100 microseconds and is checked every 16 visits. This is a configured limit, not a measured cost.
+
+The artwork manifest adds `world.stage` to the existing `world.shapes`, `world.clips` and `world.items` tables. A symbol ID is local to the scene. Definitions use PAK placement coordinates in twips. Recorded positions are in world units. Visible leaves under a common gameplay child inherit its depth for interleaving with separately captured actors. Earlier and later stage siblings draw behind and in front of the gameplay branch respectively. The preview uses an independent, bounded playhead. The older `cycles` and `bursts` keys may be read for file compatibility. Neither drives replay.
+
+For Studio 0.6.8, see [body height and animation playback](ANIMATION.md) for the controls, frame selection and optional unnamed clip readings.
+
+For the 0.5.0 additions, see [actor attributes, targeting rules, weapon stats, frames and pickups](ATTRIBUTES.md). The recording adds optional fields and property changes to the existing container.
+
+All integers below are unsigned little-endian unless otherwise stated. These formats preserve the previous gameplay JSONL schema and CCTRNG01 record layout. Compression preserves the values of retained records. The marker policy below determines which auxiliary timestamps are present. Float bit patterns and typed values remain available in the logical streams.
+
+## Additions in 0.6.6
+
+The DLL sets `build` to `effects-inputs-2`. `impact` and `fx` share the existing FX pool with `explosion`, projectiles, drops and magic. The header includes `projectile_impacts` and `other_fx`. When the simulation holds a selector on one frame, `inner_frame` and `inner_frames` identify the measured nested clip. A direct named body takes precedence over an unambiguous unnamed child. Unknown labels can be resolved offline by the matching movie and recorded root. An effect with no direct moving child may use the root artwork alone. No ActionScript is executed by Studio.
+
+Animation poses can include `cycles` (selector to verified free-running duration), `bursts` (optional legacy preview tiles for a matching bomb selector), `left_buttons` (already compensated for a mirrored glyph) and `rotation` (property name, pivot in world units, authored reflection). Updating an embedded recording discards obsolete animation pages and verifies that previously supported pose keys survive. Older Studio versions may reject the additional fields. Keep the source recording.
+
+## Additions in 0.6.5
+
+The container remains `CCTLOG01` with schema 1. The header includes `enemy_parts`, `boomerang_trails`, `explosions`, `splash_magic`, `magic_aura`, `magic_jump` and `dust`. These are capture switches. Missing optional fields indicate unavailable information.
+
+| Role | Entity flag | What was sampled |
+| --- | ---: | --- |
+| `splash` | 64 | Splash and tornado FX |
+| `aura` | 128 | Magic glow |
+| `dust` | 256 | Steps and similar dust |
+| `magic_jump` | 512 | Jump FX |
+| `boomerang_trail` | 1024 | Individual fading copies with nested boomerang orientation |
+| `explosion` | 2048 | Player bomb, numbered explosions and radial explosion |
+
+Compact effects carry pose data, fast properties and an optional `fx_label`. These flags are local to the entity record. The observer checks the reported FX name where available and uses selected matching movie, body and child frame combinations for known layouts. Matching depends on a displayed effect at sample time. An empty stopped tail of the verified jump clip can be omitted. Effects skip full property scans.
+
+`body_parts` maps direct child names to `[local_x, local_y, frame, total_frames]`. Frames are one-based. The scan supports eight unique named parts under the enemy's body, examines up to 32 siblings and skips hit guides. Ambiguity or excess children can suppress the observation. Optional `prompt_frame` and `prompt_frames` describe the buried player's nested joystick. `spin_frame` and `spin_frames` describe a second nested motion where observed.
+
+Artwork can include `layers` on an animation pose, keyed by body frame. Each ordered layer contains a name, origin, frame count, reflection and images. Image key zero is the authored placement. Positive keys are observed frames. Empty layer names group unmoving art. The original tile remains available for fallback. Virtual sprite properties `@flag` and `@wings` are matched against decoded actor values. Use a matching Studio for these artwork additions.
+
+`inspect` returns `context_details` for each context. The `tick` command includes `player_inputs` for active human player slots, with positive reads, held-only controls, changes and evidence availability. Studio derives these summaries from existing records.
+
+## Capture and compact copies in 0.6.5
+
+The `effects-inputs-1` writer records `auxiliary_ticks` and `projectiles` in the session header. With the default `auxiliary_ticks=0`, each context retains start and RNG boundary markers during name indexing, the first 32 advances and every 300th advance thereafter. A context recognised as gameplay by the loader or damage logic retains every subsequent boundary. The decision uses the current context state and never a fixed context ID. Snapshots, input, AS calls, RNG checkpoints, draws, seeds and `random(n)` records keep their original tick IDs. Statistics report `auxiliary_ticks_skipped`. Use `auxiliary_ticks=1` for full diagnostic timing.
+
+Studio’s **Compact copy** checks the whole recording. Only consecutive non-gameplay starts in a context with a `context_without_game_world` diagnosis and no other activity in the event stream qualify. It keeps the first 32 starts, every 300th and the last. With RNG present, Studio only omits a start alongside an adjacent, scoped begin/end pair for the same context, tick and thread with equal state words, no error flags and no intervening record. It verifies source sequence continuity and RNG consistency before publishing a new file.
+
+The `compact_copy` header lists sampled context IDs and the omitted RNG boundary count. JSON and RNG sequence numbers are consecutive again. Statistics still describe the original capture. Timestamps of retained records and gameplay values remain unchanged. The logical artwork stream is preserved. Output uses Zstandard level 6 for telemetry and level 1 for art. Physical stream order can differ. Omitted auxiliary timestamps cannot be reconstructed. Splitting and rejoining a compact file remains byte-exact.
+
+### Projectile entities
+
+`entity.role = "projectile"` uses bit 32 of **entity** flags, distinct from the tick-end queue warning. `slot` is the number from the shared `fxN` pool. A drop and a later shot can occupy the same slot. A change of body token, allocation cookie or effect frame, or a gap in observation, starts a new identity within that recording.
+
+In the supplied vanilla MAIN, `f_FX` near line 15697 clears `shadow_pt`, `owner`, `hit_function`, `attack_pow` and `projectile_type` on reuse. `f_Shoot` near line 22267 assigns the owner, starting height, motion and shadow. Magic spawns around lines 14512 and 26424 can bypass `f_Shoot`. `f_RemoveShadow` near line 27658 deactivates and clears the shadow. The test requires a live shadow, a displayed body, numeric position and speeds, plus a type, hit handler or named attack with power. A live `body.item` remains a pickup. `item_type` can be stale. Artwork always uses the observed frame pair and totals.
+
+Fast properties include `x`, `y`, textual `item_type`, `owner`, `projectile_type`, `speed_x`, `speed_y`, `speed_z`, `gravity`, `attack_pow`, `damage_type`, `h`, `bounces` and `bounces_max` where available. Dynamic fields use the existing attribute settings and time budget. The world pass reports incomplete scans with `tick_end.flags & 512`. No extra native hook is installed.
+
+`f_ProjectileMove` near line 3276 advances `body._y` separately from ground `y`. Studio applies the actual body offset once, including when the character height display is disabled. For explicitly rotated bodies, `body_rotation` is in degrees. In the supported executable the getter at `0x51be11` passes the transform at `+0x28` to `0x5185d0`. Its explicit branch reads a float at transform `+8` only if byte `+0x26` is set. The other branch uses the matrix and a degrees conversion. The plugin omits implicit rotation.
+
+### Artwork selection
+
+A projectile sprite rule matches `@frame`, `@frames`, `@body_frame` and `@body_frames` on the entity. The helper finds `body` on that exact FX pose and requires both frame totals. Images are shared by hash. The helper never executes scripts. Old files without projectile observations cannot reconstruct shots.
+
+Short body selectors of up to three frames can report `inner_frame` and `inner_frames` for a directly displayed moving `body.body` clip. A three-frame selector can also report `laser_frame` and `laser_frames`. An actor tile key packs four unsigned 16-bit fields from least to most significant in order of body step, inner step, inner total and laser step. A missing child contributes zero. Legacy keys retain their meaning. Use Studio 0.6.5 or later for the new artwork.
+
+## CCTLOG01 (`.cctlog`)
+
+The 16-byte file header:
+
+| Offset | Bytes | Meaning |
+|---|---:|---|
+| 0 | 8 | ASCII `CCTLOG01` |
+| 8 | 4 | Version = 1 |
+| 12 | 4 | Header length = 16 |
+
+Each frame has this 32-byte header followed by its stored payload:
+
+| Offset | Bytes | Meaning |
+|---|---:|---|
+| 0 | 4 | Stream: 1 = gameplay JSONL, 2 = RNG; 0 = clean terminator |
+| 4 | 4 | Codec: 0 = raw, 1 = one independent Zstandard frame |
+| 8 | 4 | Uncompressed payload length |
+| 12 | 4 | Stored payload length |
+| 16 | 8 | Physical frame sequence, starting at 1 |
+| 24 | 4 | IEEE CRC32 of the uncompressed bytes |
+| 28 | 4 | Reserved, zero |
+
+The current DLL buffers up to 1,048,576 bytes separately for each stream and compresses at Zstandard level 1. It emits raw payloads if compression would not save space. Full buffers and the approximately two-second flush interval emit frames. Startup diagnostics flush more often. Compression, CRC and disk writes run only on the writer thread. The reader limits decompressed frames to 1 MiB and checks exact decoded length and CRC.
+
+Reconstruct a logical stream by concatenating the decompressed payloads with its stream number, in physical frame order. Frames may split JSON lines, the RNG header, or RNG records. A parser must not assume record-aligned frames. Frames from the two streams may interleave arbitrarily. Physical interleaving is a buffering detail, not execution order.
+
+The terminator is a frame with stream 0, next sequence number, and every other header field zero, with no payload or trailing bytes. It means the container writer closed. Gameplay `stopped` and RNG End records retain their separate capture-completeness meaning. A clean container can contain an intentionally disabled startup with no hooks. A truncated final frame is discarded with a warning; corrupt complete frames are rejected.
+
+### Logical stream 1: gameplay
+
+The existing schema-1 JSON Lines records are unchanged except for additive session metadata and the new `camera_state` event. `container`, `compression` and `rng_stream` replace the physical RNG companion extension in the session header. See the DLL source package's `docs/LOG_FORMAT.md` for existing fields, flags, object identities and limitations.
+
+`camera_state` has ordinary `seq/qpc/context/thread/tick/flags` fields, plus:
+
+- `source`: `main_logical_bounds`.
+- `camera_object`: observed native pointer for the script's `main` object; diagnostic, not a persistent entity ID.
+- `scene_id`: reference to observed scene evidence.
+- `frame_valid`: true only when the world/main objects are present, the scene is loaded, name indexing is complete, and bounds are finite with positive width and height.
+- `properties`: typed values with the same status/type/raw-bits/value representation as entity properties.
+
+| Owner | Recorded properties |
+|---|---|
+| `_root.main` | `camera_x`, `camera_y`, `left`, `right`, `top`, `bottom`, `scale`, `scale_mod`, `rot` |
+| `_root` | `GAME_WIDTH`, `GAME_HEIGHT`, `compensated_camera_y`, `SCREEN_WIDTH`, `SCREEN_HEIGHT`, `ride_rotation`, `GAME_SCALE` |
+
+Camera flags: 1 = missing main, 2 = missing world, 4 = scene not confirmed loaded, 8 = invalid/missing bounds, 16 = name indexing incomplete. Missing optional fields such as `ride_rotation` retain their typed missing status. They do not invalidate otherwise usable logical bounds. The viewer uses left/right/top/bottom directly, with world X rightwards and Y downwards. It never assumes a 640/848-pixel camera or fabricates bounds for an older log.
+
+### Logical stream 2: RNG
+
+Exactly the previous `CCTRNG01` stream: 64-byte header followed by 128-byte records. See `docs/RNG.md` in the DLL source and `src/rng.rs` in Studio. No records are removed when combining files. Checkpoints retain all 624 words. The RNG model uses the observed 69069 seed recurrence and native twist/tempering sequence, not the standard library's differently seeded MT implementation.
+
+RNG and gameplay have separate sequences and call-ID namespaces. Correlate using context/tick, QPC, and explicit parent-AS-call fields. Unscoped RNG records remain unscoped. State reconstruction replays the RNG stream in its recorded sequence order; QPC sorting must not replace this order. Missing observations, overlaps, unknown descriptor state and alternate generators limit what can be inferred.
+
+## CCTPART1 (`.cctpart`)
+
+Each sharing part consists of a fixed 128-byte header and an exact contiguous slice of the `.cctlog` bytes. Compression is not repeated. Parts are transport fragments, not independently readable capture files.
+
+| Offset | Bytes | Meaning |
+|---|---:|---|
+| 0 | 8 | ASCII `CCTPART1` |
+| 8 | 4 | Version = 1 |
+| 12 | 4 | Header length = 128 |
+| 16 | 32 | SHA-256 of the complete original `.cctlog` |
+| 48 | 8 | Original file length |
+| 56 | 4 | Part index, zero-based |
+| 60 | 4 | Total part count |
+| 64 | 8 | Payload offset in original file |
+| 72 | 8 | Payload length |
+| 80 | 32 | SHA-256 of this payload |
+| 112 | 16 | Reserved, all zero |
+
+The configured limit includes the header. Maximum payload is `limit - 128`; the default total file limit is 19,000,000 bytes. Offsets must cover the entire original file exactly with no gaps/overlaps. All headers must agree on session hash, original size and count. Duplicate indices, missing parts, incorrect payload sizes/hashes and a mismatched reconstructed hash are rejected. Matching siblings are discovered in the selected part's folder by `.cctpart` extension and header identity. Unrelated sessions are ignored.
+
+The viewer checks all parts before exposing a virtual seekable source. It does not concatenate them into memory. `join` creates an exact original file without overwriting an existing path. These hashes provide corruption detection only; they do not establish authenticity.
+
+## Extending the format
+
+Additive gameplay fields/events stay in JSON schema 1 when their semantics remain compatible; discovery adds new leaf paths to Studio's display checklist. Unknown JSON fields remain preserved through conversion/splitting/extraction. Breaking frame or RNG layouts require new versions. Unknown container codecs/streams are currently rejected, so adding a stream requires a reader update. Keep original records' status/raw representations when adding more convenient decoded views.
+
+## CCTLOG02: embedded static assets (Studio 0.2.0)
+
+The capture DLL continues to write CCTLOG01. Studio's artwork bundler produces a
+new CCTLOG02: the 16-byte header contains `CCTLOG02`, version 2 and header length
+16. Frame headers, CRCs, independent Zstandard compression and end markers are
+unchanged. Streams 1 (JSONL) and 2 (RNG) retain their exact logical bytes. Stream 3
+contains assets. Studio 0.2 reads both versions; 0.1 rejects version 2 explicitly.
+The part format and byte limit are unchanged and cover every byte of all streams.
+
+Asset stream: little-endian u32 JSON length, UTF-8 manifest, then PNG blobs. Image
+offsets are relative to the first blob byte, with length and SHA-256 recorded in
+the manifest. Repeated images reference the same bytes. Stored manifests have no
+local file paths. Manifest version is 1; its fields are specified in ARTWORK.md.
+Studio 0.6.2 indexes SHA-256 and 64-bit logical PNG ranges. One image or the manifest may span compressed frames or file parts. Validation applies to the 128 MiB manifest, individual 64 MiB PNGs, geometry and the decoded working set. Previous readers may reject larger sessions. See ANIMATION.md for the optional animation tables. Exporting
+original streams now additionally exports `session.assets` if present.
+
+New gameplay events retain schema 1 and typed property values: `appearance`,
+`input_mapping`, `input_state` and `key_queries`. See the DLL's ENTITY_INPUT.md
+for semantics. The first two are state metadata emitted on change. Their scope is
+(context, UID, metadata kind/mapping part); a value applies from its recorded tick
+until superseded. Do not carry metadata across UIDs. The viewer retains original
+record timestamps when presenting an inherited metadata record.
+
+## Artwork metadata in 0.3.0
+
+The original remains CCTLOG01. A session header field `auto_artwork` reports
+whether the companion was found and enabled at startup. A writer-side
+`art_source` record identifies a loaded scene with either a 64-digit hexadecimal
+`sha256` for a candidate PAK or a `status` of `missing`, `unreadable` or
+`ambiguous`. Records appear on changes and have no tick or sequence number.
+The digest is over the complete PAK on disk. No local directory name is added.
+Multiple differing digests for one scene prevent automatic selection.
+
+The companion and the manual Auto artwork command both emit CCTLOG02.
+For CCTLOG01 inputs they copy the compressed gameplay and RNG frames directly
+and append stream 3 before a new terminator. The scene `source` includes
+matching evidence and the selected movie symbol/frame. The optional text
+report is external. All files needed to display the static view are in the
+combined recording.
+
+## Character metadata in 0.4.0
+
+`actor_source` is an unscoped, writer-side record. The `pak` field is a
+candidate stem. It has either a SHA-256 of the complete local file or the same
+lookup status as a scene. The writer records up to 160 distinct candidates.
+The companion enforces available fingerprints. Without a recorded digest,
+a legacy match is labelled as a local name match. The header build tag is
+`actor-art-1`. See ENTITY_INPUT.md for the four extra appearance fields.
+
+The format remains CCTLOG02 with manifest version 1. Sprite properties still
+match typed appearance values, with these additional selectors in Studio 0.4.
+
+| Key | Match |
+|---|---|
+| `@context` and `@uid` | Exact identity fields on the appearance record |
+| `@beefy` | True boolean or nonzero numeric beefy value, missing defaults to normal |
+| `@no_weapon`, `@no_shield`, `@no_emblem` | No positive equipment index in the matching field |
+
+Studio 0.3 does not understand these extra predicates. Use 0.4 or newer.
+A manual upgrade from an existing level-only CCTLOG02 can recompress logical
+streams 1 and 2. The decoded bytes and existing image bytes are preserved.

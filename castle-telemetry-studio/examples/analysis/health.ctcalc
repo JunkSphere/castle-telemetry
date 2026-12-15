@@ -1,0 +1,6 @@
+on players
+let low = health < 100
+plot HP = health
+plot DPS = rate(damage_tick, 30)
+sum low_seconds = low / 30
+mark crossed = low && !prev(low)

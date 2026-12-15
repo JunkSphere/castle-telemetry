@@ -1,0 +1,6 @@
+on hits
+when defined(before) && defined(after)
+let removed = max(before - max(after, 0), 0)
+sum total = removed
+plot damage = removed
+mark killed = before > 0 && after <= 0

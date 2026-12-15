@@ -1,0 +1,465 @@
+//! Headless audit of the same placements, masks, HUD dictionaries, visual
+//! branches and actor selections as the Positions page. No game logic or
+//! gameplay reconstruction. A resolved layer is not a pixel comparison.
+use super::*;
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+#[derive(Default)]
+pub(super) struct Trace {
+    pub(super) raster_errors: Vec<u16>,
+    pub(super) unresolved: Vec<(bool, u16, u16, u16, bool)>,
+    pub(super) matches: BTreeSet<String>,
+}
+#[derive(Default)]
+struct Count {
+    n: u64,
+    ticks: u64,
+    first: u64,
+    last: u64,
+    uid: u64,
+}
+#[derive(Default)]
+struct Tally {
+    scene: String,
+    ctx: u32,
+    tick: u64,
+    rows: BTreeMap<(String, String, String), Count>,
+}
+impl Tally {
+    fn note(&mut self, kind: &str, role: &str, label: &str, id: u64, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let row = self
+            .rows
+            .entry((kind.into(), role.into(), label.into()))
+            .or_default();
+        if row.n == 0 {
+            row.first = self.tick;
+            row.uid = id;
+        }
+        if row.n == 0 || row.last != self.tick {
+            row.ticks += 1;
+        }
+        row.n += n as u64;
+        row.last = self.tick;
+    }
+    fn count(&mut self, kind: &str, n: usize) {
+        self.note(kind, "", "", 0, n)
+    }
+    fn flush(&mut self, out: &mut impl Write) -> Result<()> {
+        for ((k, r, d), x) in std::mem::take(&mut self.rows) {
+            writeln!(
+                out,
+                "{}\t{}\t{k}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                self.ctx,
+                clean(&self.scene),
+                clean(&r),
+                clean(&d),
+                x.n,
+                x.ticks,
+                x.first,
+                x.last,
+                x.uid
+            )?;
+        }
+        Ok(())
+    }
+}
+fn clean(s: &str) -> String {
+    let mut s = s.replace(['\t', '\n', '\r'], " ");
+    if s.starts_with(['=', '-', '@', '+']) {
+        s.insert(0, '\'');
+    }
+    s
+}
+fn describe(a: Actor<'_>) -> String {
+    let v = a.record;
+    let int = |k: &str| v[k].as_u64().unwrap_or(0);
+    let mut label = a
+        .boss_name()
+        .or_else(|| v["fx_label"].as_str())
+        .unwrap_or("")
+        .to_string();
+    for k in [
+        "e_type",
+        "item_type",
+        "animal_type",
+        "p_type",
+        "helmet",
+        "weapon",
+        "instance_name",
+        "spawn_family",
+    ] {
+        for p in [v, a.appearance()] {
+            let value = &p["properties"][k]["value"];
+            if value.is_number() || value.is_string() {
+                label.push_str(&format!(" {k}={value}"));
+                break;
+            }
+        }
+    }
+    format!(
+        "{} root={}/{} body={}/{} inner={}/{}",
+        label.trim(),
+        int("frame"),
+        int("frames"),
+        int("body_frame"),
+        int("body_frames"),
+        int("inner_frame"),
+        int("inner_frames")
+    )
+}
+fn frame(
+    ui: &mut egui::Ui,
+    b: &mut Browser,
+    s: &Settings,
+    info: &Info,
+    d: &Detail,
+    a: &mut Tally,
+) -> [usize; 15] {
+    let cat = info.assets.as_deref().unwrap();
+    let resolved = b.resolve_scene(info, d);
+    if resolved != a.scene {
+        a.note("matched_transition_dictionary", "", resolved, 0, 1);
+    }
+    let scene = cat
+        .manifest
+        .scenes
+        .iter()
+        .find(|scene| scene.name == resolved);
+    let mut r = scene.map_or_else(Rendered::default, |scene| b.view(ui, scene, d, info, s));
+    let mut out = [0; 15];
+    if let Some(sample) = b
+        .sample
+        .as_ref()
+        .filter(|sm| sm.at == (d.context, d.tick) && scene.is_some())
+    {
+        let nodes = &sample.tree.nodes;
+        out[0] = nodes.len();
+        if !sample.status.is_empty() {
+            a.note("tree_status", "", sample.status, 0, 1);
+        }
+        let w = scene.unwrap().world.as_ref().unwrap();
+        let mut unmatched = BTreeMap::<u16, usize>::new();
+        let mut uncertain = 0;
+        let mut located = 0;
+        for (i, n) in nodes.iter().enumerate() {
+            let ink = &sample.plan.info[i];
+            if !n.visible || ink.external || ink.stencil.is_some() || ink.opacity <= 0. {
+                continue;
+            }
+            let Some(parent) = n.parent else { continue };
+            if n.clip {
+                if let Some(c) = w.clips.get(&n.symbol)
+                    && n.total != 0
+                    && n.total as usize != c.len()
+                {
+                    a.note(
+                        "timeline_gap",
+                        "",
+                        &format!("#{} {}/{}", n.symbol, n.total, c.len()),
+                        0,
+                        1,
+                    );
+                }
+                continue;
+            }
+            if w.captions.contains_key(&n.symbol) && ink.masks.is_empty() {
+                a.note(
+                    "localized_font_fallback",
+                    "",
+                    &format!("#{}", n.symbol),
+                    0,
+                    1,
+                );
+            } else if !w.shapes.contains_key(&n.symbol) {
+                *unmatched.entry(n.symbol).or_default() += 1;
+            } else {
+                let p = &nodes[parent];
+                let symbol = (p.parent.is_some() || p.game).then_some(p.symbol);
+                if w.paint_info(symbol, p.frame, n.depth, n.symbol).is_some() {
+                    located += 1;
+                } else {
+                    uncertain += 1;
+                }
+            }
+        }
+        a.count("authored_leaf_placement", located);
+        a.count("dynamic_or_other_depth", uncertain);
+        for (id, n) in unmatched {
+            a.note("unknown_local_shape", "", &format!("#{id}"), 0, n);
+        }
+        if w.map_id().is_some() && r.map_bounds.is_none() {
+            a.count("map_no_bounds", 1);
+        }
+    }
+    b.draw_visuals(ui.ctx(), d, cat, s, &mut r);
+    let screen = b.screen(
+        ui.ctx(),
+        d,
+        Some(cat),
+        s,
+        r.map_bounds
+            .or_else(|| d.records.iter().find_map(session::camera)),
+        scene.is_some(),
+    );
+    out[1] = r.layers.len();
+    out[2] = screen.layers.len();
+    out[3] = r.captions.len() + screen.captions.len();
+    out[4] = d
+        .records
+        .iter()
+        .filter(|v| v["event"] == "screen_tree")
+        .count();
+    out[5] = d
+        .records
+        .iter()
+        .filter(|v| v["event"] == "visual_tree" && v["first"] == 0)
+        .count();
+    if let Some(t) = b.audit.as_mut() {
+        for k in &t.matches {
+            a.note("movie_selected", "", k, 0, 1);
+        }
+        t.matches.clear();
+        for id in t.raster_errors.drain(..) {
+            a.note("raster_error", "", &format!("#{id}"), 0, 1);
+        }
+        for (sky, id, frame, total, has_leaves) in t.unresolved.drain(..) {
+            a.note(
+                if !has_leaves {
+                    "no_visible_leaf_in_loader"
+                } else if sky {
+                    "sky_ambiguous_or_missing"
+                } else {
+                    "movie_ambiguous_or_missing"
+                },
+                "",
+                &format!("#{id} {frame}/{total}"),
+                0,
+                1,
+            );
+        }
+    }
+    for actor in attributes::styled(d, Some(info)) {
+        let v = actor.record;
+        let role = actor.role();
+        let uid = v["uid"].as_u64().unwrap_or_default();
+        if !s.visible(actor)
+            || v["display_visible"] == false
+            || session::display_position(v).is_none()
+        {
+            a.note("filtered", role, "", uid, 1);
+            continue;
+        }
+        out[6] += 1;
+        let is_popup = castle_telemetry_studio::animation::is_popup(v);
+        let (kind, extra) = if is_popup && v["display_number"].as_i64().is_none() {
+            out[12] += 1;
+            ("popup_no_number", true)
+        } else if is_popup && actor.animation.is_none() {
+            out[13] += 1;
+            ("popup_text", false)
+        } else if let Some(branch) = r.actor(v) {
+            if branch.is_empty() {
+                out[9] += 1;
+                ("empty_tree_branch", true)
+            } else {
+                out[7] += 1;
+                out[14] += branch.len();
+                ("tree_branch", false)
+            }
+        } else if let Some(f) = actor.animation {
+            if f.tile.blank {
+                out[9] += 1;
+                ("authored_blank", false)
+            } else if f.estimated {
+                out[8] += 1;
+                ("estimated", true)
+            } else {
+                out[8] += 1;
+                ("atlas", false)
+            }
+        } else if actor.sprite.is_some() {
+            out[10] += 1;
+            ("static_rule", true)
+        } else if actor.effect() {
+            out[12] += 1;
+            ("unavailable_fx", true)
+        } else {
+            out[11] += 1;
+            ("marker", true)
+        };
+        a.note(
+            kind,
+            role,
+            &if extra {
+                describe(actor)
+            } else {
+                String::new()
+            },
+            uid,
+            1,
+        );
+        if role == "animal" && !cat.manifest.sprites.iter().any(|sp| sp.orb_shadow(v)) {
+            a.note("orb_no_shadow", role, &describe(actor), uid, 1);
+        }
+    }
+    out
+}
+fn scan(
+    file: &Path,
+    dir: &Path,
+    info: Arc<Info>,
+    part: usize,
+    range: std::ops::Range<usize>,
+) -> Result<()> {
+    let mut f = Session {
+        container: container::Container::open(file)?,
+        info: info.clone(),
+    };
+    let mut out = BufWriter::new(File::create_new(
+        dir.join(format!("details-{part:03}.tsv")),
+    )?);
+    let mut ticks = BufWriter::new(File::create_new(dir.join(format!("ticks-{part:03}.tsv")))?);
+    writeln!(
+        out,
+        "context\tscene\tcheck\trole\tdetail\tcount\tticks\tfirst\tlast\tfirst_uid"
+    )?;
+    writeln!(
+        ticks,
+        "context\ttick\tscene\tscene_id\tsnapshot\tflags\tnodes\tworld_layers\tscreen_layers\tcaptions\tscreen_pages\tvisual_trees\tactors\tbranch\tatlas\tblank\tstatic\tmarker\tmissing_fx\ttext_popup\tactor_layers"
+    )?;
+    let ctx = egui::Context::default();
+    let mut b = Browser {
+        audit: Some(Trace::default()),
+        ..Default::default()
+    };
+    let s = Settings::default();
+    let mut a = Tally::default();
+    for (idx, i) in range.enumerate() {
+        let t = &info.ticks[i];
+        if idx % 2500 == 0 {
+            eprintln!("Reader {part}, index {i}, {} tick {}", t.scene(), t.tick);
+        }
+        if a.ctx != t.context || a.scene != t.scene() {
+            a.flush(&mut out)?;
+            a.ctx = t.context;
+            a.scene = t.scene().to_owned();
+        }
+        a.tick = t.tick;
+        let detail = f
+            .detail(i)
+            .with_context(|| format!("Context {} tick {}", t.context, t.tick))?;
+        let mut row = None;
+        let mut audit_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if row.is_none() {
+                row = Some(frame(ui, &mut b, &s, &info, &detail, &mut a));
+            }
+        });
+        audit_output.textures_delta.clear();
+        write!(
+            ticks,
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            t.context,
+            t.tick,
+            clean(t.scene()),
+            t.scene_id(),
+            u8::from(t.snapshot.is_some()),
+            t.flags()
+        )?;
+        for v in row.context("GUI did not run")? {
+            write!(ticks, "\t{v}")?;
+        }
+        writeln!(ticks)?;
+    }
+    a.flush(&mut out)?;
+    out.flush()?;
+    ticks.flush()?;
+    Ok(())
+}
+pub(crate) fn run(file: &Path, dir: &Path, jobs: usize) -> Result<()> {
+    ensure!(
+        jobs > 0 && !dir.exists(),
+        "Choose a new audit directory and at least one reader"
+    );
+    let mut f = Session::open(file, |s| eprintln!("{s}"))?;
+    let info = f.info.clone();
+    let cat = info
+        .assets
+        .as_deref()
+        .context("Open a recording with artwork")?;
+    fs::create_dir(dir)?;
+    fs::write(
+        dir.join("session.json"),
+        serde_json::to_vec_pretty(&info.summary())?,
+    )?;
+    let mut pictures = BufWriter::new(File::create_new(dir.join("images.tsv"))?);
+    writeln!(pictures, "id\twidth\theight\tbytes\tsha256")?;
+    for img in &cat.manifest.images {
+        let bytes = cat.load(&mut f.container, &img.sha256)?;
+        let (w, h) = if let Some((w, h, _)) = assets::unpack_sheet(&bytes)? {
+            (w, h)
+        } else {
+            let image = image::load_from_memory(&bytes)?;
+            (image.width(), image.height())
+        };
+        writeln!(
+            pictures,
+            "{}\t{w}\t{h}\t{}\t{}",
+            clean(&img.id),
+            img.length,
+            img.sha256
+        )?;
+    }
+    pictures.flush()?;
+    drop(f);
+    let n = info.ticks.len().div_ceil(jobs).max(1);
+    std::thread::scope(|scope| -> Result<()> {
+        let mut workers = Vec::new();
+        for (part, start) in (0..info.ticks.len()).step_by(n).enumerate() {
+            let range = start..(start + n).min(info.ticks.len());
+            let state = info.clone();
+            workers.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || scan(file, dir, state, part, range))?,
+            );
+        }
+        for w in workers {
+            w.join().map_err(|_| anyhow::anyhow!("Reader exited"))??;
+        }
+        Ok(())
+    })?;
+    fs::write(
+        dir.join("complete.txt"),
+        format!("{} indexed ticks\n", info.ticks.len()),
+    )?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Needs CT_FLASH_SECTION set to the level19 excerpt 4455-4465 from the 113856 vanilla capture"]
+fn selected_death_flashes() {
+    let path = std::path::PathBuf::from(std::env::var_os("CT_FLASH_SECTION").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("render");
+    run(&path, &out, 1).unwrap();
+    let ticks = std::fs::read_to_string(out.join("ticks-000.tsv")).unwrap();
+    assert_eq!(ticks.lines().count(), 12);
+    for row in ticks.lines().skip(1) {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields[17], "0");
+    }
+    let details = std::fs::read_to_string(out.join("details-000.tsv")).unwrap();
+    let flash: Vec<_> = details
+        .lines()
+        .filter(|l| l.contains("\tempty_tree_branch\tenemy\t") && l.ends_with("\t1165"))
+        .map(|l| l.split('\t').nth(7).unwrap())
+        .collect();
+    assert_eq!(flash, ["4457", "4461", "4464"]);
+}

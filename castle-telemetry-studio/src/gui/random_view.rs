@@ -1,0 +1,262 @@
+//! Join random(n) results to draws by recorded IDs. Native sequence
+//! numbers, dispatch IDs and RNG wrapper IDs are separate namespaces.
+use super::*;
+#[derive(Default)]
+pub(super) struct Panel {
+    mode: u8,
+    selected: Option<(u32, u64, u64)>,
+    raw: bool,
+}
+impl Panel {
+    pub(super) fn focus(&mut self, ctx: u32, t: u64, seq: u64) {
+        self.mode = 3;
+        self.selected = Some((ctx, t, seq));
+    }
+}
+fn number(v: &Value) -> String {
+    if let Some(n) = v.as_f64() {
+        n.to_string()
+    } else {
+        v.as_str().unwrap_or("—").to_owned()
+    }
+}
+fn source(v: &Value) -> &'static str {
+    match v["decoded"]["source"].as_u64() {
+        Some(1) => "random(n)",
+        Some(2) => "Math.random",
+        _ => "Other native",
+    }
+}
+fn parent<'a>(v: &Value, d: &'a Detail) -> Option<&'a Value> {
+    let id = v["decoded"]["parent_as_call"].as_u64().filter(|x| *x > 0)?;
+    d.records
+        .iter()
+        .find(|r| r["event"] == "call_enter" && r["call_id"] == id)
+}
+fn describe(v: &Value, d: &Detail) -> String {
+    let z = &v["decoded"];
+    let action = match v["event"].as_str().unwrap_or("") {
+        "rng_random_n" => {
+            let arg = if v["flags"].as_u64().unwrap_or(0) & 64 != 0 {
+                "undefined".into()
+            } else {
+                let s = number(&z["argument"]["value"]);
+                if s == "—" {
+                    d.rng
+                        .iter()
+                        .find(|s| s["event"] == "rng_string_arg" && s["call_id"] == v["call_id"])
+                        .and_then(|s| s["decoded"]["text"].as_str())
+                        .map_or(s, |s| format!("{s:?}"))
+                } else {
+                    s
+                }
+            };
+            format!(
+                "random({arg}) → {}     {} draws",
+                number(&z["result"]["value"]),
+                number(&z["draws"])
+            )
+        }
+        "rng_draw" => format!(
+            "{}     raw {}     draw #{}",
+            source(v),
+            z["raw_output"],
+            z["ordinal"]
+        ),
+        "rng_seed" => format!("Reseed   {}", z["seed_argument"]),
+        "rng_tick_begin" => "Start of tick".into(),
+        "rng_tick_end" => "End of tick".into(),
+        "rng_state" => "Full state checkpoint".into(),
+        "rng_state_words" => format!("Checkpoint words from {}", z["word_offset"]),
+        "rng_string_arg" => format!("String argument {}", z["text"]),
+        _ => v["event"].as_str().unwrap_or("Record").to_owned(),
+    };
+    let caller = parent(v, d).and_then(|p| p["name"].as_str()).unwrap_or("");
+    format!("#{}    {action}   {caller}", v["seq"])
+}
+impl App {
+    pub(super) fn random_inspector(&mut self, ui: &mut egui::Ui) {
+        let Some((d, info)) = self.detail.as_ref().zip(self.info.as_ref()) else {
+            return;
+        };
+        let mut seek = None;
+        let ticks = info
+            .random_ticks
+            .get(&d.context)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let prev = ticks
+            .partition_point(|&t| t < d.tick)
+            .checked_sub(1)
+            .map(|i| ticks[i]);
+        let next = ticks.get(ticks.partition_point(|&t| t <= d.tick)).copied();
+        let mut goto = None;
+        let p = &mut self.random;
+        let count = |k: &str| d.rng.iter().filter(|v| v["event"] == k).count();
+        let calls = count("rng_random_n");
+        let draws = count("rng_draw");
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!(
+                "Tick {}   ·   {calls} random(n) calls   ·   {draws} native draws   ·   {} reseeds",
+                d.tick,
+                count("rng_seed")
+            ));
+            if ui
+                .add_enabled(prev.is_some(), egui::Button::new("Previous roll"))
+                .clicked()
+            {
+                seek = prev;
+            }
+            if ui
+                .add_enabled(next.is_some(), egui::Button::new("Next roll"))
+                .clicked()
+            {
+                seek = next;
+            }
+        });
+        if let Some(v) = &d.state {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(format!(
+                    "MT index {}   /   {} words     ·     {}",
+                    v["mt_index"],
+                    v["words"].as_array().map_or(0, Vec::len),
+                    d.state_phase
+                ));
+                if ui.small_button("Copy state").clicked() {
+                    ui.ctx().copy_text(v.to_string());
+                }
+            });
+        } else {
+            ui.weak("State unavailable at this boundary. Recorded calls are still listed.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!(
+                "Recording   ·   {} verified draws   ·   {} checkpoints   ·   {} tick indices",
+                info.verified_draws, info.verified_checkpoints, info.verified_ticks
+            ));
+            if !info.rng_clean {
+                ui.colored_label(Color32::GOLD, "See Session for coverage and warnings");
+            }
+        });
+        ui.weak("The game uses a Mersenne Twister (MT19937). Analysis → RNG coherence checks the entire sequence.");
+        ui.collapsing("How to read RNG",|ui|{
+            ui.label("The seed is expanded into 624 words by multiplying each preceding 32-bit word by 69069 with wraparound. This differs from common MT19937 seed routines. The generator twists the state at the boundary and tempers each output.");
+            ui.label("Calls show what ActionScript asked for and what the game returned. Next roll jumps to the next tick in this context with a recorded random(n) call.");
+            ui.label("One call can consume zero, one or several native outputs. Draws includes those same outputs and draws from other code. Do not add these counters together. Click a call to inspect the related draws.");
+            ui.label("Converted n is the integer captured after supported conversions. Effective bound is the bound used after zero handling. The displayed result comes from the game.");
+            ui.label("The MT index identifies the next position in the 624-word generator state. At the boundary the generator refreshes its words. A reseed can change the sequence. Studio checks saved states against recorded draws. The stream is shared, so another context may also advance it.");
+            ui.label("Parent means the nearest recorded ActionScript call. A missing parent or an unscoped event cannot be assigned to a particular actor. The number at the left is the RNG stream sequence, separate from gameplay sequence numbers.");
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (i, name) in ["Calls", "Draws", "Seeds & boundaries", "All"]
+                .iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut p.mode, i as u8, *name);
+            }
+            ui.checkbox(&mut p.raw, "Raw records");
+            if ui.small_button("Copy tick").clicked() {
+                ui.ctx().copy_text(
+                    d.rng
+                        .iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+        });
+        let search = self.event_search.trim().to_lowercase();
+        let rows: Vec<_> = d
+            .rng
+            .iter()
+            .filter(|v| match p.mode {
+                0 => v["event"] == "rng_random_n",
+                1 => v["event"] == "rng_draw",
+                2 => matches!(
+                    v["event"].as_str(),
+                    Some("rng_state" | "rng_seed" | "rng_tick_begin" | "rng_tick_end")
+                ),
+                _ => true,
+            })
+            .filter_map(|v| {
+                let name = describe(v, d);
+                (search.is_empty()
+                    || name.to_lowercase().contains(&search)
+                    || v.to_string().to_lowercase().contains(&search))
+                .then_some((v, name))
+            })
+            .collect();
+        let selected = p
+            .selected
+            .filter(|&(c, t, _)| c == d.context && t == d.tick)
+            .map(|x| x.2);
+        let current = rows
+            .iter()
+            .position(|(v, _)| v["seq"].as_u64() == selected)
+            .unwrap_or_default();
+        if rows.is_empty() {
+            ui.weak("No matching entries on this tick. Try Draws, All or Next roll.");
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("roll_rows")
+            .max_height((ui.available_height() * 0.45).max(75.))
+            .show_rows(ui, 22., rows.len(), |ui, range| {
+                for i in range {
+                    let (v, name) = &rows[i];
+                    if ui
+                        .add(
+                            egui::Button::selectable(
+                                i == current,
+                                egui::RichText::new(name).monospace(),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(name)
+                        .clicked()
+                    {
+                        p.selected = Some((d.context, d.tick, v["seq"].as_u64().unwrap_or(0)));
+                    }
+                }
+            });
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt("roll_detail").show(ui,|ui|{
+            if let Some((v,name))=rows.get(current){
+                ui.strong(name);
+                let z=&v["decoded"];
+                let flags=v["flags"].as_u64().unwrap_or_default();
+                if flags&(2|4|128|256)!=0{ui.colored_label(Color32::GOLD,"Read fault, overlapping activity or incomplete evidence. Inspect flags before attributing this roll.");}
+                if z["mt_index_before"].is_number(){ui.monospace(format!("MT index  {} → {}     ·     Native calls  {} → {}",z["mt_index_before"],z["mt_index_after"],number(&z["native_calls_before"]),number(&z["native_calls_after"])));}
+                if v["event"]=="rng_random_n"{ui.label(format!("Converted n   {}      Effective bound   {}",number(&z["converted_n"]),number(&z["effective_bound"])));}
+                if let Some(call)=parent(v,d){
+                    if ui.link(format!("View {}   ·   ActionScript call #{}",call["name"].as_str().unwrap_or("parent"),call["call_id"])).clicked(){goto=call["call_id"].as_u64();}
+                }else{ui.weak("No enclosing ActionScript call recorded here.");}
+                if v["call_id"].as_u64().is_some_and(|c|c!=0){
+                    for item in &d.rng{
+                        if item["call_id"]==v["call_id"]&&item["seq"]!=v["seq"]&&matches!(item["event"].as_str(),Some("rng_draw"|"rng_random_n"))&&ui.link(describe(item,d)).clicked(){
+                            p.selected=Some((d.context,d.tick,item["seq"].as_u64().unwrap_or(0)));
+                            p.mode=if item["event"]=="rng_draw"{1}else{0};self.event_search.clear();
+                        }
+                    }
+                }
+                if p.raw{render_record(ui,v,&self.settings.hidden);}
+            }
+            if let Some(s)=&d.state{ui.collapsing("Full state words",|ui|{
+                if let Some(filtered)=session::filter(s,"rng_state",&self.settings.hidden){ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());}
+            });}
+        });
+        if let Some(id) = goto {
+            self.tab = 2;
+            self.event_search = format!("\"call_id\":{id},");
+            self.playing = false;
+        }
+        if let Some(t) = seek
+            && let Ok(n) = self
+                .indices
+                .binary_search_by_key(&t, |&i| info.ticks[i].tick)
+        {
+            self.cursor = n;
+            self.playing = false;
+            self.held = None;
+        }
+    }
+}

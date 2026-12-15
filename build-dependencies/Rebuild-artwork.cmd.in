@@ -1,0 +1,41 @@
+@echo off
+setlocal DisableDelayedExpansion
+set "studio=%~dp0castle-telemetry-studio-v@VERSION@.exe"
+set "data=%ProgramFiles(x86)%\Steam\steamapps\common\CastleCrashers\data"
+if not exist "%studio%" goto :missing
+if "%~1"=="" goto :usage
+if not exist "%data%\" goto :nodata
+:next
+if "%~1"=="" goto :done
+if /I not "%~x1"==".cctlog" goto :skip
+if not exist "%~f1" goto :skip
+set "dest=%~dpn1-rebuilt-v@VERSION@.cctlog"
+if exist "%dest%" goto :exists
+echo Rebuilding "%~nx1"
+"%studio%" auto-art "%~f1" --data "%data%" --output "%dest%"
+if errorlevel 1 goto :failed
+echo Saved "%dest%"
+goto :more
+:failed
+echo Could not rebuild "%~nx1". Check the report above and the installed game files.
+goto :more
+:exists
+echo Already exists. Skipping "%dest%"
+goto :more
+:skip
+echo Skipping "%~nx1". Drop a complete .cctlog file.
+:more
+shift
+goto :next
+:missing
+echo Keep this shortcut beside the Studio executable.
+goto :done
+:nodata
+echo Open Studio and use Auto artwork to choose your game's data folder.
+goto :done
+:usage
+echo Drag one or more complete .cctlog files onto this shortcut.
+echo Install the matching mod or vanilla files in the default Steam folder first.
+:done
+pause
+endlocal

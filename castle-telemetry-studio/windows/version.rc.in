@@ -1,0 +1,27 @@
+LANGUAGE 0x09, 0x01
+1 VERSIONINFO
+FILEVERSION @NUMBERS@
+PRODUCTVERSION @NUMBERS@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE @TYPE@
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Castle Telemetry @COMPONENT@ v@VERSION@\0"
+            VALUE "FileVersion", "@VERSION@\0"
+            VALUE "InternalName", "@STEM@\0"
+            VALUE "OriginalFilename", "@STEM@-v@VERSION@.@EXT@\0"
+            VALUE "ProductName", "Castle Telemetry\0"
+            VALUE "ProductVersion", "@VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

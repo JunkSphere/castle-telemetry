@@ -1,0 +1,72 @@
+#pragma once
+#include <windows.h>
+#include "captured.hpp"
+#include "hit_state.hpp"
+#include "camera.hpp"
+#include "attributes.hpp"
+#include "scene.hpp"
+#include "world.hpp"
+#include "within_tick.hpp"
+#include "display_tree.hpp"
+namespace ct {
+static_assert(std::atomic<uint64_t>::is_always_lock_free,"Callback counters require lock-free x86 atomics");
+constexpr unsigned MaxProps=16,MaxArgs=12,MaxPlayers=16,MaxEnemies=512,MaxWanted=768,InlineContexts=64;
+enum class Kind:uint32_t {Context=1,TickBegin,TickEnd,Entity,CallEnter,CallExit,Identity,Property,Diagnostic,SceneState,CameraState,Appearance,InputMapping,InputState,KeyQueries,AttributeName,DisplayPage,AttributePage,Writes,ScreenPage,VmPage,VmFields,VmAssignment,VmSummary,VmArgs,DisplayText,AttackPage,VisualPage,DropOrigin,PlayerName,Sound};
+struct Event {
+    Kind kind=Kind::Diagnostic;
+    uint32_t context=0,thread=0,flags=0,object=0,cookie=0,index=0,count=0;
+    uint64_t tick=0,qpc=0,uid=0,call=0,parent_call=0,aux=0;
+    uint64_t scene_id=0;
+    Location location=Location::Unknown;
+    SceneReason scene_reason=SceneReason::InvalidContext;
+    SceneStatus scene_status=SceneStatus::Unknown;
+    char name[64]{};
+    DisplayState display;
+    uint16_t walk_rank=0;bool reset=false,measured=false,critical=false;
+    int32_t shown=0;
+    Motion pose;
+    HitState hit;
+    BodyParts parts;
+    WeaponTrace weapons{};
+    union {
+        Captured values[MaxProps>CameraFieldCount?MaxProps:CameraFieldCount];
+        DrawNode draw[DrawPage];
+        PropertyWrite writes[WritesPerPage];
+        AttrItem fields[AttrPerPage];
+        char intern[AttrTextSize];
+    };
+    Event():values{}{}
+
+};
+struct Config {
+    char props[MaxProps][64]{};unsigned prop_count=0;
+    char traces[16][64]{};unsigned trace_count=0;
+    char path[8][64]{};unsigned path_count=0;
+    unsigned max_enemies=256,max_players=10,name_batch=256,call_budget=128,snapshot_budget_us=2000;
+    AttrConfig attributes;
+    bool player_names=true,sounds=true;
+    bool intra_tick=true,paranoid=false,screens=true,hitboxes=true;
+    unsigned flush_ms=500;
+    bool role_evidence=true,combat=true,scenery=true;
+    bool weapon_calls=true,motion=true,enemy_parts=true,unnamed_frames=true,animals=true,drops=true,projectiles=true;
+    unsigned effects=EffectBits;
+    bool auxiliary_ticks=false;
+    unsigned world_budget_us=0,placement_budget_us=0;
+    bool diagnostic_properties=false,trace_all=false,diagnostic_only=false,rng_enabled=true;
+};
+extern HMODULE self_module;
+extern const char* startup_origin;
+extern Config config;
+extern std::atomic<bool> enabled,stop_requested;
+extern std::atomic<uint32_t> drops,read_faults,thread_skips,context_overflow,context_unready,placement_timeouts,unscoped_advances,active_hooks;
+extern std::atomic<uint64_t> auxiliary_skipped;
+extern uint64_t qpc_frequency;
+uint64_t qpc();
+bool publish(const Event& e);
+void read_config(const wchar_t* ini);
+bool install_hooks(uintptr_t base,char* error,size_t error_size);
+void startup_checkpoint(const char* stage,uint32_t detail=0);
+DWORD WINAPI worker(void*);
+}
+extern "C" int ct_safe_read(uint32_t,void*,size_t);
+extern "C" int ct_safe_string(uint32_t,char*,unsigned);

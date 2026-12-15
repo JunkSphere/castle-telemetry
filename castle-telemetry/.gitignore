@@ -1,0 +1,4 @@
+/build/
+/tests/core_test
+__pycache__/
+*.jsonl

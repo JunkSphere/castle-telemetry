@@ -1,0 +1,4 @@
+License expression: MIT
+Upstream: https://github.com/SSheldon/rust-dispatch
+Commit: 82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748
+No root license file found; consult upstream package notices.

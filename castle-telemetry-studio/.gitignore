@@ -1,0 +1,6 @@
+/target/
+/dependency-metadata.json
+*.cctlog
+*.cctpart
+*.jsonl
+*.rng

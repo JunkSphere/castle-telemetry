@@ -1,0 +1,316 @@
+Current auto-stop-1 validation — 2026-12-10
+
+Scope: normal process exit only. No crash recovery or helper process.
+The previous rng-state-2 validation is retained in RNG2_VALIDATION.txt.
+
+Build: Linux cross-build using LLVM-MinGW 20261202, i686, Clang 23.1.7 UCRT.
+PASS: 32 shutdown scenarios at two game bases; actual compiled hook/trampoline
+and native exit-tail instructions, stubbed OS wait/worker/MinHook APIs.
+PASS: supplied cc-plugins loader entrypoints, event creation before worker,
+module pinning, duplicate initialization, nonblocking deinitialization.
+PASS: six compiled RNG/game instruction regressions: 1,559 raw outputs,
+264 random(n) calls and six checkpoints each. Unexpected-null negative cases
+retain an incomplete End as required; this is a passing rejection test.
+PASS: 19 Python reader/validator tests.
+PASS: core C++ tests, including 400,000 concurrent queue records.
+PASS: RNG core tests: conversion, queue wrap/integrity.
+PASS: scene core tests: map variants, path boundaries, loading/stale/missing cases.
+PASS: PE32, eight expected exports, ASLR/NX, no network or external C++ runtime
+imports; 22 byte guards, 1,596 guarded bytes; same DLL in bin and plugins.
+No live Windows/game shutdown or PowerShell build was run here. Tests do not
+establish live disk flush, Windows scheduling, performance or normal-window-close
+behavior. Follow NORMAL_EXIT.md and retain both resulting files for verification.
+
+ARTIFACT
+{
+  "dll_sha256": "ac7192dec6bc95fb98be156e9a24bef40e1e418c1ad656a7dae93b4551643a2a",
+  "architecture": "PE32/i386",
+  "exports": [
+    "CastleTelemetry_Stop",
+    "DirectInput8Create",
+    "DllCanUnloadNow",
+    "DllGetClassObject",
+    "DllRegisterServer",
+    "DllUnregisterServer",
+    "plugin_deinit",
+    "plugin_init"
+  ],
+  "dependencies": [
+    "KERNEL32.dll",
+    "api-ms-win-crt-convert-l1-1-0.dll",
+    "api-ms-win-crt-environment-l1-1-0.dll",
+    "api-ms-win-crt-filesystem-l1-1-0.dll",
+    "api-ms-win-crt-heap-l1-1-0.dll",
+    "api-ms-win-crt-locale-l1-1-0.dll",
+    "api-ms-win-crt-private-l1-1-0.dll",
+    "api-ms-win-crt-runtime-l1-1-0.dll",
+    "api-ms-win-crt-stdio-l1-1-0.dll",
+    "api-ms-win-crt-string-l1-1-0.dll",
+    "bcrypt.dll"
+  ],
+  "ASLR": true,
+  "NX": true,
+  "guard_regions": 22,
+  "guard_bytes": 1596,
+  "status": "PASS"
+}
+
+SHUTDOWN
+{
+  "scope": "Execute the compiled shutdown hook and supplied EXE's exit tail in Unicorn.\n\nWin32 waits, the worker body and MinHook installation use controlled stubs.\nThe actual cdecl detour/trampoline/game exit instructions execute at two bases.\nThis checks ordering and ABI, not real Windows scheduling, disk I/O or gameplay.",
+  "dll_sha256": "ac7192dec6bc95fb98be156e9a24bef40e1e418c1ad656a7dae93b4551643a2a",
+  "guard_regions": 22,
+  "guard_bytes": 1596,
+  "checks": [
+    [
+      "0x400000",
+      "event_failure_refuses_hook"
+    ],
+    [
+      "0x400000",
+      "failed_thread_start_closes_event"
+    ],
+    [
+      "0x400000",
+      "worker_completion_0"
+    ],
+    [
+      "0x400000",
+      "worker_completion_5"
+    ],
+    [
+      "0x400000",
+      "worker_completion_10"
+    ],
+    [
+      "0x400000",
+      "create_failure_leaves_exit_original"
+    ],
+    [
+      "0x400000",
+      "enable_failure_leaves_exit_original"
+    ],
+    [
+      "0x400000",
+      "normal"
+    ],
+    [
+      "0x400000",
+      "nonzero_exit"
+    ],
+    [
+      "0x400000",
+      "timeout"
+    ],
+    [
+      "0x400000",
+      "wait_failed"
+    ],
+    [
+      "0x400000",
+      "worker_self_exit"
+    ],
+    [
+      "0x400000",
+      "crt_alternate_tail"
+    ],
+    [
+      "0x400000",
+      "already_stopped"
+    ],
+    [
+      "0x400000",
+      "cdecl_return_probe"
+    ],
+    [
+      "0x400000",
+      "deinit_no_wait_or_false_completion"
+    ],
+    [
+      "0x50000000",
+      "event_failure_refuses_hook"
+    ],
+    [
+      "0x50000000",
+      "failed_thread_start_closes_event"
+    ],
+    [
+      "0x50000000",
+      "worker_completion_0"
+    ],
+    [
+      "0x50000000",
+      "worker_completion_5"
+    ],
+    [
+      "0x50000000",
+      "worker_completion_10"
+    ],
+    [
+      "0x50000000",
+      "create_failure_leaves_exit_original"
+    ],
+    [
+      "0x50000000",
+      "enable_failure_leaves_exit_original"
+    ],
+    [
+      "0x50000000",
+      "normal"
+    ],
+    [
+      "0x50000000",
+      "nonzero_exit"
+    ],
+    [
+      "0x50000000",
+      "timeout"
+    ],
+    [
+      "0x50000000",
+      "wait_failed"
+    ],
+    [
+      "0x50000000",
+      "worker_self_exit"
+    ],
+    [
+      "0x50000000",
+      "crt_alternate_tail"
+    ],
+    [
+      "0x50000000",
+      "already_stopped"
+    ],
+    [
+      "0x50000000",
+      "cdecl_return_probe"
+    ],
+    [
+      "0x50000000",
+      "deinit_no_wait_or_false_completion"
+    ]
+  ],
+  "status": "PASS"
+}
+
+LOADER
+{
+  "scope": "Real loader/plugin instructions; stubbed OS calls; worker not executed; not a Windows game test",
+  "loader_sha256": "d3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab",
+  "dll_sha256": "ac7192dec6bc95fb98be156e9a24bef40e1e418c1ad656a7dae93b4551643a2a",
+  "fixed": {
+    "attach_started_worker": false,
+    "required_exports_accepted": true,
+    "init_context": [
+      4194304,
+      51380224,
+      536870912
+    ],
+    "stdcall_init_and_deinit_stack_balance": "PASS",
+    "pin_before_worker": "PASS",
+    "completion_event_before_worker": "PASS",
+    "duplicate_init_one_worker": "PASS",
+    "loader_registry_and_shutdown": "PASS"
+  },
+  "status": "PASS"
+}
+
+RNG
+{
+  "scope": "Compiled telemetry hooks and supplied native routines; synthetic queue/TLS; stubbed OS/CRT I/O; not live gameplay",
+  "dll_sha256": "ac7192dec6bc95fb98be156e9a24bef40e1e418c1ad656a7dae93b4551643a2a",
+  "results": [
+    {
+      "base": "0x400000",
+      "initialization_mode": "published",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/auto-stop-rng-fixture-400000-published.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x400000",
+      "initialization_mode": "initializing",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 3,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/auto-stop-rng-fixture-400000-initializing.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x400000",
+      "initialization_mode": "unexpected_null",
+      "status": "PASS",
+      "complete": false,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/auto-stop-rng-fixture-400000-unexpected_null.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x50000000",
+      "initialization_mode": "published",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/auto-stop-rng-fixture-50000000-published.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x50000000",
+      "initialization_mode": "initializing",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 3,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/auto-stop-rng-fixture-50000000-initializing.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x50000000",
+      "initialization_mode": "unexpected_null",
+      "status": "PASS",
+      "complete": false,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/auto-stop-rng-fixture-50000000-unexpected_null.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    }
+  ]
+}
+
