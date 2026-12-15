@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include "captured.hpp"
+#include "native_text.hpp"
 #include "hit_state.hpp"
 #include "camera.hpp"
 #include "attributes.hpp"
@@ -31,6 +32,7 @@ struct Event {
     union {
         Captured values[MaxProps>CameraFieldCount?MaxProps:CameraFieldCount];
         DrawNode draw[DrawPage];
+        DisplaySample display_text;
         PropertyWrite writes[WritesPerPage];
         AttrItem fields[AttrPerPage];
         char intern[AttrTextSize];

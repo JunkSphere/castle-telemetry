@@ -226,122 +226,126 @@ impl Styles {
     }
 }
 pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.menu_button("Overlays", |ui| {
-        ui.set_min_width(245.);
-        let old = s.styles.clone();
-        let switches = (
-            s.camera,
-            s.hitboxes,
-            s.geometry,
-            s.waypoints,
-            s.height_guides,
-            s.origin,
-        );
-        ui.checkbox(&mut s.hitboxes, "Show attack hitboxes");
-        ui.checkbox(&mut s.camera, "Show camera bounds");
-        ui.separator();
-        let style = &mut s.styles;
-        style.selected = style.selected.min(NAMES.len() - 1);
-        egui::ComboBox::from_id_salt("overlay_type")
-            .width(226.)
-            .selected_text(NAMES[style.selected])
-            .show_ui(ui, |ui| {
-                for (i, label) in NAMES.iter().enumerate() {
-                    ui.selectable_value(&mut style.selected, i, *label);
-                }
-            });
-        let id = style.selected;
-        if (1..=5).contains(&id) {
-            ui.checkbox(&mut style.enabled[id - 1], "Include this attack type");
-        } else if id >= BSP {
-            let visible = match id {
-                BSP => &mut s.geometry,
-                WAYPOINT => &mut s.waypoints,
-                HEIGHT => &mut s.height_guides,
-                _ => &mut s.origin,
-            };
-            ui.checkbox(visible, "Show this guide");
-            ui.checkbox(&mut style.custom[id - BSP], "Use custom style");
-        }
-        let st = &mut style.items[id];
-        let prev = *st;
-        let point = matches!(id, WAYPOINT | ORIGIN);
-        if id != BSP && id != HEIGHT {
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut st.fill, "Fill");
-                ui.color_edit_button_srgba_unmultiplied(&mut st.inside);
-            });
-            opacity(ui, "Fill opacity", &mut st.inside[3]);
-        }
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut st.line, "Line");
-            ui.color_edit_button_srgba_unmultiplied(&mut st.stroke);
-        });
-        opacity(ui, "Line opacity", &mut st.stroke[3]);
-        ui.add_enabled_ui(st.line, |ui| {
-            if !point {
-                ui.horizontal(|ui| {
-                    for (p, label) in [
-                        (Pattern::Solid, "Solid"),
-                        (Pattern::Dashed, "Dashed"),
-                        (Pattern::Dotted, "Dotted"),
-                    ] {
-                        ui.selectable_value(&mut st.pattern, p, label);
+    let menu = egui::menu::MenuConfig::default()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    egui::menu::MenuButton::new("Overlays")
+        .config(menu)
+        .ui(ui, |ui| {
+            ui.set_min_width(245.);
+            let old = s.styles.clone();
+            let switches = (
+                s.camera,
+                s.hitboxes,
+                s.geometry,
+                s.waypoints,
+                s.height_guides,
+                s.origin,
+            );
+            ui.checkbox(&mut s.hitboxes, "Show attack hitboxes");
+            ui.checkbox(&mut s.camera, "Show camera bounds");
+            ui.separator();
+            let style = &mut s.styles;
+            style.selected = style.selected.min(NAMES.len() - 1);
+            egui::ComboBox::from_id_salt("overlay_type")
+                .width(226.)
+                .selected_text(NAMES[style.selected])
+                .show_ui(ui, |ui| {
+                    for (i, label) in NAMES.iter().enumerate() {
+                        ui.selectable_value(&mut style.selected, i, *label);
                     }
                 });
+            let id = style.selected;
+            if (1..=5).contains(&id) {
+                ui.checkbox(&mut style.enabled[id - 1], "Include this attack type");
+            } else if id >= BSP {
+                let visible = match id {
+                    BSP => &mut s.geometry,
+                    WAYPOINT => &mut s.waypoints,
+                    HEIGHT => &mut s.height_guides,
+                    _ => &mut s.origin,
+                };
+                ui.checkbox(visible, "Show this guide");
+                ui.checkbox(&mut style.custom[id - BSP], "Use custom style");
             }
-            ui.add(egui::Slider::new(&mut st.weight, 0.5..=8.).text("Width"));
-            if !point && st.pattern != Pattern::Solid {
-                ui.add(egui::Slider::new(&mut st.gap, 1.0..=32.).text("Gap"));
-                if st.pattern == Pattern::Dashed {
-                    ui.add(egui::Slider::new(&mut st.dash, 1.0..=64.).text("Dash"));
+            let st = &mut style.items[id];
+            let prev = *st;
+            let point = matches!(id, WAYPOINT | ORIGIN);
+            if id != BSP && id != HEIGHT {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut st.fill, "Fill");
+                    ui.color_edit_button_srgba_unmultiplied(&mut st.inside);
+                });
+                opacity(ui, "Fill opacity", &mut st.inside[3]);
+            }
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut st.line, "Line");
+                ui.color_edit_button_srgba_unmultiplied(&mut st.stroke);
+            });
+            opacity(ui, "Line opacity", &mut st.stroke[3]);
+            ui.add_enabled_ui(st.line, |ui| {
+                if !point {
+                    ui.horizontal(|ui| {
+                        for (p, label) in [
+                            (Pattern::Solid, "Solid"),
+                            (Pattern::Dashed, "Dashed"),
+                            (Pattern::Dotted, "Dotted"),
+                        ] {
+                            ui.selectable_value(&mut st.pattern, p, label);
+                        }
+                    });
+                }
+                ui.add(egui::Slider::new(&mut st.weight, 0.5..=8.).text("Width"));
+                if !point && st.pattern != Pattern::Solid {
+                    ui.add(egui::Slider::new(&mut st.gap, 1.0..=32.).text("Gap"));
+                    if st.pattern == Pattern::Dashed {
+                        ui.add(egui::Slider::new(&mut st.dash, 1.0..=64.).text("Dash"));
+                    }
+                }
+            });
+            if id < BSP || id == ORIGIN {
+                ui.checkbox(&mut st.label, "Show name");
+            }
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(228., 52.), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, 4., Color32::from_rgb(14, 25, 36));
+            let r = rect.shrink(9.);
+            if point {
+                st.marker(p, r.center(), 10.);
+            } else if id == BSP || id == HEIGHT {
+                st.segment(p, r.left_center(), r.right_center());
+            } else {
+                st.quad(
+                    p,
+                    [
+                        r.left_top(),
+                        r.right_top(),
+                        r.right_bottom(),
+                        r.left_bottom(),
+                    ],
+                    NAMES[id],
+                );
+            }
+            if *st != prev && id >= BSP {
+                style.custom[id - BSP] = true;
+            }
+            if ui.button("Reset this style").clicked() {
+                style.items[id] = Styles::default().items[id];
+                if id >= BSP {
+                    style.custom[id - BSP] = false;
                 }
             }
-        });
-        if id < BSP || id == ORIGIN {
-            ui.checkbox(&mut st.label, "Show name");
-        }
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(228., 52.), egui::Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(rect, 4., Color32::from_rgb(14, 25, 36));
-        let r = rect.shrink(9.);
-        if point {
-            st.marker(p, r.center(), 10.);
-        } else if id == BSP || id == HEIGHT {
-            st.segment(p, r.left_center(), r.right_center());
-        } else {
-            st.quad(
-                p,
-                [
-                    r.left_top(),
-                    r.right_top(),
-                    r.right_bottom(),
-                    r.left_bottom(),
-                ],
-                NAMES[id],
-            );
-        }
-        if *st != prev && id >= BSP {
-            style.custom[id - BSP] = true;
-        }
-        if ui.button("Reset this style").clicked() {
-            style.items[id] = Styles::default().items[id];
-            if id >= BSP {
-                style.custom[id - BSP] = false;
+            if style != &old
+                || switches
+                    != (
+                        s.camera,
+                        s.hitboxes,
+                        s.geometry,
+                        s.waypoints,
+                        s.height_guides,
+                        s.origin,
+                    )
+            {
+                s.save();
             }
-        }
-        if style != &old
-            || switches
-                != (
-                    s.camera,
-                    s.hitboxes,
-                    s.geometry,
-                    s.waypoints,
-                    s.height_guides,
-                    s.origin,
-                )
-        {
-            s.save();
-        }
-    });
+        });
 }

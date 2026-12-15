@@ -1,6 +1,7 @@
 //! Per-tick entity views. Keep recorded properties, appearance and button
 //! assignments separate even when two sources use the same property name.
 use castle_telemetry_studio::{
+    artwork::World,
     attributes::VANILLA,
     session::{Detail, Info},
 };
@@ -340,6 +341,46 @@ pub(super) fn actors(detail: &Detail) -> Vec<Actor<'_>> {
         .collect()
 }
 
+// A pooled root can stay on the same frame for hundreds of ticks after
+// its children have finished. Only classify a parent with *no* lasting
+// content of its own. A static layer, a held child or missing art keeps
+// the ordinary fallback. Never advance a child from elapsed time.
+fn transient_parent(movie: &World, record: &Value) -> bool {
+    if record["frames"].as_u64() != Some(movie.stage.len() as u64)
+        || ["body_frame", "child_frame", "inner_frame"]
+            .iter()
+            .any(|k| !record[*k].is_null())
+    {
+        return false;
+    }
+    let Some(page) = record["frame"]
+        .as_u64()
+        .and_then(|f| usize::try_from(f).ok()?.checked_sub(1))
+        .and_then(|i| movie.stage.get(i))
+    else {
+        return false;
+    };
+    page.len() > 1
+        && page.iter().all(|part| {
+            movie
+                .clips
+                .get(&part.id)
+                .is_some_and(|frames| frames.len() > 1 && frames.last().is_some_and(Vec::is_empty))
+        })
+}
+
+// An observed parent cannot establish the playheads or transforms
+// of independently animated children, even at the first observed tick.
+fn unobserved_fx_children(actor: Actor<'_>, movie: Option<&World>) -> bool {
+    let Some(frame) = actor.animation else {
+        return false;
+    };
+    let label = frame.pose.label.as_str();
+    frame.pose.period == 1
+        && (label == "Root only" || label.ends_with(" (root only)"))
+        && movie.is_some_and(|w| transient_parent(w, actor.record))
+}
+
 pub(super) fn styled<'a>(detail: &'a Detail, info: Option<&'a Info>) -> Vec<Actor<'a>> {
     let mut list = actors(detail);
     if let Some(info) = info
@@ -350,6 +391,7 @@ pub(super) fn styled<'a>(detail: &'a Detail, info: Option<&'a Info>) -> Vec<Acto
             .binary_search_by_key(&(detail.context, detail.tick), |t| (t.context, t.tick))
             .map(|i| info.ticks[i].scene())
             .unwrap_or("");
+        let effects = bundle.manifest.movies.get("@pooled");
         for a in &mut list {
             let source = if a.world_object() {
                 a.record
@@ -363,7 +405,9 @@ pub(super) fn styled<'a>(detail: &'a Detail, info: Option<&'a Info>) -> Vec<Acto
                 .and_then(|id| bundle.manifest.animations.get(id))
             {
                 a.animation = film.select(a.record, 0);
-                if a.effect() && a.animation.is_none() {
+                if a.effect() && (a.animation.is_none() || unobserved_fx_children(*a, effects)) {
+                    // Keep the root selection for inspection. A measured
+                    // visual_tree, including a blank one, draws independently.
                     a.sprite = None;
                 }
             }
@@ -618,6 +662,143 @@ pub(super) fn hp_text(actor: Actor<'_>, fields: &[&Field]) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_unmeasured_fully_transient_multiclip_fx_need_a_tree() {
+        let place = |id, depth| {
+            json!({"id":id,"depth":depth,"name":"","mask":0,
+            "transform":[1,0,0,1,0,0],"tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}})
+        };
+        let mut movie: World = serde_json::from_value(json!({
+            "stage":[[],[place(10,1),place(10,3)]],
+            "items":[], "clips":{"10":[[place(44,1)],[]]},
+            "shapes":{}, "omitted":0, "rect":[0,0,100,100]
+        }))
+        .unwrap();
+        let mut record = json!({"frames":2,"frame":2});
+        assert!(transient_parent(&movie, &record));
+        for key in ["child_frame", "body_frame", "inner_frame"] {
+            record[key] = 1.into();
+            assert!(!transient_parent(&movie, &record));
+            record[key] = Value::Null;
+        }
+        record["frames"] = 3.into();
+        assert!(!transient_parent(&movie, &record));
+        record["frames"] = 2.into();
+        movie.stage[1].push(serde_json::from_value(place(44, 5)).unwrap());
+        assert!(!transient_parent(&movie, &record));
+        movie.stage[1].pop();
+        let held = movie.clips[&10][0].clone();
+        movie.clips.get_mut(&10).unwrap()[1] = held;
+        assert!(!transient_parent(&movie, &record));
+    }
+
+    #[test]
+    #[ignore = "Set CT_FX_SESSION to the 0.7.3 level58 smoke recording"]
+    fn old_fade_root_is_not_parked_on_the_screen() {
+        use castle_telemetry_studio::session::Session;
+        let path = std::env::var_os("CT_FX_SESSION").unwrap();
+        let mut session = Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        // Seek out of order. Even the first parent observation cannot prove
+        // child playheads or transforms. Keep the parent inspectable only.
+        for (tick, expected) in [(4100, 20), (4024, 2), (4100, 20)] {
+            let i = info
+                .ticks
+                .iter()
+                .position(|t| t.context == 10 && t.tick == tick)
+                .unwrap();
+            let d = session.detail(i).unwrap();
+            let smoke: Vec<_> = styled(&d, Some(&info))
+                .into_iter()
+                .filter(|a| {
+                    a.record["fx_label"] == "smokefade"
+                        && a.record["uid"].as_u64().is_some_and(|id| id >= 3554)
+                })
+                .collect();
+            assert_eq!(smoke.len(), expected);
+            assert!(smoke.iter().all(|a| a.animation.is_some()));
+            assert!(smoke.iter().all(|a| a.sprite.is_none()));
+            if tick == 4100 {
+                check_measured_children(&d, smoke[0].record, &info);
+            }
+        }
+    }
+
+    // Inject synthetic visual pages in a test copy only. Use this recording's
+    // actual FX dictionary to verify that frame 26 has zero alpha and frame
+    // 27 has no shapes. A recorded branch wins even on a long-lived parent.
+    fn check_measured_children(d: &Detail, actor: &Value, info: &Info) {
+        use crate::gui::{
+            Settings,
+            world::{Browser, Rendered},
+        };
+        use std::fmt::Write;
+        let mut browser = Browser::default();
+        let ctx = eframe::egui::Context::default();
+        let cat = info.assets.as_deref().unwrap();
+        let mut sample = d.clone();
+        for (frames, expected) in [
+            ([23, 24, 25, 26], 3),
+            ([26, 27, 25, 27], 1),
+            ([27; 4], 0),
+            ([1; 4], 4),
+        ] {
+            let mut nodes = String::new();
+            let mut count = 0u16;
+            let mut node =
+                |parent: u16, symbol: u16, depth: i32, frame: u16, total: u16, life: u32| {
+                    let flags: u16 = if parent == 0 {
+                        15
+                    } else if total > 0 {
+                        3
+                    } else {
+                        2
+                    };
+                    let mut bytes = [0u8; 44];
+                    for (offset, n) in [
+                        (0, parent),
+                        (2, symbol),
+                        (8, frame),
+                        (10, total),
+                        (14, flags),
+                    ] {
+                        bytes[offset..offset + 2].copy_from_slice(&n.to_le_bytes());
+                    }
+                    bytes[4..8].copy_from_slice(&depth.to_le_bytes());
+                    bytes[16..20].copy_from_slice(&100f32.to_le_bytes());
+                    bytes[20..24].copy_from_slice(&100f32.to_le_bytes());
+                    bytes[40..44].copy_from_slice(&life.to_le_bytes());
+                    for b in bytes {
+                        write!(nodes, "{b:02x}").unwrap();
+                    }
+                    count += 1;
+                    count
+                };
+            node(
+                0,
+                0,
+                actor["display_depth"].as_i64().unwrap() as i32,
+                13,
+                227,
+                actor["allocation_cookie"].as_u64().unwrap() as u32,
+            );
+            for (i, n) in frames.into_iter().enumerate() {
+                let parent = node(1, 45, 2 * i as i32 - 16383, n, 27, i as u32 + 1);
+                if n < 27 {
+                    node(parent, 44, -16383, 0, 0, 0);
+                }
+            }
+            sample.records = vec![
+                actor.clone(),
+                json!({"event":"visual_tree","uid":actor["uid"],
+                "first":0,"flags":5,"nodes":nodes}),
+            ];
+            let mut rendered = Rendered::default();
+            browser.draw_visuals(&ctx, &sample, cat, &Settings::default(), &mut rendered);
+            assert_eq!(rendered.actor(actor).unwrap().len(), expected, "{frames:?}");
+        }
+    }
 
     #[test]
     fn numeric_status_and_missing_values_are_distinct() {

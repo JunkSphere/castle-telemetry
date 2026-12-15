@@ -42,7 +42,7 @@ fn suggested(input: &Path, suffix: &str) -> PathBuf {
     }
     unreachable!()
 }
-fn folder_for(input: &Path) -> Option<PathBuf> {
+pub(super) fn folder_for(input: &Path) -> Option<PathBuf> {
     artwork::default_data(input)
         .or_else(|| {
             let adjacent = input.parent()?.join("data");

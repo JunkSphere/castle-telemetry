@@ -1,12 +1,16 @@
 //! MovieClip IDs are local to a PAK. Only switch dictionaries when the
 //! observed frame count and direct stage placements give one clear match.
 use super::*;
+#[path = "hud.rs"]
+mod hud;
+
 #[derive(Default)]
 pub(in crate::gui) struct Screen {
     pub(in crate::gui) bounds: Option<[f64; 4]>,
     pub(super) layers: Vec<Layer>,
     size: [f64; 2],
     gameplay: bool,
+    hud_text_bottom: f64,
     pub(super) captions: Vec<Caption>,
 }
 
@@ -187,7 +191,8 @@ impl Browser {
             // captions() above the movie. Never draw a stand-in identity.
             if !n.clip
                 && (label.eq_ignore_ascii_case("gamertag")
-                    || label.eq_ignore_ascii_case("gamertagbg"))
+                    || label.eq_ignore_ascii_case("gamertagbg")
+                    || w.captions.get(&n.symbol).is_some_and(|f| f.text.is_empty()))
             {
                 shown[i] = false;
                 continue;
@@ -270,12 +275,33 @@ impl Browser {
         let Ok(Some(mut tree)) = Tree::read_stream(&d.records, "screen_tree") else {
             return screen;
         };
-        for (idx, line) in captions(
+        let movies = &bundle.manifest.movies;
+        let root_movie = dictionary(movies, &tree, 0, false, None);
+        let mut lines = captions(
             &d.records,
             &tree,
             "screen_tree",
             Some(&bundle.manifest.field_strings),
-        ) {
+        );
+        let layout = if lines.is_empty() {
+            None
+        } else {
+            root_movie.map(|(_, _, w)| Plan::build(w, &tree, &[]))
+        };
+        if screen.gameplay
+            && let Some((_, "main", w)) = root_movie
+        {
+            screen.hud_text_bottom = hud::populate(&tree, w, &mut lines);
+        }
+        for (idx, mut line) in lines {
+            if line.style.is_none()
+                && let Some((_, _, w)) = root_movie
+                && let Some(field) = w.captions.get(&tree.nodes[idx].symbol)
+                && let Some(ink) = layout.as_ref().map(|plan| &plan.info[idx])
+                && !ink.external
+            {
+                line = line.with_layout(field, &tree.nodes[idx], ink.opacity);
+            }
             tree.nodes[idx].visible = false;
             screen.captions.push(line);
         }
@@ -294,14 +320,13 @@ impl Browser {
         } else if let Some([l, r, t, b]) = bounds {
             screen.size = [r - l, b - t]
         }
-        let movies = &bundle.manifest.movies;
         // If the level was already sampled, keep it exclusively in world space.
         let scenes = if d.records.iter().any(|v| v["event"] == "display_tree") {
             &[][..]
         } else {
             bundle.manifest.scenes.as_slice()
         };
-        if dictionary(movies, &tree, 0, false, None).is_some() {
+        if root_movie.is_some() {
             self.movie_layers(
                 ctx,
                 &tree,
@@ -409,6 +434,15 @@ impl Screen {
         if step < 64. {
             return;
         }
+        // Keep the optional telemetry readout clear of the recorded HUD.
+        let mut readout_y = if self.layers.is_empty() {
+            6.
+        } else {
+            (rect.height() * 0.14).max(32.)
+        };
+        if self.hud_text_bottom > 0. {
+            readout_y = readout_y.max(project(0., self.hud_text_bottom).y - rect.top() + 4.);
+        }
         for (i, v) in actors.into_iter().enumerate() {
             let val = |key| session::property(v, key);
             let (Some(hp), Some(max)) = (val("health"), val("health_max")) else {
@@ -420,15 +454,7 @@ impl Screen {
             let mana = val("magic_current")
                 .zip(val("magic_max"))
                 .filter(|(_, m)| *m > 0.);
-            let p0 = rect.left_top()
-                + Vec2::new(
-                    6. + step * i as f32,
-                    if self.layers.is_empty() {
-                        6.
-                    } else {
-                        (rect.height() * 0.14).max(32.)
-                    },
-                );
+            let p0 = rect.left_top() + Vec2::new(6. + step * i as f32, readout_y);
             let width = step - 5.;
             let text = format!("P{}   {hp} / {max}", v["slot"]);
             let bar =
@@ -543,6 +569,15 @@ impl Browser {
             // A verified branch can contain just transparent zones during a
             // death flash. Preserve the blank rather than drawing a marker.
             if complete || !layers.is_empty() {
+                if s.players
+                    && v["role"] == "player"
+                    && v["display_visible"] != false
+                    && v["properties"]["active"]["value"] != false
+                    && v["properties"]["active"]["value"] != 0
+                    && let Some(line) = hud::item_count(&d.records, tree, i, &movies[&movie])
+                {
+                    result.captions.push(line);
+                }
                 result.actors.insert(key, layers);
             }
         }
@@ -651,12 +686,19 @@ impl Browser {
 // Screen and level text share the same placement numbering as their tree.
 // Missing, truncated or unreadable cells must not erase an authored glyph.
 pub(in crate::gui) struct Caption {
+    direct: bool,
     at: [f64; 2],
     text: String,
     size: f64,
     style: Option<(Align2, Color32)>,
 }
 impl Caption {
+    pub(super) fn with_layout(self, field: &artwork::FieldLabel, n: &Node, opacity: f32) -> Self {
+        let mut layout = Self::literal(field, n, opacity);
+        layout.text = self.text;
+        layout.direct = self.direct;
+        layout
+    }
     pub(super) fn literal(field: &artwork::FieldLabel, n: &Node, opacity: f32) -> Self {
         let [a, b, c, d, x, y] = n.matrix;
         let [u, v] = field.origin;
@@ -674,6 +716,7 @@ impl Caption {
         );
         Self {
             at: [a * u + c * v + x, b * u + d * v + y],
+            direct: false,
             text: field.text.clone(),
             size: field.height * c.hypot(d),
             style: Some((anchor, colour)),
@@ -687,6 +730,36 @@ impl Caption {
         let start = view(x, y);
         let height = start.distance(view(x, y + self.size));
         if !start.is_finite() || !height.is_finite() || height < 1.0 {
+            return;
+        }
+        if let Some((align, colour)) = self.style {
+            let centred = Align2([align.x(), egui::Align::Center]);
+            if game_font::draw(
+                p,
+                start + Vec2::new(0., height * 0.5),
+                centred,
+                &self.text,
+                height,
+                colour,
+            ) {
+                return;
+            }
+        } else if game_font::draw(
+            p,
+            start + Vec2::splat(1.),
+            Align2::LEFT_TOP,
+            &self.text,
+            height,
+            Color32::BLACK,
+        ) {
+            game_font::draw(
+                p,
+                start,
+                Align2::LEFT_TOP,
+                &self.text,
+                height,
+                Color32::WHITE,
+            );
             return;
         }
         let font = FontId::proportional(height.clamp(5., 72.));
@@ -722,11 +795,23 @@ pub(super) fn captions(
             continue;
         };
         let cell = &row["text"];
-        // Direct text is authoritative, including an explicitly empty string.
-        // Never resolve a zero, truncated string or missing key by guessing.
-        let text = if cell["status"] == "ok" {
+        // The live numeric buffer is authoritative. The script property
+        // can still contain an earlier value after SetTextNumeric.
+        // Null explicitly records an unreadable field. A cleared field
+        // and a failed read both suppress the underlying template.
+        let direct = row.get("native_text").is_some() || row["numeric_text"].is_i64();
+        let text = if let Some(raw) = row.get("native_text") {
+            raw.as_str()
+                .unwrap_or_default()
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+        } else if let Some(n) = row["numeric_text"].as_i64() {
+            n.to_string()
+        } else if cell["status"] == "ok" {
             match &cell["value"] {
-                Value::String(txt) if cell["string_status"] == 1 => castle_telemetry_studio::names::decoded(txt).replace('\r', "\n"),
+                Value::String(txt) if cell["string_status"] == 1 => {
+                    castle_telemetry_studio::names::decoded(txt).replace('\r', "\n")
+                }
                 Value::Number(value) => value.to_string(),
                 _ => continue,
             }
@@ -743,6 +828,7 @@ pub(super) fn captions(
             lines.insert(
                 index,
                 Caption {
+                    direct,
                     at: [x, y],
                     text,
                     size,
@@ -804,5 +890,24 @@ mod capture_tests {
         rows[0]["text"]["status"] = "ok".into();
         rows[0]["text"]["string_status"] = 2.into();
         assert!(captions(&rows, &sample, "screen_tree", None).is_empty());
+        rows[0]["text"]["string_status"] = 1.into();
+        for n in [0, -3, 28] {
+            rows[0]["numeric_text"] = n.into();
+            let observed = captions(&rows, &sample, "screen_tree", Some(&labels));
+            assert_eq!(observed[&0].text, n.to_string());
+            assert!(captions(&rows, &sample, "display_tree", Some(&labels)).is_empty());
+        }
+        for (raw, expected) in [
+            (Value::Null, ""),
+            ("".into(), ""),
+            ("007".into(), "007"),
+            ("莓 騎".into(), "莓 騎"),
+        ] {
+            rows[0]["native_text"] = raw;
+            assert_eq!(
+                captions(&rows, &sample, "screen_tree", Some(&labels))[&0].text,
+                expected
+            );
+        }
     }
 }

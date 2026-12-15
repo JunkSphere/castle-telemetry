@@ -3,6 +3,8 @@ mod actors;
 mod aliases;
 mod auto;
 mod locale;
+mod screen_font;
+pub use screen_font::{ScreenFont, refresh_text};
 mod locate;
 mod motion;
 pub mod scripts;

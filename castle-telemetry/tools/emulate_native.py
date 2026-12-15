@@ -84,5 +84,32 @@ bound.clear();w(out,0,0x80000000,0,0)
 invoke(0x51b2e0,scene,[vm,0x7001,1,args,out,abort])
 assert bound==[(0,4,73)] and r(out,4)==(0,4,0,73)
 assert r(vm+0x2718)==(0,) and r(vm+0x2ea4)==(0,) and r(vm+0x4304)==(0,)
+# Text fields use a native string buffer independent of their AS properties.
+# Run the original constructor and virtual text setters. Only allocation and
+# free are stubbed for this fixture. No graphics or live UI is involved.
+field,source,storage=0x4000000,0x4001000,0x4002000
+u.mem_map(field,0x3000)
+def text_heap(u,address,size,data):
+    if address==0x4f6d90:
+        assert u.reg_read(UC_X86_REG_EAX)<0x1000
+        u.reg_write(UC_X86_REG_EAX,storage)
+    elif address!=0x4f6df0:return
+    stack=u.reg_read(UC_X86_REG_ESP)
+    u.reg_write(UC_X86_REG_ESP,stack+4)
+    u.reg_write(UC_X86_REG_EIP,r(stack)[0])
+u.hook_add(UC_HOOK_CODE,text_heap,begin=0x4f6d90,end=0x4f6df0)
+assert invoke(0x5260e0,field,[])==field
+vt=r(field)[0]
+assert vt==0x5cf3d8 and r(field+0x18)==(0x40000,)
+for offset,encoding,width in ((0x84,'utf-16-le',2),(0x88,'utf-8',1)):
+    for value in ('0','9','28','-73','2147483647','-2147483648','J\u00fcnk',''):
+        raw=(value+'\0').encode(encoding)
+        u.mem_write(source,raw)
+        invoke(r(vt+offset)[0],field,[source,0])
+        if value:
+            assert r(field+0xf4,2)==((0,storage) if width==2 else (storage,0))
+            assert u.mem_read(storage,len(raw))==raw
+            assert (r(field+0xc8)[0]&65535)==len(raw)//width-1
+        else:assert r(field+0xf4,2)==(0,0)
 print(json.dumps({'status':'PASS','scope':'real x86 instructions on synthetic memory; not live gameplay',
-    'checks':['22 writes through both actual virtual setters and stack cleanup','six property cell types','missing property','linear/binary name search','register argument binding','ActionPush(register)','ActionReturn output buffer','custom dispatcher ABI/stack balance','MovieClip::CallMethod full fallback ABI/stack balance','scope/function/operand stacks restored']},indent=2))
+    'checks':['22 writes through both actual virtual setters and stack cleanup','six property cell types','missing property','linear/binary name search','register argument binding','ActionPush(register)','ActionReturn output buffer','custom dispatcher ABI/stack balance','MovieClip::CallMethod full fallback ABI/stack balance','scope/function/operand stacks restored','native text constructor and 16 UTF-8/UTF-16 setter and clear checks']},indent=2))

@@ -1,14 +1,19 @@
-## Castle Telemetry 0.7.3 for Windows
+## Castle Telemetry 0.7.4 for Windows
 
-[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.3/castle-telemetry-windows.zip)
+[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.4/castle-telemetry-windows.zip)
 
 Studio, recorder, artwork helper and nine resource packs for Windows.
 
-## Changes since 0.7.2
+## Changes since 0.7.3
 
-- Studio uses a solid blue square with rounded corners on the welcome screen, in the window, on the taskbar and in File Explorer.
-- Vanilla appears first in **Resource packs**, **Save smaller copy** and **Mod → Analysis reference**. The remaining packs are listed alphabetically by display name.
-- The nine resource packs are unchanged. If you have all nine from 0.7.2, Studio can reuse them.
+- The recorder reads text from the game’s display fields. Studio uses those readings for HUD names, character levels, gold and item counts. A recorded zero appears as zero. If a reading is missing, the field stays blank.
+- The artwork helper includes the game’s bitmap font for text such as the door message in level6.
+- Smoke effects use recorded child frames. Studio hides effects with missing animation data instead of leaving the first frame on screen.
+- Labels can use space above a fight and over background scenery. Bosses and paintings still take priority.
+- The Overlays menu stays open while you tick options. Playback above 1× mutes sound automatically.
+- **Settings → Appearance → Open logo editor** opens a local two-colour drawing tool. Choose **Save for Studio**, then **Import logo…**. The design follows your Accent and Panels colours.
+
+Update both files in the game’s `plugins` folder before recording. Studio cannot recover display fields that were never captured. The nine resource packs are unchanged.
 
 ## Features
 
@@ -34,4 +39,4 @@ Studio, recorder, artwork helper and nine resource packs for Windows.
 - Troll Mod 5.1.2
 - Vanilla+ 2.6.6.2
 
-[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.3/START_HERE.md)
+[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.4/START_HERE.md)

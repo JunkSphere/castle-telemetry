@@ -1,9 +1,20 @@
 static __declspec(noinline) void observe_text(Context& c,Addr a,const DrawBase& b,const DrawNode& node,unsigned index,const char* tree){
-    if(!b.name||(node.flags&DrawClip)||!(node.flags&DrawVisible))return;
+    if((node.flags&DrawClip)||!(node.flags&DrawVisible))return;
+    const bool native=b.type==0x40000u;
+    if(!b.name&&!native)return;
+    // Resolve names even during table discovery. Omit the whole row when
+    // player_names is disabled, including any AS copy of the same tag.
+    if(!config.player_names){
+        char name[64]{};
+        if(!b.name||!name_at(c,b.name,name,sizeof(name))||gamer_tag_field(name))return;
+    }
     const auto text=direct_value(a,c.names[text_key]),id=direct_value(a,c.names[ntext_key]);
-    if(text.status!=ReadStatus::Ok&&id.status!=ReadStatus::Ok)return;
+    if(!native&&text.status!=ReadStatus::Ok&&id.status!=ReadStatus::Ok)return;
     auto row=event(Kind::DisplayText,&c);row.index=index;strcpy(row.name,tree);
-    row.values[0]=capture(c,text);row.values[1]=capture(c,id);publish(row);
+    auto& sample=*new (&row.display_text) DisplaySample{};
+    sample.text=capture(c,text);sample.id=capture(c,id);
+    read_native_text(memory,a,b.type,image_base,sample.native);
+    publish(row);
 }
 // Included in observer.cpp after observe_world. Each page belongs to one
 // context and tick. Every sample is read in phase with the entity snapshot.

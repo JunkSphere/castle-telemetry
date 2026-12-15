@@ -19,6 +19,8 @@ pub struct Manifest {
     // Only localization IDs actually observed in live text fields.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub field_strings: BTreeMap<u16, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_font: Option<crate::artwork::ScreenFont>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scripts: BTreeMap<String, crate::artwork::scripts::Archive>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -656,6 +658,10 @@ pub fn bundle_many(input: &Path, manifests: &[&Path], output: &Path) -> Result<(
             image.file.clear();
         }
 
+        if let Some(font) = m.screen_font {
+            ensure!(combined.screen_font.as_ref().is_none_or(|old| old == &font), "Different screen fonts");
+            combined.screen_font = Some(font);
+        }
         for (key, value) in m.field_strings {
             if let Some(old) = combined.field_strings.insert(key, value.clone()) {
                 ensure!(old == value, "Conflicting localization records");

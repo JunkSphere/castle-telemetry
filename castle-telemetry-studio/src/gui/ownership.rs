@@ -32,8 +32,26 @@ pub(super) fn name<'a>(w: &'a World, tree: &Tree, n: &super::super::tree::Node) 
     ""
 }
 pub(crate) fn prominent(name: &str) -> bool {
+    is_prominent(&name.to_ascii_lowercase())
+}
+
+fn is_prominent(lower: &str) -> bool {
+    lower.contains("boss") || lower.contains("paint") || lower.contains("canvas")
+}
+
+fn reserve_world_clip(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.contains("boss") || name.contains("paint") || name.contains("canvas")
+    if !is_prominent(&name) {
+        return false;
+    }
+    // A boss can be nested inside scenery. Inheriting the flag from
+    // boss_bg, for example, would protect every tile in the whole room.
+    !name.split(['_', '-', '.']).any(|part| {
+        matches!(
+            part.trim_end_matches(|c: char| c.is_ascii_digit()),
+            "bg" | "background" | "backdrop" | "fg" | "foreground" | "wall" | "floor" | "door"
+        )
+    })
 }
 
 pub(super) type ActorKey = (u32, i32);
@@ -117,7 +135,7 @@ impl Plan {
                     // Clip children inherit this flag. Masks and hidden layers
                     // never reach the drawn geometry used for label placement.
                     if node.clip && !node.game && !ink.reserve {
-                        ink.reserve = prominent(name(w, tree, node));
+                        ink.reserve = reserve_world_clip(name(w, tree, node));
                     }
                     let symbol = (parent.parent.is_some() || parent.game).then_some(parent.symbol);
                     if let Some((end, opacity, colour)) =
@@ -253,6 +271,21 @@ mod tests {
             .is_empty()
         );
         assert!(Plan::build(&w, &t, &[]).info[2].external);
+    }
+    #[test]
+    fn scenery_allows_labels_but_the_boss_inside_it_stays_clear() {
+        let (mut w, tree, _) = fixture();
+        w.items.push(w.clips[&20][0][1].clone());
+        w.items[0].id = 20;
+        w.items[0].name = "boss_bg".into();
+        w.clips.get_mut(&20).unwrap()[0][1].name = "boss".into();
+        let plan = Plan::build(&w, &tree, &[]);
+        assert!(!plan.info[3].reserve && !plan.info[7].reserve);
+        assert!(plan.info[5].reserve && plan.info[6].reserve);
+        assert!(!reserve_world_clip("boss_door"));
+        assert!(!reserve_world_clip("BG0_boss"));
+        assert!(reserve_world_clip("boss_arm"));
+        assert!(reserve_world_clip("e_Painting4"));
     }
     #[test]
     fn paintings_reserve_only_their_own_descendants() {
