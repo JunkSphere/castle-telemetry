@@ -27,10 +27,6 @@ The Windows ZIP contains Studio, the recorder, the artwork helper and nine resou
 
 The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You only need Studio and its packs to inspect an existing artwork recording.
 
-## Custom logo
-
-Open **Settings → Appearance → Open logo editor** or download the [offline editor](tools/logo-editor.html). Choose **Save for Studio**, then **Import logo…** in Appearance. The logo follows the Accent and Panels colours.
-
 ## Resource packs in 0.7.4
 
 All mod packs reuse matching artwork and audio from Vanilla. The pack builder checks each resource against Vanilla and compares the bytes before omitting a duplicate. Keep Vanilla installed alongside your mod packs.
