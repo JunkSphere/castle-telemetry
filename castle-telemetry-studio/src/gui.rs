@@ -48,6 +48,7 @@ pub(crate) use world::audit::run as audit;
 #[serde(default)]
 struct Settings {
     play_sounds:bool,
+    show_artwork_notice: bool,
     audio_gain:f32,
     ui: preferences::Layout,
     limit: u64,
@@ -106,6 +107,7 @@ impl Default for Settings {
         Self {
             ui: Default::default(),
             play_sounds:false,
+            show_artwork_notice: true,
             audio_gain:0.55,
             limit: parts::DEFAULT_LIMIT,
             hidden: BTreeSet::new(),
@@ -663,6 +665,7 @@ pub struct App {
     targets: eligibility::Panel,
     prefs: preferences::Dialog,
     guide: Option<file_guide::Guide>,
+    artwork_notice: Option<file_guide::Notice>,
     random: random_view::Panel,
     live: live::Live,
     world: world::Browser,
@@ -730,7 +733,7 @@ impl App {
             tx,
             rx,
             busy: false,
-            status: "Open a .cctlog, .cctpart, or legacy .jsonl recording".into(),
+            status: "Open a .cctlog or .cctpart recording".into(),
             error: false,
             info: None,
             detail: None,
@@ -778,6 +781,7 @@ impl App {
             targets: Default::default(),
             prefs: Default::default(),
             guide: None,
+            artwork_notice: None,
             random: Default::default(),
             live: Default::default(),
             world: Default::default(),
@@ -801,6 +805,7 @@ impl App {
         }
     }
     fn open(&mut self, path: PathBuf) {
+        self.artwork_notice = None;
         self.targets = Default::default();
         self.random = Default::default();
         self.world = Default::default();
@@ -1701,6 +1706,11 @@ impl App {
                 .then_with(|| a.0.record["uid"].as_u64().cmp(&b.0.record["uid"].as_u64()))
         });
         let mut markers = Vec::with_capacity(points.len());
+        let mut obstacles: Vec<_> = rendered.layers.iter()
+            .filter(|l| l.reserve)
+            .map(|l| l.bounds(&transform))
+            .filter(|r| r.is_finite() && rect.intersects(*r))
+            .collect();
         for (actor, x, y) in points {
             let v = actor.record;
             if let Some(depth) = v["display_depth"].as_i64() {
@@ -1744,9 +1754,21 @@ impl App {
             // Paint that branch once at actor depth, preserving its playheads
             // and masks. Foreign actors use the actor atlas below.
             let branch = rendered.actor(v);
+            let prominent = actor.boss_name().is_some()
+                || actor.appearance()["properties"]["instance_name"]["value"]
+                    .as_str().is_some_and(world::prominent)
+                || actor.sprite.is_some_and(|s| world::prominent(s.source_id()));
             if let Some(parts) = branch {
                 for part in parts {
                     part.draw(&painter, &transform);
+                    // Keep the click target local, but reserve actual rendered
+                    // extents, including limbs beyond the actor's click target.
+                    if prominent || part.reserve || !actor.world_object() {
+                        let area = part.bounds(&transform);
+                        if area.is_finite() && rect.intersects(area) {
+                            obstacles.push(area);
+                        }
+                    }
                 }
             }
             let ground = transform(x, y);
@@ -1931,6 +1953,9 @@ impl App {
             if selected == Some(actor.id) {
                 painter.circle_stroke(p, 16., Stroke::new(2., Color32::WHITE));
             }
+            if prominent && actor.effect() && body.is_finite() && rect.intersects(body) {
+                obstacles.push(body);
+            }
             markers.push(labels::Marker {
                 actor,
                 anchor: p,
@@ -2002,6 +2027,7 @@ impl App {
             &painter,
             bounds,
             &mut markers,
+            obstacles,
             &pins,
             (
                 self.settings.labels,
@@ -2338,13 +2364,13 @@ impl App {
     fn render(&mut self, ui: &mut egui::Ui) {
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
-        if self.guide.is_none() && !self.updates.working() {
+        if self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
             self.shortcuts(ui.ctx());
         } else {
             self.prefs.call.clear();
         }
         self.poll();
-        if !self.busy && self.guide.is_none() {
+        if !self.busy && self.guide.is_none() && self.artwork_notice.is_none() {
             let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
             if let Some(p) = drop {
                 self.open(p);
@@ -2411,8 +2437,9 @@ impl App {
         self.target_panel(ui.ctx());
         self.preferences(ui.ctx());
         self.file_guide(ui.ctx());
+        self.artwork_prompt(ui.ctx());
         self.pack_editor(ui.ctx());
-        self.updates.show(ui.ctx(),self.busy||self.playing||self.guide.is_some());
+        self.updates.show(ui.ctx(),self.busy||self.playing||self.guide.is_some()||self.artwork_notice.is_some());
         if self.show_help {
             egui::Window::new("Using Telemetry Studio")
                 .open(&mut self.show_help)
@@ -2426,7 +2453,7 @@ impl App {
                     ui.label("Auto artwork… uses the game’s data folder with the original mod or vanilla PAKs. Check the detected location or choose the folder, then select Build artwork copy. Files in resource_packs are for recordings already linked to them.");
                     ui.separator();
                     ui.strong("Open and navigate");
-                    ui.label("Drop a recording here or use Open recording. Keep all split parts together. When converting JSONL, Studio includes any same-named RNG file.");
+                    ui.label("Drop a recording here or use Open recording. Keep all split parts together.");
                     ui.label("Space plays or pauses. Tap ← or → for one tick. Hold an arrow to shuttle at the selected speed and release to pause.");
                     ui.label("Priority number is recorded directly. AI role interprets the per-target priority. Current prey matches the reference to an actor in this tick.");
                     ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
@@ -2437,7 +2464,7 @@ impl App {
                     ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
                     ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
                     ui.label("Drag to pan and scroll to zoom. Centre on camera follows recorded bounds when available. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
-                    ui.label("Use the -art.cctlog from telemetry-logs/ready. Auto artwork can add animations to a static 0.5 recording using the matching data folder. Older recordings without frame counters keep standing poses. Embed artwork accepts custom manifests.");
+                    ui.label("After normal exit the helper builds a separate -art.cctlog in telemetry-logs/with-artwork. Studio may be closed. Keep the mod installed until the copy appears. Embed artwork accepts custom manifests.");
                     ui.separator();
                     ui.strong("Art library");
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. On the Art tab, click a sprite or shape to preview it. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. An unchecked row hides art from the view. Checking it never forces a hidden object to appear.");
@@ -2470,6 +2497,11 @@ pub fn run(path: Option<PathBuf>) -> anyhow::Result<()> {
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title(crate::APP_TITLE)
+                .with_icon(egui::IconData {
+                    rgba: include_bytes!(concat!(env!("OUT_DIR"), "/knight.rgba")).to_vec(),
+                    width: 64,
+                    height: 64,
+                })
                 .with_inner_size([1360., 860.])
                 .with_min_inner_size([900., 600.]),
             ..Default::default()
@@ -3296,6 +3328,7 @@ mod tests {
                 ui.painter(),
                 Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.)),
                 &mut m,
+                vec![],
                 &[],
                 (true, true, true),
                 Some(orb.id),
@@ -3348,6 +3381,31 @@ mod tests {
                 modifiers: Modifiers::default(),
             }],
         );
+    }
+    #[test]
+    fn raw_reminder_can_be_suppressed_without_disabling_recovery() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut info = app.info.clone().unwrap();
+        Arc::make_mut(&mut info).path = tmp.path().join("demo.cctlog");
+        app.info = Some(info.clone());
+        app.after_file_open(&info,None);
+        assert!(app.artwork_notice.is_some());
+        frame(&ctx,&mut app,vec![]);
+        let out=frame(&ctx,&mut app,vec![]);
+        click(&ctx,&mut app,label_pos(&out,"do not show this again"));
+        assert!(!app.settings.show_artwork_notice);
+        let out=frame(&ctx,&mut app,vec![]);
+        click(&ctx,&mut app,label_pos(&out,"Continue without artwork"));
+        assert!(app.artwork_notice.is_none());
+        let saved=serde_json::to_vec(&app.settings).unwrap();
+        app.settings=serde_json::from_slice(&saved).unwrap();
+        app.after_file_open(&info,None);
+        assert!(app.artwork_notice.is_none());
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().show_artwork_notice);
+        Arc::make_mut(&mut info).incomplete_container=true;
+        app.after_file_open(&info,None);
+        assert!(app.guide.is_some() && app.artwork_notice.is_none());
     }
     #[test]
     fn both_file_tools_explain_the_next_step_before_the_picker() {

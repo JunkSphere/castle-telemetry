@@ -140,7 +140,7 @@ impl App {
         });
         ui.weak("The game uses a Mersenne Twister (MT19937). Analysis → RNG coherence checks the entire sequence.");
         ui.collapsing("How to read RNG",|ui|{
-            ui.label("The seed is expanded into 624 words by multiplying each preceding 32-bit word by 69069 with wraparound. This differs from common MT19937 seed routines. The generator twists the state at the boundary and tempers each output.");
+            ui.label("Castle Crashers uses MT19937. The seed is the first of 624 words. Each subsequent word is the previous word multiplied by 69,069, keeping the lowest 32 bits. The generator twists the state at the boundary and tempers each output.");
             ui.label("Calls show what ActionScript asked for and what the game returned. Next roll jumps to the next tick in this context with a recorded random(n) call.");
             ui.label("One call can consume zero, one or several native outputs. Draws includes those same outputs and draws from other code. Do not add these counters together. Click a call to inspect the related draws.");
             ui.label("Converted n is the integer captured after supported conversions. Effective bound is the bound used after zero handling. The displayed result comes from the game.");

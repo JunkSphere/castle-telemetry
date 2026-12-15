@@ -231,6 +231,7 @@ impl Browser {
             {
                 layers.push(Layer {
                     pick: None,
+                    reserve: ink.reserve,
                     depth: n.order,
                     tile,
                     matrix: n.matrix,

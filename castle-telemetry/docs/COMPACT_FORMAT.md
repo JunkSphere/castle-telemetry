@@ -35,7 +35,7 @@ The optional `scripts` map in the asset manifest stores Zstandard-compressed hex
 
 ### Recovery and compression
 
-A ready copy may use CTPIX001 lossless RGBA sheets and compressed vector payloads. PNG and earlier vector forms remain readable. The helper repacks logical gameplay and RNG bytes into larger blocks. It never drops fields from those streams to save space. The raw DLL writer uses a separate low-latency compression setting.
+An artwork copy may use CTPIX001 lossless RGBA sheets and compressed vector payloads. PNG and earlier vector forms remain readable. The helper repacks logical gameplay and RNG bytes into larger blocks. It never drops fields from those streams to save space. The raw DLL writer uses a separate low-latency compression setting.
 
 Recover log validates the consecutive block sequence, sizes, compression and checksums. It accepts complete gameplay records up to a closed tick boundary, discards incomplete trailing RNG records and keeps artwork only if it can be validated. The new `recovery` record stores the last verified scene, context, tick and QPC, available stream lengths, interrupted tick IDs, stop evidence and source issues. If there is no verified tick, recovery fails without replacing the input. Damage in the middle stops recovery at the verified prefix. The last observable point may precede the actual crash by more than the configured flush interval.
 

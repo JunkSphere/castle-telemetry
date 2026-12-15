@@ -1,4 +1,4 @@
-# Castle Telemetry 0.7.1 for Windows
+# Castle Telemetry 0.7.2 for Windows
 
 ## Features
 
@@ -17,17 +17,19 @@
 1. Extract the Windows ZIP to a writable folder. Keep `resource_packs` beside Studio.
 2. For recording, close Castle Crashers. With **cc-plugins** installed, copy both files from `plugins` into `CastleCrashers\plugins`. Leave the loader and any other plugins in place.
 3. Play and exit normally. The recorder closes the log and starts the artwork helper. Studio can stay closed. Keep the same mod installed until the helper finishes.
-4. Open `castle-telemetry-studio-v0.7.1.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\ready`.
+4. Open `castle-telemetry-studio-v0.7.2.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
 
 The default Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. The recorder requires the loader. Studio can open an existing session without the game installed.
 
 ## Recordings and artwork
 
 - `telemetry-logs\*.cctlog` contains the recorded events.
-- `telemetry-logs\ready\*-art.cctlog` contains the same gameplay with the available artwork. Open this copy for playback.
-- `telemetry-logs\ready\*-art.txt` lists the artwork processed and any skipped files.
+- `telemetry-logs\with-artwork\*-art.cctlog` contains the same gameplay with the available artwork. Open this copy for playback.
+- `telemetry-logs\with-artwork\*-art.txt` lists the artwork processed and any skipped files.
 
 Artwork generation runs after a normal exit with `auto_artwork=1` and the matching helper installed. The helper reads the game’s `data` folder. Large sessions may take longer to process.
+
+When opening a log without artwork, select **Open artwork copy** to switch to the matching file. If it is still processing, leave the window open. To hide the reminder, tick **do not show this again**. To restore it, open **Settings → Appearance** and enable the artwork reminder.
 
 If the game crashed, use **File → Recover log**. Studio saves a separate copy and reports the last recoverable tick. To add missing artwork to a complete or recovered log, use **File → Auto artwork** and select the `CastleCrashers\data` folder used for the session. Keep the original.
 

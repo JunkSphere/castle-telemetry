@@ -1,15 +1,15 @@
-Castle Telemetry 0.7.1 for an existing cc-plugins installation
+Castle Telemetry 0.7.2 for an existing cc-plugins installation
 
 1. Close the game. Extract the Windows download outside the game directory.
 2. Move the old telemetry DLL and artwork EXE out of plugins first.
-   Copy castle-telemetry-v0.7.1.dll and castle-telemetry-art-v0.7.1.exe from plugins into
+   Copy castle-telemetry-v0.7.2.dll and castle-telemetry-art-v0.7.2.exe from plugins into
    C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins
    Keep the existing dinput8.dll, ping fix
    and any telemetry INI. No new INI is needed.
 3. Play with the active mod. Exit using the in-game menu.
 4. The original is in CastleCrashers\telemetry-logs. Keep the mod in place
-   until the matching text report appears under telemetry-logs\ready.
-5. Share the -art.cctlog from ready. Open it in Studio and click Fit level.
+   until the matching text report appears under telemetry-logs\with-artwork.
+5. Share the -art.cctlog from with-artwork. Open it in Studio and click Fit level.
    To process an original by hand, use Auto artwork and choose the active
    data directory. The helper is optional for capture. Without the EXE only
    the original is recorded. Studio can stay closed during recording.

@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse, hashlib, json, re, tomllib, zipfile
 import pefile
+from prepare_pack import check_vanilla_overlap
 
 root=Path(__file__).resolve().parent.parent
 studio=root/'castle-telemetry-studio'
@@ -47,6 +48,7 @@ if not args.without_packs:
         if sha_file(path) != expected:
             parser.error(f'Unexpected resource pack content in {path}')
         packs.append((path, 'resource_packs/'+filename))
+check_vanilla_overlap(source for source, _ in packs)
 guides=Path(__file__).resolve().parent
 for guide in ['START_HERE.md','SOURCE_README.md']:
     (out/guide).write_text((guides/(guide+'.in')).read_text(encoding='utf-8').replace('@VERSION@',version),encoding='utf-8')
@@ -151,6 +153,8 @@ def source_files():
         result.append((root/n,n))
     for name in ['package_release.py','packs.json','update_index.py','prepare_pack.py','make_examples.py','restore_packs.py','tight_zip.py','START_HERE.md.in','SOURCE_README.md.in','Rebuild-artwork.cmd.in']:
         result.append((guides/name,'build-dependencies/'+name))
+    if (guides/'pack-source.txt').is_file():
+        result.append((guides/'pack-source.txt','build-dependencies/pack-source.txt'))
     workflow=root/'.github/workflows/windows-release.yml'
     if workflow.is_file():
         result.append((workflow,'.github/workflows/windows-release.yml'))

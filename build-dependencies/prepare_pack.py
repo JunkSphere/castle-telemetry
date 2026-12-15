@@ -67,6 +67,61 @@ def prepare(source, key, folder):
         digest=hashlib.file_digest(finished,'sha256').hexdigest()
     return {dest.name:digest}
 
+
+def resource_pages(path):
+    """Read the offsets from a release pack after its whole-file pin has passed."""
+    with path.open('rb') as stream:
+        meta = read_pack(stream)
+        end = stream.seek(-12, 2) - struct.unpack("<I", stream.read(4))[0]
+        stream.seek(0)
+        header = stream.read(12)
+        magic, count = struct.unpack('<8sI', header)
+        if magic != b'CCTVAN01' or count == 0 or 12 + 37 * count > end:
+            raise ValueError(f'Invalid page count in {path.name}')
+        index = stream.read(count * 36)
+        if hashlib.sha256(header + index).hexdigest() != meta['index']:
+            raise ValueError(f'Incorrect page index in {path.name}')
+        pages = {}
+        position = stream.tell()
+        for digest, length in struct.iter_unpack('<32sI', index):
+            if not length or digest in pages:
+                raise ValueError(f'Empty or duplicate page in {path.name}')
+            pages[digest] = (position, length)
+            position += length
+        if position != end:
+            raise ValueError(f'Incorrect payload size in {path.name}')
+        return meta['key'], pages
+
+
+def check_vanilla_overlap(paths):
+    """Reject repeated resources in a release, including externally prepared packs."""
+    paths = list(paths)
+    if not paths:
+        return
+    base = []
+    mods = []
+    for path in paths:
+        key, pages = resource_pages(path)
+        if key == 'vanilla':
+            base.append((path, pages))
+        else:
+            mods.append((path, pages))
+    if len(base) != 1:
+        raise ValueError('Every pack set requires exactly one Vanilla pack.')
+    path, vanilla = base[0]
+    with path.open('rb') as original:
+        for mod, pages in mods:
+            for digest in vanilla.keys() & pages.keys():
+                off, size = vanilla[digest]
+                dest, length = pages[digest]
+                original.seek(off)
+                with mod.open('rb') as other:
+                    other.seek(dest)
+                    if size != length or original.read(size) != other.read(size):
+                        raise ValueError(f'Resource digest collision in {mod.name}.')
+                raise ValueError(f'{mod.name} includes a duplicate Vanilla resource {digest.hex()}.')
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source',type=Path,help='Pack made in Resource packs, Build resource pack from data folder')

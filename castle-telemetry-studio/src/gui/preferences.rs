@@ -482,6 +482,7 @@ impl App {
                     ui.checkbox(&mut u.timeline,"Show timeline");
                     ui.checkbox(&mut u.status,"Show status bar");
                     ui.checkbox(&mut u.file_tools,"Show quick actions");
+                    ui.checkbox(&mut self.settings.show_artwork_notice, "Show a reminder when opening a recording without artwork");
                     self.settings.ui.schemes(ui);
             if ui.button("Reset layout").clicked(){self.reset_layout();}
                     ui.small("Use Overlays for per-category line and fill opacity.");

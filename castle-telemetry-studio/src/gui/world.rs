@@ -9,7 +9,8 @@ mod library;
 mod ownership;
 #[path = "screens.rs"]
 mod screens;
-use ownership::{ActorKey, Plan};
+use ownership::{ActorKey, Plan, name};
+pub(super) use ownership::prominent;
 type Key = (u16, u16, usize);
 type CachedKey = (Key, Vec<artwork::MaskGroup>, [u64; 6], usize);
 #[derive(Default)]
@@ -61,6 +62,7 @@ pub(super) struct Browser {
 }
 pub(super) struct Layer {
     pick: Option<usize>,
+    pub(super) reserve: bool,
     pub depth: i64,
     tile: Tile,
     matrix: [f64; 6],
@@ -168,6 +170,7 @@ impl Overlays {
                     guide.kind,
                     Layer {
                         pick: None,
+                        reserve: false,
                         depth: 0,
                         opacity: 1.,
                         matrix: guide.matrix,
@@ -313,35 +316,6 @@ fn allowed(tree: &Tree, hidden: &BTreeSet<u64>, blocked: &BTreeSet<u16>) -> Vec<
         );
     }
     state
-}
-fn name<'a>(w: &'a World, tree: &Tree, n: &Node) -> &'a str {
-    let Some(p) = n.parent.and_then(|i| tree.nodes.get(i)) else {
-        return "Level";
-    };
-    let frame = (p.frame as usize).saturating_sub(1);
-    let items = if p.parent.is_none() && !p.game {
-        w.stage.get(frame)
-    } else if p.game && !w.clips.contains_key(&p.symbol) {
-        Some(&w.items)
-    } else {
-        w.clips.get(&p.symbol).and_then(|v| v.get(frame))
-    };
-    let Some(items) = items else { return "" };
-    let mut candidates = items
-        .iter()
-        .filter(|v| v.id == n.symbol && !v.name.is_empty());
-    if let Some(exact) = candidates
-        .clone()
-        .find(|v| i32::from(v.depth) - 16384 == n.depth)
-    {
-        return &exact.name;
-    }
-    if let Some(v) = candidates.next()
-        && candidates.next().is_none()
-    {
-        return &v.name;
-    }
-    ""
 }
 // Legacy direct slots are bound only to a unique reported instance. Reject
 // missing inner counters. A symbol preview is never a fallback playhead.
@@ -617,6 +591,7 @@ impl Browser {
                     rendered.paper = w.map_paper().map(|[r, g, b, _]| Color32::from_rgb(r, g, b));
                     rendered.layers.push(Layer {
                         pick: None,
+                        reserve: false,
                         depth: i64::MIN,
                         tile,
                         matrix: [1., 0., 0., 1., 0., 0.],
@@ -741,6 +716,7 @@ impl Browser {
                     {
                         layers.push(Layer {
                             pick: None,
+                            reserve: false,
                             opacity: 1.,
                             depth: n.order,
                             tile,
@@ -780,6 +756,7 @@ impl Browser {
             {
                 let layer = Layer {
                     pick: Some(i),
+                    reserve: ink.reserve,
                     depth: n.order,
                     tile,
                     matrix: n.matrix,

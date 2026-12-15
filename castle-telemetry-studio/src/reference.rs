@@ -451,7 +451,7 @@ mod tests {
         }
     }
     #[test]
-    #[ignore = "Requires the four published packs and CT_PACK_DATA with mod checksums"]
+    #[ignore = "Requires the nine published packs and CT_PACK_DATA with mod checksums"]
     fn published_mods() {
         let root = std::path::PathBuf::from(std::env::var_os("CT_PACK_DATA").unwrap());
         let bank = crate::audio::Bank::installed().unwrap();
@@ -490,7 +490,7 @@ mod tests {
                 x.resolve(Select::Auto).label(),
                 x.reason
             );
-            assert_eq!(x.packs.len(), 4);
+            assert_eq!(x.packs.len(), 9);
             assert_eq!(x.resolve(Select::Auto).label(), name);
         }
     }

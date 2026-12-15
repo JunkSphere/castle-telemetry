@@ -273,7 +273,10 @@ impl App {
         ui.menu_button("Resource packs", |ui| {
             ui.set_min_width(308.);
             ui.set_max_width(370.);
-            let packs = pack_info::installed();
+            let mut packs = pack_info::installed();
+            // The menu follows the displayed title, including custom packs.
+            // This leaves the resource lookup order unchanged.
+            packs.sort_by_cached_key(|row| row.label.to_lowercase());
             ui.strong("Installed packs");
             ui.add_space(3.);
             egui::ScrollArea::vertical()
