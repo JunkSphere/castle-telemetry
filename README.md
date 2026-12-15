@@ -1,32 +1,31 @@
 # Castle Telemetry
 
-**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.1 release notes](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
+**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.1 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
 
 Analyse a Castle Crashers play session tick by tick.
 
-The Windows ZIP contains Studio, the recorder, the artwork helper and four resource packs. The green **Code** menu downloads the project source. Players only need the Windows ZIP. The small `castle-telemetry-update.json` asset is for Studio’s updater.
+The Windows ZIP contains Studio, the recorder, the artwork helper and four resource packs.
 
-## Start recording
+## Features
 
-1. Close Castle Crashers. Extract the whole Windows ZIP into a new folder outside the game. Keep `resource_packs` beside Studio.
-2. With a working **cc-plugins** installation, move any previous Castle Telemetry DLL and artwork helper out of the game's `plugins` folder. Copy **both files** from the new `plugins` folder into it. Keep your loader, other plugins and personal INI.
-3. Launch the game as usual. Play a short level and exit normally. Leave the current mod installed until the artwork helper finishes. Studio can stay closed.
-4. Open `castle-telemetry-studio-v0.7.1.exe`, choose **Open recording** and select the `-art.cctlog` under `CastleCrashers\telemetry-logs\ready`.
+- **Recording** — Local gameplay logs at 30 simulation ticks per second. Player names, inputs, entity attributes, ActionScript calls and RNG state.
+- **Playback** — Timeline, scene selection, single-tick stepping, reverse playback and adjustable speed.
+- **Display** — Level artwork, character animations, projectiles, effects, camera bounds, BSP lines, waypoints and hitboxes.
+- **Inspection** — Tracking by entity ID or slot, changes within a tick, live values and graphs.
+- **Analysis** — Damage, DPS, healing, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.
+- **Resource packs** — Mod detection, sprite previews and optional sound playback.
+- **File tools** — Artwork generation, interrupted log recovery, selection export, compact copies and file splitting.
+- **Settings** — Keyboard shortcuts, colours, overlay styles, layout and shareable profiles.
+- **Updates** — Manual checks and optional startup checks. Downloads require approval.
+
+## Installation
+
+1. Extract the Windows ZIP to a writable folder. Keep `resource_packs` beside Studio.
+2. For recording, close Castle Crashers. With **cc-plugins** installed, copy both files from `plugins` into `CastleCrashers\plugins`. Leave the loader and any other plugins in place.
+3. Play and exit normally. The recorder closes the log and starts the artwork helper. Studio can stay closed. Keep the same mod installed until the helper finishes.
+4. Open `castle-telemetry-studio-v0.7.1.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\ready`.
 
 The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You only need Studio and its packs to inspect an existing artwork recording.
-
-## Updating
-
-For the first upgrade from an older version, extract 0.7.1 to a fresh folder. In Studio, choose **Check for updates**. You can enable **Check at startup and ask before updating** and choose the game’s existing `plugins` folder. Both settings are optional. Studio shows the file changes before you approve a download.
-
-The updater checks GitHub’s latest public release. It can update Studio, its bundled DLL and helper, official resource packs and the selected game plugin pair. Close the game and wait for the helper to finish first. Changed files have backups in `telemetry-update-backups`. Keep your current settings, loader, game data and recordings. See [how updates work](START_HERE.md#optional-windows-updates).
-
-## Review a run
-
-- **Positions** shows the recorded scene and actors. Space plays or pauses. Tap Left or Right to step one tick, or hold to move continuously. Click an actor to inspect it.
-- **Inputs** distinguishes a positive in-game check from a button held without a recorded check. A positive check does not guarantee that the game carried out an action.
-- **Analysis** supports ranges, graphs, custom calculations, equipment comparisons and RNG coherence checks. Review the selected mod before interpreting an analysis.
-- **Sounds** uses the installed packs for playback. Start with **Sound playback** enabled if you want to hear recorded requests.
 
 ## Resource packs in 0.7.1
 
