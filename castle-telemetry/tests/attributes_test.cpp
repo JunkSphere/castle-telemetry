@@ -1,6 +1,7 @@
 // Deterministic synthetic VM fixture. No game, scripts or PAKs required.
 // Passing a filename writes the portable test session used by Studio.
 #include "../src/attribute_writer.hpp"
+#include "../src/display_tree.hpp"
 #include "../src/world.hpp"
 #include <cassert>
 #include <fstream>
@@ -161,6 +162,34 @@ int main(int argc,char**argv){
         fx.clip(item,body,14);assert(!sample_projectile(mem,actor,keys,shot));
         assert(sample_world(mem,actor,keys,false,shot));
         fx.put(actor+0xc8,Addr(0));assert(!sample_projectile(mem,actor,keys,shot));
+    }
+    {
+        // A pooled parent with two independently moving named clips. One
+        // still has ink, the other is parked on an empty final frame.
+        Fake fx;Memory mem{&fx,Fake::copy};
+        for(unsigned i=0;i<WorldKeyCount;++i)keys.id[i]=i+1;
+        fx.clip(actor,0,42);fx.clip(item,actor,151);fx.clip(body,actor,150);
+        fx.put(actor+0xf2,uint16_t(13));fx.put(actor+0xf4,uint16_t(227));
+        fx.put(body+0xbc,item);fx.put(body+0xc8,part);fx.put(part+0x18,uint32_t(0x200));
+        fx.put(body+0xf2,uint16_t(24));fx.put(item+0xf2,uint16_t(27));
+        fx.put(body+0xf4,uint16_t(27));fx.put(item+0xf4,uint16_t(27));
+        fx.put(body+0x44,12.f);fx.put(item+0x44,-9.f);
+        fx.table(actor,{{1,I(12)},{2,I(34)}});
+        FxStart start{actor,actor+1,13,227,75,0};
+        auto check=[&](bool ink){
+            uint16_t label=0;Motion p{};WorldSample s{};
+            assert(sample_effect(mem,actor,keys,start,EffectBits,s,p,label)==OtherFxBit);
+            assert(s.token==actor&&!p.child_frame&&!p.body_frame&&label==75);
+            std::vector<DrawNode> nodes;
+            auto status=walk_level(mem,actor,actor,[](Addr,uint16_t,bool){return false;},
+                []{return false;},[&](const DrawNode& n){nodes.push_back(n);return true;});
+            assert(!(status&DrawPartial)&&nodes.size()==(ink?4u:3u));
+            assert(nodes[1].matrix[4]==12.f&&nodes[1].frame==(ink?24:27));
+            assert(nodes.back().matrix[4]==-9.f&&nodes.back().frame==27);
+            if(ink)assert(nodes[2].parent==2&&!(nodes[2].flags&DrawClip));
+        };
+        check(true);
+        fx.put(body+0xc8,Addr(0));fx.put(body+0xf2,uint16_t(27));check(false);
     }
     {
         Fake fx;Memory mem{&fx,Fake::copy};

@@ -155,6 +155,7 @@ def source_files():
         result.append((guides/name,'build-dependencies/'+name))
     if (guides/'pack-source.txt').is_file():
         result.append((guides/'pack-source.txt','build-dependencies/pack-source.txt'))
+    result.append((root/'tools/logo-editor.html','tools/logo-editor.html'))
     workflow=root/'.github/workflows/windows-release.yml'
     if workflow.is_file():
         result.append((workflow,'.github/workflows/windows-release.yml'))

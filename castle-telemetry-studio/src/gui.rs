@@ -14,12 +14,14 @@ mod eligibility;
 mod equipment;
 mod file_guide;
 mod graphs;
+mod game_font;
 mod guides;
 mod hitboxes;
 mod inspect;
 mod label_options;
 mod labels;
 mod live;
+mod logo;
 mod overlays;
 mod pages;
 mod playback;
@@ -136,7 +138,7 @@ impl Default for Settings {
             vignettes: true,
             hud: true,
             menus: true,
-            hud_values: true,
+            hud_values: false,
             characters: true,
             bosses: true,
             geometry: true,
@@ -427,7 +429,7 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                 let result = (|| -> anyhow::Result<Reply> {
                     Ok(match work {
                         Work::Open(path) => {
-                            let next = match Session::open(&path, |s| {
+                            let mut next = match Session::open(&path, |s| {
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             }) {
@@ -444,7 +446,7 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 }
                                 Err(e) => return Err(e),
                             };
-                            let info = next.info.clone();
+                            let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
                             Reply::Opened(info, None)
@@ -511,12 +513,12 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             })?;
-                            let next = Session::open(&out, |s| {
+                            let mut next = Session::open(&out, |s| {
                                 let _ = otx
                                     .send(Reply::Progress(format!("Opening recovered copy · {s}")));
                                 ctx.request_repaint();
                             })?;
-                            let info = next.info.clone();
+                            let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
                             Reply::Opened(info, None)
@@ -533,12 +535,12 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             })?;
-                            let next = Session::open(&out, |s| {
+                            let mut next = Session::open(&out, |s| {
                                 let _ = otx
                                     .send(Reply::Progress(format!("Opening compact copy · {s}")));
                                 ctx.request_repaint();
                             })?;
-                            let info = next.info.clone();
+                            let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
                             Reply::Opened(info, None)
@@ -558,11 +560,11 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 rng.is_file().then_some(rng.as_path()),
                                 &out,
                             )?;
-                            let next = Session::open(&out, |s| {
+                            let mut next = Session::open(&out, |s| {
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             })?;
-                            let info = next.info.clone();
+                            let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
                             Reply::Opened(info, None)
@@ -599,7 +601,7 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                         .map(|s| format!("Skipped art for {s}")),
                                 );
                             }
-                            let info = next.info.clone();
+                            let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
                             Reply::Opened(info, Some(Box::new(report)))
@@ -610,8 +612,8 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 &manifest.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
                                 &out,
                             )?;
-                            let next = Session::open(&out, |_| {})?;
-                            let info = next.info.clone();
+                            let mut next = Session::open(&out, |_| {})?;
+                            let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
                             Reply::Opened(info, None)
@@ -1290,7 +1292,7 @@ impl App {
             ("Scenery and HUD",&mut s.foreground,"Foreground (bg0)","Include the recorded foreground placements."),
             ("Scenery and HUD",&mut s.vignettes,"Vignettes","Include named vignette layers and matching menu vignette movies."),
             ("Scenery and HUD",&mut s.hud,"HUD","Draw the recorded screen display list over the camera."),
-            ("Scenery and HUD",&mut s.hud_values,"HUD readout","Player values from telemetry. Also works on older recordings without screen placements."),
+            ("Scenery and HUD",&mut s.hud_values,"HP telemetry overlay","Separate readout of internal player health. This is a Studio annotation."),
             ("Scenery and HUD",&mut s.menus,"Lobby and menus","Show captured lobby and menu screens in the absence of a gameplay world."),
             ("Camera and guides",&mut s.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
             ("Camera and guides",&mut s.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
@@ -2441,11 +2443,11 @@ impl App {
         }
         if self.info.is_some(){self.art_panel(ui);self.live_panel(ui);}
         egui::CentralPanel::default().show(ui, |ui| self.inspector(ui));
-        if (!self.playing || !self.settings.play_sounds || self.busy) && self.audio.active() { self.audio.stop(); }
         self.analysis_window(ui);
         self.graph_window(ui.ctx());
         self.target_panel(ui.ctx());
         self.preferences(ui.ctx());
+        self.sync_playback_mute();
         self.file_guide(ui.ctx());
         self.artwork_prompt(ui.ctx());
         self.pack_editor(ui.ctx());
@@ -2469,7 +2471,7 @@ impl App {
                     ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
                     ui.label("Click an actor label to inspect ordered property changes in a new recording. In the Art library use ↑ and ↓ to move between selected results.");
                     ui.label("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline.");
-                    ui.label("Sounds lists the current tick’s audio requests. Turn on Sound playback for forward playback or preview a single verified clip. Inputs shows player names where the game exposed them.");
+                    ui.label("Sounds lists the current tick’s audio requests. Sound playback mutes automatically above 1×. At 1× or slower it resumes with new sounds. You can also preview a single clip. Inputs shows player names where the game exposed them.");
                     ui.label("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings.");
                     ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
                     ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
@@ -3391,6 +3393,25 @@ mod tests {
                 modifiers: Modifiers::default(),
             }],
         );
+    }
+    #[test]
+    fn overlays_stay_open_for_multiple_toggles_and_close_outside() {
+        let (ctx, mut app) = fixture();
+        let before = (app.settings.camera, app.settings.hitboxes);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Overlays"));
+        for item in ["Show camera bounds", "Show attack hitboxes"] {
+            frame(&ctx, &mut app, vec![]);
+            let out = frame(&ctx, &mut app, vec![]);
+            click(&ctx, &mut app, label_pos(&out, item));
+        }
+        assert_eq!((app.settings.camera,app.settings.hitboxes), (!before.0, !before.1));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Show camera bounds");
+        click(&ctx, &mut app, Pos2::new(1100., 687.));
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="Show camera bounds")));
     }
     #[test]
     fn raw_reminder_can_be_suppressed_without_disabling_recovery() {

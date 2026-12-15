@@ -77,7 +77,7 @@ pub(super) struct Movie<'a> {
     actor_frames: bool,
     exact_root_size: bool,
     labels: BTreeMap<u16, Option<u16>>,
-    captions: BTreeMap<u16, world::FieldLabel>,
+    pub(super) captions: BTreeMap<u16, world::FieldLabel>,
     /// Zero for standalone movies. For level actors use their own timeline.
     pub root: u16,
 }
@@ -660,9 +660,12 @@ impl<'a> Movie<'a> {
                 .map(String::as_str);
             if let Ok((key, shape)) = super::text::field(kind, bytes, &fonts, &mut budget, label) {
                 self.shapes.entry(key).or_insert(shape);
-            } else if kind == 37
-                && let (Some(key), Some(label)) = (id, label)
-                && let Ok(field) = super::text::literal_field(bytes, label)
+            }
+            // The desktop renderer uses the native bitmap face even when
+            // the authoring font happened to include every letter.
+            if kind == 37
+                && let Some(key) = id
+                && let Ok(field) = super::text::literal_field(bytes, label, self.shapes.contains_key(&key))
             {
                 self.captions.insert(key, field);
             }
@@ -942,7 +945,8 @@ fn local_stage_evidence() {
         }
         if name.ends_with("level19") {
             assert!((63..=74).all(|k| m.shapes.contains_key(&k) || m.captions.contains_key(&k)));
-            assert!(!m.captions.contains_key(&109));
+            // Keep the layout for a sampled value. Never render the template.
+            assert_eq!(m.captions[&109].text, "");
         }
         if name.ends_with("ending8") {
             assert!((272..=280).all(|k| m.shapes.contains_key(&k)));

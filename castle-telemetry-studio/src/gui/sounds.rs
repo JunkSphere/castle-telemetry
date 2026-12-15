@@ -194,6 +194,19 @@ impl Player {
     }
 }
 impl App {
+    // Check before dispatch and again after the UI, since the speed selector
+    // and imported preferences can change the rate after the clock has run.
+    pub(super) fn sync_playback_mute(&mut self) -> bool {
+        let audible = self.playing && self.settings.play_sounds && !self.busy && self.speed <= 1.;
+        if !audible && self.audio.active() {
+            // Destroy all queued voices and forget the last audible tick.
+            // On resuming, only cues on the current tick are eligible.
+            // Explicit previews have no playback cursor and stay independent.
+            self.audio.stop();
+        }
+        audible
+    }
+
     fn sound_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -218,7 +231,11 @@ impl App {
         if let Some(d) = &self.audio.output {
             d.pump(self.settings.audio_gain)
         }
-        ui.weak("Audio follows forward playback. Seeking starts at the selected tick. Clips play at their original pitch and duration.");
+        if self.settings.play_sounds && self.speed > 1. {
+            ui.label("Muted above 1×. Return to 1× or slower to hear new sounds.");
+        } else {
+            ui.weak("Audio follows forward playback up to 1×. Seeking starts at the selected tick. Clips play at their original pitch and duration.");
+        }
         ui.weak("These are game requests. Speaker output, in-game master settings and mixer limits are unknown. Only matching local pack files can play.");
         if !self.audio.notice.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.audio.notice);
@@ -317,6 +334,63 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fast_playback_stops_audio_and_resumes_without_replaying_missed_cues() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.settings = Settings::default();
+        app.settings.play_sounds = true;
+        app.settings.audio_gain = 0.42;
+        app.context = 10;
+        app.playing = true;
+        app.indices = vec![0, 1, 2];
+        let mut info = Info::default();
+        info.ticks = (1..=3)
+            .map(|tick| session::Tick {
+                tick,
+                context: 10,
+                qpc: tick,
+                ..Default::default()
+            })
+            .collect();
+        // With a zero test clock frequency, play_cursor selects the exact tick.
+        // Unlinked events flag accidental dispatch without opening an audio device.
+        info.audio.insert(
+            (10, 2),
+            vec![Cue::parse(&serde_json::json!({"action":"start"}))],
+        );
+        app.speed = 1.;
+        app.clock(&ctx, &info);
+        assert_eq!(app.audio.last, Some((10, 1)));
+        app.speed = 2.;
+        // A menu change after clock dispatch must silence active voices immediately.
+        assert!(!app.sync_playback_mute());
+        assert!(!app.audio.active());
+        app.play_cursor = 1;
+        for speed in [1.01, 2., 4., 8.] {
+            app.speed = speed;
+            app.clock(&ctx, &info);
+            assert!(!app.audio.active());
+            assert!(app.audio.notice.is_empty());
+        }
+        app.speed = 1.;
+        app.play_cursor = 2;
+        app.clock(&ctx, &info);
+        assert_eq!(app.audio.last, Some((10, 3)));
+        assert!(app.audio.notice.is_empty());
+        assert!(app.settings.play_sounds);
+        assert_eq!(app.settings.audio_gain, 0.42);
+        app.speed = 0.5;
+        assert!(app.sync_playback_mute());
+        app.settings.play_sounds = false;
+        for speed in [4., 1., 0.25] {
+            app.speed = speed;
+            app.clock(&ctx, &info);
+            assert!(!app.audio.active());
+            assert!(!app.settings.play_sounds);
+        }
+    }
+
     #[test]
     fn sequential_sound_events_include_skipped_frames_once() {
         let mut info = Info::default();

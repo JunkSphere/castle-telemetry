@@ -29,6 +29,8 @@ pub(super) struct Layout {
     pub grid: [u8; 3],
     pub plot: [u8; 3],
     pub inactive: [u8; 3],
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub logo: String,
     pub bindings: BTreeMap<String, String>,
 }
 impl Default for Layout {
@@ -57,6 +59,7 @@ impl Default for Layout {
             grid: [30, 42, 55],
             plot: [34, 77, 100],
             inactive: [50, 60, 72],
+            logo: String::new(),
             bindings: defaults(),
         }
     }
@@ -274,6 +277,9 @@ impl Settings {
     }
     pub(super) fn sanitize(&mut self) -> Result<()> {
         self.styles.sanitize();
+        if !self.ui.logo.is_empty() {
+            super::logo::decode(&self.ui.logo)?;
+        }
         self.limit = self.limit.clamp(129, 10_000_000_000);
         self.audio_gain=self.audio_gain.clamp(0.,1.);
         self.ui.speed = self.ui.speed.clamp(0.25, 8.);
@@ -356,6 +362,7 @@ impl App {
             v.widgets.inactive.weak_bg_fill = rgb(u.panel).lerp_to_gamma(rgb(u.text), 0.09);
             v.widgets.open.weak_bg_fill = rgb(u.accent).gamma_multiply(0.36);
         }
+        super::logo::refresh(ctx, &mut self.home_icon, &u.logo, v.hyperlink_color, v.panel_fill);
         ctx.set_visuals(v);
         ctx.global_style_mut(|style| {
             style.spacing.item_spacing = if u.compact {
@@ -410,6 +417,7 @@ impl App {
         self.settings.ui.values = self.live.mode;
     }
     pub(super) fn restore_layout(&mut self) {
+        self.prefs.applied = None;
         self.speed = self.settings.ui.speed;
         self.world.open = self.settings.ui.art;
         self.world.sound_tab = self.settings.ui.sound_tab;
@@ -472,6 +480,11 @@ impl App {
                         }
                     });
                     if ui.button("Reset colours").clicked(){let z=Layout::default();u.panel=z.panel;u.window=z.window;u.text=z.text;u.accent=z.accent;u.canvas=z.canvas;u.grid=z.grid;u.plot=z.plot;u.inactive=z.inactive;u.custom=false;u.light=false;}
+                    ui.separator();
+                    if super::logo::controls(ui, &mut u.logo, &self.home_icon, &mut self.prefs.notice) {
+                        self.prefs.applied = None;
+                        ctx.request_repaint();
+                    }
                     ui.separator();ui.strong("Layout and playback");
                     ui.add(egui::Slider::new(&mut u.zoom,0.75..=1.75).fixed_decimals(2).text("UI scale"));
                     ui.add(egui::Slider::new(&mut u.delay_ms,50..=1000).text("Hold delay (ms)"));
@@ -490,7 +503,7 @@ impl App {
                 1=>self.key_editor(ui),
                 _=>{
                     ui.heading("Share a Studio profile");
-                    ui.label("Includes layout, colours, shortcuts, playback speed, overlays, pinned fields, display filters and split size. Custom field names may identify a mod.");
+                    ui.label("Includes layout, colours, the custom logo, shortcuts, playback speed, overlays, pinned fields, display filters and split size. Custom field names may identify a mod.");
                     ui.weak("Recordings, artwork, input history and DLL configuration stay separate.");
                     ui.separator();
                     ui.horizontal_wrapped(|ui|{

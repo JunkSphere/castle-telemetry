@@ -200,7 +200,9 @@ static std::string encode(const Event& e,uint64_t seq) {
     case Kind::PlayerName:
         r+=",\"slot\":"+num(e.index)+",\"port\":"+(e.count?num(e.count):"null")+",\"source\":"+quoted(e.name)+",\"name\":"+quoted(e.intern)+",\"string_status\":"+num(e.flags);break;
     case Kind::DisplayText:
-        r+=",\"tree\":"+quoted(e.name)+",\"node\":"+num(e.index)+",\"text\":"+value(e.values[0])+",\"ntext\":"+value(e.values[1]);break;
+        r+=",\"tree\":"+quoted(e.name)+",\"node\":"+num(e.index)+",\"text\":"+value(e.display_text.text)+",\"ntext\":"+value(e.display_text.id);
+        append_native_text(r,e.display_text.native);
+        break;
     case Kind::VmAssignment:
         r+=",\"order\":"+num(e.aux)+",\"call_id\":"+num(e.call)+",\"object\":"+addr(e.object)+",\"name\":"+quoted(e.name)+",\"name_id\":"+num(e.index)+",\"before\":"+value(e.values[0])+",\"input\":"+value(e.values[1])+",\"after\":"+value(e.values[2]);break;
     case Kind::AttributeName:

@@ -654,14 +654,19 @@ impl Browser {
                 "display_tree",
                 info.assets.as_deref().map(|a| &a.manifest.field_strings),
             ) {
-                if enabled[i]
-                    && !plan.info[i].external
-                    && plan.info[i].stencil.is_none()
-                    && plan.info[i].masks.is_empty()
-                    && plan.info[i].opacity > 0.
-                {
-                    enabled[i] = false;
-                    rendered.captions.push(line);
+                let ink = &plan.info[i];
+                if !enabled[i] || ink.external {
+                    continue;
+                }
+                enabled[i] = false;
+                // Never allow a masked, cleared or unreadable EditText
+                // to fall through to the artwork's default glyphs.
+                if ink.stencil.is_none() && ink.masks.is_empty() && ink.opacity > 0. {
+                    let node = &tree.nodes[i];
+                    rendered.captions.push(match w.captions.get(&node.symbol) {
+                        Some(field) => line.with_layout(field, node, ink.opacity),
+                        None => line,
+                    });
                 }
             }
         }

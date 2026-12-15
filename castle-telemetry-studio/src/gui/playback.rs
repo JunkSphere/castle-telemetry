@@ -76,8 +76,13 @@ impl App {
             .partition_point(|i| info.ticks[*i].qpc as f64 <= target)
             .saturating_sub(1);
         self.cursor = next.max(self.play_cursor).min(self.indices.len() - 1);
-        if self.settings.play_sounds && !self.busy{
-            self.audio.play(info,self.context,info.ticks[self.indices[self.cursor]].tick,self.settings.audio_gain);
+        if self.sync_playback_mute() {
+            self.audio.play(
+                info,
+                self.context,
+                info.ticks[self.indices[self.cursor]].tick,
+                self.settings.audio_gain,
+            );
         }
         // Wake in time for the next deadline. While waiting, a ready worker
         // reply may also trigger a repaint without advancing the timeline.

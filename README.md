@@ -1,6 +1,6 @@
 # Castle Telemetry
 
-**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.3 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
+**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.4 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
 
 Analyse a Castle Crashers play session tick by tick.
 
@@ -23,11 +23,15 @@ The Windows ZIP contains Studio, the recorder, the artwork helper and nine resou
 1. Extract the Windows ZIP to a writable folder. Keep `resource_packs` beside Studio.
 2. For recording, close Castle Crashers. With **cc-plugins** installed, copy both files from `plugins` into `CastleCrashers\plugins`. Leave the loader and any other plugins in place.
 3. Play and exit normally. The recorder closes the log and starts the artwork helper. Studio can stay closed. Keep the same mod installed until the helper finishes.
-4. Open `castle-telemetry-studio-v0.7.3.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
+4. Open `castle-telemetry-studio-v0.7.4.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
 
 The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You only need Studio and its packs to inspect an existing artwork recording.
 
-## Resource packs in 0.7.3
+## Custom logo
+
+Open **Settings → Appearance → Open logo editor** or download the [offline editor](tools/logo-editor.html). Choose **Save for Studio**, then **Import logo…** in Appearance. The logo follows the Accent and Panels colours.
+
+## Resource packs in 0.7.4
 
 All mod packs reuse matching artwork and audio from Vanilla. The pack builder checks each resource against Vanilla and compares the bytes before omitting a duplicate. Keep Vanilla installed alongside your mod packs.
 

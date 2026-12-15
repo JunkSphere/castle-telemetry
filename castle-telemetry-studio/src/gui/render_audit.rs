@@ -274,6 +274,9 @@ fn frame(
                 out[14] += branch.len();
                 ("tree_branch", false)
             }
+        } else if actor.effect() && actor.sprite.is_none() && actor.animation.is_some() {
+            out[12] += 1;
+            ("unrecorded_fx_children", true)
         } else if let Some(f) = actor.animation {
             if f.tile.blank {
                 out[9] += 1;

@@ -117,7 +117,9 @@ impl Cache {
             {
                 ids.insert(rule.image.as_str());
             }
-            if let Some(frame) = a.animation {
+            if a.sprite.is_some()
+                && let Some(frame) = a.animation
+            {
                 ids.insert(frame.tile.sheet.as_str());
                 if let Some(layers) = frame.layers(a.record) {
                     for (tile, _) in layers {

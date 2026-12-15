@@ -370,7 +370,7 @@ pub fn embed(
                     && s.source.starts_with(&prefix)
                     && s.world
                         .as_ref()
-                        .is_none_or(|w| w.stage.is_empty() || w.art_revision < 3)
+                        .is_none_or(|w| w.stage.is_empty() || w.art_revision < 4)
             };
             if !bundle.manifest.scenes.iter().any(needs_symbols) {
                 continue;
@@ -417,6 +417,12 @@ pub fn embed(
                 .retain(|n| !builder.manifest.scenes.iter().any(|s| s.name == *n));
             !t.names.is_empty()
         });
+    }
+    if builder.manifest.screen_font.is_none()
+        && let Some(font) = super::ScreenFont::load(root)
+    {
+        builder.manifest.screen_font = Some(font);
+        builder.report.details.push("Embedded synjUnicode_20 text metrics and glyph coverage".into());
     }
     for id in &actors.field_ids {
         if let Some(label) = strings.get(id) {

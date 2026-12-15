@@ -117,6 +117,12 @@ impl Pixels {
     }
 }
 impl World {
+    pub(in crate::artwork) fn has_edit_text(&self) -> bool {
+        !self.captions.is_empty() || self.shapes.values().any(|s| s.tag == 37)
+    }
+    pub(in crate::artwork) fn edit_shape(&self, id: u16) -> bool {
+        self.shapes.get(&id).is_some_and(|s| s.tag == 37)
+    }
     /// Get clip limits, colour and alpha only from an exact authored placement.
     /// Symbol numbers are local to a movie. The caller checks ownership first.
     pub fn paint_info(
@@ -285,7 +291,7 @@ impl World {
         for (&id, c) in &self.captions {
             ensure!(
                 id != 0
-                    && !self.shapes.contains_key(&id)
+                    && self.shapes.get(&id).is_none_or(|s| s.tag == 37)
                     && !self.clips.contains_key(&id)
                     && finite(&c.origin)
                     && c.height.is_finite()
@@ -710,7 +716,7 @@ impl World {
 impl Movie<'_> {
     pub(crate) fn world(&self, view: View) -> Result<World> {
         let mut w = World {
-            art_revision: 3,
+            art_revision: 4,
             captions: self.captions.clone(),
             ..Default::default()
         };
@@ -877,7 +883,7 @@ fn world_placement_round_trip_and_preview() {
 
 // A tagged byte string avoids decoding a large JSON number for each vector
 // byte. Read previous integer arrays as well. Each shape has its own bound.
-mod vector_bytes {
+pub(in crate::artwork) mod vector_bytes {
     use serde::{
         Deserializer, Serializer,
         de::{Error, SeqAccess, Visitor},

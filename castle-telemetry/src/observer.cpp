@@ -1,6 +1,7 @@
 #include "telemetry.hpp"
 #include "context_store.hpp"
 #include "player_names.hpp"
+#include <new>
 #include "sound.hpp"
 #include "identity_cache.hpp"
 #include "shutdown.hpp"
@@ -28,7 +29,7 @@ static Wanted wanted[MaxWanted];static unsigned wanted_count;
 static uint16_t wanted_hash[2048]; // index+1, zero means empty
 static uint16_t text_key,ntext_key,zone_key,geyser_key,range_x_key,range_y_key,height_key,magic_type_key,human_key,friendly_key,main_menu_key;
 static uint16_t state_keys[4],walking_key,hp_key,attacker_key,owner_key,critical_key;
-enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue};
+enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue,NumericSetter};
 static uint16_t prop_keys[MaxProps],path_keys[8],player_keys[MaxPlayers],enemy_keys[MaxEnemies];
 static uint16_t laser_key,container_key,active_key,enemy_count_key,loader_key,enemy_slot_key;
 static uint16_t map_key,main_key,level_path_key,level_id_key,loaded_key,main_function_key,load_function_key,main_state_key;
@@ -318,6 +319,10 @@ static uint8_t classify(Context& c,uint16_t id) {
         else if(!strcmp(name,"f_ShowVal"))code=ShowValue;
     }
     if(code>=Death)flag|=1;
+    if(!strcmp(name,"SetTextNumeric")||!strcmp(name,"SetTextboxAsInteger")){
+        code=NumericSetter;
+        if(config.screens)flag|=1;
+    }
     cached=flag;return flag;
 }
 static void dump_properties(Context& c,Addr object,const char* label) {
@@ -729,7 +734,10 @@ static void observe_world(Context& c,Addr world,uint64_t stamp,uint64_t& spent,u
         if(e.parent_call)flags|=256;
         if(e.flags==DropBit)flush_drop(c,key-MaxAnimals,e);
         if(!publish(e))flags|=32;
-        else if((ordinary||shot||(effect&&fx_pose.inner_frames>1&&!e.measured))&&config.motion&&config.scenery&&
+        // A tagged FX whose token is the parent has no single child that
+        // can describe it. Capture its actual children, including their
+        // terminal empty frames. The parent can outlive all of its art.
+        else if((ordinary||shot||(effect&&!e.measured&&(fx_pose.inner_frames>1||sample.token==o)))&&config.motion&&config.scenery&&
                 !observe_visual(c,o,uid,limit?start+limit+(spent-previous):0))flags|=512;
     }
 }
@@ -908,6 +916,9 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
             s.name_index=int8_t(i);
     }
     s.evidence=c->tables->evidence[uint16_t(name)];
+    // The numeric methods coerce their arguments, which can be strings.
+    // Suppress those calls entirely on opt-out, even when trace_all is set.
+    if(!config.player_names&&s.evidence==NumericSetter)s.classification&=uint8_t(~1u);
     if(s.evidence>=Walk&&s.evidence<=WalkInit&&argc>0&&frame_for(c)){
         const auto a=capture_arg(*c,Addr(uintptr_t(args)),0);
         if(a.uid&&is_clip(a.type)){
@@ -980,7 +991,8 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
         if(family.type==String&&family.string_status==1)s.birth_family=uint16_t(family.bits);
     }
     if((s.classification&4)&&argc>0)s.birth_object=capture_arg(*c,Addr(uintptr_t(args)),0).object;
-    if((s.classification&1)&&argc>=0&&argc<=1024&&c->calls_this_tick++<config.call_budget) {
+    // HUD refresh calls must not use up the gameplay call budget.
+    if((s.classification&1)&&argc>=0&&argc<=1024&&(s.evidence==NumericSetter||c->calls_this_tick++<config.call_budget)) {
         auto e=event(Kind::CallEnter,c);s.id=next_call.fetch_add(1);s.previous=c->parent_call;c->parent_call=s.id;
         e.call=s.id;e.parent_call=s.previous;e.object=Addr(uintptr_t(self));e.index=name;e.aux=uint32_t(argc);s.begin=e.qpc;
         if(!frame_for(c))e.flags|=1;

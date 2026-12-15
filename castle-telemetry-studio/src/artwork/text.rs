@@ -94,14 +94,18 @@ impl Run<'_> {
 }
 // A font subset can have only the letters of the placeholder. Preserve
 // the verified ntext string and field placement even when outlines are absent.
-pub(super) fn literal_field(bytes: &[u8], text: &str) -> Result<super::movie::world::FieldLabel> {
+pub(super) fn literal_field(
+    bytes: &[u8],
+    label: Option<&str>,
+    outlined: bool,
+) -> Result<super::movie::world::FieldLabel> {
     let mut r = Reader::new(bytes);
     r.word()?;
     let bounds = r.rect()?;
     let flags = r.byte()?;
     let extra = r.byte()?;
     ensure!(
-        flags & 0x81 == 0x81 && flags & 16 == 0 && extra & 0x82 == 0,
+        flags & 1 != 0 && flags & 16 == 0 && extra & 0x82 == 0,
         "Unsupported text"
     );
     r.word()?;
@@ -124,10 +128,26 @@ pub(super) fn literal_field(bytes: &[u8], text: &str) -> Result<super::movie::wo
         r.word()?;
     }
     ensure!(
-        r.name()?.is_empty() && height > 0. && align <= 3 && !text.trim().is_empty(),
+        r.name()?.is_empty() && height > 0. && align <= 3,
         "Unresolved field"
     );
-    r.name()?;
+    let initial = if flags & 0x80 != 0 { r.name()? } else { "" };
+    // Numeric placeholders are layout evidence only. Never promote them
+    // to a value when the player or counter was not actually recorded.
+    let text = if let Some(label) = label {
+        label
+    } else if initial.chars().all(|c| c == 'M')
+        || initial
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_digit() || "+-%.,: /".contains(c))
+    {
+        ""
+    } else if outlined {
+        initial
+    } else {
+        anyhow::bail!("No literal or numeric layout");
+    };
     let x = match align {
         1 => right,
         2 => (left + right) / 2.,
@@ -135,7 +155,7 @@ pub(super) fn literal_field(bytes: &[u8], text: &str) -> Result<super::movie::wo
     };
     Ok(super::movie::world::FieldLabel {
         text: text.replace("\r\n", "\n").replace('\r', "\n"),
-        origin: [x / 20., (bounds.y0 + 40.) / 20.],
+        origin: [x / 20., (bounds.y0 + bounds.y1) / 40. - height * 0.5],
         height,
         align,
         colour,

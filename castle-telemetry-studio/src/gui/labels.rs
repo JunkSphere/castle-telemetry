@@ -77,55 +77,79 @@ fn label_lines(
     lines
 }
 
-/// Prefer the same position above the sprite every tick. Try a bounded number
-/// of alternatives when enemies group together or reach a camera edge.
+/// Test whole horizontal gaps instead of jumping from a handful of offsets
+/// straight to the left edge. Keep the common clear, above-sprite case cheap.
 fn place(bounds: Rect, size: Vec2, a: Pos2, body: Rect, occupied: &[Rect]) -> Option<Rect> {
     if size.x > bounds.width() || size.y > bounds.height() {
         return None;
     }
+    let anchor = a - Vec2::new(0., 12.);
     let above = body.top().min(a.y - 23.) - size.y - 6.;
     let below = a.y + 18.;
-    let center = a.x - size.x * 0.5;
-    let candidates = [
-        (center, above),
-        (center, below),
-        (a.x + 22., a.y - 16. - size.y * 0.5),
-        (a.x - size.x - 22., a.y - 16. - size.y * 0.5),
-        (a.x + 22., above),
-        (a.x - size.x - 22., above),
-        (a.x + 22., below),
-        (a.x - size.x - 22., below),
-        (center, above - size.y - 7.),
-        (center, below + size.y + 7.),
-    ];
-    let offsets = [0., -1., 1., -2., 2., -3., 3.];
-    let nearby = offsets.into_iter().flat_map(|row| {
-        let y = a.y - 12. - size.y * 0.5 + row * (size.y + 6.);
-        [(a.x - size.x - 68., y), (a.x + 68., y), (center, y)]
-    });
-    // A large multipart boss can cover every nearby candidate. Try both
-    // edges of the viewport before dropping the label. Never obscure the art.
-    let edges = [0., -1., 1., -2., 2.].into_iter().flat_map(|step| {
-        let y = a.y - 0.5 * size.y + step * (size.y + 6.);
-        let x = center + step * (size.x + 6.);
-        [
-            (bounds.left(), y),
-            (bounds.right() - size.x, y),
-            (x, bounds.top()),
-            (x, bounds.bottom() - size.y),
-        ]
-    });
-    for (x, y) in candidates.into_iter().chain(nearby).chain(edges) {
-        let min = Pos2::new(
-            x.clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left())),
-            y.clamp(bounds.top(), (bounds.bottom() - size.y).max(bounds.top())),
-        );
-        let rect = Rect::from_min_size(min, size);
-        if !occupied.iter().any(|r| r.intersects(rect.expand(2.))) {
-            return Some(rect);
-        }
+    let left = bounds.left();
+    let right = (bounds.right() - size.x).max(left);
+    let centre = (a.x - size.x * 0.5).clamp(left, right);
+    let ideal = Rect::from_min_size(Pos2::new(centre, above), size);
+    if bounds.contains_rect(ideal)
+        && anchor.y - ideal.bottom() <= 60.
+        && !occupied.iter().any(|r| r.intersects(ideal.expand(2.)))
+    {
+        return Some(ideal);
     }
-    None
+
+    let mut barriers: Vec<_> = occupied.iter().map(|r| r.expand(3.)).collect();
+    barriers.sort_unstable_by(|a, b| a.left().total_cmp(&b.left()));
+    let mut best = None;
+    let mut score = f32::INFINITY;
+    let middle = anchor.y - size.y * 0.5;
+    let bottom = (bounds.bottom() - size.y).max(bounds.top());
+    // Search above and below the crowd as well as beside it. The number
+    // of scans stays bounded even for very detailed multipart bosses.
+    let rows = [above, below, middle, bounds.top(), bottom]
+        .into_iter()
+        .chain((1..=4).flat_map(|i| {
+            let offset = i as f32 * (size.y + 6.);
+            [
+                above - offset,
+                below + offset,
+                middle - offset,
+                middle + offset,
+            ]
+        }));
+    for y in rows {
+        let y = y.clamp(bounds.top(), bottom);
+        let vertical = (anchor.y - y - size.y).max(y - anchor.y).max(0.);
+        if vertical >= score {
+            continue;
+        }
+        let mut consider = |lo: f32, hi: f32| {
+            if lo > hi {
+                return;
+            }
+            let r = Rect::from_min_size(Pos2::new(centre.clamp(lo, hi), y), size);
+            // Prefer above for comparable leaders, but never take a long
+            // detour merely to stay on one side of the actor.
+            let penalty = if r.bottom() <= anchor.y { 0. } else { 26. };
+            let cost = anchor.distance(r.clamp(anchor)) + penalty;
+            if cost < score {
+                best = Some(r);
+                score = cost;
+            }
+        };
+        let mut lo = left;
+        for r in &barriers {
+            if y >= r.bottom() || y + size.y <= r.top() || r.right() <= lo {
+                continue;
+            }
+            consider(lo, right.min(r.left() - size.x));
+            lo = lo.max(r.right());
+            if lo > right {
+                break;
+            }
+        }
+        consider(lo, right);
+    }
+    best
 }
 
 pub(super) fn draw(
@@ -261,4 +285,26 @@ fn large_boss_and_painting_keep_label_space_even_at_screen_edges() {
     assert!(placed.left() > boss.right());
     assert!(!placed.intersects(painting));
     assert!(place(view, card, view.center(), boss, &[view]).is_none());
+}
+
+#[test]
+fn crowded_labels_search_above_instead_of_snapping_to_the_left_edge() {
+    let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400., 640.));
+    let anchor = Pos2::new(700., 422.);
+    let body = Rect::from_center_size(anchor, Vec2::splat(30.));
+    let crowd = Rect::from_min_max(Pos2::new(400., 219.), Pos2::new(1000., 640.));
+    let card = place(view, Vec2::new(126., 54.), anchor, body, &[crowd, body]).unwrap();
+    assert_eq!(card.center().x, anchor.x);
+    assert!(card.bottom() < crowd.top() && card.bottom() > 160.);
+    assert!(!card.expand(2.).intersects(crowd));
+}
+
+#[test]
+fn label_uses_the_nearest_side_of_a_wide_obstruction() {
+    let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400., 640.));
+    let actor = Pos2::new(812., 350.);
+    let boss = Rect::from_min_max(Pos2::new(240., 0.), Pos2::new(900., 640.));
+    let card = place(view, Vec2::new(120., 52.), actor, boss, &[boss]).unwrap();
+    assert!(card.left() > boss.right() && card.left() < boss.right() + 8.);
+    assert!(view.contains_rect(card));
 }
