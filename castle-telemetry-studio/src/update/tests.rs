@@ -1,0 +1,481 @@
+// No HTTP requests, installed files or game data required by the default tests.
+use super::*;
+use flate2::{Compression, write::DeflateEncoder};
+use std::cell::Cell;
+
+struct Memory {
+    zip: Vec<u8>,
+    full: bool,
+    truncate: bool,
+    calls: Cell<usize>,
+}
+impl Source for Memory {
+    fn fetch(
+        &self,
+        host: &str,
+        path: &str,
+        range: Option<(u64, u64)>,
+        limit: u64,
+        write: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<u32> {
+        assert_eq!(host, "github.com");
+        assert_eq!(path, asset("v9.1.0", ZIP));
+        let (a, b) = range.unwrap();
+        let buf = if self.full {
+            &self.zip[..]
+        } else {
+            &self.zip[a as usize..=b as usize]
+        };
+        assert!(buf.len() as u64 <= limit);
+        self.calls.set(self.calls.get() + 1);
+        for part in buf[..buf.len() - usize::from(self.truncate)].chunks(7) {
+            write(part)?;
+        }
+        Ok(if self.full { 200 } else { 206 })
+    }
+}
+fn pack(key: &str, data: &[u8]) -> (Meta, Vec<u8>) {
+    let mut raw = b"CCTVAN01".to_vec();
+    raw.extend(1u32.to_le_bytes());
+    raw.extend(Sha256::digest(data));
+    raw.extend((data.len() as u32).to_le_bytes());
+    let meta = Meta {
+        key: key.into(),
+        name: key.into(),
+        version: "3.3".into(),
+        index: sha(&raw),
+    };
+    raw.extend(data);
+    meta.write(&mut raw).unwrap();
+    (meta, raw)
+}
+fn fixture() -> (Release, Memory) {
+    let mut zip = vec![];
+    let mut files = vec![];
+    let mut add = |name: &str, kind: Kind, data: &[u8], pack: Option<Meta>| {
+        let mut e = DeflateEncoder::new(Vec::new(), Compression::fast());
+        e.write_all(data).unwrap();
+        let bytes = e.finish().unwrap();
+        files.push(Entry {
+            name: name.to_owned(),
+            kind,
+            offset: zip.len() as u64,
+            compressed: bytes.len() as u64,
+            size: data.len() as u64,
+            sha256: sha(data),
+            pack,
+        });
+        zip.extend(bytes);
+    };
+    add(
+        "castle-telemetry-studio-v9.1.0.exe",
+        Kind::Studio,
+        b"updated studio",
+        None,
+    );
+    add(
+        "castle-telemetry-v9.1.0.dll",
+        Kind::Dll,
+        b"updated plugin",
+        None,
+    );
+    add(
+        "castle-telemetry-art-v9.1.0.exe",
+        Kind::Helper,
+        b"updated helper",
+        None,
+    );
+    add("NOTICES.txt", Kind::Notices, b"updated notices", None);
+    for key in ["vanilla", "mod", "extra"] {
+        let (meta, data) = pack(key, key.as_bytes());
+        add(
+            &format!("castle-{key}-3.3.cctpack"),
+            Kind::Pack,
+            &data,
+            Some(meta),
+        );
+    }
+    (
+        Release {
+            schema: 1,
+            version: "9.1.0".into(),
+            zip_sha256: sha(&zip),
+            zip_size: zip.len() as u64,
+            files,
+        },
+        Memory {
+            zip,
+            full: false,
+            truncate: false,
+            calls: Cell::new(0),
+        },
+    )
+}
+fn install(dir: &Path) -> Install {
+    let root = dir.join("viewer");
+    let p = root.join("plugins");
+    let game = dir.join("game/plugins");
+    let art = root.join("resource_packs");
+    for path in [&p, &game, &art] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let studio = root.join(format!("castle-telemetry-studio-v{PRODUCT}.exe"));
+    fs::write(&studio, "old studio").unwrap();
+    fs::write(root.join("NOTICES.txt"), "notices").unwrap();
+    fs::write(game.parent().unwrap().join("castle.exe"), "game").unwrap();
+    for dir in [&p, &game] {
+        fs::write(
+            dir.join(format!("castle-telemetry-v{PRODUCT}.dll")),
+            "original plugin",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("castle-telemetry-art-v{PRODUCT}.exe")),
+            "original helper",
+        )
+        .unwrap();
+    }
+    for name in ["ping.dll", "castle-telemetry.ini"] {
+        fs::write(game.join(name), "leave alone").unwrap();
+    }
+    for (file, key, data) in [
+        ("castle-vanilla-3.3", "vanilla", "vanilla"),
+        ("castle-mod-2.0", "mod", "old mod"),
+        ("castle-personal", "custom-other", "mine"),
+    ] {
+        fs::write(
+            art.join(format!("{file}.cctpack")),
+            pack(key, data.as_bytes()).1,
+        )
+        .unwrap();
+    }
+    Install {
+        studio,
+        plugins: Some(game),
+    }
+}
+#[test]
+fn both_download_modes_update_only_selected_files() {
+    for full in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = install(tmp.path());
+        let game = local.plugins.clone().unwrap();
+        let (release, mut net) = fixture();
+        net.full = full;
+        let plan = Plan::make(release.clone(), local.clone()).unwrap();
+        assert_eq!(plan.changes.len(), 8);
+        assert!(
+            !plan
+                .changes
+                .iter()
+                .any(|c| c.entry.name.contains("vanilla"))
+        );
+        assert_eq!(
+            plan.download_bytes(),
+            release.zip_size - release.files[4].compressed
+        );
+        let done = plan.apply(&net, &AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(net.calls.get(), if full { 1 } else { 6 });
+        assert_eq!(done.backups.len(), 2);
+        let mut saved = 0;
+        for root in done.backups {
+            for item in fs::read_dir(root).unwrap() {
+                assert_eq!(item.unwrap().path().extension().unwrap(), "bak");
+                saved += 1;
+            }
+        }
+        assert_eq!(saved, 7);
+        assert_eq!(fs::read(done.restart.unwrap()).unwrap(), b"updated studio");
+        assert!(!local.studio.exists());
+        for c in &plan.changes {
+            assert_eq!(file_hash(&c.new).unwrap(), c.entry.sha256);
+        }
+        assert!(
+            !plan
+                .root
+                .join("resource_packs/castle-mod-2.0.cctpack")
+                .exists()
+        );
+        assert_eq!(
+            fs::read(plan.root.join("resource_packs/castle-personal.cctpack")).unwrap(),
+            pack("custom-other", b"mine").1
+        );
+        for name in ["ping.dll", "castle-telemetry.ini"] {
+            assert_eq!(fs::read(game.join(name)).unwrap(), b"leave alone");
+        }
+        assert_eq!(
+            fs::read(plugin_pair(&game).unwrap().0).unwrap(),
+            b"updated plugin"
+        );
+    }
+}
+#[test]
+fn never_update_a_game_folder_by_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut local = install(tmp.path());
+    local.plugins = None;
+    fs::write(local.studio.parent().unwrap().join("castle.exe"), b"game").unwrap();
+    let (release, _) = fixture();
+    let plan = Plan::make(release, local).unwrap();
+    assert!(
+        !plan
+            .changes
+            .iter()
+            .any(|c| matches!(c.entry.kind, Kind::Dll | Kind::Helper))
+    );
+}
+#[test]
+fn decline_truncation_corruption_cancel_and_wrong_pack() {
+    for case in 0..5 {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = install(tmp.path());
+        let (mut release, mut net) = fixture();
+        match case {
+            0 => net.truncate = true,
+            1 => net.zip[0] ^= 0x4f,
+            2 => {
+                net.full = true;
+                net.zip[0] ^= 0x3a
+            }
+            3 => {
+                release
+                    .files
+                    .last_mut()
+                    .unwrap()
+                    .pack
+                    .as_mut()
+                    .unwrap()
+                    .name = "wrong".into()
+            }
+            _ => {}
+        }
+        let plan = Plan::make(release, local.clone()).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(
+            plan.apply(&net, &cancel, |_| if case == 4 {
+                cancel.store(true, Ordering::Relaxed);
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(local.studio).unwrap(), b"old studio");
+        assert!(!plan.root.join("telemetry-update-backups").exists());
+        for c in &plan.changes {
+            assert!(!c.new.exists() || c.old.as_ref() == Some(&c.new));
+        }
+        let d = plugin_pair(&local.plugins.unwrap()).unwrap().0;
+        assert_eq!(fs::read(d).unwrap(), b"original plugin");
+    }
+}
+#[test]
+fn late_conflict_rolls_back_earlier_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = install(tmp.path());
+    let (release, net) = fixture();
+    let plan = Plan::make(release, local.clone()).unwrap();
+    let late = plan.changes.last().unwrap().new.clone();
+    let err = plan
+        .apply(&net, &AtomicBool::new(false), |s| {
+            if s.starts_with("Installing") {
+                fs::write(&late, "someone else").unwrap();
+            }
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("restored"));
+    assert_eq!(fs::read(&late).unwrap(), b"someone else");
+    assert_eq!(fs::read(local.studio).unwrap(), b"old studio");
+    assert_eq!(fs::read(plan.root.join("NOTICES.txt")).unwrap(), b"notices");
+    assert_eq!(
+        fs::read(plugin_pair(&local.plugins.unwrap()).unwrap().1).unwrap(),
+        b"original helper"
+    );
+    assert!(
+        plan.root
+            .join("resource_packs/castle-mod-2.0.cctpack")
+            .exists()
+    );
+    assert!(
+        !plan
+            .root
+            .join("resource_packs/castle-mod-3.3.cctpack")
+            .exists()
+    );
+}
+#[test]
+fn reject_untrusted_filenames_ambiguous_game_installations_and_ranges() {
+    let (release, _) = fixture();
+    for wrong in [
+        "../game.dll",
+        "C:control",
+        "other.dll",
+        "castle-telemetry-v9.1.0.exe",
+        "..\\file.dll",
+    ] {
+        let mut r = release.clone();
+        r.files[1].name = wrong.into();
+        assert!(r.check().is_err());
+    }
+    for bad in ["0.7.1-beta", "01.2.3", "0.7", "0.7.1.0", "+1.1.2"] {
+        assert!(version(bad).is_err());
+    }
+    let mut r = release.clone();
+    r.files[1].offset = 0;
+    assert!(r.check().is_err());
+    r.files[1].offset = u64::MAX;
+    assert!(r.check().is_err());
+    let tmp = tempfile::tempdir().unwrap();
+    let local = install(tmp.path());
+    let game = local.plugins.unwrap();
+    let (dll, _) = plugin_pair(&game).unwrap();
+    fs::write(game.join("castle-telemetry-v0.0.1.dll"), "other").unwrap();
+    assert!(plugin_pair(&game).is_err());
+    fs::remove_file(dll).unwrap();
+    assert!(plugin_pair(&game).is_err());
+    fs::remove_file(game.parent().unwrap().join("castle.exe")).unwrap();
+    assert!(plugin_pair(&game).is_err());
+}
+#[test]
+fn metadata_requires_matching_github_tag_and_digests() {
+    let (r, _) = fixture();
+    let mut buf = serde_json::to_vec(&r).unwrap();
+    let mut g = Github {
+        tag_name: "v9.1.0".into(),
+        draft: false,
+        prerelease: false,
+        assets: vec![
+            Asset {
+                name: MANIFEST.into(),
+                digest: Some(format!("sha256:{}", sha(&buf))),
+                size: buf.len() as u64,
+                state: "uploaded".into(),
+            },
+            Asset {
+                name: ZIP.into(),
+                digest: Some(format!("sha256:{}", r.zip_sha256)),
+                size: r.zip_size,
+                state: "uploaded".into(),
+            },
+        ],
+    };
+    decode(&g, &buf).unwrap();
+    g.tag_name = "v9.1.1".into();
+    assert!(decode(&g, &buf).is_err());
+    g.tag_name = "v9.1.0".into();
+    g.prerelease = true;
+    assert!(decode(&g, &buf).is_err());
+    g.prerelease = false;
+    g.assets[1].size += 1;
+    assert!(decode(&g, &buf).is_err());
+    g.assets[1].size -= 1;
+    buf[0] ^= 1;
+    assert!(decode(&g, &buf).is_err());
+    g.assets[0].digest = None;
+    assert!(decode(&g, &buf).is_err());
+}
+
+#[test]
+#[ignore = "needs final portable ZIP and update manifest"]
+fn release_zip_ranges() {
+    let dir = PathBuf::from(std::env::var_os("CT_RELEASE_DIR").unwrap());
+    let r: Release = serde_json::from_slice(&fs::read(dir.join(MANIFEST)).unwrap()).unwrap();
+    r.check().unwrap();
+    assert_eq!(r.version, PRODUCT);
+    let path = dir.join(ZIP);
+    assert_eq!(r.zip_sha256, file_hash(&path).unwrap());
+    let mut zip = File::open(&path).unwrap();
+    assert_eq!(r.zip_size, zip.metadata().unwrap().len());
+    for e in &r.files {
+        let mut temp = tempfile::NamedTempFile::new().unwrap();
+        unpack(&mut zip, e.offset, e, &mut temp, &AtomicBool::new(false)).unwrap();
+        println!("Verified {} ({} bytes)", e.name, e.size);
+    }
+}
+
+/// Exercise an installed game and a missing add-on using only a throwaway
+/// folder and the same ZIP ranges that the Windows client would request.
+#[test]
+#[ignore = "needs the release ZIP and its exact packs"]
+fn release_repair_and_install_existing_pair() {
+    struct Archive(PathBuf);
+    impl Source for Archive {
+        fn fetch(
+            &self,
+            host: &str,
+            path: &str,
+            range: Option<(u64, u64)>,
+            _: u64,
+            writer: &mut dyn FnMut(&[u8]) -> Result<()>,
+        ) -> Result<u32> {
+            assert_eq!(host, "github.com");
+            assert_eq!(path, asset(&format!("v{PRODUCT}"), ZIP));
+            let (start, end) = range.unwrap();
+            let mut f = File::open(&self.0)?;
+            f.seek(SeekFrom::Start(start))?;
+            let mut span = f.take(end - start + 1);
+            let mut buf = [0; 65536];
+            loop {
+                let n = span.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer(&buf[..n])?;
+            }
+            Ok(206)
+        }
+    }
+    let dir = PathBuf::from(std::env::var_os("CT_RELEASE_DIR").unwrap());
+    let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").unwrap());
+    let archive = Archive(dir.join(ZIP));
+    let release: Release = serde_json::from_slice(&fs::read(dir.join(MANIFEST)).unwrap()).unwrap();
+    let sandbox = tempfile::tempdir().unwrap();
+    let local = install(sandbox.path());
+    let root = local.studio.parent().unwrap();
+    let game = local.plugins.as_ref().unwrap();
+    let (dll, helper) = plugin_pair(game).unwrap();
+    fs::rename(&dll, game.join("castle-telemetry-v0.7.0.dll")).unwrap();
+    fs::rename(&helper, game.join("castle-telemetry-art-v0.7.0.exe")).unwrap();
+    let mut zip = File::open(&archive.0).unwrap();
+    let cancel = AtomicBool::new(false);
+    for e in &release.files {
+        let dest = match e.kind {
+            Kind::Dll | Kind::Helper => root.join("plugins").join(&e.name),
+            Kind::Pack => {
+                if e.pack.as_ref().unwrap().key == "troll-mod" {
+                    continue;
+                }
+                let output = root.join("resource_packs").join(&e.name);
+                if output.exists() {
+                    fs::remove_file(&output).unwrap();
+                }
+                let source = packs.join(&e.name);
+                if fs::hard_link(&source, &output).is_err() {
+                    fs::copy(&source, &output).unwrap();
+                }
+                continue;
+            }
+            _ => root.join(&e.name),
+        };
+        let mut output = temp(dest.parent().unwrap()).unwrap();
+        unpack(&mut zip, e.offset, e, &mut output, &cancel).unwrap();
+        output.persist(dest).unwrap();
+    }
+    let plan = Plan::make(release.clone(), local.clone()).unwrap();
+    assert_eq!(plan.changes.len(), 3);
+    assert!(
+        plan.changes
+            .iter()
+            .all(|c| c.new.parent() == Some(game.as_path())
+                || c.entry.pack.as_ref().unwrap().key == "troll-mod")
+    );
+    println!(
+        "Planned {} compressed bytes for a missing add-on and the old game pair",
+        plan.download_bytes()
+    );
+    let result = plan.apply(&archive, &cancel, |_| {}).unwrap();
+    assert_eq!(result.backups.len(), 1);
+    assert_eq!(fs::read(game.join("ping.dll")).unwrap(), b"leave alone");
+    assert_eq!(
+        fs::read(game.join("castle-telemetry.ini")).unwrap(),
+        b"leave alone"
+    );
+    assert!(Plan::make(release, local).unwrap().changes.is_empty());
+}

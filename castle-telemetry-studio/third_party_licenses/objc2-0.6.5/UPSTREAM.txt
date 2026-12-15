@@ -1,0 +1,4 @@
+License expression: MIT
+Upstream: https://github.com/madsmtm/objc2
+Commit: d7d2fa23ceaa5e6096c923b081040e5d81b3b9df
+No root license file found; consult upstream package notices.

@@ -1,0 +1,5 @@
+on slots
+when is_enemy && slot == 2
+plot wander = wander
+plot timer = wander_timer
+mark transition = changed(wander)

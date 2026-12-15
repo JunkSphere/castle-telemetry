@@ -1,0 +1,30 @@
+Castle Telemetry 0.7.1 for an existing cc-plugins installation
+
+1. Close the game. Extract the Windows download outside the game directory.
+2. Move the old telemetry DLL and artwork EXE out of plugins first.
+   Copy castle-telemetry-v0.7.1.dll and castle-telemetry-art-v0.7.1.exe from plugins into
+   C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins
+   Keep the existing dinput8.dll, ping fix
+   and any telemetry INI. No new INI is needed.
+3. Play with the active mod. Exit using the in-game menu.
+4. The original is in CastleCrashers\telemetry-logs. Keep the mod in place
+   until the matching text report appears under telemetry-logs\ready.
+5. Share the -art.cctlog from ready. Open it in Studio and click Fit level.
+   To process an original by hand, use Auto artwork and choose the active
+   data directory. The helper is optional for capture. Without the EXE only
+   the original is recorded. Studio can stay closed during recording.
+
+Enable Character sprites, Character animations and Projectiles under Display.
+Use Export > Compact copy in Studio to reduce an older file before sharing it.
+Use Apply body height to show jumps. Height guides and Height numbers are separate.
+Enable Player inputs and search for any field in Display.
+Make a fresh capture for Boomerang trails and Bomb explosions.
+Rebuild old artwork with Auto artwork to update facing, flags and animation.
+The recorded weapon remains inspectable when the beefy pose hides it.
+
+If startup fails, move the telemetry DLL and helper out of plugins. Keep
+the loader and your other plugins. Save any diagnostic recordings.
+
+With Studio 0.7, enable Priority number, AI role and Current prey in Display.
+Space toggles playback. Tap an arrow to step or hold to play until release.
+Make a new recording to see new fields. See docs/ATTRIBUTES.md for details.

@@ -1,0 +1,4 @@
+on ticks
+let dx = p1.x - e2.x
+let dy = p1.y - e2.y
+plot distance = sqrt(dx*dx + dy*dy)

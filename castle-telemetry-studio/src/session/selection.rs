@@ -1,0 +1,486 @@
+//! A saved selection keeps original tick numbers. It is a derived recording,
+//! never a replacement for the raw capture. Only the selected gameplay spans
+//! are read. Stateful fields are rebased against the already verified index.
+use super::{Container, Info, Model, Record, Session, Tick, visit_rng};
+use crate::{
+    compact::Blocks,
+    container::{MAX_FRAME, Writer},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+#[derive(Default)]
+struct Used {
+    scenes: BTreeSet<String>,
+    roles: BTreeSet<String>,
+    actors: BTreeSet<u64>,
+    roots: BTreeMap<(u64, u64), BTreeSet<u64>>,
+    names: BTreeSet<u32>,
+    rebased: BTreeSet<u64>,
+}
+fn row(dest: &mut Blocks<'_, impl Write>, event: &Value) -> Result<()> {
+    let bytes = serde_json::to_vec(event)?;
+    ensure!(
+        bytes.len() < MAX_FRAME,
+        "Selected record is too large to encode safely"
+    );
+    dest.append(&bytes)?;
+    dest.append(b"\n")
+}
+
+fn events(
+    c: &mut Container,
+    info: &Info,
+    ticks: &[Tick],
+    writer: &mut Writer<impl Write>,
+    progress: &mut impl FnMut(&str),
+) -> Result<Used> {
+    let mut used = Used::default();
+    let mut dest = Blocks::new(writer, 1);
+    let ctx = ticks[0].context;
+    let mut header = info
+        .metadata
+        .iter()
+        .find(|m| m["event"] == "session")
+        .context("Missing recording header")?
+        .clone();
+    if let Some(obj) = header.as_object_mut() {
+        obj.remove("compact_copy");
+    }
+    header["selection"] = json!({"version":1,"context":ctx,"first":ticks[0].tick,"last":ticks.last().unwrap().tick,
+    "ticks":ticks.len(),"source_closed":info.closed,"source_rng_clean":info.rng_clean,
+    "attribute_baselines":"at_first_sample","metadata":"carried_on_first_use","rng_checkpoint":"indexed_state_at_cut"});
+    let equipment = info.analysis.equipment.baseline(ctx, ticks[0].tick);
+    if !equipment.is_empty() {
+        header["selection"]["equipment"] = Value::Array(equipment);
+    }
+    row(&mut dest, &header)?;
+    for (i, t) in ticks.iter().enumerate() {
+        if i.is_multiple_of(300) {
+            progress(&format!("Exporting tick {} of {}…", i + 1, ticks.len()));
+        }
+        if !used.scenes.contains(t.scene()) {
+            used.scenes.insert(t.scene().to_string());
+        }
+        let mut budget = usize::MAX;
+        let spans = t.locations.json.runs(&info.extra_ranges, &mut budget)?;
+        for span in spans {
+            let bytes = c.read_stream(0, span.offset, span.length as usize)?;
+            for line in bytes.split_inclusive(|b| *b == b'\n') {
+                #[derive(serde::Deserialize)]
+                struct Head<'a> {
+                    #[serde(borrow)]
+                    event: std::borrow::Cow<'a, str>,
+                }
+                let h: Head = serde_json::from_slice(line)?;
+                if h.event != "entity" {
+                    dest.append(line)?;
+                    if !line.ends_with(b"\n") {
+                        dest.append(b"\n")?;
+                    }
+                    continue;
+                }
+                let mut v: Value = serde_json::from_slice(line)?;
+                let uid = v["uid"].as_u64().unwrap_or_default();
+                if let Some(role) = v["role"].as_str()
+                    && !used.roles.contains(role)
+                {
+                    used.roles.insert(role.into());
+                }
+                if let (Some(n), Some(f)) = (v["frames"].as_u64(), v["frame"].as_u64()) {
+                    let step = v["body_frame"]
+                        .as_u64()
+                        .or_else(|| v["child_frame"].as_u64())
+                        .unwrap_or(1);
+                    used.roots.entry((n, f)).or_default().insert(step);
+                }
+                if uid != 0 && used.actors.insert(uid) {
+                    // The game sends appearance and input mappings on change only.
+                    // Carry exactly the current value, never an earlier timeline.
+                    for part in 0..3 {
+                        let Some(history) = info.entity_metadata.get(&(ctx, uid, part)) else {
+                            continue;
+                        };
+                        let pos = history.partition_point(|(tick, _)| *tick <= t.tick);
+                        if let Some(&(source, loc)) = pos.checked_sub(1).map(|j| &history[j])
+                            && source < t.tick
+                        {
+                            let mut seed: Value = serde_json::from_slice(&c.read_stream(
+                                0,
+                                loc.offset,
+                                loc.length as usize,
+                            )?)?;
+                            seed["selection_baseline"] = true.into();
+                            seed["tick"] = t.tick.into();
+                            seed["qpc"] = v["qpc"].clone();
+                            if let Some(map) = seed.as_object_mut() {
+                                map.remove("seq");
+                            }
+                            row(&mut dest, &seed)?;
+                        }
+                    }
+                }
+                if !v["attrs"].is_null() {
+                    info.attributes.selection_attrs(
+                        &mut v,
+                        &mut used.names,
+                        used.rebased.insert(uid),
+                    )?;
+                    row(&mut dest, &v)?;
+                } else {
+                    dest.append(line)?;
+                    if !line.ends_with(b"\n") {
+                        dest.append(b"\n")?;
+                    }
+                }
+            }
+        }
+    }
+    // Retain only source identifiers needed by this selection. Never attach
+    // scripts for scenes outside the selected range.
+    let scenes: BTreeSet<_> = used.scenes.iter().map(|v| v.to_ascii_lowercase()).collect();
+    for item in &info.metadata {
+        let (event, key) = match item["event"].as_str() {
+            Some("art_source")
+                if item["scene"]
+                    .as_str()
+                    .is_some_and(|n| scenes.contains(&n.to_ascii_lowercase())) =>
+            {
+                ("art_source", "scene")
+            }
+            Some("actor_source")
+                if matches!(
+                    item["pak"].as_str(),
+                    Some("main" | "player" | "player_new" | "fx")
+                ) =>
+            {
+                ("actor_source", "pak")
+            }
+            _ => continue,
+        };
+        if let Some(hash) = item["sha256"]
+            .as_str()
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            let mut source = json!({"event":event,"sha256":hash});
+            source[key] = item[key].clone();
+            row(&mut dest, &source)?;
+        }
+    }
+    row(
+        &mut dest,
+        &json!({"event":"stopped","stop_reason":"selection_export","selection_ticks":ticks.len()}),
+    )?;
+    dest.flush()?;
+    Ok(used)
+}
+
+struct RngOut<'a, W: Write> {
+    dest: Blocks<'a, W>,
+    seq: u64,
+    counts: [u64; 3],
+}
+impl<W: Write> RngOut<'_, W> {
+    fn put(&mut self, r: &Record) -> Result<()> {
+        let mut raw = [0u8; 128];
+        self.seq += 1;
+        match r.kind {
+            3 => self.counts[0] += 1,
+            5 => self.counts[1] += 1,
+            4 => self.counts[2] += 1,
+            _ => (),
+        }
+        for (chunk, v) in raw[..32]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip([self.seq, r.qpc, r.tick, r.call])
+        {
+            chunk.copy_from_slice(&v.to_le_bytes());
+        }
+        for (chunk, v) in raw[32..].as_chunks_mut::<4>().0.iter_mut().zip(
+            [r.kind, r.flags, r.context, r.thread]
+                .into_iter()
+                .chain(r.d),
+        ) {
+            chunk.copy_from_slice(&v.to_le_bytes());
+        }
+        self.dest.append(&raw)
+    }
+    fn checkpoint(&mut self, s: &crate::rng::State, qpc: u64) -> Result<()> {
+        let mut r = Record::parse(&[0; 128])?;
+        r.qpc = qpc;
+        r.kind = 1;
+        r.d[0] = s.index as u32;
+        r.d[6] = 624;
+        self.put(&r)?;
+        r.kind = 2;
+        for (i, words) in s.words.chunks(19).enumerate() {
+            r.d = [0; 20];
+            r.d[0] = (i * 19) as u32;
+            r.d[1..=words.len()].copy_from_slice(words);
+            self.put(&r)?;
+        }
+        Ok(())
+    }
+    fn end(&mut self, qpc: u64, clean: bool) -> Result<()> {
+        let mut r = Record::parse(&[0; 128])?;
+        r.kind = 8;
+        r.qpc = qpc;
+        if !clean {
+            r.flags = 256;
+        }
+        for (i, n) in self.counts.iter().enumerate() {
+            r.d[i * 2] = *n as u32;
+            r.d[i * 2 + 1] = (*n >> 32) as u32;
+        }
+        self.put(&r)?;
+        self.dest.flush()
+    }
+}
+fn rng(
+    c: &mut Container,
+    info: &Info,
+    ticks: &[Tick],
+    writer: &mut Writer<impl Write>,
+) -> Result<()> {
+    if info.rng_bytes < 64 {
+        return Ok(());
+    }
+    let mut start = u64::MAX;
+    let mut end = 0;
+    for t in ticks {
+        let mut budget = usize::MAX;
+        for span in t.locations.rng.runs(&info.extra_ranges, &mut budget)? {
+            start = start.min(span.offset);
+            end = end.max(span.offset + u64::from(span.length));
+        }
+    }
+    let mut out = RngOut {
+        dest: Blocks::new(writer, 2),
+        seq: 0,
+        counts: [0; 3],
+    };
+    out.dest.append(&c.read_stream(1, 0, 64)?)?;
+    if start >= end {
+        return out.end(ticks[0].qpc, info.rng_clean);
+    }
+    // Only include the state at the cut. Do not copy earlier rolls into the clip.
+    let i = info.anchors.partition_point(|o| *o < start);
+    let mut model = Model::default();
+    if i > 0 {
+        let pos = info.anchors[i - 1];
+        visit_rng(c, pos, (start - pos) / 128, |off, r| {
+            model.consume(&r, off);
+            Ok(())
+        })?;
+    }
+    let first = ticks[0].tick;
+    let last = ticks.last().unwrap().tick;
+    let mut qpc = 0;
+    visit_rng(c, start, (end - start) / 128, |off, mut r| {
+        if off == start
+            && let Some(s) = &model.state
+            && model
+                .last_seq
+                .is_some_and(|v| v.checked_add(1) == Some(r.seq))
+        {
+            out.checkpoint(s, r.qpc)?;
+        }
+        model.consume(&r, off);
+        qpc = r.qpc;
+        if r.kind == 8 {
+            return Ok(());
+        }
+        if r.flags & 1 == 0 || r.context != ticks[0].context || !(first..=last).contains(&r.tick) {
+            // The MT state is global. Intervening seeds, state chunks and
+            // raw draws are needed for continuity. Keep them unscoped.
+            if !(1..=4).contains(&r.kind) {
+                return Ok(());
+            }
+            r.flags &= !1;
+            r.context = 0;
+            r.tick = 0;
+        }
+        out.put(&r)
+    })?;
+    out.end(qpc, info.rng_clean && model.warnings.is_empty())
+}
+
+// Keep entire vector libraries for visited scenes (the inspector can still
+// preview every shape), but only the raster sheets needed for recorded poses.
+// A shared PNG is copied exactly once and is never transcoded.
+fn artwork(
+    c: &mut Container,
+    info: &Info,
+    used: &Used,
+    ctx: u32,
+    w: &mut Writer<impl Write + std::io::Seek>,
+) -> Result<()> {
+    let Some(cat) = &info.assets else {
+        return Ok(());
+    };
+    let src = &cat.manifest;
+    let mut m = crate::assets::Manifest {
+        version: src.version,
+        field_strings: src.field_strings.clone(),
+        movies: src.movies.clone(),
+        fx_bounds: src.fx_bounds.clone(),
+        fx_frames: src.fx_frames,
+        ..Default::default()
+    };
+    for (key, archive) in &src.scripts {
+        if key.eq_ignore_ascii_case("main")
+            || used.scenes.iter().any(|n| n.eq_ignore_ascii_case(key))
+        {
+            m.scripts.insert(key.clone(), archive.clone());
+        }
+    }
+    let mut sheets = BTreeSet::new();
+    for scene in &src.scenes {
+        if used.scenes.contains(&scene.name) {
+            m.scenes.push(scene.clone());
+            sheets.extend(scene.layers.iter().map(|layer| layer.image.clone()));
+        }
+    }
+    let mut remap = BTreeMap::new();
+    for rule in &src.sprites {
+        let selector = |k: &str| rule.properties.get(k).and_then(Value::as_u64);
+        if !used.roles.contains(&rule.role)
+            || (!rule.scene.is_empty() && !used.scenes.contains(&rule.scene))
+            || selector("@context").is_some_and(|n| n != u64::from(ctx))
+            || selector("@uid").is_some_and(|n| !used.actors.contains(&n))
+            || selector("@frames")
+                .zip(selector("@frame"))
+                .is_some_and(|pair| !used.roots.contains_key(&pair))
+        {
+            continue;
+        }
+        let mut rule = rule.clone();
+        sheets.insert(rule.image.clone());
+        if let Some(index) = rule.animation {
+            rule.animation = *remap.entry(index).or_insert_with(|| {
+                let film = &src.animations[index];
+                let mut kept = crate::animation::Animation {
+                    total: film.total,
+                    ..Default::default()
+                };
+                for (&frame, pose) in &film.poses {
+                    let Some(steps) = used.roots.get(&(u64::from(film.total), u64::from(frame)))
+                    else {
+                        continue;
+                    };
+                    let mut p = pose.clone();
+                    let keep = |step: u16| steps.contains(&u64::from(step));
+                    p.tiles.retain(|key, _| keep(*key as u16));
+                    if p.tiles.is_empty() {
+                        continue;
+                    }
+                    p.left_buttons.retain(|step, _| keep(*step));
+                    p.bursts.retain(|step, _| keep(*step));
+                    p.cycles.retain(|step, _| keep(*step));
+                    p.layers.retain(|step, _| keep(*step));
+                    p.popup_palette.retain(|id, _| {
+                        id.split_once('/').is_some_and(|(ct, u)| {
+                            ct.parse::<u32>() == Ok(ctx)
+                                && u.parse::<u64>().is_ok_and(|u| used.actors.contains(&u))
+                        })
+                    });
+                    for tile in p
+                        .tiles
+                        .values()
+                        .chain(p.left_buttons.values())
+                        .chain(p.bursts.values().flatten())
+                        .chain(p.layers.values().flatten().flat_map(|l| l.images.values()))
+                    {
+                        sheets.insert(tile.sheet.clone());
+                    }
+                    kept.poses.insert(frame, p);
+                }
+                if kept.poses.is_empty() {
+                    None
+                } else {
+                    let dest = m.animations.len();
+                    m.animations.push(kept);
+                    Some(dest)
+                }
+            });
+        }
+        m.sprites.push(rule);
+    }
+    let mut pos = 0u64;
+    let mut seen = BTreeMap::new();
+    let mut hashes = Vec::new();
+    for img in src.images.iter().filter(|img| sheets.contains(&img.id)) {
+        let mut img = img.clone();
+        img.offset = *seen.entry(img.sha256.clone()).or_insert_with(|| {
+            let off = pos;
+            pos += img.length;
+            hashes.push(img.sha256.clone());
+            off
+        });
+        m.images.push(img);
+    }
+    m.validate()?;
+    w.manifest(&m)?;
+    let mut dest = Blocks::new(w, 3);
+    for hash in hashes {
+        dest.append(&cat.load(c, &hash)?)?;
+    }
+    dest.flush()
+}
+
+impl Session {
+    pub fn export_selection(
+        &mut self,
+        ctx: u32,
+        first: u64,
+        last: u64,
+        output: &Path,
+        mut progress: impl FnMut(&str),
+    ) -> Result<u64> {
+        ensure!(
+            !output.exists(),
+            "Choose a new filename. An existing recording cannot be replaced"
+        );
+        ensure!(
+            first <= last,
+            "Left endpoint must precede or equal the right endpoint"
+        );
+        let info = &self.info;
+        let locate = |tick| {
+            info.ticks
+                .binary_search_by_key(&(ctx, tick), |t| (t.context, t.tick))
+                .map_err(|_| anyhow::anyhow!("Tick {tick} is absent from context {ctx}"))
+        };
+        let ticks = &info.ticks[locate(first)?..=locate(last)?];
+        let folder = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::Builder::new()
+            .prefix(".cct-selection-")
+            .tempfile_in(folder)?;
+        let stream = BufWriter::new(file.as_file_mut());
+        let mut writer = if info.assets.is_some() {
+            Writer::with_assets(stream)?
+        } else {
+            Writer::new(stream)?
+        };
+        let used = events(&mut self.container, info, ticks, &mut writer, &mut progress)?;
+        progress("Saving selected RNG calls and initial state…");
+        rng(&mut self.container, info, ticks, &mut writer)?;
+        progress("Packing selected scene artwork…");
+        artwork(&mut self.container, info, &used, ctx, &mut writer)?;
+        writer.finish()?.flush()?;
+        let len = file.as_file().metadata()?.len();
+        file.persist_noclobber(output)
+            .context("Could not save selection")?;
+        Ok(len)
+    }
+}

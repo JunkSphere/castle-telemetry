@@ -1,0 +1,230 @@
+Current rng-state-2 validation — 2026-12-06
+
+Live evidence comes from the user's rng-state-1 capture; the current startup
+warning correction is verified offline and has not yet been run in the game.
+All 7,731 live raw RNG outputs, 7,816 random(n) results, 205 subsequent full
+MT checkpoint comparisons and 23,654 tick indices match. Both files stopped
+cleanly. No drops/read faults/overlaps/I/O errors were reported. Twenty-four
+root advances remain unscoped. Full tick coverage and total overhead are not
+established. See RNG_LIVE_CAPTURE.md and RNG_LIVE_VALIDATION.json.
+
+Three older descriptor warnings are localized to the known initial seed
+before pointer publication. The original log and incomplete marker remain
+unchanged. The current DLL labels only that verified case as initialization.
+
+Current binary: LLVM-MinGW 20261202 / Clang 23.1.7 / UCRT / x86.
+Only compiler warning: unchanged upstream MinHook unused pOrigin parameter.
+
+Compiled-hook scenarios at each of two executable bases:
+- Published descriptor / lazy initialization: complete synthetic capture.
+- Actual native seed-before-publication constructor: 3 informational initial
+  observations, no descriptor mismatches, complete synthetic capture.
+- Same null descriptor/seed/index but an unexpected caller: 3 mismatches and
+  incomplete capture, as required. This negative result is a passing test.
+Each scenario checks 1,559 raw outputs, 264 random(n) calls, full MT state,
+reseed/twist boundaries, return values, original Math.random XMM0 result,
+nonvolatile registers, stack, LastError and scoped/unscoped association.
+Windows/CRT I/O is stubbed and VM/TLS/queue memory is synthetic; these tests
+are NOT live Windows loading, game performance or concurrency tests.
+
+Build transcript
+third_party/minhook/src/buffer.c:151:44: warning: unused parameter 'pOrigin' [-Wunused-parameter]
+  151 | static PMEMORY_BLOCK GetMemoryBlock(LPVOID pOrigin)
+      |                                            ^
+1 warning generated.
+515ea315e81b4a75d61b82ead2af392279cf17ce566a986bfb3656b54c640a3e  bin/dinput8.dll
+
+PE artifact contract
+{
+  "dll_sha256": "515ea315e81b4a75d61b82ead2af392279cf17ce566a986bfb3656b54c640a3e",
+  "architecture": "PE32/i386",
+  "exports": [
+    "CastleTelemetry_Stop",
+    "DirectInput8Create",
+    "DllCanUnloadNow",
+    "DllGetClassObject",
+    "DllRegisterServer",
+    "DllUnregisterServer",
+    "plugin_deinit",
+    "plugin_init"
+  ],
+  "dependencies": [
+    "KERNEL32.dll",
+    "api-ms-win-crt-convert-l1-1-0.dll",
+    "api-ms-win-crt-environment-l1-1-0.dll",
+    "api-ms-win-crt-filesystem-l1-1-0.dll",
+    "api-ms-win-crt-heap-l1-1-0.dll",
+    "api-ms-win-crt-locale-l1-1-0.dll",
+    "api-ms-win-crt-private-l1-1-0.dll",
+    "api-ms-win-crt-runtime-l1-1-0.dll",
+    "api-ms-win-crt-stdio-l1-1-0.dll",
+    "api-ms-win-crt-string-l1-1-0.dll",
+    "bcrypt.dll"
+  ],
+  "ASLR": true,
+  "NX": true,
+  "guard_regions": 21,
+  "guard_bytes": 1531,
+  "status": "PASS"
+}
+
+Compiled RNG hooks and constructor
+{
+  "scope": "Compiled telemetry hooks and supplied native routines; synthetic queue/TLS; stubbed OS/CRT I/O; not live gameplay",
+  "dll_sha256": "515ea315e81b4a75d61b82ead2af392279cf17ce566a986bfb3656b54c640a3e",
+  "results": [
+    {
+      "base": "0x400000",
+      "initialization_mode": "published",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/rng2-hook-fixture-400000-published.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x400000",
+      "initialization_mode": "initializing",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 3,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/rng2-hook-fixture-400000-initializing.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x400000",
+      "initialization_mode": "unexpected_null",
+      "status": "PASS",
+      "complete": false,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/rng2-hook-fixture-400000-unexpected_null.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x50000000",
+      "initialization_mode": "published",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/rng2-hook-fixture-50000000-published.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x50000000",
+      "initialization_mode": "initializing",
+      "status": "PASS",
+      "complete": true,
+      "initialization_observations": 3,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/rng2-hook-fixture-50000000-initializing.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    },
+    {
+      "base": "0x50000000",
+      "initialization_mode": "unexpected_null",
+      "status": "PASS",
+      "complete": false,
+      "initialization_observations": 0,
+      "random_calls": 264,
+      "raw_outputs": 1559,
+      "checkpoints": 6,
+      "records": 2069,
+      "file": "castle-telemetry/build/rng2-hook-fixture-50000000-unexpected_null.rng",
+      "nonvolatile_registers_stack_and_last_error": "PASS",
+      "full_MT_state_and_Math_random_result": "PASS",
+      "scoped_and_unscoped_association": "PASS"
+    }
+  ]
+}
+
+Existing loader ABI
+{
+  "scope": "Real loader/plugin instructions; stubbed OS calls; worker not executed; not a Windows game test",
+  "loader_sha256": "d3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab",
+  "dll_sha256": "515ea315e81b4a75d61b82ead2af392279cf17ce566a986bfb3656b54c640a3e",
+  "fixed": {
+    "attach_started_worker": false,
+    "required_exports_accepted": true,
+    "init_context": [
+      4194304,
+      51380224,
+      536870912
+    ],
+    "stdcall_init_and_deinit_stack_balance": "PASS",
+    "pin_before_worker": "PASS",
+    "duplicate_init_one_worker": "PASS",
+    "loader_registry_and_shutdown": "PASS"
+  },
+  "status": "PASS"
+}
+
+Decoded byte guards and unchanged input hashes
+{
+  "status": "PASS",
+  "regions": 21,
+  "bytes": 1531,
+  "bases": [
+    "0x400000",
+    "0x50000000"
+  ],
+  "input_sha256": {
+    "castle(5).exe": "c3c9e0aa7a59dc390841c80c63f894719a8618d6ac4cd786ea84c148eac2f75e",
+    "main(20261204-185237).pak": "94f390e083bf4a188d41bd7b59030ee99e51129e192ef3ba17952b46dfc14f96"
+  }
+}
+
+Reader/validator regression tests
+test_bad_header (test_rng_log.ReaderTests.test_bad_header) ... ok
+test_checkpoint_corruption_is_detected (test_rng_log.ReaderTests.test_checkpoint_corruption_is_detected) ... ok
+test_complete_values_state_and_scope (test_rng_log.ReaderTests.test_complete_values_state_and_scope) ... ok
+test_final_warning_counters_even_without_flag (test_rng_log.ReaderTests.test_final_warning_counters_even_without_flag) ... ok
+test_gap_and_truncated_tail (test_rng_log.ReaderTests.test_gap_and_truncated_tail) ... ok
+test_incomplete_checkpoint_and_absent_initial_state (test_rng_log.ReaderTests.test_incomplete_checkpoint_and_absent_initial_state) ... ok
+test_index_mismatch_invalidates_reconstructed_state (test_rng_log.ReaderTests.test_index_mismatch_invalidates_reconstructed_state) ... ok
+test_initial_descriptor_construction_is_informational (test_rng_log.ReaderTests.test_initial_descriptor_construction_is_informational) ... ok
+test_initializing_flag_does_not_cover_other_calls (test_rng_log.ReaderTests.test_initializing_flag_does_not_cover_other_calls) ... ok
+test_legacy_constructor_warning_is_not_rewritten (test_rng_log.ReaderTests.test_legacy_constructor_warning_is_not_rewritten) ... ok
+test_missing_argument_and_concurrency (test_rng_log.ReaderTests.test_missing_argument_and_concurrency) ... ok
+test_missing_end_and_records_after_end (test_rng_log.ReaderTests.test_missing_end_and_records_after_end) ... ok
+test_output_corruption_is_detected (test_rng_log.ReaderTests.test_output_corruption_is_detected) ... ok
+test_cannot_pass_empty_or_disabled (test_validator.Validator.test_cannot_pass_empty_or_disabled) ... ok
+test_loss_is_visible (test_validator.Validator.test_loss_is_visible) ... ok
+test_milestone_requires_both_entities_and_paired_damage (test_validator.Validator.test_milestone_requires_both_entities_and_paired_damage) ... ok
+test_scene_evidence_must_precede_and_match_snapshot (test_validator.Validator.test_scene_evidence_must_precede_and_match_snapshot) ... ok
+test_scene_name_status_and_rng_warnings (test_validator.Validator.test_scene_name_status_and_rng_warnings) ... ok
+test_short_damage_calls_are_valid_without_inventing_missing_arguments (test_validator.Validator.test_short_damage_calls_are_valid_without_inventing_missing_arguments) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 0.019s
+
+OK
+

@@ -1,0 +1,4 @@
+License expression: Zlib OR Apache-2.0 OR MIT
+Upstream: https://github.com/madsmtm/objc2
+Commit: 8852b424193ca41602281b3d7540d7c8ed51e49a
+No root license file found; consult upstream package notices.

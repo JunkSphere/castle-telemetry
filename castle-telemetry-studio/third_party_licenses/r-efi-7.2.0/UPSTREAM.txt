@@ -1,0 +1,4 @@
+License expression: MIT OR Apache-2.0 OR LGPL-2.1-or-later
+Upstream: https://github.com/r-efi/r-efi
+Commit: c0371abfefa6e779867c378f62f750747e320ca9
+No root license file found; consult upstream package notices.

@@ -1,0 +1,246 @@
+{
+  "id": "castle-win32-20260707-c3c9e0aa",
+  "exe_sha256": "c3c9e0aa7a59dc390841c80c63f894719a8618d6ac4cd786ea84c148eac2f75e",
+  "timestamp": 1783448255,
+  "image_size": 4771840,
+  "preferred_base": 4194304,
+  "blocks": [
+    {
+      "name": "swf_node_update",
+      "rva": 1039040,
+      "size": 48,
+      "bytes": "558bec83e4f883ec0c568bf1807e1800746b568d44240c50e863bffcff8b4e70f30f104d088b812c2f0000a370127900",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000"
+    },
+    {
+      "name": "movieclip_call_method",
+      "rva": 1159904,
+      "size": 96,
+      "bytes": "558bec6aff6870f2590064a1000000005083ec6ca1cc92650033c58945f0535657508d45f464a3000000008bf98b45088b4d1c8b550c8b7514ff80182700008b5d188945888b8018270000894d908b4d8889759889bc81182600008d827cffff",
+      "mask": "ffffffffffff00000000ffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "clip_advance",
+      "rva": 1163408,
+      "size": 96,
+      "bytes": "558bec83e4f85153568bf133db578a86ec000000808eb800000008a801750b33c05f5e5b8be55dc20400668b4d086685c9740f0c0266898ef00000008886ec000000b80100000066399ef00000007507668986f000000066399ef20000007507",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "root_advance_call",
+      "rva": 1189714,
+      "size": 20,
+      "bytes": "8b4e588b01ff50448b4e586a008b01ff50488b86",
+      "mask": "ffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "update_tail",
+      "rva": 1039101,
+      "size": 69,
+      "bytes": "807e180074268b760c85f6741f660f1f4400008b06f30f104508518bcef30f110424ff50088b761485f675e78d442408c705701279000000000050e873bffcff5e8be55dc2",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "custom_dispatch",
+      "rva": 1112384,
+      "size": 64,
+      "bytes": "558bec83ec2053568b75088bd95756895dfc8d4b2ce8765d00008bf885ff754a8945e08bcb8845e88945ec8d45e05056c745e400000080e834feffff8b45e43d",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "property_get",
+      "rva": 1170272,
+      "size": 64,
+      "bytes": "558becff750883c104e8627bffff85c00f84c50000008b480483f9047f79745b81f900000080743683f901742183f902752c8a48088b450cc740040200000088",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "table_find",
+      "rva": 1136336,
+      "size": 64,
+      "bytes": "558bec538bd956578b3b83ff04733233c085ff74188b73048bce668b5508669066391174114083c1083bc772f35f5e33c05b5dc204008b44c6045f5e5b5dc204",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "name_resolution",
+      "rva": 1189977,
+      "size": 32,
+      "bytes": "0fb784be900000008b962c2f00006685c0750583c20ceb088bc88b421c8b1488",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "member_child_lookup",
+      "rva": 1167211,
+      "size": 56,
+      "bytes": "6685ff74238b83c800000085c07419660f1f440000663bb8b200000074328b80bc00000085c075ed578d8b34010000e83187ffff85c07429",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "set_context",
+      "rva": 1166176,
+      "size": 22,
+      "bytes": "558bec8b45088981040100008981080100005dc20400",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "rng_mt_seed",
+      "rva": 1032384,
+      "size": 49,
+      "bytes": "558bec8b4508a370667a00b801000000690c856c667a00cd0d0100890c8570667a00403d700200007ce6a3e0a165005dc3",
+      "mask": "ffffffffffffff00000000ffffffffffffffff00000000ffffffffffffff00000000ffffffffffffffffff00000000ffff"
+    },
+    {
+      "name": "rng_mt_next_head",
+      "rva": 1032448,
+      "size": 229,
+      "bytes": "a1e0a165003d700200000f8cd50000003d71020000750d6805110000e89fffffff83c40433d266660f1f8400000000008b0c9574667a00330c9570667a0081e1ffffff7f330c9570667a008bc1d1e983e001330c85f4db5c00330c95a46c7a00890c9570667a004281fae30000007cc081fa6f0200007d39568d349570667a008b0e334e0481e1ffffff7f330e8bc1d1e983e0018b0485f4db5c00338674fcffff33c1890683c60481fe2c707a007cd05e8b0d70667a00330d2c707a0081e1ffffff7f330d2c707a008bc1d1e983e001330c85f4db5c00330da06c7a0033c0890d2c707a00",
+      "mask": "ff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffff00000000ffffffffffffffffff00000000ffffffffffffffffffff00000000ffffff00000000ffffff00000000ffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffff00000000ffffffffff00000000ffff00000000ffffffffffffffff00000000ffffffffffffffffffff00000000ffff00000000ffffffff00000000"
+    },
+    {
+      "name": "rng_mt_next_tail",
+      "rva": 1032677,
+      "size": 52,
+      "bytes": "8b0c8570667a0040a3e0a165008bc1c1e80b33c88bc125ad583affc1e00733c88bc1258cdfffffc1e00f33c88bc1c1e81233c1c3",
+      "mask": "ffffff00000000ffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "random_n_handler",
+      "rva": 1119968,
+      "size": 241,
+      "bytes": "558bec538b5d0856578b038b405c8bb004010000ff8e0443000081c6642f00008b86a01300008b3c86f74704c1c60700742d8b0f85c974270fb7411c6685c0741e83f80175058b01ff50048b07f74018c1c607007409b9ffff00006601481c8b86a01300008b3486817e040000008074458bcee8f84600008bf8b80100000085ff0f44f8a1a812790089450883ff01770733d289560ceb258b4008ffd0ff056c1279008bc88b450833d28b400423c1f7f789560ceb07c7460c00000000c7460404000000c706000000008b035f8b405c8b88040100008b810443000089b481642f0000ff810443000033c05e5b5dc21000",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "rng_math_wrapper",
+      "rva": 1032768,
+      "size": 86,
+      "bytes": "558bec51568b35a81279008b4608ffd08b56048bcaff056c12790023c85e660f6eca660f6ec1f30fe6c0c1e91fc1ea1ff30fe6c9f20f5804cdc03f6300f20f580cd5c03f6300660f5ac0660f5ac9f30f5ec18be55dc3",
+      "mask": "ffffffffffffff00000000ffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffff00000000ffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "random_n_conversion",
+      "rva": 1138256,
+      "size": 131,
+      "bytes": "8b410483c0fe83f80e774f0fb680c45e5100ff2485b05e5100f30f2c410cc38b410cc30fb6410cc30fb7410c6685c07512a17012790083c00c50e82326060083c404c38bc8a1701279008b401c8b048850e80c26060083c404c333c0c30f1f00735e51006f5e5100785e5100695e5100aa5e5100000401040404020404040404040403",
+      "mask": "ffffffffffffffffffffffffffff00000000ffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000ffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "opcode_handler_call",
+      "rva": 1112768,
+      "size": 23,
+      "bytes": "50ff75148d45f0508b45fc8bc8508b049560595c00ffd0",
+      "mask": "ffffffffffffffffffffffffffffffffff00000000ffff"
+    },
+    {
+      "name": "callable_reference_type",
+      "rva": 1171448,
+      "size": 7,
+      "bytes": "c7461800400000",
+      "mask": "ffffffffffffff"
+    },
+    {
+      "name": "mt_twist_constants",
+      "rva": 1891316,
+      "size": 8,
+      "bytes": "00000000dfb00899",
+      "mask": "ffffffffffffffff"
+    },
+    {
+      "name": "rng_descriptor_initialization",
+      "rva": 1098759,
+      "size": 74,
+      "bytes": "6887d61200c7470800c14f00c74704ffffff7fc7470cc0c04f00c70787d61200e894fcfeff83c404c7056c12790000000000eb0233ffc745fcffffffff803de10e760000893da8127900",
+      "mask": "ffffffffffffffff00000000ffffffffffffffffffff00000000ffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffff00000000ffffff00000000"
+    },
+    {
+      "name": "crt_process_exit",
+      "rva": 1544556,
+      "size": 65,
+      "bytes": "8bff558bece83b60000084c0742064a1300000008b4068c1e808a8017510ff7508ff1544615a0050ff15dc615a00ff7508e84f00000059ff7508ff1598605a00cc",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffff00000000ffffffffffffffffffffffffffff00000000ff"
+    },
+    {
+      "name": "key_call_dispatch",
+      "rva": 1199344,
+      "size": 98,
+      "bytes": "558bec66837d0c0875548b45148b0885c9743781790400000080742ee83f11ffff8b4d08508b098b018b400cffd084c08b4518c70000000000c74004020000007418c6400c015dc218008b4518c70000000000c7400402000000c6400c005dc21800",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "key_provider",
+      "rva": 1079392,
+      "size": 15,
+      "bytes": "558bec8b89780800005de991430000",
+      "mask": "ffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "key_routes",
+      "rva": 1096704,
+      "size": 978,
+      "bytes": "558bec8b55088d42ff3d950000000f878a0200000fb6803cbf5000ff2485a4be5000e8e9faffff8bc8e822f7ffff5dc204008955085de925f9ffff81c178020000e8cafaffff8bc8e803f7ffff5dc2040081c178020000e8b4faffff8bc8e8bdf7ffff5dc2040081c178020000e89efaffff8bc8e837f7ffff5dc2040081c178020000e888faffff8bc8e801f8ffff5dc2040081c178020000e872faffff8bc8e86bf5ffff5dc2040081c178020000e85cfaffff8bc8e8f5f5ffff5dc2040081c178020000e846faffff8bc8e88ff5ffff5dc2040081c178020000e830faffff8bc8e819f6ffff5dc2040089550881c1780200005de966f8ffff81c1f0040000e80bfaffff8bc8e844f6ffff5dc2040081c1f0040000e8f5f9ffff8bc8e8fef6ffff5dc2040081c1f0040000e8dff9ffff8bc8e878f6ffff5dc2040081c1f0040000e8c9f9ffff8bc8e842f7ffff5dc2040081c1f0040000e8b3f9ffff8bc8e8acf4ffff5dc2040081c1f0040000e89df9ffff8bc8e836f5ffff5dc2040081c1f0040000e887f9ffff8bc8e8d0f4ffff5dc2040081c1f0040000e871f9ffff8bc8e85af5ffff5dc2040089550881c1f00400005de9a7f7ffff81c168070000e84cf9ffff8bc8e885f5ffff5dc2040081c168070000e836f9ffff8bc8e83ff6ffff5dc2040081c168070000e820f9ffff8bc8e8b9f5ffff5dc2040081c168070000e80af9ffff8bc8e883f6ffff5dc2040081c168070000e8f4f8ffff8bc8e8edf3ffff5dc2040081c168070000e8def8ffff8bc8e877f4ffff5dc2040081c168070000e8c8f8ffff8bc8e811f4ffff5dc2040081c168070000e8b2f8ffff8bc8e89bf4ffff5dc2040089550881c1680700005de9e8f6ffffa1f010760080b84f01000000751280b84101000000750980b854010000007406b0015dc2040032c05dc2040069be500032bc5000ebbc5000aabd50003bbc500051bc500067bc50007dbc500022bc500057bc50006dbc500083bc5000fabc500010bd500026bd50003cbd5000b9bd5000cfbd5000e5bd5000fbbd500099bc5000afbc5000c5bc5000dbbc500093bc5000a9bc5000bfbc5000d5bc500052bd500068bd50007ebd500094bd500011be500027be50003dbe500053be500078be50009ebe500000010102020303040500000607010102020202020203030025250225252525020202252508090a0b25252525252525250102030001020300252525252525252501010101012525252525252525252525012501252525010c0d0e25252525250f03030303030303031011121300000000000000001415161718191a1b1c1d1e1f20212223252525252525252525252525252525252524",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffff00000000ffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "key_bind_lookup",
+      "rva": 1095008,
+      "size": 62,
+      "bytes": "558bec83ec088b450883c1148945088d4508508d45f850e8a4c1ffff8b45f88b4014f6400c01740ef6400e017408b0018be55dc2040032c08be55dc20400",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "key_binding_tree",
+      "rva": 1079072,
+      "size": 82,
+      "bytes": "558bec538bd98b4d0c56578b3b8bf78b470480780d00751c8b11660f1f44000039501073058b4008eb048bf08b0080780d0074ec3bf774178b013b461072108b45085f89305ec64004005b5dc20800518d45",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "key_axis_helpers",
+      "rva": 1094160,
+      "size": 737,
+      "bytes": "8b512c0f57d28b410883fa0272050f28c2eb09f30f1084d0ec00000080782380731c807930007419f30f1049340f2fc1770f0f570d40715c000f2fc877030f28c233c00f2fd00f97c0c3cccccccccccc8b512c0f57d28b410883fa0272050f28c2eb09f30f1084d0ec00000080782380731c807930007419f30f1049340f2fc1770f0f570d40715c000f2fc877030f28c233c00f2fc20f97c0c3cccccccccccc8b512c0f57d28b410883fa0272050f28c2eb09f30f1084d0f000000080782380731c807930007419f30f1049380f2fc1770f0f570d40715c000f2fc877030f28c233c00f2fc20f97c0c3cccccccccccc8b512c0f57d28b410883fa0272050f28c2eb09f30f1084d0f000000080782380731c807930007419f30f1049380f2fc1770f0f570d40715c000f2fc877030f28c233c00f2fd00f97c0c3cccccccccccc8b51180f57d28b410883fa0272050f28caeb09f30f108cd0ec00000080782380732480791c007416f30f1041200f2fc8770c0f570540715c000f2fc176080f2fd17603b001c3f6417801740cf6417a017406b801000000c333c0c3cccccccccc8b51180f57d28b410883fa0272050f28caeb09f30f108cd0ec00000080782380732480791c007416f30f1041200f2fc8770c0f570540715c000f2fc176080f2fca7603b001c3f6819000000001740ff68192000000017406b801000000c333c0c3cccccccccccccccccccccccccccccc8b51180f57d28b410883fa0272050f28caeb09f30f108cd0f000000080782380732480791c007416f30f1041240f2fc8770c0f570540715c000f2fc176080f2fca7603b001c3f681a800000001740ff681aa000000017406b801000000c333c0c3cccccccccccccccccccccccccccccc8b51180f57d28b410883fa0272050f28caeb09f30f108cd0f000000080782380732480791c007416f30f1041240f2fc8770c0f570540715c000f2fc176080f2fd17603b001c3f681c000000001740ff681c2000000017406b801000000c333c0c3",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "movieclip_set_member",
+      "rva": 1167344,
+      "size": 45,
+      "bytes": "558bec538b5d0856ff750c8bf10fb7c3508b168b4264ffd084c0750bff750c8bce53e8490c00005e5b5dc20800",
+      "mask": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "setmember_virtual",
+      "rva": 1127183,
+      "size": 18,
+      "bytes": "e8bc2700008b4d080fb7c053508b11ff5210",
+      "mask": "ffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "name": "pushsetmember_virtual",
+      "rva": 1135743,
+      "size": 16,
+      "bytes": "8b0f85c9740a8b018d75e05652ff5010",
+      "mask": "ffffffffffffffffffffffffffffffff"
+    }
+  ],
+  "vtables": {
+    "MovieClip": 1895204,
+    "Scene": 1897252
+  },
+  "rvas": {
+    "swf_node_update": 1039040,
+    "movieclip_call_method": 1159904,
+    "clip_advance": 1163408,
+    "root_advance_return": 1189732,
+    "mt_seed": 1032384,
+    "mt_next": 1032448,
+    "mt_index": 2466272,
+    "mt_words": 3827312,
+    "rng_descriptor": 3740328,
+    "rng_native_calls": 3740268,
+    "random_n_handler": 1119968,
+    "random_n_raw_return": 1120125,
+    "math_raw_return": 1032784,
+    "crt_process_exit": 1544556
+  }
+}

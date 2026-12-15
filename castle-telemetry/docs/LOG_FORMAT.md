@@ -1,0 +1,88 @@
+# JSON Lines schema 1
+
+For Studio 0.6.0, see [body height and animation playback](ANIMATION.md) for the controls, frame selection and optional unnamed clip readings.
+
+For the 0.5.0 additions, see [actor attributes, targeting rules, weapon stats, frames and pickups](ATTRIBUTES.md). The recording adds optional fields and property changes to the existing container.
+
+> In compact-1 these existing logical streams are stored together inside `.cctlog`. Export them with Castle Telemetry Studio to use the commands below. See [COMPACT_FORMAT.md](COMPACT_FORMAT.md) for the physical container and camera additions.
+
+Logs are stored in `telemetry-logs` beside the running executable, independent of the DLL location. In auto-stop-1, normal game exit closes the logs automatically and STOP files are ignored. With `rng_enabled=1` (default), the matching `.rng` companion uses the binary format in RNG.md; preserve both files.
+
+Each line is one JSON object. The first `session` record defines `qpc_frequency`; timestamps are integer `QueryPerformanceCounter` values. Divide timestamp differences by the frequency to obtain elapsed seconds. They are monotonic process/machine measurements, not UTC, video timecodes or a nominal 30 Hz clock. File names use UTC only for convenience.
+
+`seq` is assigned by the writer and orders the emitted records. Events from different threads can have timestamps out of file order. `context` identifies an observed VM generation. `tick` is a counter of root advancement calls observed within its `SWFNode::Update`, starting at 1 after hooks are installed. It is not a frame counter from rendering and not the count since level start. Context replacement resets the counter under a new context ID. Calls without a matching active update scope have `tick:null`.
+
+| Event | Fields and meaning |
+| --- | --- |
+| session | Schema, clock frequency, supported EXE hash and capture configuration; `build`, `entry_mode` (`cc_plugins` or `dinput8_proxy`), `diagnostic_only`; rng-state-1 adds `rng_enabled`, `rng_format` and `rng_companion_extension` |
+| startup | Flushed startup checkpoint: `stage`, numeric `detail` (hook RVA for `hook_create_begin`), `qpc`; indicates the last reached operation, not a crash diagnosis |
+| diagnostic_complete | Successful startup-only checks; `hooks_installed:false`. No gameplay capture in this mode |
+| disabled | Exact hash/read/byte-guard/install failure; no successful telemetry installation |
+| hooks_installed | Module base and installation timestamp |
+| context | VM address, root address, indexed-name count; addresses are diagnostic only |
+| tick_begin | Root-dispatch boundary; flags bit 0 means the game world was already recognized |
+| entity | `role`, 1-based `slot`, `object`, `allocation_cookie`, telemetry `uid`, named `properties` |
+| tick_end | Snapshot boundary after the original node update and its children return; counts, completeness flags, missing slots, skipped calls and snapshot cost; `scene`, `scene_status`, `scene_id` and the retained secondary `location` label |
+| scene_state | Changed scene evidence: `scene`, `scene_status`, `scene_id`, `location`, `reason`, world, typed level path/ID, loader flag, main/loading function references and main state; see SCENE_STATE.md |
+| call_enter | `call_id`, nearest traced `parent_call_id`, receiver, dispatch name and name ID, declared argc, copied args |
+| call_exit | Matching `call_id`, copied return value, inclusive duration |
+| identity | Observed pool acquisition/reinsertion and resulting UID |
+| property | Optional one-time root/player/enemy property/child diagnostics; flags bit 0 means a child entry |
+| diagnostic | A concrete condition, such as a root advancing outside the expected bracketing pattern |
+| stats | Cumulative drops, copy faults, thread skips, context overflow, unscoped advances and file errors; RNG counters and sampled helper timings are described below |
+| stopped | Capture disabled, writer drained and closed normally |
+| stopped_callbacks_pending | Writer stopped after a two-second drain deadline with callbacks still active; tail incomplete |
+
+A value is an object containing `status`, native numeric `type`, and (when readable) `raw_bits`. Numeric values use `value`; strings include `name_id`, byte-preserving JSON text and `string_status` (0 failed, 1 complete, 2 truncated to 79 bytes). Object values contain their address, cookie and UID where applicable. `undefined` uses type `2147483648` and `value:null`; it is a successfully read AS value, distinct from `status:"missing"` or `"fault"`. NaN/infinity have `value:null` with their original float bits retained. No object is dereferenced by the writer.
+
+`f_Damage` arguments in formal order:
+
+| Index | Name | Representation |
+| --- | --- | --- |
+| 0 | zone | Target object address/cookie/UID |
+| 1 | damage_pow | Typed numeric input |
+| 2 | damage_type | Typed category input |
+| 3 | damage_flags | Typed flag input |
+| 4 | recoil_x | Typed numeric input |
+| 5 | recoil_y | Typed numeric input |
+
+The supplied script returns `undefined` on early exits; an undefined return is meaningful. Input damage is not necessarily the health decrement after resistance or other script logic. The call's duration includes nested game calls and observer work. `parent_call_id` refers to the nearest recorded/selected ancestor; it is not a complete AS call stack. A dropped parent record can leave a reference without its parent event.
+
+The first live capture also includes three-argument `f_Damage` calls. `argc` and `args` describe the arguments actually supplied; omitted formals are not fabricated. In scene-state-1, `f_ChangeLevel` is automatically selected for tracing, subject to the call budget, so its destination request and return are observable with an existing INI.
+
+`scene_state` and its associated `tick_end` share `(context, scene_id)`. `scene` is the complete script-path basename without extension (or null); `scene_status` is `loading`, `loaded` or `unknown`. The older secondary `location` labels remain `map`, `level`, `loading`, `other` and `unknown`. Loading names describe the requested destination. This is not proof of a particular PAK file being open. Scene IDs are local to a context generation; zero means no associated evidence. Read SCENE_STATE.md for classification rules and mod limitations. Older captures lack these fields and cannot be relabeled reliably from missing entities alone.
+
+## Completeness flags
+
+`tick_end.flags` is a bitmask:
+
+| Value | Meaning |
+| --- | --- |
+| 1 | Interned name indexing still catching up |
+| 2 | Configured world path unavailable |
+| 4 | `total_enemies` absent/unreadable/non-numeric |
+| 8 | Enemy count exceeds configured cap |
+| 16 | Snapshot budget reached; remaining slots not sampled |
+| 32 | Entity record could not be queued (or object not readable) |
+| 64 | More than one root advance within the same node wrapper; only final state was sampled |
+| 128 | Root, native incarnation or name table changed during the update; no entity snapshot taken |
+
+`entity.flags`: bit 0 player (otherwise enemy), bit 1 identity cache exhausted. Missing `p2`–`p4` in a solo session is normal and contributes to `missing_slots`; it does not imply active-player loss. Inactive `eN` entries remain logged, deliberately exposing persisted values.
+
+`call_enter.flags`: bit 0 no matched simulation scope, bit 1 args truncated to the first 12. `call_exit.flags` bit 0 has the same scope meaning. The default cap is 128 selected entries per tick per context; exits for accepted entries remain paired when possible. Calls before a tick share the initial budget until the first observed advance. Every full queue/CAS-contention failure increments `dropped_records`; records are never silently represented as complete. Normal exit now requests a final drain and waits up to three seconds for the worker. Abrupt termination or an expired exit wait can lose queued/buffered records or leave a partial record; the routine flush interval is 250 ms, not a guarantee on lost-data duration.
+
+auto-stop-1 session records add `shutdown_mode:"normal_process_exit"` and `exit_wait_ms:3000`. Final stats (`stopped` or `stopped_callbacks_pending`) add `stop_reason` (`normal_process_exit`, `file_error`, or `stop_requested`). `process_exit_code` is present when the native exit hook ran. `stopped_callbacks_pending` means the existing two-second callback drain limit expired; the RNG End is then marked incomplete. A normal-exit reason describes how stopping was requested, not proof of absence of earlier drops/errors. Schema 1 and RNG format CCTRNG01 are unchanged.
+
+## Identifier interpretation
+
+Use `(session file, context, uid)` for analysis. Raw addresses and `eN` slots are reusable. `allocation_cookie` is the native MovieClip incarnation counter at `+0xe8`; it changes on native allocation, not necessarily on script pool reuse. Telemetry UIDs additionally change after observed `f_NewEnemy` returns and inactive-to-active transitions. `f_InsertEnemy` verifies the resulting slot and avoids double-counting a preceding pool acquisition. New allocations observed through argument capture can consume UIDs before first entity sampling; gaps are normal.
+
+This scheme is provisional for modified scripts: aliases, renamed spawn functions and an entire deactivate/reactivate cycle between snapshots can escape its lifecycle hooks. The identity cache holds 2,048 distinct pointers per context and does not evict historical entries. Exhaustion emits UID 0 with the entity flag; the validator does not accept that as a valid enemy ID. Context capacity is 64; additional contexts are skipped and counted.
+
+## RNG counters
+
+`stats` adds `rng_records`, `rng_draws`, `rng_random_calls`, `rng_reseeds`, `rng_dropped`, `rng_read_faults`, `rng_overlaps`, `rng_descriptor_mismatches` and `rng_file_errors`. The independent binary sequence identifies RNG loss; RNG events are not expanded into JSON on the game thread. When RNG is disabled the counters remain zero and no companion is created.
+
+`rng_profile_samples`, `rng_profile_qpc`, and `rng_profile_max_qpc` describe 1-in-256 samples of MT-draw and RandomN observer helpers. Divide QPC by the session frequency for elapsed time. These counters exclude original RNG work, hook wrapper/FP-save cost, periodic checkpoints and writer cost; they are not total overhead. See RNG.md for complete record fields, conversion rules and validation limits.
+
+In rng-state-2, `rng_initialization_observations` counts informational reads while the verified initial seed runs before descriptor publication. It is not a drop/fault counter. RNG End data word 11 carries the same count; flag 512 marks the associated seed/checkpoints. Historical rng-state-1 files retain their original mismatch counter and incomplete marker; see RNG_LIVE_CAPTURE.md.

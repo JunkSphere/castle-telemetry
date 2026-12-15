@@ -1,0 +1,320 @@
+//! A display node can be a level object, an attached movie or an actor that
+//! already has an entity record. Placement names alone cannot distinguish them.
+use super::super::tree::{inv, mul};
+use super::*;
+pub(super) type ActorKey = (u32, i32);
+pub(super) fn actor_key(v: &Value) -> Option<ActorKey> {
+    let cookie = u32::try_from(v["allocation_cookie"].as_u64()?).ok()?;
+    let depth = i32::try_from(v["display_depth"].as_i64()?).ok()?;
+    (cookie != 0).then_some((cookie, depth))
+}
+#[derive(Default, Clone)]
+pub(super) struct Ink {
+    pub external: bool,
+    pub actor: Option<ActorKey>,
+    pub stencil: Option<usize>,
+    pub opacity: f32,
+    pub colour: artwork::Colour,
+    pub(super) masks: Vec<usize>,
+}
+#[derive(Default)]
+pub(super) struct Plan {
+    pub info: Vec<Ink>,
+    pub stencils: BTreeMap<usize, Vec<usize>>,
+    pub actors: BTreeSet<ActorKey>,
+    pub external: usize,
+}
+impl Plan {
+    pub fn build(w: &World, tree: &Tree, records: &[Value]) -> Self {
+        let keys: BTreeSet<_> = records
+            .iter()
+            .filter(|v| v["event"] == "entity")
+            .filter_map(actor_key)
+            .collect();
+        let mut plan = Self {
+            info: Vec::with_capacity(tree.nodes.len()),
+            ..Default::default()
+        };
+        // A mask covers subsequent siblings through its inclusive clip depth.
+        // Descendants inherit their parent's mask stack. A mask's own geometry
+        // can never appear as painted content.
+        let mut active = BTreeMap::<usize, Vec<(usize, i32)>>::new();
+        for (i, node) in tree.nodes.iter().enumerate() {
+            let mut ink = Ink {
+                opacity: 1.,
+                ..Default::default()
+            };
+            if let Some(pi) = node.parent {
+                let parent = &tree.nodes[pi];
+                ink = plan.info[pi].clone();
+                if let Some(spans) = active.get_mut(&pi) {
+                    spans.retain(|&(_, end)| node.depth <= end);
+                    for &(index, _) in spans.iter() {
+                        if ink.masks.len() >= 8 {
+                            ink.opacity = 0.;
+                            break;
+                        }
+                        ink.masks.push(index);
+                    }
+                }
+                // A source symbol resolves inside its own movie dictionary.
+                // In particular an externally loaded character can keep the ID
+                // of a one-frame level placeholder while running 254 frames.
+                if node.clip
+                    && !node.game
+                    && node.total > 0
+                    && w.clips
+                        .get(&node.symbol)
+                        .is_none_or(|c| c.len() != usize::from(node.total))
+                {
+                    ink.external = true;
+                }
+                let key = (node.life, node.depth);
+                if node.clip && !node.game && keys.contains(&key) {
+                    if !ink.external && node.total > 0 && w.clips.contains_key(&node.symbol) {
+                        ink.actor = Some(key);
+                        plan.actors.insert(key);
+                    } else {
+                        ink.external = true;
+                    }
+                }
+                if !ink.external {
+                    let symbol = (parent.parent.is_some() || parent.game).then_some(parent.symbol);
+                    if let Some((end, opacity, colour)) =
+                        w.paint_info(symbol, parent.frame, node.depth, node.symbol)
+                    {
+                        if end > node.depth {
+                            ink.stencil = Some(i);
+                            active.entry(pi).or_default().push((i, end));
+                        } else {
+                            ink.opacity *= opacity;
+                            ink.colour = ink.colour.compose(colour);
+                        }
+                    }
+                }
+            }
+            if ink.external {
+                plan.external += 1;
+            } else if let Some(mask) = ink.stencil
+                && !node.clip
+            {
+                plan.stencils.entry(mask).or_default().push(i);
+            }
+            plan.info.push(ink);
+        }
+        plan
+    }
+
+    // Build the cache key from relative transforms so moving the camera or a
+    // whole masked object does not invalidate every individual texture.
+    pub fn masks(
+        &self,
+        tree: &Tree,
+        enabled: &[bool],
+        leaf: usize,
+    ) -> Option<Vec<artwork::MaskGroup>> {
+        let indices = &self.info[leaf].masks;
+        if indices.is_empty() {
+            return Some(Vec::new());
+        }
+        let to_local = inv(tree.nodes[leaf].matrix)?;
+        let mut groups = Vec::with_capacity(indices.len());
+        let mut remaining = 128usize;
+        for idx in indices {
+            let parts = self.stencils.get(idx)?;
+            remaining = remaining.checked_sub(parts.len())?;
+            let mut group = Vec::with_capacity(parts.len());
+            for &part in parts {
+                if !enabled[part] {
+                    continue;
+                }
+                let n = &tree.nodes[part];
+                let coeff = mul(to_local, n.matrix);
+                if !coeff.iter().all(|f| f.is_finite() && f.abs() < 1e8) {
+                    return None;
+                }
+                group.push((n.symbol, coeff.map(f64::to_bits)));
+            }
+            // Hidden or unavailable masks fail closed.
+            if group.is_empty() {
+                return None;
+            }
+            groups.push(group);
+        }
+        Some(groups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn fixture() -> (World, Tree, Vec<Value>) {
+        let child = |id, depth, mask, alpha| json!({"id":id,"depth":depth,"name":"","mask":mask,"transform":[1,0,0,1,0,0],"tint":{"multiplier":[1,1,1,alpha],"offset":[0,0,0,0]}});
+        let w:World=serde_json::from_value(json!({
+            "items":[],"clips":{"20":[[child(30,3,6,1),child(40,4,0,1),child(50,7,0,0)]],"10":[[]],"40":[[]]},
+            "shapes":{},"omitted":0,"rect":[0,0,100,100]})).unwrap();
+        let mut nodes = vec![];
+        let mut add = |parent, symbol, slot: i32, total, life, game| {
+            let index = nodes.len();
+            nodes.push(Node {
+                parent,
+                symbol,
+                depth: slot - 16384,
+                life,
+                frame: u16::from(total > 0),
+                total,
+                clip: total > 0,
+                own_visible: true,
+                visible: true,
+                game,
+                matrix: [1., 0., 0., 1., 0., 0.],
+                order: 0,
+                key: index as u64,
+                level: 0,
+            });
+        };
+        add(None, 0, 1, 1, 1, true);
+        add(Some(0), 10, 1, 12, 21, false);
+        add(Some(1), 30, 1, 0, 0, false);
+        add(Some(0), 20, 2, 1, 22, false);
+        add(Some(3), 30, 3, 0, 0, false);
+        add(Some(3), 40, 4, 1, 0, false);
+        add(Some(5), 50, 2, 0, 0, false);
+        add(Some(3), 50, 7, 0, 0, false);
+        add(Some(0), 30, 8, 0, 0, false);
+        (
+            w,
+            Tree {
+                nodes,
+                world_only: false,
+            },
+            vec![
+                json!({"event":"entity","allocation_cookie":21,"display_depth":-16383}),
+                json!({"event":"entity","allocation_cookie":22,"display_depth":-16382}),
+            ],
+        )
+    }
+    #[test]
+    fn movie_dictionary_and_actor_ownership_are_per_instance() {
+        let (w, t, events) = fixture();
+        let plan = Plan::build(&w, &t, &events);
+        assert!(plan.info[1].external && plan.info[2].external);
+        assert!(!plan.info[8].external && plan.info[8].stencil.is_none());
+        assert_eq!(plan.actors, BTreeSet::from([(22, -16382)]));
+        assert_eq!(plan.info[6].actor, Some((22, -16382)));
+        assert!(
+            Plan::build(
+                &w,
+                &t,
+                &[json!({"event":"entity","allocation_cookie":22,"display_depth":20})]
+            )
+            .actors
+            .is_empty()
+        );
+        assert!(Plan::build(&w, &t, &[]).info[2].external);
+    }
+    #[test]
+    fn mask_range_follows_depth_and_ancestor_visibility() {
+        let (w, mut t, events) = fixture();
+        let plan = Plan::build(&w, &t, &events);
+        let mut visible = vec![true; t.nodes.len()];
+        assert_eq!(plan.info[4].stencil, Some(4));
+        assert!(plan.info[7].masks.is_empty() && plan.info[7].opacity == 0.);
+        let key = plan.masks(&t, &visible, 6).unwrap();
+        assert_eq!(key.len(), 1);
+        assert_eq!(key[0][0].0, 30);
+        for n in &mut t.nodes {
+            n.matrix[4] += 55.;
+        }
+        assert_eq!(plan.masks(&t, &visible, 6).unwrap(), key);
+        t.nodes[6].matrix[4] += 22.;
+        assert_ne!(plan.masks(&t, &visible, 6).unwrap(), key);
+        visible[4] = false;
+        assert!(plan.masks(&t, &visible, 6).is_none());
+    }
+
+    #[test]
+    #[ignore = "Set CT_VANILLA_LEVEL58 to the 155704 artwork recording"]
+    fn level58_actor_and_mask_regression() {
+        let mut session = Session::open(
+            &PathBuf::from(std::env::var_os("CT_VANILLA_LEVEL58").unwrap()),
+            |_| {},
+        )
+        .unwrap();
+        let info = session.info.clone();
+        let w = info
+            .assets
+            .as_ref()
+            .unwrap()
+            .manifest
+            .scenes
+            .iter()
+            .find(|s| s.name == "level58")
+            .unwrap()
+            .world
+            .as_ref()
+            .unwrap();
+        for tick in [4701, 8631, 4701] {
+            let index = info
+                .ticks
+                .iter()
+                .position(|t| t.context == 10 && t.tick == tick)
+                .unwrap();
+            let d = session.detail(index).unwrap();
+            let tree = Tree::read(&d.records).unwrap().unwrap();
+            let p = Plan::build(w, &tree, &d.records);
+            let visible = allowed(&tree, &BTreeSet::new(), &BTreeSet::new());
+            let mut enemy = 0;
+            for v in d
+                .records
+                .iter()
+                .filter(|v| v["event"] == "entity" && v["role"] == "enemy")
+            {
+                let key = actor_key(v).unwrap();
+                let pos = tree
+                    .nodes
+                    .iter()
+                    .position(|n| (n.life, n.depth) == key)
+                    .unwrap();
+                enemy += 1;
+                if tick == 4701 {
+                    assert!(p.info[pos].external && !p.actors.contains(&key));
+                } else {
+                    assert_eq!(p.info[pos].actor, Some(key));
+                    assert!(!p.info[pos].external);
+                }
+            }
+            assert_eq!(enemy, if tick == 4701 { 8 } else { 7 });
+            let mut masked = 0;
+            let mut tested = 0;
+            for (i, n) in tree.nodes.iter().enumerate() {
+                if n.symbol == 412 && visible[i] && !n.clip && !p.info[i].external {
+                    assert!(p.info[i].stencil.is_some());
+                    masked += 1;
+                }
+                if !n.clip && visible[i] && !p.info[i].masks.is_empty() && !p.info[i].external {
+                    let groups = p.masks(&tree, &visible, i).unwrap();
+                    if let Ok(tile) = w.masked_leaf(n.symbol, &groups) {
+                        tested += 1;
+                        assert!(
+                            tile.rgba
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .any(|pixel| pixel[3] == 0)
+                        );
+                    }
+                }
+            }
+            if tick == 8631 {
+                assert_eq!(masked, 5);
+                assert!(tested > 0);
+            }
+            println!(
+                "tick {tick}: {enemy} actor matches, {} foreign nodes excluded, {masked} mask shapes, {tested} clipped leaves",
+                p.external
+            );
+        }
+    }
+}

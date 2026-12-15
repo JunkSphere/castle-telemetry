@@ -1,0 +1,648 @@
+use super::{
+    actors::Index,
+    locate::{self, Target},
+    movie::Movie,
+    pak, render,
+};
+use crate::{
+    assets::{self, Image, Manifest, Sprite},
+    container::{Container, hex},
+};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Default, Serialize)]
+pub struct Report {
+    pub scenes: usize,
+    pub images: usize,
+    pub sprite_rules: usize,
+    pub lines: usize,
+    pub waypoints: usize,
+    pub skipped: Vec<String>,
+    pub details: Vec<String>,
+}
+impl Report {
+    pub fn summary(&self) -> String {
+        format!(
+            "{} scenes, {} images, {} character rules, {} BSP lines, {} waypoints, {} skipped",
+            self.scenes,
+            self.images,
+            self.sprite_rules,
+            self.lines,
+            self.waypoints,
+            self.skipped.len()
+        )
+    }
+}
+pub fn default_data(input: &Path) -> Option<PathBuf> {
+    let mut dir = input.parent()?;
+    if dir.file_name()?.eq_ignore_ascii_case("ready") {
+        dir = dir.parent()?;
+    }
+    if !dir.file_name()?.eq_ignore_ascii_case("telemetry-logs") {
+        return None;
+    }
+    let path = dir.parent()?.join("data");
+    path.is_dir().then_some(path)
+}
+pub fn ready_path(input: &Path) -> Result<PathBuf> {
+    let mut stem = input
+        .file_stem()
+        .context("Missing recording name")?
+        .to_owned();
+    stem.push("-art.cctlog");
+    Ok(input
+        .parent()
+        .context("Missing logs folder")?
+        .join("ready")
+        .join(stem))
+}
+
+#[derive(Default)]
+pub(super) struct Builder {
+    pub(super) manifest: Manifest,
+    blobs: assets::Blobs,
+    hashes: BTreeMap<String, String>,
+    pub(super) report: Report,
+    // Source mapping is independent of identical thumbnail pixels.
+    pub(super) movies: BTreeMap<(u32, u64), (String, u16)>,
+    pub(super) dynamic: BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+impl Builder {
+    fn restore(&mut self, catalog: assets::Catalog, input: &mut Container) -> Result<()> {
+        // Keep existing backgrounds, geometry and static rules. Rebuild the
+        // animation pages from verified PAKs in a NEW output only.
+        let keep: std::collections::BTreeSet<_> = catalog
+            .manifest
+            .scenes
+            .iter()
+            .flat_map(|s| s.layers.iter().map(|l| l.image.as_str()))
+            .chain(
+                catalog
+                    .manifest
+                    .sprites
+                    .iter()
+                    // An animated FX rule references a page as its placeholder.
+                    // Its sheet will be regenerated with the other animations.
+                    .filter(|s| !(crate::session::is_effect(&s.role) && s.animation.is_some()))
+                    .map(|s| s.image.as_str()),
+            )
+            .collect();
+        let mut images = Vec::new();
+        let mut seen = BTreeMap::new();
+        for img in catalog
+            .manifest
+            .images
+            .iter()
+            .filter(|i| keep.contains(i.id.as_str()))
+        {
+            let mut i = img.clone();
+            if let Some(&offset) = seen.get(&i.sha256) {
+                i.offset = offset;
+            } else {
+                let data = catalog.load(input, &i.sha256)?;
+                i.offset = self.blobs.push(&data)?;
+                seen.insert(i.sha256.clone(), i.offset);
+                self.hashes.insert(i.sha256.clone(), i.id.clone());
+            }
+            images.push(i);
+        }
+        let mut manifest = catalog.manifest;
+        manifest.images = images;
+        self.report.scenes = manifest.scenes.len();
+        self.report.lines = manifest.scenes.iter().map(|s| s.lines.len()).sum();
+        self.report.waypoints = manifest.scenes.iter().map(|s| s.points.len()).sum();
+        self.report.details.push(format!(
+            "Kept {} previously embedded scenes",
+            self.report.scenes
+        ));
+        self.manifest = manifest;
+        Ok(())
+    }
+    pub(super) fn character(
+        &mut self,
+        image: render::Image,
+        source: &str,
+        portrait: bool,
+    ) -> Result<Sprite> {
+        ensure!(!image.size.contains(&0), "Empty character image");
+        if !image.warnings.is_empty() && self.report.details.len() < 100 {
+            self.report
+                .details
+                .push(format!("{source}   {}", image.warnings.join(", ")));
+        }
+        let digest = hex(&Sha256::digest(&image.png));
+        let key = if let Some(id) = self.hashes.get(&digest) {
+            id.clone()
+        } else {
+            let id = format!("actor-{source}-{}", &digest[..16]);
+            ensure!(
+                !self.manifest.images.iter().any(|i| i.id == id),
+                "Character ID conflict"
+            );
+            let offset = self.blobs.push(&image.png)?;
+            self.hashes.insert(digest.clone(), id.clone());
+            self.manifest.images.push(Image {
+                id: id.clone(),
+                sha256: digest,
+                offset,
+                length: image.png.len() as u64,
+                file: String::new(),
+            });
+            id
+        };
+        let [l, t, r, b] = image.rect;
+        let w = r - l;
+        let h = b - t;
+        let scale = if portrait {
+            54. / h
+        } else {
+            1.0 // already converted from twips to world units in render::draw
+        };
+        let pivot = if portrait {
+            [0.5, 1.]
+        } else {
+            [(-l / w).clamp(0., 1.), (-t / h).clamp(0., 1.)]
+        };
+        Ok(Sprite {
+            animation: None,
+            image: key,
+            role: String::new(),
+            scene: String::new(),
+            properties: BTreeMap::new(),
+            size: [w * scale, h * scale],
+            pivot,
+        })
+    }
+    pub fn sheet(&mut self, id: String, png: Vec<u8>) -> Result<()> {
+        ensure!(
+            !self.manifest.images.iter().any(|i| i.id == id),
+            "Animation page ID conflict"
+        );
+        let digest = hex(&Sha256::digest(&png));
+        self.manifest.images.push(Image {
+            id,
+            sha256: digest,
+            file: String::new(),
+            offset: self.blobs.push(&png)?,
+            length: png.len() as u64,
+        });
+        Ok(())
+    }
+    fn add(
+        &mut self,
+        bytes: &[u8],
+        hash: &str,
+        target: &Target,
+        strings: &BTreeMap<u16, String>,
+    ) -> Result<()> {
+        let body = pak::decode(bytes)?;
+        let mut movie = Movie::localised(&body, strings)?;
+        let view = movie.view()?;
+        let name = target.names.first().context("No scene name")?;
+        let mut scene = movie.geometry(view, name)?;
+        if let Some(names) = self.dynamic.get(&name.to_ascii_lowercase()) {
+            movie.omit_actors(view, names);
+        }
+        // Do not bake a failed scene into one unfilterable first-frame image.
+        let dimensions = match movie.world(view) {
+            Ok(world) => {
+                let details = format!(
+                    "{} placements, {} shapes, {} sprites, {} omitted",
+                    world.items.len(),
+                    world.shapes.len(),
+                    world.clips.len(),
+                    world.omitted
+                );
+                scene.world = Some(world);
+                details
+            }
+            Err(e) if !scene.lines.is_empty() || !scene.points.is_empty() => {
+                format!("geometry only ({e})")
+            }
+            Err(e) => return Err(e),
+        };
+        let symbol = if view.map { "map" } else { "game" };
+        let matched = if target.hashes.contains(hash) {
+            "matched capture fingerprint"
+        } else {
+            "matched by name"
+        };
+        scene.source = format!(
+            "Local PAK SHA-256 {hash}, {matched}, {symbol} {} frame {}",
+            view.id,
+            view.frame + 1
+        );
+        // Isolate bad geometry and invalid transforms to one scene.
+        let mut probe = Manifest {
+            version: 1,
+            scenes: vec![scene],
+            ..Default::default()
+        };
+        probe.validate()?;
+        let mut scene = probe.scenes.pop().unwrap();
+        self.report.lines += scene.lines.len();
+        self.report.waypoints += scene.points.len();
+        self.report.scenes += 1;
+        self.report.details.push(format!(
+            "{name}  {dimensions}  {} lines, {} waypoints, {matched}",
+            scene.lines.len(),
+            scene.points.len()
+        ));
+        for alias in target.names.iter().skip(1) {
+            let mut entry = scene.clone();
+            entry.name = alias.clone();
+            self.manifest.scenes.push(entry);
+        }
+        scene.name.clone_from(name);
+        self.manifest.scenes.push(scene);
+        Ok(())
+    }
+}
+
+fn preserves_poses(
+    rules: &[Sprite],
+    previous: &[crate::animation::Animation],
+    next: &Manifest,
+) -> bool {
+    let key = |s: &Sprite| {
+        (
+            s.role.clone(),
+            s.scene.clone(),
+            serde_json::to_string(&s.properties).unwrap_or_default(),
+        )
+    };
+    let indexes: BTreeMap<_, _> = next
+        .sprites
+        .iter()
+        .filter_map(|s| Some((key(s), s.animation?)))
+        .collect();
+    rules.iter().all(|s| {
+        let Some(id) = s.animation else {
+            return true;
+        };
+        let Some(new) = indexes.get(&key(s)).and_then(|&n| next.animations.get(n)) else {
+            return false;
+        };
+        let old = &previous[id];
+        new.total == old.total
+            && old.poses.iter().all(|(root, pose)| {
+                new.poses.get(root).is_some_and(|p| {
+                    p.period == pose.period
+                        && p.body_total == pose.body_total
+                        && pose.tiles.keys().all(|key| p.tiles.contains_key(key))
+                })
+            })
+    })
+}
+
+pub fn embed(
+    input: &Path,
+    root: &Path,
+    output: &Path,
+    automatic: bool,
+    mut progress: impl FnMut(&str),
+) -> Result<Report> {
+    ensure!(
+        !output.exists(),
+        "An artwork copy with this name already exists"
+    );
+    let clock = std::time::Instant::now();
+    progress("Finding recorded scene visits…");
+    let mut c = Container::open(input)?;
+    let mut actors = Index::default();
+    let mut targets = locate::scan_with_actors(&mut c, automatic, &mut actors)?;
+    let scan = clock.elapsed();
+    // Retain the scene set before the artwork path prunes reused scenes.
+    let mut candidates = targets.clone();
+    let mut evidence = BTreeMap::<String, String>::new();
+    for k in targets.keys() {
+        evidence.insert(k.clone(), "recorded scene".into());
+    }
+    for (k, t) in &actors.sources {
+        if k == "main" || actors.paranoid && !t.hashes.is_empty() {
+            evidence.insert(k.clone(), "recorded source".into());
+            if !t.hashes.is_empty() || !candidates.contains_key(k) {
+                candidates.insert(k.clone(), t.clone());
+            }
+        }
+    }
+    candidates.entry("main".into()).or_default();
+    evidence
+        .entry("main".into())
+        .or_insert_with(|| "local MAIN candidate".into());
+    if actors.paranoid {
+        for k in &actors.recorded_movies {
+            candidates.entry(k.clone()).or_default();
+            evidence
+                .entry(k.clone())
+                .or_insert_with(|| "SWF argument".into());
+        }
+    }
+    let data = locate::Library::open(root, &candidates)?;
+    let mut builder = Builder::default();
+    builder.manifest.version = 1;
+    let strings = super::locale::english(root).unwrap_or_default();
+    builder.report.details.push(if strings.is_empty() {
+        "English ntext table unavailable for this folder or executable".into()
+    } else {
+        "English ntext labels from the matching local executable".into()
+    });
+    let mut refreshed = 0;
+    if let Some(mut bundle) = assets::catalog(&mut c)? {
+        // Existing embedded worlds may contain only the inner game list or a
+        // single raster. Upgrade only a verified match, retaining prior data
+        // when the mod, version or source of a custom layer is uncertain.
+        for (stem, target) in &targets {
+            let Some(hash) = target.hashes.first().filter(|_| target.hashes.len() == 1) else {
+                continue;
+            };
+            let prefix = format!("Local PAK SHA-256 {hash},");
+            let needs_symbols = |s: &assets::Scene| {
+                target.names.contains(&s.name)
+                    && s.source.starts_with(&prefix)
+                    && s.world
+                        .as_ref()
+                        .is_none_or(|w| w.stage.is_empty() || w.art_revision < 3)
+            };
+            if !bundle.manifest.scenes.iter().any(needs_symbols) {
+                continue;
+            }
+            progress(&format!("Reading level symbols for {stem}…"));
+            let replacement = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<super::World> {
+                    let (bytes, actual) = data.read(stem, target, true)?;
+                    ensure!(actual == *hash, "Different PAK");
+                    let body = pak::decode(&bytes)?;
+                    let movie = Movie::localised(&body, &strings)?;
+                    movie.world(movie.view()?)
+                },
+            ))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Unable to decode the level library")));
+            match replacement {
+                Ok(w) => {
+                    for scene in bundle
+                        .manifest
+                        .scenes
+                        .iter_mut()
+                        .filter(|s| needs_symbols(s))
+                    {
+                        scene.world = Some(w.clone());
+                        scene.layers.clear();
+                        refreshed += 1;
+                        builder.report.details.push(format!(
+                            "{}   {} shapes, {} sprites from matching PAK",
+                            scene.name,
+                            w.shapes.len(),
+                            w.clips.len()
+                        ));
+                    }
+                }
+                Err(e) => builder
+                    .report
+                    .skipped
+                    .push(format!("{stem}   Kept existing scene ({e})")),
+            }
+        }
+        builder.restore(bundle, &mut c)?;
+        targets.retain(|_, t| {
+            t.names
+                .retain(|n| !builder.manifest.scenes.iter().any(|s| s.name == *n));
+            !t.names.is_empty()
+        });
+    }
+    for id in &actors.field_ids {
+        if let Some(label) = strings.get(id) {
+            builder
+                .manifest
+                .field_strings
+                .entry(*id)
+                .or_insert_with(|| label.clone());
+        }
+    }
+    let mut movies_added = 0;
+    for stem in data.screens() {
+        let sky = stem.starts_with("sky");
+        if if sky {
+            actors.sky_lengths.is_empty()
+        } else {
+            !actors.screens
+        } {
+            continue;
+        }
+        if builder.manifest.movies.contains_key(stem) {
+            continue;
+        }
+        progress(&format!("Checking {stem} display symbols…"));
+        let stage = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<Option<super::World>> {
+                let (bytes, _) = data.read(stem, &Target::default(), false)?;
+                let raw = pak::decode(&bytes)?;
+                let movie = Movie::localised(&raw, &strings)?;
+                if sky
+                    && !actors.sky_lengths.iter().any(|&n| {
+                        n > 0
+                            && movie.frame(0, n as usize - 1).is_some()
+                            && movie.frame(0, n as usize).is_none()
+                    })
+                {
+                    return Ok(None);
+                }
+                Ok(Some(movie.world(super::movie::View {
+                    id: 0,
+                    frame: 0,
+                    map: false,
+                })?))
+            },
+        ))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Stage decode failed")));
+        match stage {
+            Ok(Some(w)) => {
+                builder.report.details.push(format!(
+                    "{stem}   {} stage frames, {} shapes, {} clips from the selected data folder",
+                    w.stage.len(),
+                    w.shapes.len(),
+                    w.clips.len()
+                ));
+                builder.manifest.movies.insert(stem.to_owned(), w);
+                movies_added += 1;
+            }
+            Err(e) => builder.report.skipped.push(format!("{stem}   {e}")),
+            Ok(None) => {}
+        }
+    }
+    let before = builder.report.scenes;
+    let prior = std::mem::take(&mut builder.manifest.sprites);
+    let films = std::mem::take(&mut builder.manifest.animations);
+    actors.level_sprites(&mut builder, &data, automatic, &mut progress);
+    let count = targets.len();
+    for (i, (stem, target)) in targets.into_iter().enumerate() {
+        progress(&format!("Preparing {stem} ({}/{count})…", i + 1));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            let (bytes, hash) = data.read(&stem, &target, automatic)?;
+            builder.add(&bytes, &hash, &target, &strings)
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Could not extract the level symbols")));
+        if let Err(e) = result {
+            builder.report.skipped.push(format!("{stem}  {e:#}"));
+        }
+    }
+    actors.add(&mut builder, &data, automatic, &mut progress);
+    let new_sprites = builder.manifest.sprites.len();
+    // Keep earlier poses whose source is no longer available. Prefer a
+    // regenerated rule where we could verify the current movie.
+    if !prior.is_empty() {
+        let mut known = std::collections::BTreeSet::new();
+        let key = |s: &Sprite| {
+            (
+                s.role.clone(),
+                s.scene.clone(),
+                serde_json::to_string(&s.properties).unwrap_or_default(),
+            )
+        };
+        for s in &builder.manifest.sprites {
+            known.insert(key(s));
+        }
+        for s in &prior {
+            // Animated FX get their new rules when their sheets are ready.
+            if crate::session::is_effect(&s.role) && s.animation.is_some() {
+                continue;
+            }
+            if known.insert(key(s)) {
+                let mut copy = s.clone();
+                copy.animation = None;
+                builder.manifest.sprites.push(copy);
+            }
+        }
+    }
+    // Rendering failures of individual frames are reported in motion.rs.
+    // An I/O failure while writing whole sheets must never silently publish a
+    // static-only file, or overwrite a user's earlier animated recording.
+    let prepared = clock.elapsed();
+    actors.animate(&mut builder, &data, automatic, &mut progress)?;
+    let animated = clock.elapsed();
+    if !films.is_empty() {
+        ensure!(
+            preserves_poses(&prior, &films, &builder.manifest),
+            "Regeneration would lose existing animation frames. Use the original data folder. Your previous recording is unchanged."
+        );
+    }
+    if actors.paranoid {
+        progress("Archiving SWF action tags for paranoid recording…");
+        for (stem, _) in builder.movies.values() {
+            if data.has(stem) {
+                evidence
+                    .entry(stem.clone())
+                    .or_insert_with(|| "actor binding".into());
+            }
+        }
+        for k in builder
+            .manifest
+            .movies
+            .keys()
+            .filter(|k| !k.starts_with('@'))
+        {
+            evidence
+                .entry(k.clone())
+                .or_insert_with(|| "matching stage candidate".into());
+        }
+    } else {
+        progress("Archiving matching MAIN and visited level DoAction blocks…");
+    }
+    {
+        builder.manifest.script_gaps.clear();
+        super::scripts::collect(
+            actors.paranoid,
+            &data,
+            &candidates,
+            &evidence,
+            &mut builder.report,
+            &mut builder.manifest,
+        );
+    }
+    builder.report.sprite_rules = builder.manifest.sprites.len();
+    ensure!(
+        !builder.manifest.scripts.is_empty()
+            || movies_added > 0
+            || refreshed > 0
+            || builder.report.scenes > before
+            || new_sprites > 0
+            || !builder.manifest.animations.is_empty(),
+        "No matching level artwork or geometry. No new character sprites. {}",
+        builder.report.skipped.join(" | ")
+    );
+    builder.report.images = builder.manifest.images.len();
+    progress("Writing the shareable copy…");
+    assets::write_embedded(&mut c, &builder.manifest, &mut builder.blobs, output)?;
+    builder.report.details.push(format!(
+        "Scan {:.2} s, prepare {:.2} s, render {:.2} s, save {:.2} s",
+        scan.as_secs_f32(),
+        (prepared - scan).as_secs_f32(),
+        (animated - prepared).as_secs_f32(),
+        (clock.elapsed() - animated).as_secs_f32()
+    ));
+    Ok(builder.report)
+}
+
+/// Run only for the recording named by the plugin. No directory polling,
+/// background service, game modification or network calls.
+pub fn finish(input: &Path) -> Result<Report> {
+    let dir = input.parent().context("Missing game folder")?;
+    ensure!(
+        dir.file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("telemetry-logs"))
+            && input
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("cctlog"))
+            && input
+                .file_name()
+                .is_some_and(|s| s.to_string_lossy().starts_with("telemetry-")),
+        "Expected a native telemetry capture"
+    );
+    let output = ready_path(input)?;
+    let ready = output.parent().context("Missing ready directory")?;
+    fs::create_dir_all(ready)?;
+    ensure!(!output.exists(), "Artwork copy already exists");
+    let data = dir
+        .parent()
+        .context("Missing Castle Crashers folder")?
+        .join("data");
+    assets::room(ready, input.metadata()?.len())?;
+    let start = std::time::Instant::now();
+    let mut last = String::new();
+    let result = embed(input, &data, &output, true, |s| {
+        last = s.to_owned();
+    });
+    let timing = format!(
+        "Auto artwork v{} • {:.2} s • {} workers • {last}",
+        env!("CARGO_PKG_VERSION"),
+        start.elapsed().as_secs_f64(),
+        super::work::workers()
+    );
+    let message = match &result {
+        Ok(report) => format!(
+            "{}\n{}\n{}",
+            report.summary(),
+            report.details.join("\n"),
+            report.skipped.join("\n")
+        ),
+        Err(e) => format!(
+            "Artwork could not be embedded. {e:#}\nThe original recording is unchanged. Select the original in Studio and use Auto artwork to try again."
+        ),
+    };
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output.with_extension("txt"))
+    {
+        let _ = writeln!(f, "{message}\n{timing}");
+    }
+    result
+}

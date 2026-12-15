@@ -1,0 +1,273 @@
+use crate::container::{ReadSeek, u32le, u64le};
+use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+pub const DEFAULT_LIMIT: u64 = 19_000_000;
+const HEADER: u64 = 128;
+#[derive(Clone, Debug)]
+struct Part {
+    path: PathBuf,
+    hash: [u8; 32],
+    size: u64,
+    index: u32,
+    total: u32,
+    offset: u64,
+    length: u64,
+    payload: [u8; 32],
+}
+fn hash_reader(mut input: impl Read) -> Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    let mut b = [0; 65536];
+    loop {
+        let n = input.read(&mut b)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&b[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+fn header(part: &Part) -> [u8; 128] {
+    let mut b = [0; 128];
+    b[..8].copy_from_slice(b"CCTPART1");
+    b[8..12].copy_from_slice(&1u32.to_le_bytes());
+    b[12..16].copy_from_slice(&128u32.to_le_bytes());
+    b[16..48].copy_from_slice(&part.hash);
+    b[48..56].copy_from_slice(&part.size.to_le_bytes());
+    b[56..60].copy_from_slice(&part.index.to_le_bytes());
+    b[60..64].copy_from_slice(&part.total.to_le_bytes());
+    b[64..72].copy_from_slice(&part.offset.to_le_bytes());
+    b[72..80].copy_from_slice(&part.length.to_le_bytes());
+    b[80..112].copy_from_slice(&part.payload);
+    b
+}
+fn read_header(path: &Path) -> Result<Part> {
+    let mut f = File::open(path)?;
+    let mut b = [0; 128];
+    f.read_exact(&mut b)?;
+    ensure!(
+        &b[..8] == b"CCTPART1"
+            && u32le(&b, 8) == 1
+            && u32le(&b, 12) == 128
+            && b[112..].iter().all(|x| *x == 0),
+        "Invalid split-file header: {}",
+        path.display()
+    );
+    let p = Part {
+        path: path.into(),
+        hash: b[16..48].try_into().unwrap(),
+        size: u64le(&b, 48),
+        index: u32le(&b, 56),
+        total: u32le(&b, 60),
+        offset: u64le(&b, 64),
+        length: u64le(&b, 72),
+        payload: b[80..112].try_into().unwrap(),
+    };
+    ensure!(
+        p.total > 0
+            && p.index < p.total
+            && p.length > 0
+            && p.offset.checked_add(p.length).is_some_and(|n| n <= p.size)
+            && f.metadata()?.len() == HEADER + p.length,
+        "Invalid split-file size/count: {}",
+        path.display()
+    );
+    Ok(p)
+}
+pub fn split(input: &Path, directory: &Path, limit: u64) -> Result<Vec<PathBuf>> {
+    ensure!(
+        limit > HEADER,
+        "Part limit must be larger than 128 bytes (headers count toward the limit)"
+    );
+    crate::container::require_cct(input)?;
+    let size = fs::metadata(input)?.len();
+    let capacity = limit - HEADER;
+    let total = size.div_ceil(capacity);
+    ensure!(
+        total > 0 && total <= u64::from(u32::MAX),
+        "Part count does not fit the 32-bit CCTPART1 header. Increase the part size."
+    );
+    // A fresh directory is the transaction boundary: errors cannot delete existing user files.
+    fs::create_dir(directory)
+        .context("Choose a new, non-existing output folder for split files")?;
+    let result = (|| {
+        let hash = hash_reader(File::open(input)?)?;
+        let mut source = File::open(input)?;
+        let mut outputs = vec![];
+        for index in 0..total {
+            let offset = index * capacity;
+            let length = capacity.min(size - offset);
+            let path = directory.join(format!("session-{:05}-of-{:05}.cctpart", index + 1, total));
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            out.write_all(&[0; 128])?;
+            let mut hasher = Sha256::new();
+            let mut left = length;
+            let mut b = [0; 65536];
+            while left > 0 {
+                let n = (left as usize).min(b.len());
+                source.read_exact(&mut b[..n])?;
+                out.write_all(&b[..n])?;
+                hasher.update(&b[..n]);
+                left -= n as u64;
+            }
+            let part = Part {
+                path: path.clone(),
+                hash,
+                size,
+                index: index as u32,
+                total: total as u32,
+                offset,
+                length,
+                payload: hasher.finalize().into(),
+            };
+            out.seek(SeekFrom::Start(0))?;
+            out.write_all(&header(&part))?;
+            out.flush()?;
+            outputs.push(path);
+        }
+        Ok(outputs)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(directory);
+    }
+    result
+}
+struct PartsSource {
+    parts: Vec<Part>,
+    position: u64,
+    size: u64,
+    current: Option<(usize, File)>,
+}
+impl Read for PartsSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.position >= self.size {
+            return Ok(0);
+        }
+        let i = self.parts.partition_point(|p| p.offset <= self.position) - 1;
+        let p = &self.parts[i];
+        if self.current.as_ref().map(|x| x.0) != Some(i) {
+            self.current = Some((i, File::open(&p.path)?));
+        }
+        let f = &mut self.current.as_mut().unwrap().1;
+        let at = self.position - p.offset;
+        f.seek(SeekFrom::Start(HEADER + at))?;
+        let len = out.len().min((p.length - at) as usize);
+        let n = f.read(&mut out[..len])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Split payload changed after verification",
+            ));
+        }
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+impl Seek for PartsSource {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let p = match to {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::Current(n) => self.position as i128 + n as i128,
+            SeekFrom::End(n) => self.size as i128 + n as i128,
+        };
+        if p < 0 || p > u64::MAX as i128 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid seek"));
+        }
+        self.position = p as u64;
+        Ok(self.position)
+    }
+}
+pub fn open_source(path: &Path) -> Result<Box<dyn ReadSeek>> {
+    if crate::container::sniff(path)? != *b"CCTPART1" {
+        return Ok(Box::new(File::open(path)?));
+    }
+    let first = read_header(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut parts = vec![];
+    for entry in fs::read_dir(parent)? {
+        let p = entry?.path();
+        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("cctpart") {
+            continue;
+        }
+        if let Ok(part) = read_header(&p)
+            && part.hash == first.hash
+        {
+            ensure!(
+                part.total == first.total && part.size == first.size,
+                "Conflicting split session headers"
+            );
+            parts.push(part);
+        }
+    }
+    parts.sort_by_key(|p| p.index);
+    ensure!(
+        parts.len() == first.total as usize,
+        "This session needs all {} parts; found {} valid parts in {}",
+        first.total,
+        parts.len(),
+        parent.display()
+    );
+    let mut offset = 0;
+    let mut hasher = Sha256::new();
+    let mut b = [0; 65536];
+    for (i, p) in parts.iter().enumerate() {
+        ensure!(
+            p.index as usize == i && p.offset == offset,
+            "Duplicate, missing, or overlapping split part"
+        );
+        let mut f = File::open(&p.path)?;
+        f.seek(SeekFrom::Start(HEADER))?;
+        let mut ph = Sha256::new();
+        let mut remaining = p.length;
+        while remaining > 0 {
+            let n = (remaining as usize).min(b.len());
+            f.read_exact(&mut b[..n])?;
+            ph.update(&b[..n]);
+            hasher.update(&b[..n]);
+            remaining -= n as u64;
+        }
+        ensure!(
+            <[u8; 32]>::from(ph.finalize()) == p.payload,
+            "Corrupt split payload: {}",
+            p.path.display()
+        );
+        offset += p.length;
+    }
+    ensure!(
+        offset == first.size && <[u8; 32]>::from(hasher.finalize()) == first.hash,
+        "Reconstructed session checksum mismatch"
+    );
+    Ok(Box::new(PartsSource {
+        parts,
+        position: 0,
+        size: first.size,
+        current: None,
+    }))
+}
+pub fn join(part: &Path, output: &Path) -> Result<()> {
+    if crate::container::sniff(part)? != *b"CCTPART1" {
+        bail!("Select a .cctpart file");
+    }
+    let mut input = open_source(part)?;
+    let mut out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    let result = io::copy(&mut input, &mut out).and_then(|_| out.flush());
+    drop(out);
+    if result.is_err() {
+        let _ = fs::remove_file(output);
+    }
+    result?;
+    Ok(())
+}

@@ -1,0 +1,534 @@
+//! Choose the expected rules independently of the recorded state. An edition
+//! is an analysis hypothesis. It never grants permission to substitute art.
+use crate::{
+    artwork::rules::{self, Rules},
+    container::hex,
+    session::Info,
+    vanilla::{Edition, Pack},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+type Sources = BTreeMap<String, BTreeSet<String>>;
+const PREFIX: &[u8] = b"CTREF001";
+const DAMAGE: [&str; 2] = [
+    "c3e5ee7ea04018b5d666dd2b8cee37f991af9ea6d690db0862e92ec00b447456",
+    "ceb5adb6a7697ab0f0b4dc12e78c2098361540e682fe692eaa62eb0ab3c2e26c",
+];
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub(crate) struct Profile {
+    sources: Sources,
+    mains: BTreeMap<String, Rules>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    level_writes: rules::level::Library,
+}
+impl Profile {
+    pub(crate) fn add(&mut self, stem: &str, b: &[u8]) {
+        let k = stem.to_ascii_lowercase();
+        let sha = hex(&Sha256::digest(b));
+        if k == "main"
+            && let Ok(rules) = rules::from_pak(b)
+        {
+            self.mains.insert(sha.clone(), rules);
+        }
+        if is_level(&k)
+            && let Ok(writes) = rules::level::from_pak(b)
+            && !writes.is_empty()
+        {
+            self.level_writes.insert(sha.clone(), writes);
+        }
+        self.sources.entry(k).or_default().insert(sha);
+    }
+    pub(crate) fn page(&self) -> anyhow::Result<Vec<u8>> {
+        let mut b = PREFIX.to_vec();
+        serde_json::to_writer(&mut b, self)?;
+        Ok(b)
+    }
+    pub(crate) fn has_sources(&self) -> bool {
+        !self.sources.is_empty()
+    }
+    fn matches(&self, k: &str, hash: &str) -> bool {
+        self.sources.get(k).is_some_and(|s| s.contains(hash))
+    }
+    fn rules(&self, seen: &Sources) -> Option<&Rules> {
+        let mut it = self.mains.values();
+        let first = it.next()?;
+        if it.all(|r| r == first) {
+            return Some(first);
+        }
+        let ids = seen.get("main")?;
+        if ids.len() != 1 {
+            return None;
+        }
+        self.mains.get(ids.first()?)
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Copy)]
+pub enum Select {
+    #[default]
+    Auto,
+    Recorded,
+    Embedded,
+    Installed(Edition),
+}
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub id: Edition,
+    pub label: String,
+    pub levels: usize,
+    pub other: usize,
+    pub unique: usize,
+    pub changed: Vec<String>,
+    pub linked: bool,
+    pub has_profile: bool,
+    profile: Profile,
+}
+#[derive(Debug, Clone, Default)]
+pub struct Choices {
+    pub packs: Vec<Candidate>,
+    pub guessed: Option<Edition>,
+    pub reason: String,
+    pub levels: usize,
+    pub embedded: Option<Rules>,
+    pub archive_issue: bool,
+    seen: Sources,
+    embedded_writes: rules::level::Library,
+}
+#[derive(Clone, Copy, Default)]
+pub struct Baseline<'a> {
+    pub pack: Option<&'a Candidate>,
+    pub rules: Option<&'a Rules>,
+    pub embedded: bool,
+    vanilla: Option<&'a Rules>,
+    choices: Option<&'a Choices>,
+}
+impl<'a> Baseline<'a> {
+    pub fn label(self) -> &'a str {
+        if self.embedded {
+            "Embedded MAIN"
+        } else {
+            self.pack.map_or("Recorded only", |p| p.label.as_str())
+        }
+    }
+    pub fn vanilla(self) -> bool {
+        self.pack.is_some_and(|p| p.id == Edition::Vanilla0614)
+    }
+    pub fn known_gate(self, name: &str) -> bool {
+        let Some(hash) = self.rules.and_then(|r| r.functions.get(name)) else {
+            return false;
+        };
+        self.vanilla.and_then(|r| r.functions.get(name)) == Some(hash)
+    }
+    pub fn level_writes(self, scene: &str) -> &'a [rules::level::Write] {
+        let name = scene.to_ascii_lowercase();
+        if let Some(pack) = self.pack {
+            let profile = &pack.profile;
+            let Some(files) = profile.sources.get(&name) else {
+                return &[];
+            };
+            let hash = if files.len() == 1 {
+                files.first()
+            } else {
+                self.choices
+                    .and_then(|c| c.seen.get(&name))
+                    .filter(|v| v.len() == 1)
+                    .and_then(|v| v.first())
+                    .filter(|s| files.contains(*s))
+            };
+            if let Some(h) = hash {
+                return profile
+                    .level_writes
+                    .get(h)
+                    .or_else(|| rules::level::BUNDLED.get(h))
+                    .map_or(&[], Vec::as_slice);
+            }
+        } else if self.embedded
+            && let Some(writes) = self.choices.and_then(|c| c.embedded_writes.get(&name))
+        {
+            return writes;
+        }
+        &[]
+    }
+    pub fn stats(self) -> Option<&'a rules::Table> {
+        self.rules?.table()
+    }
+    pub fn critical(self) -> Option<&'a BTreeMap<u32, u32>> {
+        let r = self.rules?;
+        (DAMAGE.contains(&r.functions.get("f_Damage")?.as_str()) && !r.weapons.is_empty())
+            .then_some(&r.weapons)
+    }
+}
+fn is_level(k: &str) -> bool {
+    !matches!(
+        k,
+        "lobby" | "main" | "amenu" | "menu" | "map" | "pause" | "loading"
+    ) && !k.starts_with("map")
+}
+impl Choices {
+    pub fn resolve(&self, select: Select) -> Baseline<'_> {
+        let embedded = select == Select::Embedded
+            || (select == Select::Auto && self.guessed.is_none() && self.embedded.is_some());
+        let lookup = |id| self.packs.iter().find(|p| p.id == id);
+        let pack = match select {
+            Select::Auto => self.guessed.and_then(lookup),
+            Select::Installed(id) => lookup(id),
+            _ => None,
+        };
+        let rules = if embedded {
+            self.embedded.as_ref()
+        } else {
+            pack.and_then(|p| p.profile.rules(&self.seen))
+        };
+        Baseline {
+            choices: Some(self),
+            pack,
+            rules,
+            embedded,
+            vanilla: lookup(Edition::Vanilla0614).and_then(|p| p.profile.rules(&self.seen)),
+        }
+    }
+    pub fn inspect(info: &Info) -> Self {
+        let mut x = Self::default();
+        let mut levels = BTreeSet::new();
+        for row in &info.metadata {
+            let art = row["event"] == "art_source";
+            if !art && row["event"] != "actor_source" {
+                continue;
+            }
+            let Some(key) = row[if art { "scene" } else { "pak" }].as_str() else {
+                continue;
+            };
+            let Some(hash) = row["sha256"]
+                .as_str()
+                .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            else {
+                continue;
+            };
+            let key = key.to_ascii_lowercase();
+            if art && is_level(&key) {
+                levels.insert(key.clone());
+            }
+            x.seen
+                .entry(key)
+                .or_default()
+                .insert(hash.to_ascii_lowercase());
+        }
+        if let Some(art) = info.assets.as_deref() {
+            for (scene, doc) in &art.manifest.scripts {
+                let k = scene.to_ascii_lowercase();
+                if is_level(&k)
+                    && let Ok(writes) = rules::level::from_archive(doc)
+                    && !writes.is_empty()
+                {
+                    x.embedded_writes.insert(k, writes);
+                }
+            }
+        }
+        let linked = info.assets.as_deref().map(|a| &a.linked.packs);
+        if let Some(doc) = info
+            .assets
+            .as_ref()
+            .and_then(|a| a.manifest.scripts.get("main"))
+        {
+            x.embedded = rules::from_archive(doc)
+                .ok()
+                .filter(|r| !r.functions.is_empty() || !r.weapons.is_empty());
+            x.archive_issue = x.embedded.is_none();
+        }
+        let mut ids = vec![Edition::Vanilla0614, Edition::Troll512v0614];
+        ids.extend(crate::mod_pack::available().into_iter().map(|x| x.0));
+        for id in ids {
+            let Ok(pack) = Pack::installed(id) else {
+                continue;
+            };
+            let profile = pack
+                .first_page(PREFIX)
+                .ok()
+                .flatten()
+                .and_then(|b| serde_json::from_slice::<Profile>(&b[PREFIX.len()..]).ok())
+                .unwrap_or_default();
+            x.packs.push(Candidate {
+                id,
+                label: id.display_name(),
+                levels: 0,
+                other: 0,
+                unique: 0,
+                changed: vec![],
+                linked: linked.is_some_and(|s| s.contains(&id)),
+                has_profile: profile.has_sources(),
+                profile,
+            });
+        }
+        x.score(&levels);
+        x
+    }
+    fn score(&mut self, levels: &BTreeSet<String>) {
+        self.levels = levels.len();
+        let mut uncertain = 0;
+        let mut contradictory = false;
+        let mut strong = BTreeSet::new();
+        let mut weak = BTreeSet::new();
+        for (key, hashes) in &self.seen {
+            let level = levels.contains(key);
+            let mut exact = vec![];
+            for (i, p) in self.packs.iter_mut().enumerate() {
+                if hashes.len() == 1 && p.profile.matches(key, hashes.first().unwrap()) {
+                    exact.push(i);
+                    if level {
+                        p.levels += 1;
+                    } else {
+                        p.other += 1;
+                    }
+                } else if p.profile.sources.contains_key(key)
+                    || level && p.id == Edition::Vanilla0614
+                {
+                    p.changed.push(key.clone())
+                }
+            }
+            if hashes.len() > 1 && level {
+                contradictory = true;
+            }
+            if level && exact.is_empty() {
+                uncertain += 1;
+            }
+            if let [i] = exact.as_slice() {
+                let c = &mut self.packs[*i];
+                if level {
+                    c.unique += 1;
+                    if c.id != Edition::Vanilla0614 {
+                        strong.insert(c.id);
+                    }
+                } else if c.id != Edition::Vanilla0614
+                    && !matches!(key.as_str(), "main" | "map" | "lobby")
+                {
+                    weak.insert(c.id);
+                }
+            }
+        }
+        // A mod pack normally omits all inherited levels. Distinctive mod
+        // levels outweigh an arbitrary number of untouched base levels.
+        let linked: Vec<_> = self
+            .packs
+            .iter()
+            .filter(|p| p.linked && p.id != Edition::Vanilla0614)
+            .map(|p| p.id)
+            .collect();
+        if contradictory || strong.len() > 1 {
+            self.reason =
+                "Conflicting level hashes. Choose a reference if you know the mod.".into();
+            return;
+        }
+        if let Some(&id) = strong.first() {
+            self.guessed = Some(id);
+            self.reason = "Unique level match. Base levels can be inherited by a mod.".into();
+            return;
+        }
+        if weak.len() == 1
+            && self
+                .packs
+                .iter()
+                .any(|p| weak.contains(&p.id) && p.other >= 2)
+        {
+            self.guessed = weak.first().copied();
+            self.reason = "Several matching mod files. No distinctive level match.".into();
+            return;
+        }
+        if let [id] = linked.as_slice() {
+            self.guessed = Some(*id);
+            self.reason =
+                "Linked artwork suggests this pack. Confirm if its art was reused.".into();
+            return;
+        }
+        if let Some(v) = self.packs.iter().find(|p| p.id == Edition::Vanilla0614)
+            && v.levels > 0
+            && v.unique > 0
+            && uncertain == 0
+            && weak.is_empty()
+        {
+            self.guessed = Some(v.id);
+            self.reason="The visited levels match Vanilla. MAIN, characters and the map can have practice edits.".into();
+            return;
+        }
+        self.reason = if self.levels == 0 {
+            "No recorded level hashes."
+        } else if uncertain > 0 {
+            "Some levels have no matching installed pack."
+        } else {
+            "Shared levels or too little evidence to identify a pack."
+        }
+        .into();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pack(id: Edition, s: &[(&str, &str)]) -> Candidate {
+        let mut profile = Profile::default();
+        for (k, h) in s {
+            profile
+                .sources
+                .entry(k.to_string())
+                .or_default()
+                .insert(h.to_string());
+        }
+        Candidate {
+            id,
+            profile,
+            label: id.display_name(),
+            has_profile: true,
+            linked: false,
+            levels: 0,
+            other: 0,
+            unique: 0,
+            changed: vec![],
+        }
+    }
+    fn sample(s: &[(&str, &str)]) -> Choices {
+        let mut c = Choices {
+            packs: vec![
+                pack(
+                    Edition::Vanilla0614,
+                    &[
+                        ("level1", "a"),
+                        ("level2", "b"),
+                        ("level3", "c"),
+                        ("map", "d"),
+                        ("main", "e"),
+                    ],
+                ),
+                pack(Edition::Troll512v0614, &[("level3", "c"), ("level4", "q")]),
+            ],
+            ..Default::default()
+        };
+        let mut levels = BTreeSet::new();
+        for (k, v) in s {
+            c.seen
+                .entry(k.to_string())
+                .or_default()
+                .insert(v.to_string());
+            if k.starts_with("level") {
+                levels.insert(k.to_string());
+            }
+        }
+        c.score(&levels);
+        c
+    }
+    #[test]
+    fn practice_changes_do_not_outvote_matching_levels() {
+        let c = sample(&[
+            ("level1", "a"),
+            ("level2", "b"),
+            ("main", "kill"),
+            ("map", "restock"),
+            ("player", "revert"),
+        ]);
+        assert_eq!(c.guessed, Some(Edition::Vanilla0614));
+        assert_eq!(c.resolve(Select::Recorded).label(), "Recorded only");
+        assert_eq!(
+            c.resolve(Select::Installed(Edition::Troll512v0614)).label(),
+            "Troll Mod 5.1.2"
+        );
+    }
+    #[test]
+    fn known_mod_level_beats_inherited_vanilla_without_counting_visits() {
+        let x = sample(&[
+            ("level1", "a"),
+            ("level1", "a"),
+            ("level2", "b"),
+            ("level4", "q"),
+        ]);
+        assert_eq!(x.levels, 3);
+        assert_eq!(x.guessed, Some(Edition::Troll512v0614));
+    }
+    #[test]
+    fn no_guess_on_ambiguous_or_unknown_levels() {
+        for s in [
+            &[("level3", "c")][..],
+            &[("level1", "a"), ("level2", "x")],
+            &[("level1", "a"), ("level1", "b")],
+        ] {
+            assert!(sample(s).guessed.is_none());
+        }
+    }
+    #[test]
+    #[ignore = "Requires the four published packs and CT_PACK_DATA with mod checksums"]
+    fn published_mods() {
+        let root = std::path::PathBuf::from(std::env::var_os("CT_PACK_DATA").unwrap());
+        let bank = crate::audio::Bank::installed().unwrap();
+        for (folder, name, count, pcm, levels) in [
+            ("crusades", "Crusades 2.1", 30, 0, 45),
+            ("bossr", "BossR 2.0", 74, 2, 41),
+        ] {
+            let hashes: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+                &std::fs::read(root.join(format!("{folder}.json"))).unwrap(),
+            )
+            .unwrap();
+            let mut info = Info::default();
+            let (mut sounds, mut waves) = (0, 0);
+            for (k, h) in &hashes {
+                if k.ends_with(".xma") {
+                    let clip = bank.load(h).unwrap();
+                    if clip.packets.is_empty() {
+                        waves += 1
+                    }
+                    sounds += 1;
+                } else if k.starts_with("levels/") && k.ends_with(".pak") {
+                    let scene = std::path::Path::new(k)
+                        .file_stem()
+                        .unwrap()
+                        .to_str()
+                        .unwrap();
+                    info.metadata
+                        .push(serde_json::json!({"event":"art_source","scene":scene,"sha256":h}));
+                }
+            }
+            assert_eq!((sounds, waves, info.metadata.len()), (count, pcm, levels));
+            let x = Choices::inspect(&info);
+            println!(
+                "{name}  {sounds} sound files ({waves} PCM), {levels} levels, detected {}. {}",
+                x.resolve(Select::Auto).label(),
+                x.reason
+            );
+            assert_eq!(x.packs.len(), 4);
+            assert_eq!(x.resolve(Select::Auto).label(), name);
+        }
+    }
+    #[test]
+    #[ignore = "Local audit"]
+    fn campaign_profiles() {
+        let w = std::path::PathBuf::from(std::env::var_os("CT_BASELINES").unwrap());
+        let mut info = Info::default();
+        for l in std::fs::read_to_string(w.join("report/source-check.csv"))
+            .unwrap()
+            .lines()
+            .skip(1)
+        {
+            let r: Vec<_> = l.split(',').collect();
+            info.metadata
+                .push(serde_json::json!({"event":r[1],"pak":r[0],"scene":r[0],"sha256":r[2]}));
+        }
+        let x = Choices::inspect(&info);
+        for p in &x.packs {
+            println!("{}   {} levels / {} files", p.label, p.levels, p.other);
+        }
+        assert_eq!(x.guessed, Some(Edition::Vanilla0614));
+        assert_eq!(x.resolve(Select::Auto).critical().unwrap().len(), 85);
+        assert!(x.resolve(Select::Auto).known_gate("f_MeleeCheckHit"));
+        assert!(x.packs.iter().any(|p| p.label.contains("Crusades")
+            && x.resolve(Select::Installed(p.id)).critical().unwrap().len() == 89));
+        for r in &mut info.metadata {
+            if r["pak"] == "main" || r["pak"] == "map" || r["pak"] == "player" {
+                r["sha256"] = "1".repeat(64).into();
+            }
+        }
+        let v = Choices::inspect(&info);
+        assert_eq!(v.guessed, Some(Edition::Vanilla0614));
+        assert!(
+            v.resolve(Select::Auto)
+                .pack
+                .unwrap()
+                .changed
+                .contains(&"main".into())
+        );
+    }
+}

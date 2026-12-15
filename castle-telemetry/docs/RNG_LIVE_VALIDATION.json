@@ -1,0 +1,198 @@
+{
+  "source_sha256": {
+    "telemetry-20261206T112941-20656-882326595284.jsonl": "4033056618d8ecbc8d06ca037d8833efe8b7c08a92af8d8d520843ae33e37f5f",
+    "telemetry-20261206T112941-20656-882326595284.rng": "6abc240dbd9763a7d9bde05310317b6c9cef5d74ea38340d93fa6c9ef4d45319"
+  },
+  "gameplay": {
+    "events": {
+      "session": 1,
+      "startup": 19,
+      "hooks_installed": 1,
+      "stats": 200,
+      "context": 9,
+      "tick_begin": 11827,
+      "diagnostic": 28,
+      "call_enter": 619,
+      "call_exit": 619,
+      "scene_state": 91,
+      "tick_end": 5517,
+      "entity": 31283,
+      "identity": 40,
+      "stopped": 1
+    },
+    "milestone_evidence": {
+      "player": 3607,
+      "enemy": 16785,
+      "damage_pairs": 496
+    },
+    "milestone_present": true,
+    "damage_entries": 526,
+    "complete_damage_pairs_by_argc": {
+      "6": 496,
+      "3": 30
+    },
+    "snapshot_locations": {
+      "unknown": 3,
+      "loading": 148,
+      "other": 267,
+      "map": 1484,
+      "level": 3615
+    },
+    "snapshot_scenes": {
+      "lobby": 293,
+      "map": 1497,
+      "mapsoulfly": 64,
+      "level14": 76,
+      "soulflylevelbonus1": 116,
+      "soulflylevel30": 3471
+    },
+    "snapshot_flags": {
+      "6": 1,
+      "3": 13,
+      "2": 1860,
+      "0": 3643
+    },
+    "cadence_by_context": {
+      "1": {
+        "sample_intervals": 21,
+        "median_ms": 33.056,
+        "median_hz": 30.252
+      },
+      "5": {
+        "sample_intervals": 12,
+        "median_ms": 33.3226,
+        "median_hz": 30.01
+      },
+      "6": {
+        "sample_intervals": 43,
+        "median_ms": 33.3321,
+        "median_hz": 30.001
+      },
+      "3": {
+        "sample_intervals": 5931,
+        "median_ms": 33.3482,
+        "median_hz": 29.987
+      },
+      "7": {
+        "sample_intervals": 96,
+        "median_ms": 33.3249,
+        "median_hz": 30.008
+      },
+      "2": {
+        "sample_intervals": 49,
+        "median_ms": 33.3419,
+        "median_hz": 29.992
+      },
+      "9": {
+        "sample_intervals": 81,
+        "median_ms": 33.3374,
+        "median_hz": 29.996
+      },
+      "10": {
+        "sample_intervals": 5517,
+        "median_ms": 33.3445,
+        "median_hz": 29.99
+      },
+      "4": {
+        "sample_intervals": 68,
+        "median_ms": 33.3359,
+        "median_hz": 29.998
+      }
+    },
+    "max_snapshot_ms": 0.8153,
+    "errors": [],
+    "warnings": [
+      "Diagnostic: context_without_game_world",
+      "Some snapshots are incomplete; decode tick_end.flags in docs/LOG_FORMAT.md",
+      "unscoped_advances=24",
+      "rng_descriptor_mismatches=3"
+    ],
+    "limits": "Scene classification, gameplay state, alias coverage and pooled lifetimes require comparison with a live test/video. Snapshot cost excludes other observer work. This is not an anti-cheat verdict."
+  },
+  "rng": {
+    "header": {
+      "format": "CCTRNG01",
+      "record_bytes": 128,
+      "qpc_frequency": 10000000,
+      "pid": 20656,
+      "exe_sha256": "c3c9e0aa7a59dc390841c80c63f894719a8618d6ac4cd786ea84c148eac2f75e"
+    },
+    "records": {
+      "state": 206,
+      "state_words": 6798,
+      "seed": 9,
+      "tick_begin": 11827,
+      "tick_end": 11827,
+      "draw": 7731,
+      "random_n": 7816,
+      "end": 1
+    },
+    "draw_sources": {
+      "random_n": 7730,
+      "native": 1
+    },
+    "random_calls_by_context": {
+      "3": 1,
+      "10": 7815
+    },
+    "verified_raw_outputs": 7731,
+    "verified_random_calls": 7816,
+    "verified_checkpoint_matches": 205,
+    "verified_tick_indices": 23654,
+    "clean_end": true,
+    "complete": false,
+    "initialization_observations": 0,
+    "legacy_initial_seed_observed": true,
+    "sampled_helper_cost": {
+      "samples": 60,
+      "helper_qpc_total": 137,
+      "helper_qpc_max": 6,
+      "scope": "sampled MT and random(n) observer helpers; excludes original RNG, wrapper/FP-save cost, periodic checkpoints and writer"
+    },
+    "errors": [],
+    "warnings": [
+      "RNG read, concurrency, or descriptor warning: complete coverage is unproven",
+      "DLL marked the RNG capture incomplete",
+      "Final counters report dropped, unreadable, concurrent, or unsupported RNG observations",
+      "First seed matches the known constructor before descriptor publication; the older capture warning and incomplete marker are retained"
+    ],
+    "limits": "State is recoverable within continuous verified segments after hooks start. External RNG writes, alternate generators, concurrency, gaps and a lost tail limit coverage."
+  },
+  "cross_file": {
+    "pid_matches": true,
+    "frequency_matches": true,
+    "random_calls_with_checked_tick_bounds": 7816,
+    "random_calls_with_traced_parent": 0,
+    "ticks_containing_random_calls": 1471,
+    "maximum_random_calls_per_tick": 106,
+    "errors": [],
+    "scope_note": "JSON tick starts and available gameplay snapshot ends checked; every call also precedes its matching binary tick end. No selected parent-AS-call nesting occurred."
+  },
+  "final_stats": {
+    "event": "stopped",
+    "seq": 50234,
+    "qpc": 884336771870,
+    "dropped_records": 0,
+    "read_faults": 0,
+    "thread_skips": 0,
+    "context_overflow": 0,
+    "unscoped_advances": 24,
+    "file_errors": 0,
+    "rng_records": 46215,
+    "rng_draws": 7731,
+    "rng_random_calls": 7816,
+    "rng_reseeds": 9,
+    "rng_dropped": 0,
+    "rng_read_faults": 0,
+    "rng_overlaps": 0,
+    "rng_descriptor_mismatches": 3,
+    "rng_file_errors": 0,
+    "rng_profile_samples": 60,
+    "rng_profile_qpc": 137,
+    "rng_profile_max_qpc": 6
+  },
+  "sizes_bytes": {
+    ".jsonl": 24766479,
+    ".rng": 5915584
+  }
+}

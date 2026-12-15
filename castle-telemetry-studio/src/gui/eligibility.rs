@@ -1,0 +1,412 @@
+//! Explain non-spatial damage gates from per-invocation measurements.
+//! Nothing here invokes a game function, rolls RNG or mutates a recording.
+use super::*;
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Verdict {
+    Pass,
+    Block,
+    Force,
+    Maybe,
+    Unknown,
+}
+use Verdict::*;
+impl Verdict {
+    fn badge(self) -> (&'static str, Color32) {
+        match self {
+            Pass => ("Eligible", Color32::from_rgb(103, 220, 175)),
+            Block => ("Blocked", Color32::from_rgb(255, 134, 116)),
+            Force => ("Juggle only", Color32::from_rgb(147, 195, 255)),
+            Maybe => ("Conditional", Color32::from_rgb(244, 198, 105)),
+            Unknown => ("Unknown", Color32::from_gray(168)),
+        }
+    }
+}
+type Decision = (Verdict, &'static str);
+fn attack(call: &Value) -> Option<(i32, i32)> {
+    let a = &call["hit_state"]["attacker"];
+    let read = |v: &Value| v.as_i64().and_then(|i| i32::try_from(i).ok());
+    Some((read(&a["punch_group"])?, read(&a["punch_num"])?))
+}
+fn air((g, n): (i32, i32)) -> Decision {
+    match (g, n) {
+        (200 | 201, 2) | (4, 2 | 3) => (
+            Force,
+            "Air branch calls f_CallJuggle1 without direct damage",
+        ),
+        (4, _) => (Block, "No direct damage in this airborne branch"),
+        (200 | 201, _) | (2, 3) | (300, _) => (Pass, "Air branch permits damage"),
+        (_, n) if n < 3 => (Pass, "Air branch permits damage"),
+        _ => (
+            Block,
+            "Air branch has no direct damage for this punch number",
+        ),
+    }
+}
+fn bool_at(call: &Value, key: &str, bit: u32) -> Option<bool> {
+    let side = if bit < 10 { "attacker" } else { "target" };
+    let h = &call["hit_state"];
+    let v = &h[side][key];
+    if let Some(x) = v.as_f64() {
+        Some(x != 0.)
+    } else if h["absent"].as_u64().unwrap_or_default() & (1 << bit) != 0 {
+        Some(false)
+    } else {
+        v.as_bool()
+    }
+}
+pub(super) fn label(call: &Value, base: &str, rules: bool) -> String {
+    let mut name = if call["name"] == "f_MeleeCheckHit"
+        && let Some(pair) = attack(call)
+    {
+        let (g, n) = pair;
+        let hint = if rules {
+            match air(pair).0 {
+                Block => " · Air blocked",
+                Force => " · Air juggle only",
+                _ => "",
+            }
+        } else {
+            ""
+        };
+        format!("punch{g}_{n}{hint}")
+    } else {
+        base.to_string()
+    };
+    if bool_at(call, "hitnohit", 2) == Some(true) {
+        name.push_str(" · hitnohit")
+    }
+    if bool_at(call, "unblockable", 5) == Some(true) {
+        name.push_str(" · unblockable")
+    }
+    name
+}
+fn check(c: &Value) -> Option<Decision> {
+    let h = &c["hit_state"];
+    let a = &h["attacker"];
+    let t = &h["target"];
+    let b = |k, i| bool_at(c, k, i);
+    let target = |k: &str| t[k].as_f64();
+    let kind = c["name"].as_str()?;
+    if kind == "f_ProjectileHit" {
+        return Some((
+            Maybe,
+            "Shot loops over candidates internally. See player and enemy rules below.",
+        ));
+    }
+    if kind == "f_MeleeCheckHit" && !b("alive", 10)? {
+        return Some((Block, "Target is not alive"));
+    }
+    if target("invincible_timer").is_some_and(|x| x > 0.) {
+        return Some((
+            Block,
+            "Positive invincible_timer stops standard damage, even with hitnohit",
+        ));
+    }
+    if kind == "f_FireBurnHit" {
+        if target("health")? <= 0. {
+            return Some((Block, "No remaining health"));
+        }
+        if target("fire_timer")? > 0. {
+            return Some((Block, "Fire timer still active"));
+        }
+    }
+    if kind == "f_MagicExplosionCheckHit" || kind == "f_ExplosionCheckHit" {
+        if b("nohit", 12)? {
+            return Some((Block, "nohit prevents this explosion"));
+        }
+        if kind == "f_MagicExplosionCheckHit" {
+            if target("body_y")? <= -100. {
+                return Some((Block, "Magic requires body_y above −100"));
+            }
+        } else {
+            if target("body_y")? <= -80. {
+                return Some((Block, "Blast requires body_y above −80"));
+            }
+            if b("owner_is_target", 8)? || b("victim_is_target", 9)? {
+                return Some((Block, "Blast excludes owner or original victim"));
+            }
+            if c["hazard"]["body_offset_y"].as_f64()? < -60. {
+                return Some((Block, "Explosion body is above its permitted band"));
+            }
+        }
+    }
+    if target("health").is_some_and(|x| x <= 0.) {
+        return Some((
+            Block,
+            "Zero HP available to lose. Impact or juggle can still occur.",
+        ));
+    }
+    if kind != "f_MeleeCheckHit" {
+        return match kind {
+            "f_StompCheckHit"
+            | "f_FireBurnHit"
+            | "f_MagicExplosionCheckHit"
+            | "f_ExplosionCheckHit" => {
+                target("invincible_timer")?;
+                Some((
+                    Pass,
+                    if matches!(kind, "f_FireBurnHit" | "f_StompCheckHit") {
+                        "No nohit gate on this path. Damage timer checked separately."
+                    } else {
+                        "Non-spatial explosion checks passed"
+                    },
+                ))
+            }
+            _ => None,
+        };
+    }
+    let splash = b("splashattack", 4)?;
+    if splash && target("toss_clock")? > 0. {
+        return Some((Block, "Splash cannot hit while toss_clock is positive"));
+    }
+    let jump = b("jumping", 11)?;
+    let normal =
+        !jump && (!b("nohit", 12)? || b("hitnohit", 2)? || b("stomping", 3)? && b("onground", 13)?);
+    if !normal {
+        if target("body_y")? >= 0. {
+            return Some((Block, "Normal gate closed and body_y is not negative"));
+        }
+        if a["invincible_timer"].as_f64().is_some_and(|x| x > 0.) {
+            return Some((Block, "Attacker timer closes the air branch"));
+        }
+        let r = air(attack(c)?);
+        if r.0 == Block {
+            return Some(r);
+        }
+        a["invincible_timer"].as_f64()?;
+        target("invincible_timer")?;
+        if b("uniquehit", 19) == Some(true) {
+            return Some((Maybe, "A unique hit handler may intercept this attack"));
+        }
+        return Some(r);
+    }
+    target("invincible_timer")?;
+    let (g, n) = attack(c)?;
+    if b("uniquehit", 19) == Some(true) {
+        return Some((Maybe, "Custom hit handler may intercept before damage"));
+    }
+    if !b("unblockable", 5)? && !b("frozen", 18)? {
+        if b("blocking", 17)? {
+            return Some(if splash {
+                (Maybe, "Splash block depends on the live level")
+            } else {
+                (Block, "Target is blocking")
+            });
+        }
+        let odds = if a["body_y"].as_f64()? < 0. {
+            "air_block_odds"
+        } else {
+            "full_block_odds"
+        };
+        if target(odds).is_some_and(|n| n > 0.) {
+            return Some((Maybe, "A random block is possible"));
+        }
+    }
+    match (g, n) {
+        (6, 2) | (6, 4..) | (200 | 201, 5..) => {
+            Some((Block, "No direct damage case in the normal branch"))
+        }
+        (1 | 200 | 201, 1) => Some((
+            Maybe,
+            "Jab, block or damage-chain handling can change the outcome",
+        )),
+        _ => Some((
+            Pass,
+            if b("nohit", 12) == Some(true) {
+                "Normal path bypasses nohit. Invincibility still applies."
+            } else {
+                "Normal path open. Height alone does not select the air branch."
+            },
+        )),
+    }
+}
+fn same(a: &Value, b: &Value) -> bool {
+    if let (Some(x), Some(y)) = (
+        a["uid"].as_u64().filter(|x| *x != 0),
+        b["uid"].as_u64().filter(|x| *x != 0),
+    ) {
+        return x == y;
+    }
+    a["object"].as_str().is_some_and(|s| s != "0x00000000")
+        && a["object"] == b["object"]
+        && a["allocation_cookie"].as_u64().is_some_and(|c| c > 0)
+        && a["allocation_cookie"] == b["allocation_cookie"]
+}
+fn measured(c: &Value, d: &Detail) -> String {
+    let Some(cid) = c["call_id"].as_u64().filter(|id| *id != 0) else {
+        return String::new();
+    };
+    let mut parents = BTreeSet::from([cid]);
+    let mut hits = BTreeMap::new();
+    let mut result = Vec::new();
+    for e in &d.records {
+        if e["event"] == "call_enter"
+            && e["parent_call_id"]
+                .as_u64()
+                .is_some_and(|k| parents.contains(&k))
+            && let Some(id) = e["call_id"].as_u64()
+        {
+            parents.insert(id);
+            if e["name"] == "f_Damage"
+                && (c["name"] == "f_ProjectileHit" || same(&c["args"][1], &e["args"][0]))
+            {
+                hits.insert(id, e);
+            }
+        }
+        if e["event"] == "call_exit"
+            && let Some(id) = e["call_id"].as_u64()
+            && let Some(hit) = hits.remove(&id)
+        {
+            let uid = hit["args"][0]["uid"].as_u64().unwrap_or(0);
+            result.push(
+                match (
+                    hit["hp_before"]["value"].as_f64(),
+                    e["hp_after"]["value"].as_f64(),
+                ) {
+                    (Some(a), Some(b)) => format!("#{uid}  HP {a} → {b}"),
+                    _ => format!("f_Damage #{uid} · HP unavailable"),
+                },
+            );
+        }
+    }
+    if result.is_empty() {
+        return "No linked HP measurement".into();
+    }
+    result.join("   ")
+}
+fn who(ui: &mut egui::Ui, actors: &[Actor<'_>], arg: &Value, chosen: &mut Option<Identity>) {
+    if let Some(actor) = actors.iter().find(|a| same(a.record, arg)) {
+        if ui
+            .link(actor.name())
+            .on_hover_text("Inspect this actor")
+            .clicked()
+        {
+            *chosen = Some(actor.id);
+        }
+    } else if let Some(n) = arg["uid"].as_u64().filter(|x| *x != 0) {
+        ui.monospace(format!("#{n}"));
+    } else {
+        ui.monospace(arg["object"].as_str().unwrap_or("—"));
+    }
+}
+#[derive(Default)]
+pub(super) struct Panel {
+    pub open: bool,
+
+    pub focus: Option<(u32, u64, u64)>,
+}
+impl App {
+    pub(super) fn target_panel(&mut self, ctx: &egui::Context) {
+        if !self.targets.open {
+            return;
+        }
+        let mut chosen = None;
+        let mut focus = self.targets.focus;
+
+        egui::Window::new("Hitbox targets").id(egui::Id::unique("target_checks"))
+          .open(&mut self.targets.open).default_width(468.).default_height(370.).resizable(true).vscroll(true)
+          .show(ctx,|ui|{
+            let Some((d,info))=self.detail.as_ref().zip(self.info.as_deref())else{ui.weak("Open a recording to inspect attack checks.");return};
+            ui.strong(format!("Tick {}   ·   Assuming contact",d.tick));
+            ui.small("Ignores range and overlap. Each row follows a recorded check in call order. Eligible means the listed gates pass. Blocking, callbacks and other effects can still change HP.");
+            let reference=info.references.resolve(self.mod_choice);
+            ui.small(format!("{} · Conditional on the recorded target state. Only supported checks have a verdict.",reference.label()));
+            let actors=attributes::actors(d);
+            let mut count=0;
+            for c in &d.records {
+                if c["event"]!="call_enter" || !(c["name"]=="f_MeleeCheckHit"|| c.get("hazard").is_some()){continue}
+                count+=1;
+                let id=c["call_id"].as_u64().unwrap_or_default();
+                let selected=focus==Some((d.context,d.tick,id));
+                let vanilla=reference.known_gate(c["name"].as_str().unwrap_or(""));
+                let title=label(c,c["name"].as_str().unwrap_or("Attack"),vanilla);
+                let (verdict,reason)=if !vanilla{(Unknown,"Rule set unverified")}else{check(c).unwrap_or((Unknown,"Required dispatch values were not captured"))};
+                let (badge,colour)=verdict.badge();
+                ui.separator();
+                ui.push_id(id,|ui|{
+                    let r=ui.horizontal_wrapped(|ui|{
+                        ui.colored_label(colour,badge);
+                        ui.strong(&title);
+                        who(ui,&actors,&c["args"][0],&mut chosen);
+                        if c["name"]!="f_ProjectileHit"{ui.label("→");who(ui,&actors,&c["args"][1],&mut chosen);}
+                    });
+                    if selected{r.response.scroll_to_me(Some(egui::Align::TOP));focus=None;}
+                    ui.label(reason);
+                    if c["name"]=="f_ProjectileHit" && vanilla{
+                        ui.small("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch.");
+                    }
+                    ui.small(measured(c,d));
+                    ui.collapsing(format!("Call {id}   ·   Inspect recorded conditions"),|ui|{
+                        if let Some(h)=c.get("hit_state"){
+                            egui::Grid::new(("gates",id)).striped(true).show(ui,|ui|{
+                                for k in ["attacker","target"] {
+                                    if let Some(rows)=h[k].as_object(){
+                                        for (name,v) in rows{if !v.is_null(){ui.weak(k);ui.label(name);ui.monospace(v.to_string());ui.end_row();}}
+                                    }
+                                }
+                            });
+                        }
+                        render_record(ui,c,&BTreeSet::new());
+                    });
+                });
+            }
+            if count==0{ui.label("No recorded attack checks at this tick. Use hitboxes=1 when recording.");}
+            ui.separator();
+            if reference.known_gate("f_MeleeCheckHit") {ui.small("Air branch in vanilla requires the normal path to fail, body_y < 0 and the attacker's timer to be clear. hitnohit can bypass nohit. It does not cancel invincible_timer. A juggle can move a target without costing HP.");}
+        });
+        self.targets.focus = focus;
+        if let Some(id) = chosen {
+            self.select_actor(Some(id));
+            self.sidebar = Sidebar::Inspect;
+            self.settings.ui.sidebar = true;
+            self.playing = false;
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn attack100() -> Value {
+        json!({"event":"call_enter","name":"f_MeleeCheckHit","hit_state":{"attacker":{"punch_group":100,"punch_num":3,"stomping":0,"splashattack":0,"hitnohit":0,"unblockable":0,"invincible_timer":0,"body_y":0},"target":{"health":10,"body_y":-12,"alive":1,"jumping":1,"invincible_timer":0,"nohit":0,"blocking":0,"frozen":0}}})
+    }
+    #[test]
+    fn air_uses_jump_and_nohit_not_just_height() {
+        let mut v = attack100();
+        assert_eq!(check(&v).unwrap().0, Block);
+        v["hit_state"]["target"]["jumping"] = json!(0);
+        assert_eq!(check(&v).unwrap().0, Pass);
+        v["hit_state"]["target"]["nohit"] = json!(1);
+        assert_eq!(check(&v).unwrap().0, Block);
+        v["hit_state"]["attacker"]["hitnohit"] = json!(1);
+        assert_eq!(check(&v).unwrap().0, Pass);
+        v["hit_state"]["target"]["invincible_timer"] = json!(1);
+        assert_eq!(check(&v).unwrap().0, Block);
+        assert_eq!(check(&json!({"name":"f_MeleeCheckHit"})), None)
+    }
+    #[test]
+    fn group_exceptions_and_motion_without_damage() {
+        for (g, n, v) in [
+            (100, 2, Pass),
+            (101, 3, Block),
+            (2, 3, Pass),
+            (4, 3, Force),
+            (200, 2, Force),
+            (201, 3, Pass),
+            (300, 6, Pass),
+            (4, 4, Block),
+        ] {
+            assert_eq!(air((g, n)).0, v)
+        }
+    }
+    #[test]
+    fn magic_and_fire_gate_inputs() {
+        let mut c = attack100();
+        c["name"] = json!("f_MagicExplosionCheckHit");
+        c["hit_state"]["target"]["body_y"] = json!(-100);
+        assert_eq!(check(&c).unwrap().0, Block);
+        c["name"] = json!("f_FireBurnHit");
+        c["hit_state"]["target"]["fire_timer"] = json!(1);
+        assert_eq!(check(&c).unwrap().0, Block);
+    }
+}

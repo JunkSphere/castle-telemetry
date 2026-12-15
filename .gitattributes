@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.cmd.in text eol=crlf
+*.png binary
+*.bin binary
+*.cctlog binary
+castle-telemetry-studio/third_party_licenses/** -text
+castle-telemetry/third_party/** -text
