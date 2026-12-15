@@ -10,6 +10,7 @@ Studio, recorder, artwork helper and nine resource packs for Windows.
 - Studio opens without a Command Prompt window, including when relaunched after an update.
 - Damage and healing numbers use their recorded values. Studio no longer cycles through critical-hit artwork on ordinary hits.
 - New recordings capture colour and opacity for individual placements, including dust, fades and hidden characters. The recorder ignores inactive transforms that could leave heads detached.
+- Map titles use the alignment of the original text field. Studio restores the centred title on matching Vanilla and Troll Mod maps.
 - Studio recognises both Troll Mod results panels. Missing text stays blank, with an explanation in the HUD readout.
 - Hitboxes support rotated projectiles and checks with zero height. Unknown targeting conditions remain marked as conditional.
 - Auto artwork handles duplicate level filenames and can rebuild level86 from the matching Troll Mod data folder.

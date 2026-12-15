@@ -4184,7 +4184,7 @@ mod tests {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or_else(|| session.preferred_context());
-            app.info = Some(session.info.clone());
+            app.info = Some(game_font::on_open(&ctx, &mut session));
             app.select_context(context);
             if let Ok(tick) = std::env::var("CT_UI_TICK") {
                 let tick = tick.parse::<u64>().unwrap();

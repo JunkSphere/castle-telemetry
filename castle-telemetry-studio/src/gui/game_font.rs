@@ -343,6 +343,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Set CT_MAP_SESSION to the 204427 artwork recording"]
+    fn recorded_map_title_uses_the_recorded_placement() {
+        use castle_telemetry_studio::{assets, container};
+        let path = std::path::PathBuf::from(std::env::var_os("CT_MAP_SESSION").unwrap());
+        let mut file = container::Container::open(&path).unwrap();
+        let mut m = assets::catalog(&mut file).unwrap().unwrap().manifest;
+        let map = m.scenes.iter().position(|s| s.name == "map").unwrap();
+        let source = std::mem::take(&mut m.scenes[map].source);
+        restore_map_layout(&mut m);
+        assert!(
+            !m.scenes[map]
+                .world
+                .as_ref()
+                .unwrap()
+                .captions
+                .contains_key(&218)
+        );
+        m.scenes[map].source = source;
+        restore_map_layout(&mut m);
+        let labels = &m.scenes[map].world.as_ref().unwrap().captions;
+        let title = &labels[&218];
+        assert_eq!(title.align, 2);
+        assert_eq!(459.5 - 160.75 + title.origin[0], 423.);
+        assert!(title.text.is_empty());
+        assert_eq!(labels[&213].align, 1);
+    }
+
+    #[test]
     #[ignore = "Set CT_FONT_DIR to the vanilla data/fonts folder"]
     fn vanilla_bitmap_and_level6_labels() {
         let folder = std::path::PathBuf::from(std::env::var_os("CT_FONT_DIR").unwrap());
@@ -382,6 +410,49 @@ mod tests {
     }
 }
 
+// Older maps omitted the EditText geometry for the location title and
+// Stats prompt. Both verified PAKs use the same centred title and right-
+// aligned prompt. Never fill in a string, replace a stored layout, or
+// apply these symbol IDs to another map.
+fn restore_map_layout(manifest: &mut super::assets::Manifest) {
+    let Some(archive) = manifest.scripts.get("map") else {
+        return;
+    };
+    if !matches!(
+        archive.pak_sha256.as_str(),
+        "186bdac0707b851e5807e391f3cd2e93d15f5a5510d0a6bc79cd97f479f166b4"
+            | "290175a897210af43f1a3ce02c0d5e2a6c58cf5c7153faf034e496930427c723"
+    ) {
+        return;
+    }
+    let source = format!(
+        "Local PAK SHA-256 {}, matched capture fingerprint, map ",
+        archive.pak_sha256
+    );
+    for scene in &mut manifest.scenes {
+        if scene.name != "map" || !scene.source.starts_with(&source) {
+            continue;
+        }
+        let Some(world) = scene.world.as_mut() else {
+            continue;
+        };
+        for (id, align, x) in [(213, 1, 126.), (218, 2, 124.25)] {
+            if !world.clips.contains_key(&id) && !world.shapes.contains_key(&id) {
+                world
+                    .captions
+                    .entry(id)
+                    .or_insert_with(|| super::artwork::FieldLabel {
+                        text: String::new(),
+                        origin: [x, 3.],
+                        height: 20.,
+                        align,
+                        colour: [255; 4],
+                    });
+            }
+        }
+    }
+}
+
 /// Prepare a session's atlas once on the reader thread. An older recording
 /// may use the local desktop font and matching level PAKs if available.
 pub(super) fn on_open(ctx: &egui::Context, reader: &mut super::Session) -> Arc<super::Info> {
@@ -389,6 +460,7 @@ pub(super) fn on_open(ctx: &egui::Context, reader: &mut super::Session) -> Arc<s
     let info = Arc::make_mut(&mut reader.info);
     if let Some(assets) = info.assets.as_mut() {
         let manifest = &mut Arc::make_mut(assets).manifest;
+        restore_map_layout(manifest);
         if let Some((metrics, dds)) = manifest.screen_font.as_ref().and_then(|s| s.unpack()) {
             install(ctx, metrics, &dds);
         } else if let Some(data) = super::file_guide::folder_for(&info.path)

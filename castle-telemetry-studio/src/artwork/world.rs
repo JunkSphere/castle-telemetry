@@ -716,7 +716,7 @@ impl World {
 impl Movie<'_> {
     pub(crate) fn world(&self, view: View) -> Result<World> {
         let mut w = World {
-            art_revision: 4,
+            art_revision: 5,
             captions: self.captions.clone(),
             ..Default::default()
         };

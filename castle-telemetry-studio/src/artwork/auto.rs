@@ -329,11 +329,24 @@ fn preserves_poses(
                 p.period == pose.period
                     && p.body_total == pose.body_total
                     && pose.tiles.keys().all(|&k| {
-                        p.tiles.contains_key(&k)
-                            || (popup
-                                && p.label == pose.label
-                                && k >> 32 == 6000
-                                && p.tiles.contains_key(&popup_key(k as u16, (k >> 16) as u16)))
+                        if p.tiles.contains_key(&k) {
+                            return true;
+                        }
+                        if !popup || p.label != pose.label || k >> 32 != 6000 {
+                            return false;
+                        }
+                        let step = k as u16;
+                        let code = (k >> 16) as u16;
+                        // Early atlases treated a custom-colour request as
+                        // standard damage or healing. Require the exact same
+                        // frame, number and critical flag under its new key.
+                        p.tiles.contains_key(&popup_key(step, code))
+                            || ((1..=4000).contains(&code)
+                                && p.popup_palette
+                                    .values()
+                                    .any(|&v| v == crate::animation::CUSTOM_POPUP)
+                                && p.tiles
+                                    .contains_key(&popup_key(step, 6001 + (code - 1) % 2000)))
                     })
             })
     })
@@ -406,7 +419,7 @@ pub fn embed(
                     && s.source.starts_with(&prefix)
                     && s.world
                         .as_ref()
-                        .is_none_or(|w| w.stage.is_empty() || w.art_revision < 4)
+                        .is_none_or(|w| w.stage.is_empty() || w.art_revision < 5)
             };
             if !bundle.manifest.scenes.iter().any(needs_symbols) {
                 continue;
