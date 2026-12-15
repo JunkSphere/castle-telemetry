@@ -51,4 +51,4 @@ Recording and review are local. Logs can contain player names, on-screen text an
 
 The [native recorder](castle-telemetry/) is a 32-bit Windows plugin. [Studio and the artwork helper](castle-telemetry-studio/) are 64-bit Rust applications. See [Building](BUILDING.md) for testing and packaging, and [Publishing](PUBLISHING.md) for the GitHub release checklist. The source tree contains generators for seven synthetic demonstrations. No recordings are checked into the repository. Keep game data, personal captures and compiled packs outside Git.
 
-Original project code is under the [MIT license](LICENSE). See [third-party notices](castle-telemetry-studio/THIRD_PARTY.md) and the native dependency licenses under [third_party](castle-telemetry/third_party/). Game and mod assets have their own terms.
+Original project code is under the [MIT licence](LICENSE). See [third-party notices](castle-telemetry-studio/THIRD_PARTY.md) and the native dependency licences under [third_party](castle-telemetry/third_party/). Game and mod assets have their own terms.
