@@ -2,14 +2,15 @@
 //! remain stable for local development. Distribution names are set at packaging.
 use std::{env, fs, path::PathBuf, process::Command};
 
-#[path = "windows/knight.rs"]
-mod knight;
+#[path = "windows/icon.rs"]
+mod studio_icon;
 
 fn main() {
-    println!("cargo:rerun-if-changed=windows/knight.rs");
+    println!("cargo:rerun-if-changed=windows/icon.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     if env::var_os("CARGO_FEATURE_GUI").is_some() {
-        fs::write(out.join("knight.rgba"), knight::rgba(64)).unwrap();
+        fs::write(out.join("studio.rgba"), studio_icon::rgba(64)).unwrap();
+        fs::write(out.join("studio-home.rgba"), studio_icon::rgba(112)).unwrap();
     }
     println!("cargo:rerun-if-changed=windows/version.rc.in");
     println!("cargo:rerun-if-env-changed=WINDRES");
@@ -17,8 +18,8 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let icon = out.join("knight.ico");
-    fs::write(&icon, knight::ico()).unwrap();
+    let icon = out.join("studio.ico");
+    fs::write(&icon, studio_icon::ico()).unwrap();
     let version = env!("CARGO_PKG_VERSION");
     let fields: Vec<u16> = version
         .split('.')

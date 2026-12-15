@@ -719,6 +719,7 @@ pub struct App {
     updates: update_view::Panel,
     pack_form: Option<(PathBuf,String)>,
     show_help: bool,
+    home_icon: egui::TextureHandle,
     textures: BTreeMap<String, egui::TextureHandle>,
 }
 impl App {
@@ -789,6 +790,15 @@ impl App {
             updates: update_view::Panel::new(&ctx),
             pack_form: None,
             show_help: false,
+            // The welcome mark stays resident when recording textures are cleared.
+            home_icon: ctx.load_texture(
+                "studio-icon",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [112, 112],
+                    include_bytes!(concat!(env!("OUT_DIR"), "/studio-home.rgba")),
+                ),
+                egui::TextureOptions::LINEAR,
+            ),
             textures: BTreeMap::new(),
         };
         app.restore_layout();
@@ -2498,7 +2508,7 @@ pub fn run(path: Option<PathBuf>) -> anyhow::Result<()> {
             viewport: egui::ViewportBuilder::default()
                 .with_title(crate::APP_TITLE)
                 .with_icon(egui::IconData {
-                    rgba: include_bytes!(concat!(env!("OUT_DIR"), "/knight.rgba")).to_vec(),
+                    rgba: include_bytes!(concat!(env!("OUT_DIR"), "/studio.rgba")).to_vec(),
                     width: 64,
                     height: 64,
                 })

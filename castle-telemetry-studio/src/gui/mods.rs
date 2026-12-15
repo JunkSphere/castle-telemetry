@@ -20,7 +20,9 @@ impl App {
             ui.small(&refs.reason);
             ui.separator();
             egui::ScrollArea::vertical().max_height(232.).show(ui,|ui|{
-                for p in &refs.packs{
+                let mut packs: Vec<_> = refs.packs.iter().collect();
+                packs.sort_by_cached_key(|p| super::navigation::pack_menu_key(p.id, &p.label));
+                for p in packs {
                     let details=if p.has_profile {format!("{} / {} levels   ·   {} other files",p.levels,refs.levels,p.other)}else{"Artwork only".to_owned()};
                     ui.horizontal_wrapped(|ui|{
                         ui.selectable_value(&mut self.mod_choice,Select::Installed(p.id),&p.label);
