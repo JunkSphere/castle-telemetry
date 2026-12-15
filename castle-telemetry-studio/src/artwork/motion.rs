@@ -238,6 +238,11 @@ impl Task {
             return None;
         }
         let root = usize::from(f.root - 1);
+        if f.flexible && f.popup == 0 && crate::animation::popup_label(m.label(root)) {
+            // An unmeasured number or a wider numeric layout must never
+            // turn into a looping digit strip in the fallback atlas.
+            return None;
+        }
         let mut task = Self {
             popup: f.popup,
             actor_detail: o.is_some(),
@@ -854,7 +859,7 @@ impl Bake {
                         .entry(u64::from(task.step))
                         .or_insert_with(|| tile.clone());
                     pose.tiles
-                        .insert(tile_key(task.step, task.popup, 6000, 0), tile);
+                        .insert(crate::animation::popup_key(task.step, task.popup), tile);
                     return Ok(());
                 }
                 pose.tiles.insert(key, tile);

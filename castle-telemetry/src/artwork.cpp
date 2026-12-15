@@ -66,9 +66,19 @@ std::string Artwork::observe(const char* scene,const char* level_path,bool (*dig
         // never become file paths or command arguments.
         auto path=as_name(level_path);
         std::replace(path.begin(),path.end(),L'/',L'\\');
+        // For ../name/name.swf the game's loader formats levels\\%s.pak
+        // when the name contains "level". A nested backup of that name is
+        // not the requested file. Compare only with pre-indexed entries.
+        if(key.find(L"level")!=std::wstring::npos && path==L"..\\"+key+L"\\"+key+L".swf"){
+            const auto direct=L"\\levels\\"+key+L".pak";
+            for(const auto& file:choices)if(folded(file.substr(root_.size()))==direct){
+                if(selected)return report("ambiguous");
+                selected=&file;
+            }
+        }
         const auto slash=path.find_last_of(L'\\');
         if(slash!=std::wstring::npos)path.resize(slash);else path.clear();
-        while(!path.empty()){
+        while(!selected && !path.empty()){
             const auto cut=path.find_last_of(L'\\');
             const auto folder=path.substr(cut==std::wstring::npos?0:cut+1);
             if(!folder.empty()&&folder!=L".."&&folder!=L"."&&folder!=key) {

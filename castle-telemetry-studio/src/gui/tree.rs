@@ -15,6 +15,10 @@ pub(super) struct Node {
     pub visible: bool,
     pub game: bool,
     pub matrix: [f64; 6],
+    pub colour_sampled: bool,
+    // Final RGBA modulation at the simulation endpoint, in 0..255.
+    // Precomposed before a loader or actor is split into a separate tree.
+    pub live_colour: Option<[f32; 4]>,
     pub order: i64,
     pub key: u64,
     pub level: u8,
@@ -58,6 +62,57 @@ fn hex(n: u8) -> Option<u8> {
         _ => None,
     }
 }
+const WHITE: [f32; 4] = [255.; 4];
+const IDENTITY: [i16; 8] = [255, 255, 255, 0, 0, 0, 255, 0];
+
+fn page_colours(cell: Option<&Value>, len: usize) -> Result<[Option<[i16; 8]>; 28], &'static str> {
+    let mut transforms = [Some(IDENTITY); 28];
+    let Some(cell) = cell else {
+        return Ok(transforms);
+    };
+    let text = cell.as_str().ok_or("Bad colour payload")?.as_bytes();
+    if text.len() > len * 34 || text.len() % 2 != 0 {
+        return Err("Bad colour payload length");
+    }
+    let mut bytes = text
+        .chunks_exact(2)
+        .map(|pair| Some(hex(pair[0])? << 4 | hex(pair[1])?));
+    let mut first = 0;
+    while let Some(i) = bytes.next() {
+        let index = i.ok_or("Bad colour byte")?;
+        let j = (index & 127) as usize;
+        if j < first || j >= len {
+            return Err("Invalid colour index");
+        }
+        first = j + 1;
+        if index & 128 != 0 {
+            transforms[j] = None;
+            continue;
+        }
+        let mut row = [0i16; 8];
+        for item in &mut row {
+            let lo = bytes.next().flatten().ok_or("Bad colour channel")?;
+            let hi = bytes.next().flatten().ok_or("Bad colour channel")?;
+            *item = i16::from_le_bytes([lo, hi]);
+        }
+        transforms[j] = Some(row);
+    }
+    Ok(transforms)
+}
+
+// PC renderer RVA 117760 clamps each component after every level,
+// before the next child transform. The source scale is 255, not 256.
+fn modulate(parent: [f32; 4], channels: [i16; 8]) -> [f32; 4] {
+    if channels == IDENTITY {
+        return parent;
+    }
+    std::array::from_fn(|i| {
+        let m = channels[[0, 1, 2, 6][i]] as f32;
+        let a = channels[[3, 4, 5, 7][i]] as f32;
+        (m * (1.0f32 / 255.) * parent[i] + a).clamp(0., 255.)
+    })
+}
+
 impl Tree {
     pub fn read(records: &[Value]) -> Result<Option<Self>, &'static str> {
         Self::read_stream(records, "display_tree")
@@ -95,7 +150,9 @@ impl Tree {
             }
             end = status & 1 != 0;
             result.world_only = status & 4 != 0;
-            for text in data.as_chunks::<{ SIZE * 2 }>().0 {
+            let colour_sampled = v.get("colours").is_some();
+            let colours = page_colours(v.get("colours"), data.len() / (SIZE * 2))?;
+            for (local_index, text) in data.as_chunks::<{ SIZE * 2 }>().0.iter().enumerate() {
                 let mut raw = [0; SIZE];
                 for (byte, pair) in raw.iter_mut().zip(text.as_chunks::<2>().0.iter()) {
                     *byte = (hex(pair[0]).ok_or("Bad placement byte")? << 4)
@@ -169,7 +226,20 @@ impl Tree {
                 ] {
                     key = (key ^ v).wrapping_mul(0x100000001b3);
                 }
+                let live_colour = if colour_sampled {
+                    let parent_colour = match parent {
+                        None => Some(WHITE),
+                        Some(j) => result.nodes[j].live_colour,
+                    };
+                    parent_colour
+                        .zip(colours[local_index])
+                        .map(|(p, c)| modulate(p, c))
+                } else {
+                    None
+                };
                 result.nodes.push(Node {
+                    live_colour,
+                    colour_sampled,
                     parent,
                     symbol,
                     life,
@@ -240,6 +310,36 @@ mod tests {
             .collect()
     }
     #[test]
+    fn colours_follow_the_placement_parent_across_pages() {
+        let record = fixtures().remove(0);
+        let data = record["nodes"].as_str().unwrap();
+        let (root, children) = data.split_at(2 * SIZE);
+        for event in ["display_tree", "visual_tree", "screen_tree", "attack_tree"] {
+            let mut parts = [
+                json!({"event":event, "first":0,"flags":0,"nodes":root,
+                    "colours":"00ff0064001900f0ff40000000ff0001ff"}),
+                json!({"event":event,"first":1,"flags":1,"nodes":children,"colours":""}),
+            ];
+            let tree = Tree::read_stream(&parts, event).unwrap().unwrap();
+            assert!(tree.nodes.iter().all(|node| node.colour_sampled
+                && node.live_colour.unwrap().map(|c| c.round() as u8) == [239, 164, 25, 0]));
+            parts[0]["colours"] = "80".into();
+            let tree = Tree::read_stream(&parts, event).unwrap().unwrap();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .all(|node| node.colour_sampled && node.live_colour.is_none())
+            );
+        }
+        let legacy = Tree::read(&[record]).unwrap().unwrap();
+        assert!(
+            legacy
+                .nodes
+                .iter()
+                .all(|n| !n.colour_sampled && n.live_colour.is_none())
+        );
+    }
+    #[test]
     fn measured_nested_frames_and_visibility() {
         let inputs = fixtures();
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| Tree::read(&inputs[i..=i]).unwrap().unwrap());
@@ -281,5 +381,19 @@ mod tests {
         q["nodes"] = format!("ffff{}", &data[u + 4..]).into();
         assert!(Tree::read(&[p, q]).is_err());
         assert!(Tree::read(&[]).unwrap().is_none());
+    }
+}
+
+#[test]
+fn sparse_transforms_distinguish_clear_missing_and_neutral() {
+    let sample = serde_json::json!("01ff0064001900f0ff40000000ff0001ff82");
+    let rows = page_colours(Some(&sample), 3).unwrap();
+    assert_eq!(rows[0], Some(IDENTITY));
+    let child = modulate(WHITE, rows[1].unwrap());
+    assert_eq!(child.map(|v| v.round() as i16), [239, 164, 25, 0]);
+    assert_eq!(rows[2], None);
+    assert_eq!(modulate(child, IDENTITY), child);
+    for s in ["80ff", "8181", "0000", "02aa", "0z", "f"] {
+        assert!(page_colours(Some(&serde_json::json!(s)), 3).is_err());
     }
 }

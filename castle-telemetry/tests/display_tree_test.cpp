@@ -10,7 +10,7 @@ bool copy(void*,Addr at,void* dest,size_t n){if(at+n>area.size())return false;st
 static void add(Addr object,Addr parent,Addr first,Addr next,uint16_t symbol,int depth,bool visible,int frame=1,int total=1,float x=0,float y=0){
     put(object+0x18,uint32_t(total?Clip:0x200));
     put(object+0x20,depth);put(object+0x34,100.f);put(object+0x38,100.f);
-    put(object+0x44,x);put(object+0x48,y);
+    put(object+0x44,x);put(object+0x48,y);put(object+0xb8,uint32_t(1));
     put(object+0xb0,symbol);put(object+0xbc,next);put(object+0xc4,parent);put(object+0xc8,first);
     put(object+0xec,uint8_t(visible?128:0));put(object+0xf2,uint16_t(frame));put(object+0xf4,uint16_t(total));
 }
@@ -26,6 +26,17 @@ int main(){
     add(needle,compass,0,0,40,-16383,true,0,0);
     add(other,game,0,0,69,-16100,true,21,28);
     Memory m{nullptr,copy};
+    {
+        DrawNode nodes[3]{};
+        sample_colour(m,0,nodes[0]);
+        assert(colour_hex(nodes,1).empty());
+        const int16_t channels[]={255,100,25,-16,64,0,255,-255};
+        std::memcpy(area.data()+0x1b020,channels,sizeof channels);
+        sample_colour(m,0x1b000,nodes[1]);
+        sample_colour(m,UINT32_MAX,nodes[2]);
+        assert(colour_hex(nodes,3)=="01ff0064001900f0ff40000000ff0001ff82");
+        assert(draw_hex(nodes,3).size()==264);
+    }
     std::vector<DrawNode> v;
     auto sample=[&](Addr level=0x10000) {
         v.clear();
@@ -38,6 +49,15 @@ int main(){
     assert(v[5].symbol==40 && v[5].frame==0 && v[5].parent==5);
     assert(!(v[6].flags&DrawVisible) && v[7].parent==7);
     assert(v[8].symbol==69 && v[8].frame==21 && v[8].parent==3);
+    // Reused shape from a previous placement. Only bit zero controls whether
+    // the native accessor accepts its embedded matrix, even for invalid bytes.
+    assert(v[5].matrix[4]==5.f);
+    put(art+0xb8,uint32_t(0x80));put(art+0x38,-100.f);put(art+0x3c,INFINITY);put(art+0x48,-286.3f);
+    assert(!sample()&&v[5].matrix[0]==100.f&&v[5].matrix[1]==100.f);
+    for(int i=2;i<6;++i)assert(v[5].matrix[i]==0.f);
+    put(art+0xb8,uint32_t(0x81));assert(sample()&DrawPartial);
+    put(art+0x3c,0.f);assert(!sample()&&v[5].matrix[1]==-100.f&&v[5].matrix[5]==-286.3f);
+    put(art+0x38,100.f);put(art+0x48,0.f);assert(!sample());
     std::cout<<draw_hex(v.data(),v.size())<<"\n";
     put(body+0xf2,uint16_t(8));assert(!sample()&&v[4].frame==8&&v[8].frame==21);
     std::cout<<draw_hex(v.data(),v.size())<<"\n";

@@ -258,11 +258,12 @@ fn frame(
             continue;
         }
         out[6] += 1;
-        let is_popup = castle_telemetry_studio::animation::is_popup(v);
-        let (kind, extra) = if is_popup && v["display_number"].as_i64().is_none() {
+        let readout = castle_telemetry_studio::animation::is_popup(v)
+            && actor.popup_needs_readout(r.actor(v), s.characters);
+        let (kind, extra) = if readout && v["display_number"].as_i64().is_none() {
             out[12] += 1;
             ("popup_no_number", true)
-        } else if is_popup && actor.animation.is_none() {
+        } else if readout {
             out[13] += 1;
             ("popup_text", false)
         } else if let Some(branch) = r.actor(v) {

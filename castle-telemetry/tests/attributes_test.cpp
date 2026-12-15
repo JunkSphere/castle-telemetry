@@ -174,6 +174,7 @@ int main(int argc,char**argv){
         fx.put(body+0xf2,uint16_t(24));fx.put(item+0xf2,uint16_t(27));
         fx.put(body+0xf4,uint16_t(27));fx.put(item+0xf4,uint16_t(27));
         fx.put(body+0x44,12.f);fx.put(item+0x44,-9.f);
+        fx.put(body+0xb8,uint16_t(1));fx.put(item+0xb8,uint16_t(1)); // both matrices active
         fx.table(actor,{{1,I(12)},{2,I(34)}});
         FxStart start{actor,actor+1,13,227,75,0};
         auto check=[&](bool ink){

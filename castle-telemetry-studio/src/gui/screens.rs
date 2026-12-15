@@ -11,6 +11,7 @@ pub(in crate::gui) struct Screen {
     size: [f64; 2],
     gameplay: bool,
     hud_text_bottom: f64,
+    missing_tally: bool,
     pub(super) captions: Vec<Caption>,
 }
 
@@ -111,6 +112,21 @@ fn dictionary<'a>(
     }
     if ambiguous { None } else { best }
 }
+
+// MAIN sets both colour and opacity on fader.block. Without that clip's
+// live transform, drawing its white source rectangle hides the whole scene.
+fn unrecorded_fade(stem: &str, w: &World, tree: &Tree, n: &Node, label: &str) -> bool {
+    n.clip
+        && n.live_colour.is_none()
+        && stem == "main"
+        && label.eq_ignore_ascii_case("block")
+        && n.parent
+            .and_then(|p| tree.nodes.get(p))
+            .is_some_and(|parent| {
+                parent.parent == Some(0) && name(w, tree, parent).eq_ignore_ascii_case("fader")
+            })
+}
+
 impl Browser {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn movie_layers(
@@ -174,6 +190,9 @@ impl Browser {
             n.game = false;
             nodes.push(n);
         }
+        if stem == "@player" && self.legacy_player_matrices && !root.colour_sampled {
+            actor_matrices::normalise(w, &mut nodes);
+        }
         let tree = Tree {
             nodes,
             world_only: false,
@@ -199,6 +218,7 @@ impl Browser {
             }
             shown[i] = shown[p]
                 && n.visible
+                && !unrecorded_fade(stem, w, &tree, n, label)
                 && (settings.vignettes || !label.to_ascii_lowercase().contains("vignette"));
             if !shown[i] {
                 continue;
@@ -235,6 +255,7 @@ impl Browser {
             if let Some(tile) = self.paint_tile(ctx, w, (n.symbol, n.symbol, 0), groups, ink.colour)
             {
                 layers.push(Layer {
+                    rgb: modulation(n),
                     pick: None,
                     reserve: ink.reserve,
                     depth: n.order,
@@ -291,10 +312,10 @@ impl Browser {
         if screen.gameplay
             && let Some((_, "main", w)) = root_movie
         {
-            screen.hud_text_bottom = hud::populate(&tree, w, &mut lines);
+            (screen.hud_text_bottom, screen.missing_tally) = hud::populate(&tree, w, &mut lines);
         }
         for (idx, mut line) in lines {
-            if line.style.is_none()
+            if (line.style.is_none() || tree.nodes[idx].colour_sampled)
                 && let Some((_, _, w)) = root_movie
                 && let Some(field) = w.captions.get(&tree.nodes[idx].symbol)
                 && let Some(ink) = layout.as_ref().map(|plan| &plan.info[idx])
@@ -390,6 +411,7 @@ impl Screen {
         view: &impl Fn(f64, f64) -> Pos2,
         d: &Detail,
         s: &Settings,
+        obstacles: &mut Vec<Rect>,
     ) {
         let Some([l, r, t, b]) = self.bounds else {
             return;
@@ -409,14 +431,36 @@ impl Screen {
                 view(x, y)
             }
         };
+        let first_hud = obstacles.len();
         for layer in &self.layers {
-            layer.draw(&clip, &project)
+            layer.draw(&clip, &project);
+            // The tally is screen-space. Protect its actual visible
+            // parchment and icons from world-space entity labels.
+            if self.gameplay && layer.reserve {
+                let area = layer.bounds(&project).intersect(clip.clip_rect());
+                if area.is_finite() && area.is_positive() {
+                    obstacles.push(area);
+                }
+            }
         }
         for line in &self.captions {
             line.draw(&clip, &project)
         }
-        if !self.gameplay || !s.hud_values || !s.hud || rect.width() < 150. {
+        if s.gameplay_only || !self.gameplay || !s.hud_values || !s.hud || rect.width() < 150. {
             return;
+        }
+        if self.missing_tally {
+            let note = if rect.width() < 260. {
+                "Tally unavailable"
+            } else {
+                "Tally values missing from this recording"
+            };
+            let label = clip.layout_no_wrap(note.into(), FontId::proportional(11.), Color32::WHITE);
+            let at = rect.right_bottom() - label.size() - Vec2::new(12., 9.);
+            let area = Rect::from_min_size(at, label.size()).expand2(Vec2::new(6., 3.));
+            obstacles.push(area);
+            clip.rect_filled(area, 4., Color32::from_rgba_unmultiplied(9, 20, 30, 229));
+            clip.galley(at, label, Color32::WHITE);
         }
         // A separate telemetry readout is also available on legacy recordings.
         let actors: Vec<_> = d
@@ -431,7 +475,7 @@ impl Screen {
             })
             .collect();
         let step = ((rect.width() - 12.) / (actors.len().max(1) as f32)).min(164.);
-        if step < 64. {
+        if actors.is_empty() || step < 64. {
             return;
         }
         // Keep the optional telemetry readout clear of the recorded HUD.
@@ -442,6 +486,24 @@ impl Screen {
         };
         if self.hud_text_bottom > 0. {
             readout_y = readout_y.max(project(0., self.hud_text_bottom).y - rect.top() + 4.);
+        }
+        // When a tally is open, move the optional HP strip into a free
+        // horizontal gap if the normal position would cover the board.
+        let strip = Rect::from_min_size(
+            rect.left_top() + Vec2::new(6., readout_y),
+            Vec2::new(step * actors.len() as f32 - 5., 34.),
+        );
+        let hud = &obstacles[first_hud..];
+        let mut x = strip.left();
+        if hud.iter().any(|area| area.intersects(strip)) {
+            let right = hud
+                .iter()
+                .filter(|a| a.bottom() >= strip.top() && a.top() <= strip.bottom())
+                .map(|a| a.right() + 4.)
+                .fold(x, f32::max);
+            if right + strip.width() <= rect.right() {
+                x = right;
+            }
         }
         for (i, v) in actors.into_iter().enumerate() {
             let val = |key| session::property(v, key);
@@ -454,11 +516,12 @@ impl Screen {
             let mana = val("magic_current")
                 .zip(val("magic_max"))
                 .filter(|(_, m)| *m > 0.);
-            let p0 = rect.left_top() + Vec2::new(6. + step * i as f32, readout_y);
+            let p0 = Pos2::new(x + step * i as f32, strip.top());
             let width = step - 5.;
             let text = format!("P{}   {hp} / {max}", v["slot"]);
             let bar =
                 Rect::from_min_size(p0, Vec2::new(width, if mana.is_some() { 34. } else { 28. }));
+            obstacles.push(bar);
             clip.rect_filled(bar, 4., Color32::from_rgba_unmultiplied(9, 20, 30, 229));
             clip.text(
                 p0 + Vec2::new(6., 4.),
@@ -526,6 +589,10 @@ impl Browser {
             };
             let n = &tree.nodes[i];
             if result.actors.contains_key(&key) || v["frame"] != n.frame || v["frames"] != n.total {
+                continue;
+            }
+            if result.transparent(v) {
+                result.actors.insert(key, Vec::new());
                 continue;
             }
             let movies = &cat.manifest.movies;
@@ -644,7 +711,17 @@ impl Browser {
             {
                 continue;
             }
+            if actor_matrices::transparent_branch(&tree, 0) {
+                result.transparent.insert(key);
+                result.actors.insert(key, Vec::new());
+                continue;
+            }
             let mut layers = Vec::new();
+            // Old captures of recoloured dust contain only a white source
+            // shape. Its colour cannot be recovered from the FX label.
+            if entity["fx_label"] == "dust_custom" && !root.colour_sampled {
+                continue;
+            }
             let library = if entity["role"] == "animal" {
                 "@animals"
             } else {
@@ -702,7 +779,13 @@ impl Caption {
     pub(super) fn literal(field: &artwork::FieldLabel, n: &Node, opacity: f32) -> Self {
         let [a, b, c, d, x, y] = n.matrix;
         let [u, v] = field.origin;
-        let [r, g, blue, alpha] = field.colour;
+        let [r, g, blue, alpha] = if n.colour_sampled {
+            let rgb = n.live_colour.unwrap_or([0.; 4]);
+            std::array::from_fn(|i| (f32::from(field.colour[i]) * rgb[i] / 255.).round() as u8)
+        } else {
+            field.colour
+        };
+        let opacity = if n.colour_sampled { 1. } else { opacity };
         let anchor = match field.align {
             1 => Align2::RIGHT_TOP,
             2 => Align2::CENTER_TOP,
@@ -799,7 +882,9 @@ pub(super) fn captions(
         // can still contain an earlier value after SetTextNumeric.
         // Null explicitly records an unreadable field. A cleared field
         // and a failed read both suppress the underlying template.
-        let direct = row.get("native_text").is_some() || row["numeric_text"].is_i64();
+        let direct = row
+            .get("native_text")
+            .map_or_else(|| row["numeric_text"].is_i64(), Value::is_string);
         let text = if let Some(raw) = row.get("native_text") {
             raw.as_str()
                 .unwrap_or_default()
@@ -832,7 +917,18 @@ pub(super) fn captions(
                     at: [x, y],
                     text,
                     size,
-                    style: None,
+                    style: node.colour_sampled.then(|| {
+                        let [r, g, b, a] = node.live_colour.unwrap_or([0.; 4]);
+                        (
+                            Align2::LEFT_TOP,
+                            Color32::from_rgba_unmultiplied(
+                                r.round() as u8,
+                                g.round() as u8,
+                                b.round() as u8,
+                                a.round() as u8,
+                            ),
+                        )
+                    }),
                 },
             );
         }
@@ -843,10 +939,8 @@ pub(super) fn captions(
 #[cfg(test)]
 mod capture_tests {
     use super::*;
-    #[test]
-    fn text_uses_only_the_visible_field_in_its_own_tree() {
-        let mut sample = Tree::default();
-        sample.nodes.push(Node {
+    fn sample_node() -> Node {
+        Node {
             parent: None,
             symbol: 77,
             life: 0,
@@ -858,10 +952,61 @@ mod capture_tests {
             visible: true,
             game: false,
             matrix: [1., 0., 0., 1., 9., 70.],
+            live_colour: None,
+            colour_sampled: false,
             order: 0,
             key: 0,
             level: 0,
-        });
+        }
+    }
+
+    #[test]
+    fn only_main_stage_fader_block_needs_its_own_recorded_colour() {
+        let placement = |id, depth, label: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "depth": depth, "name": label, "mask": 0,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "tint": {"multiplier": [1, 1, 1, 1], "offset": [0, 0, 0, 0]}
+            }))
+            .unwrap()
+        };
+        let mut w = World::default();
+        w.stage.push(vec![placement(42, 450, "fader")]);
+        w.clips.insert(42, vec![vec![placement(41, 1, "block")]]);
+        let mut tree = Tree::default();
+        for (parent, symbol, depth) in [(None, 0, 0), (Some(0), 42, 450), (Some(1), 41, 1)] {
+            tree.nodes.push(Node {
+                parent,
+                symbol,
+                depth: depth - 16384,
+                frame: 1,
+                total: 1,
+                clip: true,
+                ..sample_node()
+            });
+        }
+        let skip = |stem: &str, world: &World, tree: &Tree| {
+            let block = &tree.nodes[2];
+            unrecorded_fade(stem, world, tree, block, name(world, tree, block))
+        };
+        assert!(skip("main", &w, &tree));
+        assert!(!skip("level77", &w, &tree));
+        tree.nodes[1].live_colour = Some(Default::default());
+        assert!(skip("main", &w, &tree));
+        tree.nodes[2].live_colour = Some(Default::default());
+        assert!(!skip("main", &w, &tree));
+        tree.nodes[2].live_colour = None;
+        w.stage[0][0].name = "other".into();
+        assert!(!skip("main", &w, &tree));
+        w.stage[0][0].name = "fader".into();
+        w.clips.get_mut(&42).unwrap()[0][0].name = "other".into();
+        assert!(!skip("main", &w, &tree));
+    }
+
+    #[test]
+    fn text_uses_only_the_visible_field_in_its_own_tree() {
+        let mut sample = Tree::default();
+        sample.nodes.push(sample_node());
         let mut rows = [
             serde_json::json!({"event":"display_text","tree":"screen_tree","node":0,"text":{"status":"ok","string_status":1,"value":"demo"}}),
         ];

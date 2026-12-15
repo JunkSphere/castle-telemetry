@@ -1,6 +1,8 @@
 use super::tree::{Node, Tree};
 use super::*;
 use artwork::World;
+#[path = "actor_matrices.rs"]
+mod actor_matrices;
 #[path = "render_audit.rs"]
 pub(crate) mod audit;
 #[path = "library.rs"]
@@ -9,8 +11,8 @@ mod library;
 mod ownership;
 #[path = "screens.rs"]
 mod screens;
-use ownership::{ActorKey, Plan, name};
 pub(super) use ownership::prominent;
+use ownership::{ActorKey, Plan, name};
 type Key = (u16, u16, usize);
 type CachedKey = (Key, Vec<artwork::MaskGroup>, [u64; 6], usize);
 #[derive(Default)]
@@ -19,9 +21,14 @@ pub(super) struct Rendered {
     pub map_bounds: Option<[f64; 4]>,
     pub paper: Option<Color32>,
     actors: BTreeMap<ActorKey, Vec<Layer>>,
+    transparent: BTreeSet<ActorKey>,
     pub captions: Vec<screens::Caption>,
 }
 impl Rendered {
+    pub fn transparent(&self, v: &Value) -> bool {
+        !self.transparent.is_empty()
+            && ownership::actor_key(v).is_some_and(|k| self.transparent.contains(&k))
+    }
     pub fn actor(&self, v: &Value) -> Option<&[Layer]> {
         self.actors
             .get(&ownership::actor_key(v)?)
@@ -44,6 +51,7 @@ struct Tile {
 }
 #[derive(Default)]
 pub(super) struct Browser {
+    legacy_player_matrices: bool,
     audit: Option<audit::Trace>,
     pending: Option<((u32, u64), Result<Option<Tree>, &'static str>)>,
     dictionary: usize,
@@ -60,7 +68,14 @@ pub(super) struct Browser {
     cache: BTreeMap<CachedKey, Option<Tile>>,
     queue: std::collections::VecDeque<CachedKey>,
 }
+// Pass measured RGB through the four mesh vertices. This lets two actors
+// share the same raster and avoids producing new textures on every fade.
+fn modulation(node: &Node) -> Color32 {
+    let [r, g, b, _] = node.live_colour.unwrap_or([255.; 4]);
+    Color32::from_rgb(r.round() as u8, g.round() as u8, b.round() as u8)
+}
 pub(super) struct Layer {
+    rgb: Color32,
     pick: Option<usize>,
     pub(super) reserve: bool,
     pub depth: i64,
@@ -114,7 +129,7 @@ impl Layer {
             mesh.vertices.push(egui::epaint::Vertex {
                 pos,
                 uv: Pos2::new(s, t),
-                color: Color32::WHITE.linear_multiply(self.opacity),
+                color: self.rgb.linear_multiply(self.opacity),
             });
         }
         mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
@@ -169,6 +184,7 @@ impl Overlays {
                 result.drawn.push((
                     guide.kind,
                     Layer {
+                        rgb: Color32::WHITE,
                         pick: None,
                         reserve: false,
                         depth: 0,
@@ -376,6 +392,8 @@ fn legacy(w: &World, d: &Detail) -> Tree {
             .insert(
                 i,
                 Node {
+                    live_colour: None,
+                    colour_sampled: false,
                     parent: None,
                     symbol: id,
                     life: 0,
@@ -517,6 +535,9 @@ impl Browser {
                 ..Default::default()
             };
         }
+        if self.sample.is_none() {
+            self.legacy_player_matrices = actor_matrices::verified_source(&info.metadata);
+        }
         let at = (d.context, d.tick);
         if let Some(s) = &self.sample
             && s.at == at
@@ -575,6 +596,11 @@ impl Browser {
         }
         let sample = self.prepare(scene, w, d, info);
         let tree = &sample.tree;
+        for (i, n) in tree.nodes.iter().enumerate() {
+            if n.life != 0 && n.clip && actor_matrices::transparent_branch(tree, i) {
+                rendered.transparent.insert((n.life, n.depth));
+            }
+        }
         if let Some(id) = w.map_id() {
             rendered.map_bounds = map_viewport(tree, id, &d.records);
         }
@@ -590,6 +616,7 @@ impl Browser {
                 if let Some(tile) = self.tile(ui.ctx(), w, (id, id, 0)) {
                     rendered.paper = w.map_paper().map(|[r, g, b, _]| Color32::from_rgb(r, g, b));
                     rendered.layers.push(Layer {
+                        rgb: Color32::WHITE,
                         pick: None,
                         reserve: false,
                         depth: i64::MIN,
@@ -720,6 +747,7 @@ impl Browser {
                         self.paint_tile(ui.ctx(), w, (p.id, p.id, 0), Vec::new(), p.colour())
                     {
                         layers.push(Layer {
+                            rgb: Color32::WHITE,
                             pick: None,
                             reserve: false,
                             opacity: 1.,
@@ -760,6 +788,7 @@ impl Browser {
                 self.paint_tile(ui.ctx(), w, (n.symbol, n.symbol, 0), masks, ink.colour)
             {
                 let layer = Layer {
+                    rgb: modulation(n),
                     pick: Some(i),
                     reserve: ink.reserve,
                     depth: n.order,
@@ -779,17 +808,19 @@ impl Browser {
                 missing += 1;
             }
         }
-        ui.horizontal(|ui| {
-            ui.weak(format!("{} placements", tree.nodes.len()-plan.external)).on_hover_text(
-            format!("{} nodes belong to other movies or have an incompatible timeline. Their IDs cannot select level artwork.",plan.external));
-            if !sample.status.is_empty() {
-                ui.colored_label(Color32::from_rgb(245, 193, 108), sample.status);
-            }
-            if missing > 0 {
-                ui.weak(format!("{missing} unavailable"))
-                    .on_hover_text("Missing shape artwork or unrecorded nested frames.");
-            }
-        });
+        if !settings.gameplay_only {
+            ui.horizontal(|ui| {
+                ui.weak(format!("{} placements", tree.nodes.len()-plan.external)).on_hover_text(
+                format!("{} nodes belong to other movies or have an incompatible timeline. Their IDs cannot select level artwork.",plan.external));
+                if !sample.status.is_empty() {
+                    ui.colored_label(Color32::from_rgb(245, 193, 108), sample.status);
+                }
+                if missing > 0 {
+                    ui.weak(format!("{missing} unavailable"))
+                        .on_hover_text("Missing shape artwork or unrecorded nested frames.");
+                }
+            });
+        }
         layers.sort_by_key(|l| l.depth);
         rendered
     }

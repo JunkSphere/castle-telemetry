@@ -99,9 +99,9 @@ pub(super) fn collect(
             let swf = pak::decode(&pak)?;
             let (tags, out) = extract(&swf, full)?;
             let proof = if target.hashes.contains(&hash) {
-                "capture SHA-256"
+                "capture SHA-256".to_owned()
             } else {
-                evidence.as_str()
+                format!("{evidence}, unverified local PAK (no recorded fingerprint)")
             };
             Ok(Archive {
                 scope: Some(
@@ -115,7 +115,7 @@ pub(super) fn collect(
                 pak_sha256: hash,
                 swf_sha256: hex(&Sha256::digest(&swf)),
                 action_sha256: hex(&Sha256::digest(&out)),
-                evidence: proof.into(),
+                evidence: proof,
                 tags,
                 bytes: out.len(),
                 packed: hex(&zstd::bulk::compress(&out, 5)?),

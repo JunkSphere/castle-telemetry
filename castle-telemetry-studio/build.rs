@@ -9,8 +9,11 @@ fn main() {
     println!("cargo:rerun-if-changed=windows/icon.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     if env::var_os("CARGO_FEATURE_GUI").is_some() {
-        fs::write(out.join("studio.rgba"), studio_icon::rgba(64)).unwrap();
-        fs::write(out.join("studio-home.rgba"), studio_icon::rgba(112)).unwrap();
+        // The native window needs an icon before the first theme is applied.
+        for (stem, side) in [("studio", 64), ("studio-home", 112)] {
+            fs::write(out.join(format!("{stem}.rgba")), studio_icon::rgba(side)).unwrap();
+            fs::write(out.join(format!("{stem}.mask")), studio_icon::mask(side)).unwrap();
+        }
     }
     println!("cargo:rerun-if-changed=windows/version.rc.in");
     println!("cargo:rerun-if-env-changed=WINDRES");

@@ -4,6 +4,20 @@
 #include <string>
 #include <cstdio>
 namespace ct {
+// An unresolved lookup is different from a readable object's absent field.
+// Only the latter is the script value undefined at the instant of dispatch.
+inline Value hit_member(const Memory& m,Addr object,uint16_t id){
+    if(!object||!id)return {0,Undefined,0,ReadStatus::Unsupported};
+    return member(m,object,id);
+}
+inline Value owner_member(const Memory& m,Value owner,uint16_t id){
+    if(owner.status==ReadStatus::Fault)return {0,Undefined,0,ReadStatus::Fault};
+    if(owner.status!=ReadStatus::Ok||!is_object(owner.type))return {0,Undefined,0,ReadStatus::Unsupported};
+    return hit_member(m,owner.object,id);
+}
+inline constexpr const char* ShotGateKeys[]={"noTargetPlayers","damage_all","prey","overrideDamageAll"};
+constexpr unsigned ShotGateKeyCount=sizeof(ShotGateKeys)/sizeof(*ShotGateKeys);
+static_assert(3+ShotGateKeyCount<=7);
 // Grouped by receiver. Values belong to the particular invocation, before
 // its first instruction. No property getters or script callbacks are run.
 inline constexpr const char* HitFields[]={

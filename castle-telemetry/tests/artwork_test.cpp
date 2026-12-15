@@ -25,10 +25,10 @@ int main(){
     a.configure(plugins,root,L"unused");
     assert(a.enabled());
     tree[dir]={{L"levels",16},{L"game",16},{L"unrelated",16}};
-    tree[levels]={{L"level14.PAK",128},{L"Mod X",16},{L"Another",16},{L"link",16|1024}};
+    tree[levels]={{L"level14.PAK",128},{L"Mod X",16},{L"Another",16},{L"link",16|1024},{L"Level86.PAK",128}};
     tree[dir+L"\\game"]={{L"map.pak",128},{L"mapsoulfly.PAK",128}};
     tree[levels+L"\\Mod X"]={{L"c_level5.pak",128},{L"level14.pak",128},{L"duplicate.pak",128}};
-    tree[levels+L"\\Another"]={{L"duplicate.pak",128}};
+    tree[levels+L"\\Another"]={{L"duplicate.pak",128},{L"level86.pak",128}};
     assert(a.observe("C_LEVEL5","../c_level5/c_level5.swf",digest)==std::string(64,'b'));
     assert(chosen==levels+L"\\Mod X\\c_level5.pak");
     assert(a.observe("C_LEVEL5","",digest).empty()&&calls==1);
@@ -36,6 +36,13 @@ int main(){
     assert(a.observe("c_level5","",digest)==std::string(64,'c')&&calls==2);
     assert(a.observe("level14","../Mod X/level14/level14.swf",digest)==std::string(64,'c'));
     assert(chosen==levels+L"\\Mod X\\level14.pak");
+    assert(a.observe("level86","",digest)=="ambiguous");
+    assert(a.observe("level86","../level86/level86.swf",digest)==std::string(64,'c'));
+    assert(chosen==levels+L"\\Level86.PAK");
+    assert(a.observe("level86","../level86/something_else.swf",digest)=="ambiguous");
+    ++tick;
+    assert(a.observe("level86","..\\Another\\level86\\level86.swf",digest)==std::string(64,'d'));
+    assert(chosen==levels+L"\\Another\\level86.pak");
     assert(a.observe("map","",digest).size()==64&&chosen==dir+L"\\game\\map.pak");
     assert(a.observe("mapsoulfly","",digest).size()==64&&chosen==dir+L"\\game\\mapsoulfly.PAK");
     assert(a.observe("duplicate","../duplicate/duplicate.swf",digest)=="ambiguous");
