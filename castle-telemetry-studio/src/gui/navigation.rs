@@ -2,6 +2,12 @@
 use super::*;
 use castle_telemetry_studio::{pack_info, vanilla::Edition};
 
+// Pin the base pack by identity, even if it is missing or renamed.
+// This key is only for display. Lookup and mod detection retain their own order.
+pub(super) fn pack_menu_key(id: Edition, label: &str) -> (bool, String) {
+    (id != Edition::Vanilla0614, label.to_lowercase())
+}
+
 impl App {
     fn menu_action(&self, ui: &mut egui::Ui, cmd: &str, label: &str, hint: &str) -> bool {
         let ok = !self.busy
@@ -274,9 +280,7 @@ impl App {
             ui.set_min_width(308.);
             ui.set_max_width(370.);
             let mut packs = pack_info::installed();
-            // The menu follows the displayed title, including custom packs.
-            // This leaves the resource lookup order unchanged.
-            packs.sort_by_cached_key(|row| row.label.to_lowercase());
+            packs.sort_by_cached_key(|row| pack_menu_key(row.id, &row.label));
             ui.strong("Installed packs");
             ui.add_space(3.);
             egui::ScrollArea::vertical()
@@ -455,18 +459,7 @@ impl App {
         let top = (ui.available_height() * 0.5 - 121.).max(8.);
         ui.add_space(top);
         ui.vertical_centered(|ui| {
-            let accent = ui.visuals().hyperlink_color;
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(56.), egui::Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, 14., accent.gamma_multiply(0.16));
-            let c = r.center();
-            for (i, h) in [10., 23., 35., 18., 28., 11.].into_iter().enumerate() {
-                let x = c.x - 17.5 + 7. * i as f32;
-                p.line_segment(
-                    [Pos2::new(x, c.y - h / 2.), Pos2::new(x, c.y + h / 2.)],
-                    Stroke::new(3., accent),
-                );
-            }
+            ui.image((self.home_icon.id(), Vec2::splat(56.)));
             ui.add_space(10.);
             ui.heading(
                 egui::RichText::new("Castle Telemetry Studio")

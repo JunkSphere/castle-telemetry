@@ -1,15 +1,14 @@
-## Castle Telemetry 0.7.2 for Windows
+## Castle Telemetry 0.7.3 for Windows
 
-[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.2/castle-telemetry-windows.zip)
+[Download the Windows essentials](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.7.3/castle-telemetry-windows.zip)
 
 Studio, recorder, artwork helper and nine resource packs for Windows.
 
-## Changes since 0.7.1
+## Changes since 0.7.2
 
-- Added five mod resource packs. The Resource packs menu lists all packs alphabetically. **Check for updates** offers the new packs with the updated programs.
-- Automatic artwork now goes in `telemetry-logs\with-artwork`. Opening a raw recording shows when the artwork is generated and offers to open the artwork copy. Tick **Do not show this again** to hide the prompt.
-- Entity labels avoid visible boss and painting artwork, including multipart sprites and entities with their own labels disabled.
-- Studio now uses a blue knight icon in File Explorer and on the taskbar.
+- Studio uses a solid blue square with rounded corners on the welcome screen, in the window, on the taskbar and in File Explorer.
+- Vanilla appears first in **Resource packs**, **Save smaller copy** and **Mod → Analysis reference**. The remaining packs are listed alphabetically by display name.
+- The nine resource packs are unchanged. If you have all nine from 0.7.2, Studio can reuse them.
 
 ## Features
 
@@ -25,6 +24,7 @@ Studio, recorder, artwork helper and nine resource packs for Windows.
 
 ## Resource packs
 
+- Vanilla 3.3
 - BossR 2.0
 - Chaos Unleashed 4.0.7.4
 - Crusades 2.1
@@ -32,7 +32,6 @@ Studio, recorder, artwork helper and nine resource packs for Windows.
 - Locked Level 1 1.1
 - Refracted 1.2.4
 - Troll Mod 5.1.2
-- Vanilla 3.3
 - Vanilla+ 2.6.6.2
 
-[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.2/START_HERE.md)
+[Installation and controls](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.3/START_HERE.md)
