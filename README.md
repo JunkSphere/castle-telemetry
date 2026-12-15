@@ -34,7 +34,7 @@ All mod packs reuse matching artwork and audio from Vanilla. The pack builder ch
 | Pack | Contents |
 | --- | --- |
 | Vanilla 3.3 | Base art, sound effects, music and reference data |
-| Troll Mod 5.1.2 | Additional artwork only. This pack contains no custom audio or level fingerprints. |
+| Troll Mod 5.1.2 | Additional artwork, 62 sound effects, 33 music tracks, 145 level fingerprints and MAIN reference data |
 | Crusades 2.1 | Additional artwork, audio and reference data |
 | BossR 2.0 | Additional artwork, audio and reference data. Studio shows recorded weapon stats. Some expected stats cannot be determined from the weapon ID alone. |
 
@@ -50,6 +50,6 @@ Recording and review are local. Logs can contain player names, on-screen text an
 
 ## Development
 
-The [native recorder](castle-telemetry/) is a 32-bit Windows plugin. [Studio and the artwork helper](castle-telemetry-studio/) are 64-bit Rust applications. See [Building](BUILDING.md) for testing and packaging, and [Publishing](PUBLISHING.md) for the GitHub release checklist. The source tree contains generators for seven synthetic demonstrations. No recordings are checked into the repository. Keep game data, personal captures and compiled packs outside Git.
+The [native recorder](castle-telemetry/) is a 32-bit Windows plugin. [Studio and the artwork helper](castle-telemetry-studio/) are 64-bit Rust applications. See [Building](BUILDING.md) for testing and packaging, and [Publishing](PUBLISHING.md) for the maintainer’s release checklist. The source tree contains generators for seven synthetic demonstrations. No recordings are checked into the repository. Keep game data, personal captures and compiled packs outside Git.
 
 Original project code is under the [MIT licence](LICENSE). See [third-party notices](castle-telemetry-studio/THIRD_PARTY.md) and the native dependency licences under [third_party](castle-telemetry/third_party/). Game and mod assets have their own terms.

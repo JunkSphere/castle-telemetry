@@ -456,6 +456,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("CT_PACK_DATA").unwrap());
         let bank = crate::audio::Bank::installed().unwrap();
         for (folder, name, count, pcm, levels) in [
+            ("troll", "Troll Mod 5.1.2", 95, 0, 145),
             ("crusades", "Crusades 2.1", 30, 0, 45),
             ("bossr", "BossR 2.0", 74, 2, 41),
         ] {

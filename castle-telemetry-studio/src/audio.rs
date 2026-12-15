@@ -92,6 +92,27 @@ impl Clip {
                 samples: data.to_vec(),
             });
         }
+        // Some mod encoders wrap WMAudioV2 in WAVEFORMATEXTENSIBLE.
+        // Keep the packed file untouched. Normalise only the XAudio2 descriptor.
+        let mut xwma = [0u8; 18];
+        if fmt.len() == 40 && fmt[..2] == [0xfe, 0xff] {
+            const WMA2: [u8; 16] = [
+                0x61, 1, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71,
+            ];
+            let block = usize::from(u16::from_le_bytes(fmt[12..14].try_into()?));
+            let mask = u32::from_le_bytes(fmt[20..24].try_into()?);
+            ensure!(
+                fmt[14..20] == [16, 0, 22, 0, 16, 0]
+                    && fmt[24..] == WMA2
+                    && matches!((fmt[2], mask), (1, 4) | (2, 3))
+                    && block > 0
+                    && block.checked_mul(dpds.len() / 4) == Some(data.len()),
+                "Unsupported extended XWMA format"
+            );
+            xwma[..2].copy_from_slice(&WMA2[..2]);
+            xwma[2..16].copy_from_slice(&fmt[2..16]);
+            fmt = &xwma;
+        }
         ensure!(
             fmt.len() == 18
                 && fmt[..2] == [0x61, 1]
@@ -205,6 +226,26 @@ mod tests {
         for end in 0..b.len() {
             assert!(Clip::parse(&b[..end]).is_err())
         }
+    }
+    #[test]
+    fn xwma_extensible_checks_codec_and_packet_layout() {
+        let mut b = b"RIFF\0\0\0\0XWMAfmt \x28\0\0\0\xfe\xff\x02\0\x80\xbb\0\0\xc0\x5d\0\0\x04\0\x10\0\x16\0\x10\0\x03\0\0\0\x61\x01\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71dpds\x04\0\0\0\x08\0\0\0data\x04\0\0\0abcd".to_vec();
+        let n = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&n.to_le_bytes());
+        let clip = Clip::parse(&b).unwrap();
+        assert_eq!(&clip.format[..2], &[0x61, 1]);
+        assert_eq!(&clip.format[2..16], &b[22..36]);
+        assert_eq!(&clip.format[16..], &[0, 0]);
+        assert_eq!(clip.packets, [8]);
+        assert_eq!(&clip.samples, b"abcd");
+        for i in [22, 32, 36, 40, 44, 59] {
+            let mut bad = b.clone();
+            bad[i] ^= 1;
+            assert!(Clip::parse(&bad).is_err());
+        }
+        b[22] = 1;
+        b[40] = 4;
+        assert!(Clip::parse(&b).is_ok());
     }
     #[test]
     fn require_usable_evidence() {

@@ -75,6 +75,7 @@ pub(super) struct Movie<'a> {
     // A symbol ID by itself must never be reused across PAKs.
     pub(super) paths: BTreeMap<u16, super::render::ShapeCache>,
     actor_frames: bool,
+    exact_root_size: bool,
     labels: BTreeMap<u16, Option<u16>>,
     captions: BTreeMap<u16, world::FieldLabel>,
     /// Zero for standalone movies. For level actors use their own timeline.
@@ -462,6 +463,7 @@ impl<'a> Movie<'a> {
         // tag. Traverse complete tag lengths within the verified NREC range.
         let mut movie = Self {
             actor_frames,
+            exact_root_size: u32::from_le_bytes(bytes[4..8].try_into()?) as usize == bytes.len(),
             ..Default::default()
         };
         movie.parse_clip(0, reader, count, strings)?;
@@ -529,11 +531,14 @@ impl<'a> Movie<'a> {
                         clip.frames.push(placed.clone());
                     }
                     frames += 1;
-                    // Some editors end a DefineSprite exactly at its final
-                    // ShowFrame. The enclosing tag bounds this child. Reject
-                    // a short final tag, partial frame count or a missing
-                    // End on the top-level movie, which has no such boundary.
-                    if id != 0 && bytes.is_empty() && r.remaining() == 0 && frames == usize::from(count) {
+                    // Some editors omit End after the final ShowFrame. A child
+                    // is bounded by DefineSprite. For the root, require the
+                    // FWS length to agree with the enclosing movie as well.
+                    if (id != 0 || self.exact_root_size)
+                        && bytes.is_empty()
+                        && r.remaining() == 0
+                        && frames == usize::from(count)
+                    {
                         break;
                     }
                 }
@@ -612,7 +617,15 @@ impl<'a> Movie<'a> {
                         clip.kind = value;
                     }
                 }
-                4 | 26 | 70 => placement(kind, bytes, &mut placed)?,
+                4 | 26 | 70 => {
+                    placement(kind, bytes, &mut placed)?;
+                    // Some zero-frame static sprites consist entirely of
+                    // placements. A complete final placement at the exact
+                    // DefineSprite boundary can also end this display list.
+                    if id != 0 && count == 0 && frames == 0 && r.remaining() == 0 {
+                        break;
+                    }
+                }
                 5 | 28 => {
                     let mut u = Reader::new(bytes);
                     if kind == 5 {
@@ -623,14 +636,14 @@ impl<'a> Movie<'a> {
                 _ => {}
             }
         }
-        // Some editors leave a stale root count after appending animation
-        // frames. Keep only actual ShowFrame records. A movie with extra
-        // frames must be fully terminated and consume the whole root stream.
-        // An early End cannot stand in for missing frames.
+        // Editors can leave a stale count after adding or removing frames.
+        // Only accept a short count when an explicit End consumes the exact
+        // declared file. Never pad the timeline with unrecorded frames.
         if id == 0 {
-            let declared=usize::from(count);
+            let declared = usize::from(count);
+            let complete = r.remaining() == 0 && declared > 0 && frames > 0;
             ensure!(
-                frames == declared || (declared > 0 && frames > declared && r.remaining()==0),
+                frames == declared || (complete && (frames > declared || self.exact_root_size)),
                 "Root movie frame count mismatch"
             );
         }
@@ -828,6 +841,42 @@ mod tests {
         assert!(parse(0,2,&stream).is_err());
         stream.push(0);
         assert!(parse(269,2,&stream).is_err());
+    }
+    #[test]
+    fn static_clip_requires_a_complete_final_placement() {
+        let mut data = put(1, 3, "layer");
+        data.extend(put(2, 4, "sky"));
+        let parse = |id, n, bytes: &[u8]| {
+            let mut movie = Movie::default();
+            movie.parse_clip(id, Reader::new(bytes), n, &BTreeMap::new())?;
+            Ok::<_, anyhow::Error>(movie.frame(id, 0).unwrap().len())
+        };
+        assert_eq!(parse(12, 0, &data).unwrap(), 2);
+        assert!(parse(0, 0, &data).is_err());
+        assert!(parse(12, 1, &data).is_err());
+        assert!(parse(12, 0, &data[..data.len() - 1]).is_err());
+        data.push(0);
+        assert!(parse(12, 0, &data).is_err());
+    }
+    #[test]
+    fn root_without_end_requires_matching_size_and_count() {
+        let mut data = movie("game", 3);
+        data.truncate(data.len() - 2);
+        let n = data.len() as u32;
+        data[4..8].copy_from_slice(&n.to_le_bytes());
+        assert_eq!(Movie::parse(&data).unwrap().count(0), 1);
+        data[4..8].copy_from_slice(&(n + 2).to_le_bytes());
+        assert!(Movie::parse(&data).is_err());
+        data[4..8].copy_from_slice(&n.to_le_bytes());
+        data[11] = 2;
+        assert!(Movie::parse(&data).is_err());
+        data.extend(tag(0, &[]));
+        assert!(Movie::parse(&data).is_err());
+        data[4..8].copy_from_slice(&(n + 2).to_le_bytes());
+        assert_eq!(Movie::parse(&data).unwrap().count(0), 1);
+        data.pop();
+        data[4..8].copy_from_slice(&(n + 1).to_le_bytes());
+        assert!(Movie::parse(&data).is_err());
     }
     #[test]
     fn additional_complete_root_frames_do_not_require_invented_frames() {
