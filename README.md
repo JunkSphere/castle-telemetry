@@ -33,9 +33,9 @@ The updater checks GitHub’s latest public release. It can update Studio, its b
 | Pack | Contents |
 | --- | --- |
 | Vanilla 3.3 | Base art, sound effects, music and reference data |
-| Troll Mod 5.1.2 | Additional artwork. This pack has no separate audio bank or level fingerprint profile. |
+| Troll Mod 5.1.2 | Additional artwork. Matching sounds use the Vanilla pack. Custom sounds and level fingerprints are unavailable. |
 | Crusades 2.1 | Additional artwork, audio and reference data |
-| BossR 2.0 | Additional artwork, audio and reference data. Its conditional weapon assignments do not provide a complete reference table. |
+| BossR 2.0 | Additional artwork, audio and reference data. Studio shows recorded weapon stats. Some expected stats cannot be determined from the weapon ID alone. |
 
 Packs supply reusable assets. Each run still records its own placements, frames and game events. **Resource packs → Save smaller copy** can link matching resources to installed packs. Keep the full original. Recipients need the same packs for a linked copy.
 
@@ -43,9 +43,9 @@ Packs supply reusable assets. Each run still records its own placements, frames 
 
 Keep the original `.cctlog` under `CastleCrashers\telemetry-logs`. If the capture was interrupted, use **File → Recover log** to make a separate copy. For a complete or recovered log, choose **File → Auto artwork** and select the matching `CastleCrashers\data` folder. Use the same mod files that were active during the session. A recording cannot recover an event that was never written.
 
-### Privacy and scope
+### Privacy
 
-Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it. Analysis describes captured observations and available reference data. It cannot certify a run on its own.
+Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
 
 ## Development
 
