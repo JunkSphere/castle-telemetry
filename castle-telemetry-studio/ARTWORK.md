@@ -1,8 +1,8 @@
-# Artwork and BSP geometry in the 0.7.8 preview
+# Artwork and BSP geometry in 0.7.8
 
 Install the recorder DLL and its matching helper EXE in `CastleCrashers\plugins` with **cc-plugins**. Studio can stay closed while you play. On a normal exit the recorder finishes the original `CastleCrashers\telemetry-logs\*.cctlog` and stops. The game no longer starts an artwork job when it closes.
 
-Keep the regular Vanilla and mod packs in `resource_packs` beside Studio for audio, mod detection and older recordings. Put the matching Vanilla and mod **playback packs** in `resource_packs/playback`. The public 0.7.7 ZIP contains regular packs only.
+Keep both the regular and playback packs in `resource_packs` beside Studio. The Windows ZIP includes a pair for each supported edition.
 
 Use **Open recording** to choose the gameplay log. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. You can also use **File Explorer** to open a shared file.
 

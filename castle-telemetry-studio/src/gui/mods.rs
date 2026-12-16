@@ -1,6 +1,22 @@
 //! A reference changes analysis only. Rendering always resolves exact pages.
 use super::*;
-use castle_telemetry_studio::reference::Select;
+use castle_telemetry_studio::reference::{Choices, Select};
+
+fn weapon_note(detected: &str) -> Option<&'static str> {
+    let name = detected.split_whitespace().next()?;
+    name.eq_ignore_ascii_case("BossR").then_some(
+        "Studio can’t determine every expected BossR stat from the weapon ID alone. See the Recorded column in Analysis → Weapon stats for the values captured in this log.",
+    )
+}
+
+pub(super) fn weapon_notice(ui: &mut egui::Ui, refs: &Choices) {
+    // Selecting a different reference for comparison doesn't change the log.
+    if let Some(note) = weapon_note(refs.resolve(Select::Auto).label()) {
+        let text = egui::RichText::new(note).color(ui.visuals().warn_fg_color);
+        ui.add(egui::Label::new(text).wrap());
+    }
+}
+
 impl App {
     pub(super) fn mod_menu(&mut self, ui: &mut egui::Ui) {
         let Some(info) = self.info.as_ref() else {
@@ -18,6 +34,7 @@ impl App {
             ui.strong("Analysis reference");ui.label(&current);
             ui.selectable_value(&mut self.mod_choice,Select::Auto,"Auto-detect mod");
             ui.small(&refs.reason);
+            weapon_notice(ui, refs);
             ui.separator();
             egui::ScrollArea::vertical().max_height(232.).show(ui,|ui|{
                 let mut packs: Vec<_> = refs.packs.iter().collect();
@@ -58,5 +75,22 @@ impl App {
             }
             ui.small("This choice applies to this recording. Changing packs never replaces recorded events, pictures or sounds.");
         }).response.on_hover_text(&current);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bossr_weapon_note_is_scoped_to_the_detected_mod() {
+        let note = weapon_note("BossR 2.0").unwrap();
+        assert!(note.contains("weapon ID") && note.contains("Recorded"));
+        assert_eq!(weapon_note("bossr"), Some(note));
+        for other in [
+            "Vanilla 3.3", "Refracted 1.2.4", "BossRush", "Embedded MAIN", "Recorded only", "",
+        ] {
+            assert_eq!(weapon_note(other), None);
+        }
     }
 }

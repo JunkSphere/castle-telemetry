@@ -1,6 +1,6 @@
-# Castle Telemetry 0.7.8 preview for Windows
+# Castle Telemetry 0.7.8 for Windows
 
-This guide covers the development version. For the public 0.7.7 release, follow the guide in that ZIP. Its regular resource packs do not include the new playback packs.
+[Full feature list](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 ## Features
 
@@ -16,7 +16,7 @@ This guide covers the development version. For the public 0.7.7 release, follow 
 
 ## Installation
 
-1. Extract the Windows ZIP to a writable folder. Keep the regular Vanilla and mod packs in `resource_packs` beside Studio. If you have the matching playback packs, put them in `resource_packs/playback`. The regular packs provide audio, mod detection and support for older recordings.
+1. Extract the Windows ZIP to a writable folder. Keep the included `resource_packs` folder beside Studio. It contains regular and playback packs for Vanilla and all eight supported mods.
 2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
 3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. No artwork is generated when the game closes.
 4. Open Studio and select **Open recording**. Choose the original `.cctlog`. Studio reuses cached artwork or asks if you want to prepare it.

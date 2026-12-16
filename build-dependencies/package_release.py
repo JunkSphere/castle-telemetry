@@ -40,7 +40,7 @@ for filename in pack_hashes:
 packs = []
 if not args.without_packs:
     for filename, expected in pack_hashes.items():
-        if args.base_only and not filename.startswith(('castle-vanilla-','castle-troll-mod-')):
+        if args.base_only and not filename.startswith(('castle-vanilla-','castle-troll-mod-','castle-playback-vanilla-','castle-playback-troll-')):
             continue
         path = args.resource_packs/filename
         if not path.is_file():
@@ -151,7 +151,7 @@ def windows_files():
 
 def source_files():
     result=[(out/'START_HERE.md','START_HERE.md'),(out/'build-manifest.json','BUILD_MANIFEST.json')]
-    for n in ['README.md','BUILDING.md','PUBLISHING.md','CHANGELOG.md','RELEASE_NOTES.md','LICENSE','.gitignore','.gitattributes']:
+    for n in ['README.md','BUILDING.md','PUBLISHING.md','FEATURES.md','CHANGELOG.md','RELEASE_NOTES.md','LICENSE','.gitignore','.gitattributes']:
         result.append((root/n,n))
     for name in ['package_release.py','release_notes.py','packs.json','update_index.py','prepare_pack.py','build_playback.py','make_examples.py','restore_packs.py','tight_zip.py','START_HERE.md.in','SOURCE_README.md.in','Rebuild-artwork.cmd.in']:
         result.append((guides/name,'build-dependencies/'+name))
