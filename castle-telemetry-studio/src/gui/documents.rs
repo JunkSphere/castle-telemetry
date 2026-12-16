@@ -148,7 +148,10 @@ impl App {
         let next = self.documents.others.remove(to);
         let previous = self.swap_session(ctx, next);
         if !close {
-            self.documents.others.insert(slot, previous);
+            // The selected tab is no longer in others. When it was to our
+            // left, the old active tab's insertion point moved left by one.
+            let previous_index = slot - usize::from(at < slot);
+            self.documents.others.insert(previous_index, previous);
         }
         self.documents.slot = if close { to } else { at };
         if let Some(info) = &self.info {
