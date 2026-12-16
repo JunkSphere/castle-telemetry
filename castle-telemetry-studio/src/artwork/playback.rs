@@ -153,3 +153,70 @@ impl Playback {
         Catalog::generated(rebuilt.manifest, rebuilt.blobs, linked)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{container::Writer, vanilla::{Edition, Pack}};
+    use std::{fs, io::Cursor};
+
+    #[test]
+    fn playback_recipe_requires_a_verified_movie_and_preserves_both_streams() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        fs::create_dir_all(data.join("levels"))?;
+        let movie = b"synthetic movie input";
+        fs::write(data.join("levels/map.pak"), movie)?;
+        let targets = BTreeMap::from([("map".to_owned(), locate::Target::default())]);
+        let library = locate::Library::open(&data, &targets)?;
+        let (_, key) = library.read("map", &targets["map"], false)?;
+        let mut index = b"CCTVAN01".to_vec();
+        index.extend(1u32.to_le_bytes());
+        index.extend(Sha256::digest(movie));
+        index.extend((movie.len() as u32).to_le_bytes());
+        let hash = Sha256::digest(&index);
+        index.extend(movie);
+        let pack_path = dir.path().join("test.cctpack");
+        fs::write(&pack_path, index)?;
+        let mut pages = Pages::from_pack(Edition::Mod(hash.into()), Pack::open(&pack_path, &hex(&hash))?);
+        let mut builder = auto::Builder::default();
+        builder.manifest.version = 1;
+        let mut pixels = b"CTPIX001".to_vec();
+        pixels.extend([1, 0, 1, 0, 4]);
+        pixels.extend(zstd::bulk::compress(&[10, 20, 30, 255], 5)?);
+        builder.sheet("motion-0".into(), pixels.clone())?;
+        let (recipe, linked) = Playback::match_pages(&builder, &library, &BTreeMap::new(), true, &mut pages)?;
+        assert_eq!(linked.playback_inputs, 1);
+        assert_eq!(recipe.movies["map"], key);
+        fs::remove_dir_all(data)?;
+        let (Inputs::Packed { movies, .. }, _) = recipe.inputs(&mut pages)? else { panic!() };
+        let restored = locate::Library::from_pack(movies);
+        assert_eq!(restored.read("map", &targets["map"], true)?.0, movie);
+        let mut mismatch = locate::Target::default();
+        mismatch.hashes.insert("11".repeat(32));
+        assert!(restored.read("map", &mismatch, true).is_err());
+        let mut invalid = recipe.clone();
+        invalid.movies = BTreeMap::from([("../map".into(), key)]);
+        assert!(invalid.inputs(&mut pages).is_err());
+        invalid.movies = BTreeMap::from([("map".into(), "aa".repeat(32))]);
+        assert!(invalid.inputs(&mut pages).is_err());
+
+        let mut writer = Writer::new(Vec::new())?;
+        writer.frame(1, b"events")?;
+        writer.frame(2, b"random")?;
+        let raw = writer.finish()?;
+        let size = raw.len();
+        let mut source = Container::from_source(Box::new(Cursor::new(raw)))?;
+        let compact = dir.path().join("small.cctlog");
+        let manifest = Manifest { version: 1, playback: Some(recipe), ..Default::default() };
+        assets::write_embedded(&mut source, &manifest, &mut assets::Blobs::default(), &compact)?;
+        let mut small = Container::open(&compact)?;
+        assert!(compact.metadata()?.len() < size as u64 + 1024);
+        assert_eq!(small.read_stream(0, 0, 6)?, b"events");
+        assert_eq!(small.read_stream(1, 0, 6)?, b"random");
+        let sheet_hash = builder.manifest.images[0].sha256.clone();
+        let cat = Catalog::generated(builder.manifest, builder.blobs, linked)?;
+        assert_eq!(cat.load(&mut small, &sheet_hash)?, pixels);
+        Ok(())
+    }
+}
