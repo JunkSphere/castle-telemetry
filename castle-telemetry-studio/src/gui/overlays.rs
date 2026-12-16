@@ -180,7 +180,6 @@ pub(super) struct Styles {
     pub items: [Style; 10],
     pub enabled: [bool; 5],
     pub custom: [bool; 4],
-    selected: usize,
 }
 impl Default for Styles {
     fn default() -> Self {
@@ -203,7 +202,6 @@ impl Default for Styles {
             items,
             enabled: [true; 5],
             custom: [false; 4],
-            selected: MELEE,
         }
     }
 }
@@ -278,7 +276,6 @@ fn line_slider(
 }
 impl Styles {
     pub(super) fn sanitize(&mut self) {
-        self.selected = self.selected.min(self.items.len() - 1);
         for st in &mut self.items {
             st.weight = st.weight.clamp(0.5, 8.);
             st.gap = st.gap.clamp(1., 32.);
@@ -289,37 +286,38 @@ impl Styles {
 pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
     let menu = egui::menu::MenuConfig::default()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    // Browsing styles belongs to this popup, not to the settings or Undo.
+    let selection = ui.make_persistent_id("overlay_editor_selection");
     let (button, popup) = egui::menu::MenuButton::new("Overlays")
         .config(menu)
         .ui(ui, |ui| {
             let old = s.styles.clone();
             ui.set_min_width(292.);
-            egui::ScrollArea::vertical()
+            let current = ui.ctx().data(|data| data.get_temp::<usize>(selection));
+            let mut selected = current.unwrap_or(CAMERA);
+            let mut scroll = egui::ScrollArea::vertical()
                 .id_salt("overlay_editor")
-                .max_height((ui.ctx().content_rect().height() - 100.).max(100.))
-                .show(ui, |ui| editor(ui, &mut s.styles));
+                .max_height((ui.ctx().content_rect().height() - 100.).max(100.));
+            if current.is_none() {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show(ui, |ui| editor(ui, &mut s.styles, &mut selected));
+            ui.ctx().data_mut(|data| data.insert_temp(selection, selected));
             if s.styles != old {
                 s.save();
             }
         });
+    if popup.is_none() {
+        ui.ctx().data_mut(|data| data.remove::<usize>(selection));
+    }
     super::navigation::dismiss_on_leave(&button, popup.map(|inner| inner.response.rect));
 }
 
-fn editor(ui: &mut egui::Ui, style: &mut Styles) {
+fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
     ui.set_min_width(280.);
     ui.spacing_mut().slider_width = 84.;
     let d = &defaults::settings().styles;
-    style.selected = style.selected.min(NAMES.len() - 1);
-    ui.horizontal(|ui| {
-        ui.strong("Choose a style");
-        if defaults::button(
-            ui,
-            style.selected != d.selected,
-            format!("Select {} without changing its style.", NAMES[d.selected]),
-        ) {
-            style.selected = d.selected;
-        }
-    });
+    ui.strong("Choose a style");
     // A nested ComboBox competes with the enclosing menu for popup focus.
     // Keep all choices directly in the menu so a selection leaves it open.
     egui::Grid::new("overlay_styles")
@@ -333,7 +331,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles) {
                     ORIGIN => ("Guides", "World origin (0, 0)"),
                     _ => ("Guides", name),
                 };
-                ui.selectable_value(&mut style.selected, id, name)
+                ui.selectable_value(selected, id, name)
                     .on_hover_text(format!(
                         "Edit the {name} style. Change visibility in Display → {section} → {control}."
                     ));
@@ -344,7 +342,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles) {
         });
     ui.small("Show or hide overlays in Display.");
     ui.separator();
-    let id = style.selected;
+    let id = *selected;
     if (MELEE..=FIRE).contains(&id) {
         defaults::checkbox(
             ui,
@@ -478,7 +476,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut styles = Styles::default();
         for id in 0..NAMES.len() {
-            styles.selected = id;
+            let mut selected = id;
             let before = styles.clone();
             let mut output = egui::FullOutput::default();
             for _ in 0..2 {
@@ -487,7 +485,7 @@ mod tests {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 800.))),
                         ..Default::default()
                     },
-                    |ui| editor(ui, &mut styles),
+                    |ui| editor(ui, &mut styles, &mut selected),
                 );
                 output.textures_delta.clear();
             }

@@ -10,11 +10,14 @@ enum Action { Query, Create, Remove, Refresh }
 fn shortcut(path: &Path, action: Action) -> Result<bool, String> {
     use std::os::windows::ffi::OsStrExt;
     unsafe extern "C" {
-        fn ct_studio_shortcut(target: *const u16, action: i32) -> i32;
+        fn ct_studio_shortcut(target: *const u16, action: i32, icon: *const u16) -> i32;
     }
     let target = path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    // The target remains allocated throughout this synchronous Shell operation.
-    match unsafe { ct_studio_shortcut(target.as_ptr(), action as i32) } {
+    let icon = logo::icon_path().filter(|p| p.is_file())
+        .map(|p| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>());
+    let location = icon.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+    // Both strings remain allocated throughout this synchronous Shell operation.
+    match unsafe { ct_studio_shortcut(target.as_ptr(), action as i32, location) } {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err("Could not access the Start menu shortcut. Check folder permissions and whether another shortcut already uses this name.".into()),

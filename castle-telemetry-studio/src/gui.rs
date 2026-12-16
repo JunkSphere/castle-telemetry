@@ -464,7 +464,7 @@ enum Work {
     Compact(PathBuf, PathBuf),
     Convert(PathBuf, PathBuf),
     Extract(PathBuf),
-    PackArt(PathBuf, Option<artwork::MainPreview>),
+    PackArt(PathBuf, Option<artwork::PackPreview>),
     CheckArt(PathBuf, PathBuf),
     AutoArt(PathBuf, PathBuf, PathBuf, artwork::FolderCheck),
     Bundle(PathBuf, Vec<PathBuf>, PathBuf),
@@ -479,7 +479,7 @@ enum Reply {
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
     Loaded(Arc<Info>, Option<Arc<game_font::Atlas>>, egui::Context),
-    ArtworkNeeded(String, Option<artwork::MainPreview>),
+    ArtworkNeeded(String, Option<artwork::PackPreview>),
     ArtChecked(artwork::FolderCheck),
     ArtAttached(Arc<Info>, Box<artwork::Report>, Option<Arc<game_font::Atlas>>, egui::Context),
     Interrupted(PathBuf, String),
@@ -493,8 +493,8 @@ enum Reply {
 }
 fn attach_catalog(info: &mut Arc<Info>, catalog: assets::Catalog, report: &artwork::Report) {
     let info = Arc::make_mut(info);
-    if let Some(pack) = &catalog.main_preview {
-        info.warnings.push(format!("Artwork preview from {pack}. Its main.pak differs from the recording. Studio excludes substitute scripts and omits preview art from exports."));
+    if let Some(pack) = &catalog.pack_preview {
+        info.warnings.push(format!("Artwork preview in use. {pack} Studio excludes substitute scripts and omits preview art from exports."));
     }
     info.preview_offer = None;
     info.assets = Some(Arc::new(catalog));
@@ -504,7 +504,7 @@ fn attach_catalog(info: &mut Arc<Info>, catalog: assets::Catalog, report: &artwo
 fn attach_packs(
     reader: &mut Session,
     load: &container::LoadControl,
-    preview: Option<&artwork::MainPreview>,
+    preview: Option<&artwork::PackPreview>,
     progress: impl FnMut(&str),
 ) -> anyhow::Result<artwork::Report> {
     // A recording opened by a recovery or export job also needs this tab's control.
@@ -566,7 +566,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     attach_catalog(&mut next.info, catalog, &report);
                                 } else {
                                     load.check()?;
-                                    if let Some(offer) = artwork::MainPreview::for_open(&next.info) {
+                                    if let Some(offer) = artwork::PackPreview::for_open(&next.info) {
                                         Arc::make_mut(&mut next.info).preview_offer = Some(offer);
                                     }
                                 }
@@ -729,7 +729,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     Reply::ArtAttached(reader.info.clone(), Box::new(report), font, ctx.clone())
                                 }
                                 Err(e) => Reply::ArtworkNeeded(
-                                    format!("{e:#}"), e.downcast_ref::<artwork::MainPreview>().cloned(),
+                                    format!("{e:#}"), e.downcast_ref::<artwork::PackPreview>().cloned(),
                                 ),
                             }
                         }
@@ -912,18 +912,19 @@ pub struct App {
     textures: BTreeMap<String, egui::TextureHandle>,
 }
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
-        Self::from_context(cc.egui_ctx.clone(), path)
-    }
+    #[cfg(test)]
     fn from_context(ctx: egui::Context, path: Option<PathBuf>) -> Self {
         Self::create(ctx, path, true)
     }
     fn create(ctx: egui::Context, path: Option<PathBuf>, primary: bool) -> Self {
+        Self::with_settings(ctx, path, primary, Settings::load())
+    }
+    fn with_settings(ctx: egui::Context, path: Option<PathBuf>, primary: bool, settings: Settings) -> Self {
         if primary { ctx.set_visuals(egui::Visuals::dark()); }
         let load = container::LoadControl::default();
         let (tx, rx) = spawn(ctx.clone(), load.clone());
         let mut app = Self {
-            settings: Settings::load(),
+            settings,
             tx,
             rx,
             load,
@@ -1179,8 +1180,8 @@ impl App {
                     self.artwork_notice = None;
                     self.status = report.details.iter()
                         .find(|s| s.starts_with("Artwork loaded but could not be cached."))
-                        .cloned().unwrap_or_else(|| match &report.main_preview {
-                            Some(pack) => format!("Artwork preview cached locally. {pack} uses a different main.pak."),
+                        .cloned().unwrap_or_else(|| match &report.pack_preview {
+                            Some(pack) => format!("Artwork preview cached locally. {pack}"),
                             None => "Artwork is cached on this computer. The recording is unchanged.".into(),
                         });
                     if let Some(guide) = &mut self.guide {
@@ -1202,8 +1203,8 @@ impl App {
                         info.path.file_name().unwrap_or_default().to_string_lossy(),
                         info.ticks.len()
                     );
-                    if info.assets.as_ref().is_some_and(|art| art.main_preview.is_some()) {
-                        self.status.push_str(" • Cached artwork preview (main.pak differs)");
+                    if info.assets.as_ref().is_some_and(|art| art.pack_preview.is_some()) {
+                        self.status.push_str(" • Cached artwork preview (PAK mismatch)");
                     }
                     let context = info.preferred_context();
                     self.mod_choice=Default::default();
@@ -2681,7 +2682,7 @@ impl App {
                         ui.collapsing(
                             format!(
                                 "{} · {} scenes · {} images · {} character rules",
-                                if bundle.main_preview.is_some() { "Local artwork preview" } else { "Artwork" },
+                                if bundle.pack_preview.is_some() { "Local artwork preview" } else { "Artwork" },
                                 bundle.manifest.scenes.len(),
                                 bundle.sources.len(),
                                 bundle.manifest.sprites.len()
@@ -3029,9 +3030,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render(ui);
         #[cfg(windows)]
-        self.home_icon.apply_taskbar(_frame);
+        self.home_icon.apply_taskbar(ui.ctx(), _frame);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        self.home_icon.close_taskbar();
         self.sync_layout();
         self.settings.save();
     }
@@ -3039,22 +3042,20 @@ impl eframe::App for App {
 pub fn run(path: Option<PathBuf>, no_reopen: bool, update_game_plugins: Option<PathBuf>) -> anyhow::Result<()> {
     let no_reopen = no_reopen || update_game_plugins.is_some();
     let path = path.or_else(|| (!no_reopen).then(recording_folder::resume).flatten());
+    // Explorer can select the taskbar icon before Studio paints its first frame.
+    let settings = Settings::load();
     eframe::run_native(
         "Castle Telemetry Studio",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title(crate::APP_TITLE)
-                .with_icon(egui::IconData {
-                    rgba: include_bytes!(concat!(env!("OUT_DIR"), "/studio.rgba")).to_vec(),
-                    width: 64,
-                    height: 64,
-                })
+                .with_icon(logo::startup_icon(&settings))
                 .with_inner_size([1360., 860.])
                 .with_min_inner_size([900., 600.]),
             ..Default::default()
         },
         Box::new(move |cc| {
-            let mut app = App::new(cc, path);
+            let mut app = App::with_settings(cc.egui_ctx.clone(), path, true, settings);
             #[cfg(windows)]
             if update_game_plugins.is_none() {
                 app.prefs.shortcut.on_launch();
@@ -3768,7 +3769,7 @@ mod tests {
             frame(&ctx,app,vec![])
         };
         let out=draw(&mut app);
-        let dropdown=label_pos(&out,"Colour scheme")-Vec2::new(72.,0.);
+        let dropdown=label_pos(&out,"Presets")-Vec2::new(72.,0.);
         click(&ctx,&mut app,dropdown);
         let out=draw(&mut app);
         click(&ctx,&mut app,label_pos(&out,"Oak"));
@@ -3798,7 +3799,7 @@ mod tests {
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
     }
     #[test]
-    fn plum_to_base_buttons_restore_all_eight_appearance_swatches() {
+    fn plum_to_base_presets_restore_all_eight_appearance_swatches() {
         for light in [false, true] {
             let ctx = egui::Context::default();
             let mut app = App::from_context(ctx.clone(), None);
@@ -3811,6 +3812,9 @@ mod tests {
             for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
             let out = frame(&ctx, &mut app, vec![]);
             label_pos(&out, "Plum");
+            click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
+            for _ in 0..2 { frame(&ctx, &mut app, vec![]); }
+            let out = frame(&ctx, &mut app, vec![]);
             click(&ctx, &mut app, label_pos(&out, if light { "Light" } else { "Dark" }));
             frame(&ctx, &mut app, vec![]);
             let u = &app.settings.ui;
@@ -3969,7 +3973,7 @@ mod tests {
             frame(&ctx, &mut app, vec![]);
         }
         let out = frame(&ctx, &mut app, vec![]);
-        label_pos(&out, "Colour scheme");
+        label_pos(&out, "Presets");
     }
     fn handoff_fixture() -> (egui::Context, App) {
         use castle_telemetry_studio::analysis::Instance;
@@ -4514,12 +4518,15 @@ mod tests {
     fn overlays_stay_open_for_multiple_toggles_and_close_outside() {
         let (ctx, mut app) = fixture();
         let before = (app.settings.camera, app.settings.hitboxes);
+        app.settings.styles = serde_json::from_str(r#"{"selected":1}"#).unwrap();
+        assert!(serde_json::to_value(&app.settings.styles).unwrap().get("selected").is_none());
+        let camera = app.settings.styles.items[overlays::CAMERA];
         frame(&ctx, &mut app, vec![]);
         let out = frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, label_pos(&out, "Overlays"));
         let melee = app.settings.styles.items[overlays::MELEE];
         let magic = app.settings.styles.items[overlays::MAGIC];
-        for item in ["Melee", "Dashed", "Magic", "Dotted"] {
+        for item in ["Dashed", "Melee", "Dashed", "Magic", "Dotted"] {
             frame(&ctx, &mut app, vec![]);
             let out = frame(&ctx, &mut app, vec![]);
             assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
@@ -4527,6 +4534,7 @@ mod tests {
             click(&ctx, &mut app, label_pos(&out, item));
         }
         assert_eq!((app.settings.camera,app.settings.hitboxes), before);
+        assert!(app.settings.styles.items[overlays::CAMERA] != camera);
         assert!(app.settings.styles.items[overlays::MELEE] != melee);
         assert!(app.settings.styles.items[overlays::MAGIC] != magic);
         let out = frame(&ctx, &mut app, vec![]);
@@ -4534,6 +4542,16 @@ mod tests {
         click(&ctx, &mut app, Pos2::new(1100., 687.));
         let out = frame(&ctx, &mut app, vec![]);
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="Choose a style")));
+        let saved = app.settings.styles.clone();
+        click(&ctx, &mut app, label_pos(&out, "Overlays"));
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(app.settings.styles == saved);
+        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == "Include this attack type")));
+        click(&ctx, &mut app, label_pos(&out, "Dotted"));
+        assert!(app.settings.styles.items[overlays::CAMERA] == camera);
+        assert!(app.settings.styles.items[overlays::MELEE] == saved.items[overlays::MELEE]);
     }
     #[test]
     fn loading_screen_identifies_the_file_and_clicking_cancel_stops_only_this_tab() {
@@ -4567,8 +4585,8 @@ mod tests {
         let path = tmp.path().join("recording.cctlog");
         let (tx, jobs) = mpsc::sync_channel(4);
         app.tx = tx;
-        let offer = artwork::MainPreview {
-            label: "Example pack".into(), matched: 10, identity: [1; 32],
+        let offer = artwork::PackPreview {
+            label: "Example pack".into(), matched: 10, differing: vec!["main".into()], identity: [1; 32],
         };
         let mut info = app.info.clone().unwrap();
         Arc::make_mut(&mut info).preview_offer = Some(offer.clone());
@@ -4577,7 +4595,7 @@ mod tests {
         app.after_file_open(&info, None);
         frame(&ctx, &mut app, vec![]);
         let out = frame(&ctx, &mut app, vec![]);
-        label_pos(&out, "Different main.pak");
+        label_pos(&out, "Different PAK files");
         label_pos(&out, "Check game files…");
         assert!(jobs.try_recv().is_err());
         click(&ctx, &mut app, label_pos(&out, "Use pack artwork anyway"));
@@ -4587,7 +4605,7 @@ mod tests {
     }
 
     #[test]
-    fn main_mismatch_needs_a_click_but_no_game_folder_to_preview() {
+    fn multiple_mismatches_need_a_click_but_no_game_folder_to_preview() {
         let (ctx, mut app) = fixture();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("shared.cctlog");
@@ -4595,14 +4613,14 @@ mod tests {
         Arc::make_mut(app.info.as_mut().unwrap()).path = path.clone();
         let (tx, jobs) = mpsc::sync_channel(4);
         app.tx = tx;
-        let offer = artwork::MainPreview {
-            label: "Example pack".into(), matched: 10, identity: [8; 32],
+        let offer = artwork::PackPreview {
+            label: "Example pack".into(), matched: 9, differing: vec!["main".into(), "map".into()], identity: [8; 32],
         };
         app.documents.pending = Some(Reply::ArtworkNeeded(offer.to_string(), Some(offer.clone())));
         frame(&ctx, &mut app, vec![]);
         frame(&ctx, &mut app, vec![]);
         let out = frame(&ctx, &mut app, vec![]);
-        label_pos(&out, "Different main.pak");
+        label_pos(&out, "Different PAK files");
         label_pos(&out, "Check PAK hashes");
         assert!(jobs.try_recv().is_err());
         click(&ctx, &mut app, label_pos(&out, "Use pack artwork anyway"));

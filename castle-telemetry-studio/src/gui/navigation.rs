@@ -1,6 +1,7 @@
 //! Main menu, navigation between session views and the empty workspace.
 use super::*;
 use castle_telemetry_studio::vanilla::Edition;
+mod packs;
 
 // Only track open toolbar menus. Colour previews, context menus and other
 // popups elsewhere in the app retain their own dismissal rules.
@@ -284,55 +285,13 @@ impl App {
         }
     }
     fn resource_menu(&mut self, ui: &mut egui::Ui) {
+        let cache = ui.id().with("resource-pack-inventory");
+        let mut open = false;
         toolbar_menu(ui, "Resource packs", |ui| {
-            ui.set_min_width(308.);
-            ui.set_max_width(370.);
-            let mut packs = castle_telemetry_studio::mod_pack::regular_packs();
-            packs.sort_by_cached_key(|row| pack_menu_key(row.id, &row.label));
-            let playback = castle_telemetry_studio::playback_pages::supplements();
-            ui.strong("Installed packs");
-            ui.add_space(3.);
-            egui::ScrollArea::vertical()
-                .id_salt("pack-list")
-                .max_height(215.)
-                .show(ui, |ui| {
-                    egui::Grid::new("pack-status")
-                        .num_columns(2)
-                        .spacing([14., 6.])
-                        .min_col_width(68.)
-                        .show(ui, |ui| {
-                            for row in packs.iter().chain(&playback) {
-                                let hint = row.path.display().to_string();
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(199., 20.),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(egui::Label::new(&row.label).truncate())
-                                            .on_hover_text(format!("{}\n{}", row.label, hint));
-                                    },
-                                );
-                                let color = if row.present {
-                                    if ui.visuals().dark_mode {
-                                        Color32::from_rgb(127, 214, 169)
-                                    } else {
-                                        Color32::from_rgb(20, 109, 68)
-                                    }
-                                } else {
-                                    ui.visuals().warn_fg_color
-                                };
-                                ui.colored_label(
-                                    color,
-                                    if row.present { "Found" } else { "Missing" },
-                                )
-                                .on_hover_text(hint);
-                                ui.end_row();
-                            }
-                        });
-                });
-            ui.add_space(4.);
-            ui.separator();
-            ui.add(egui::Label::new("Hover over a pack to see its file path.").wrap());
-            ui.weak("Keep the regular and playback packs together in resource_packs beside Studio.");
+            open = true;
+            ui.set_width((ui.ctx().content_rect().width() - 36.).clamp(260., 394.));
+            let inventory = packs::inventory(ui, cache);
+            packs::show(ui, &inventory);
             ui.separator();
             if ui
                 .add_enabled(
@@ -369,10 +328,10 @@ impl App {
             let Some(cat) = self.info.as_ref().and_then(|i| i.assets.as_ref()) else {
                 return;
             };
-            if let Some(label) = &cat.main_preview {
+            if let Some(label) = &cat.pack_preview {
                 ui.separator();
                 ui.strong("Local artwork preview");
-                ui.add(egui::Label::new(format!("{label} uses a different main.pak. Share the original log, or choose File → Auto artwork to build a copy from matching game files.")).wrap());
+                ui.add(egui::Label::new(format!("{label} Share the original log, or choose File → Auto artwork to build a copy from matching game files.")).wrap());
                 return;
             }
             let linked = cat
@@ -384,13 +343,7 @@ impl App {
             ui.separator();
             ui.strong("This recording");
             if current {
-                let names = cat
-                    .linked
-                    .packs
-                    .iter()
-                    .map(|p| p.display_name())
-                    .collect::<Vec<_>>()
-                    .join(" + ");
+                let names = packs::requirements(&inventory, &cat.linked.packs);
                 let details = if cat.linked.playback_inputs > 0 {
                     format!("Artwork rebuilt from {} pack resources", cat.linked.playback_inputs)
                 } else {
@@ -402,10 +355,11 @@ impl App {
             }
             ui.add_enabled_ui(cat.linked.playback_inputs == 0, |ui| {
                 ui.menu_button("Save smaller copy", |ui| {
-                    let Some(base) = packs.iter().find(|r| r.id == Edition::Vanilla0614) else {
+                    let packs = inventory.iter().filter_map(|row| row.regular.as_ref());
+                    let Some(base) = packs.clone().find(|r| r.id == Edition::Vanilla0614) else {
                         return;
                     };
-                    for r in &packs {
+                    for r in packs {
                         let name = if r.id == base.id {
                             r.label.clone()
                         } else {
@@ -436,6 +390,9 @@ impl App {
                 self.vanilla_copy(None)
             }
         });
+        if !open {
+            ui.ctx().data_mut(|d| d.remove::<packs::Inventory>(cache));
+        }
     }
     pub(super) fn pack_editor(&mut self, ctx: &egui::Context) {
         let Some((dir, label)) = &mut self.pack_form else {

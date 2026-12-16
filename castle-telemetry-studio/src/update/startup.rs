@@ -83,16 +83,21 @@ impl StartupStudio {
         Ok(file)
     }
 
-    pub(super) fn command(&self) -> Result<std::process::Command> {
-        let mut cmd = std::process::Command::new(&self.exe);
-        cmd.current_dir(self.exe.parent().context("Missing Studio folder")?)
-            .arg("--no-reopen").arg("--update-game-plugins").arg(&self.plugins);
-        Ok(cmd)
-    }
-
-    pub fn spawn(&self) -> Result<std::process::Child> {
+    /// Only the helper links the Explorer integration. Keep the executable
+    /// locked until the desktop has handled the request.
+    pub fn open_update(
+        &self,
+        desktop: impl FnOnce(&Path, &std::ffi::OsStr, &Path) -> bool,
+    ) -> Result<()> {
         let _guard = self.verified_file()?;
-        Ok(self.command()?.spawn()?)
+        let folder = self.exe.parent().context("Missing Studio folder")?;
+        // plugin_pair verified the last path component is "plugins", so the
+        // closing quote can never follow a trailing backslash.
+        let mut args = std::ffi::OsString::from("--no-reopen --update-game-plugins \"");
+        args.push(&self.plugins);
+        args.push("\"");
+        ensure!(desktop(&self.exe, &args, folder), "Explorer could not open Studio");
+        Ok(())
     }
 }
 
@@ -100,6 +105,14 @@ pub(super) fn prepare(exe: PathBuf, helper: &Path, installed: &Release) -> Resul
     let plugins = helper.parent().context("Missing plugins directory")?;
     let (_, expected) = plugin_pair(plugins)?;
     ensure!(expected == helper, "Unexpected game helper");
+    // Explorer receives literal paths. Fall back to the manual instructions
+    // before offering to close the game if shell expansion could change one.
+    for path in [exe.as_path(), plugins] {
+        ensure!(
+            !path.as_os_str().as_encoded_bytes().iter().any(|&b| matches!(b, b'%' | b'"' | 0)),
+            "Unsupported path for a desktop update"
+        );
+    }
     let entry = installed.files.iter().find(|f| f.kind == Kind::Studio)
         .context("No Studio in the release")?;
     ensure!(exe.file_name() == Some(std::ffi::OsStr::new(&entry.name)), "Unexpected Studio filename");

@@ -2,19 +2,32 @@
 use super::{MANUAL, handoff, matches_game, update};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     os::windows::{
-        ffi::OsStringExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::PathBuf,
-    ptr::null_mut,
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
     Foundation::{FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{Diagnostics::ToolHelp::*, Threading::*},
     UI::WindowsAndMessaging::*,
 };
+
+unsafe extern "C" {
+    fn ct_desktop_update(exe: *const u16, args: *const u16, folder: *const u16) -> i32;
+}
+
+fn desktop_update(exe: &Path, args: &OsStr, folder: &Path) -> bool {
+    let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<_>>();
+    let exe = wide(exe.as_os_str());
+    let args = wide(args);
+    let folder = wide(folder.as_os_str());
+    // The Explorer bridge consumes these NUL-terminated buffers synchronously.
+    unsafe { ct_desktop_update(exe.as_ptr(), args.as_ptr(), folder.as_ptr()) != 0 }
+}
 
 fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let title: Vec<u16> = "Castle Telemetry updates".encode_utf16().chain([0]).collect();
@@ -135,6 +148,12 @@ pub(super) fn offer(release: &update::Release, notice: &str) {
         message(notice, MB_OK);
         return;
     };
+    // Null arguments check that the desktop can take the request without
+    // opening anything. Never fall back to launching a child of the game.
+    if unsafe { ct_desktop_update(null(), null(), null()) } == 0 {
+        message(notice, MB_OK);
+        return;
+    }
     if !game.running() {
         return;
     }
@@ -150,7 +169,7 @@ pub(super) fn offer(release: &update::Release, notice: &str) {
         consent,
         || game.request_close(),
         || unsafe { WaitForSingleObject(game.process.as_raw_handle(), 30_000) == WAIT_OBJECT_0 },
-        || studio.spawn().is_ok(),
+        || studio.open_update(desktop_update).is_ok(),
     ) {
         message(&format!("{why}\n\n{MANUAL}"), MB_OK);
     }

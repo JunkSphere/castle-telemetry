@@ -1318,7 +1318,7 @@ mod mute_tests {
         };
         let out = frame(&mut muted, vec![]);
         let pos = out.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "↺" => Some(t.visual_bounding_rect().center()),
+            egui::Shape::Text(t) if t.galley.text() == "Default" => Some(t.visual_bounding_rect().center()),
             _ => None,
         }).unwrap();
         for pressed in [true, false] {

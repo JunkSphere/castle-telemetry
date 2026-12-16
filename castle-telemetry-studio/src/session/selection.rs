@@ -466,7 +466,7 @@ impl Session {
         let stream = BufWriter::new(file.as_file_mut());
         // The user approved a different MAIN for local viewing only. A
         // selection retains the recording's original fingerprints instead.
-        let shareable = info.assets.as_deref().filter(|cat| cat.main_preview.is_none());
+        let shareable = info.assets.as_deref().filter(|cat| cat.pack_preview.is_none());
         let mut writer = if shareable.is_some() {
             Writer::with_assets(stream)?
         } else {
@@ -510,7 +510,7 @@ fn exported_selections_keep_the_original_main_fingerprint_without_preview_art() 
     drop(writer.finish()?);
     let mut session = Session::open(&original, |_| {})?;
     let mut catalog = Catalog::new(Manifest { version: 1, ..Default::default() });
-    catalog.main_preview = Some("Preview pack".into());
+    catalog.pack_preview = Some("Preview pack".into());
     Arc::make_mut(&mut session.info).assets = Some(Arc::new(catalog));
     let output = dir.path().join("selection.cctlog");
     session.export_selection(2, 7, 7, &output, |_| {})?;
@@ -521,6 +521,6 @@ fn exported_selections_keep_the_original_main_fingerprint_without_preview_art() 
     assert!(selection.info.metadata.iter().any(|v| {
         v["event"] == "actor_source" && v["pak"] == "main" && v["sha256"] == digest
     }));
-    assert!(session.info.assets.as_ref().unwrap().main_preview.is_some());
+    assert!(session.info.assets.as_ref().unwrap().pack_preview.is_some());
     Ok(())
 }

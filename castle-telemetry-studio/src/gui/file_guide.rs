@@ -21,7 +21,7 @@ pub(super) struct Guide {
     output: PathBuf,
     recovered: Option<String>,
     pack_issue: Option<String>,
-    preview: Option<artwork::MainPreview>,
+    preview: Option<artwork::PackPreview>,
     check: Option<artwork::FolderCheck>,
     attached: bool,
     error: Option<String>,
@@ -438,7 +438,7 @@ impl Guide {
         }
         if let Some(offer) = &self.preview {
             ui.colored_label(ui.visuals().warn_fg_color, offer.to_string());
-            ui.label("A script edit can change the whole file’s hash. Studio can’t tell whether its artwork also changed.");
+            ui.label("A script change alone can change a PAK hash. Images, positions and animations in a preview may differ from the recording.");
             ui.label("Use the installed artwork as a preview, or check the original game files below for an exact match.");
             ui.small("Studio caches the preview locally for this recording. Reopening it uses that preview. Exports leave it out and analysis ignores the substitute scripts.");
         } else if let Some(message) = &self.pack_issue {
@@ -542,7 +542,7 @@ impl App {
                 Step::Artwork if recovered => "Recording recovered",
                 Step::Artwork => "Auto artwork",
                 Step::Folder if guide.check.is_some() => "Review game files",
-                Step::Folder if guide.preview.is_some() => "Different main.pak",
+                Step::Folder if guide.preview.is_some() => "Different PAK files",
                 Step::Folder => "Check game files",
                 Step::Finished if guide.attached => "Artwork loaded from packs",
                 Step::Finished if guide.result.is_some() => "Artwork copy saved",
@@ -997,12 +997,12 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("recording_without_art")).show(ctx, |ui| {
             ui.set_width((rect.width()-64.).clamp(160.,485.));
             ui.spacing_mut().item_spacing.y = 8.;
-            ui.heading(if preview.is_some() { "Different main.pak" } else { "Cache artwork now?" });
+            ui.heading(if preview.is_some() { "Different PAK files" } else { "Cache artwork now?" });
             egui::ScrollArea::vertical().max_height((rect.height()-190.).max(80.)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 if let Some(offer) = &preview {
                     ui.colored_label(ui.visuals().warn_fg_color, offer.to_string());
-                    ui.label("A script edit can change the file’s hash. Studio can’t tell whether the artwork also changed.");
+                    ui.label("Even a script edit changes a PAK hash. The preview may show different artwork or animations.");
                     ui.label("Use the pack for a local preview, or check the original game files for an exact match.");
                     ui.small("Studio reuses the preview for this recording. Exports omit preview artwork and analysis ignores the substitute scripts.");
                 } else {
@@ -1152,7 +1152,7 @@ pub(super) fn prepare_open(
     Ok(None)
 }
 impl App {
-    pub(super) fn offer_matching_folder(&mut self, message: &str, preview: Option<artwork::MainPreview>) {
+    pub(super) fn offer_matching_folder(&mut self, message: &str, preview: Option<artwork::PackPreview>) {
         if let Some(info) = &self.info
             && info.assets.is_none()
             && !info.incomplete_container

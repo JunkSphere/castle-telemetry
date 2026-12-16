@@ -18,6 +18,8 @@ use std::{
 pub(super) struct Target {
     pub names: BTreeSet<String>,
     pub hashes: BTreeSet<String>,
+    // Only set on the transient visual targets after approving a pack preview.
+    pub substitute: bool,
     pub folders: BTreeSet<String>,
     pub direct_level: bool,
     pub ambiguous: bool,
@@ -496,6 +498,14 @@ impl Library {
                 )
         })
     }
+    pub fn visual(&self, stem: &str, target: &Target, automatic: bool) -> Result<(Vec<u8>, String)> {
+        if target.substitute {
+            ensure!(self.packed.is_some(), "Artwork previews require installed packs");
+            self.read(stem, &Target::default(), automatic)
+        } else {
+            self.read(stem, target, automatic)
+        }
+    }
     pub fn read(&self, stem: &str, target: &Target, automatic: bool) -> Result<(Vec<u8>, String)> {
         ensure!(
             target.hashes.len() <= 1,
@@ -757,6 +767,26 @@ mod tests {
         assert!(lib.read("level5", target, false).is_err());
         target.hashes.insert(hex(&Sha256::digest(b"second")));
         assert!(lib.read("level5", target, true).is_err());
+    }
+    #[test]
+    fn preview_can_substitute_packed_visuals_without_weakening_source_checks() {
+        let original = hex(&Sha256::digest(b"edited"));
+        let pack = Library::from_pack(BTreeMap::from([
+            ("map".into(), b"stock".to_vec()),
+            ("main".into(), b"edited".to_vec()),
+        ]));
+        let mut target = Target { hashes: [original.clone()].into(), ..Default::default() };
+        assert!(pack.visual("map", &target, true).is_err());
+        assert_eq!(pack.read("main", &target, true).unwrap().1, original);
+        target.substitute = true;
+        assert_eq!(pack.visual("map", &target, true).unwrap().0, b"stock");
+        assert!(pack.visual("absent", &target, true).is_err());
+        assert!(pack.read("map", &target, true).is_err());
+        assert!(target.hashes.contains(&original));
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("map.pak"), b"stock").unwrap();
+        let files = Library::open(root.path(), &BTreeMap::from([("map".into(), target.clone())])).unwrap();
+        assert!(files.visual("map", &target, false).is_err());
     }
     #[test]
     fn byte_identical_duplicates_are_safe_and_missing_is_explicit() {

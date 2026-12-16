@@ -55,6 +55,13 @@ pub(super) struct Layout {
     pub grid: [u8; 3],
     pub plot: [u8; 3],
     pub inactive: [u8; 3],
+    // An edited palette keeps its original preset for every Default button.
+    // Dark and Light already have the light flag. Named presets use stable
+    // names so that adding to or reordering the list won't move a reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    colour_preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_preset: Option<String>,
     // Only present while a hand-edited palette is stored behind a preset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) saved_colours: Option<(bool, Swatches)>,
@@ -89,6 +96,8 @@ impl Default for Layout {
             grid,
             plot,
             inactive,
+            colour_preset: None,
+            saved_preset: None,
             saved_colours: None,
             bindings: defaults(),
         }
@@ -484,7 +493,7 @@ impl App {
         if let Some(info) = &self.info
             && let Some(art) = &info.assets
         {
-            if art.main_preview.is_some() {
+            if art.pack_preview.is_some() {
                 self.status = "A preview stays local. Use File → Auto artwork with matching game files to build a shareable copy.".into();
                 return;
             }
@@ -607,21 +616,7 @@ impl App {
     fn appearance(&mut self, ui: &mut egui::Ui) {
         let d = &reset::settings().ui;
         let u = &mut self.settings.ui;
-        ui.strong("Theme");
-        ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(!u.custom && !u.light, "Dark").clicked() {
-                u.base(false);
-            }
-            if ui.selectable_label(!u.custom && u.light, "Light").clicked() {
-                u.base(true);
-            }
-            if ui.selectable_label(u.custom && u.preset().is_none(), "Custom").clicked() {
-                u.use_custom();
-            }
-            if reset::button(ui, u.custom || u.light != d.light, "Restore the Dark theme") {
-                u.base(d.light);
-            }
-        });
+        ui.strong("Colours");
         ui.horizontal_wrapped(|ui| u.schemes(ui));
         u.edit_swatches(ui);
         ui.separator();
@@ -1422,38 +1417,67 @@ impl Layout {
     }
 
     fn preset(&self) -> Option<&'static Scheme> {
-        SCHEMES.iter().find(|s| self.custom && self.light == s.1 && self.swatches() == s.2.map(colours))
+        if !self.custom {
+            return None;
+        }
+        SCHEMES.iter().find(|s| {
+            self.light == s.1 && match self.colour_preset.as_deref() {
+                Some(name) => name == s.0,
+                // Before 0.8.1 profiles kept just the eight swatches.
+                None => self.swatches() == s.2.map(colours),
+            }
+        })
+    }
+
+    fn preset_colours(&self) -> (&'static str, Swatches) {
+        match self.preset() {
+            Some(s) => (s.0, s.2.map(colours)),
+            None => (if self.light { "Light" } else { "Dark" }, base_colours(self.light)),
+        }
+    }
+
+    fn edit_colours(&mut self, palette: Swatches) {
+        let named = self.preset();
+        self.colour_preset = named.map(|s| s.0.to_owned());
+        self.apply_colours(self.light, named.is_some() || palette != base_colours(self.light), palette);
     }
 
     fn remember_custom(&mut self) {
-        if self.custom && self.preset().is_none() {
+        if self.custom && self.swatches() != self.preset_colours().1 {
             self.saved_colours = Some((self.light, self.swatches()));
+            self.saved_preset.clone_from(&self.colour_preset);
         }
     }
 
     fn base(&mut self, light: bool) {
         self.remember_custom();
+        self.colour_preset = None;
         self.apply_colours(light, false, base_colours(light));
     }
 
     fn scheme(&mut self, s: &Scheme) {
         self.remember_custom();
+        self.colour_preset = Some(s.0.to_owned());
         self.apply_colours(s.1, true, s.2.map(colours));
     }
 
     fn use_custom(&mut self) {
-        if self.custom && self.preset().is_none() {
+        if self.custom && self.swatches() != self.preset_colours().1 {
             return;
         }
         let (light, swatches) = self.saved_colours.take()
-            .unwrap_or_else(|| (self.light, base_colours(self.light)));
+            .unwrap_or_else(|| (self.light, self.preset_colours().1));
+        self.colour_preset = self.saved_preset.take();
         self.apply_colours(light, true, swatches);
+        self.normalize_colours();
     }
 
     fn normalize_colours(&mut self) {
         if self.custom {
+            self.colour_preset = self.preset().map(|s| s.0.to_owned());
             return;
         }
+        self.colour_preset = None;
         let current = self.swatches();
         let mut base = base_colours(self.light);
         if current == base {
@@ -1484,7 +1508,7 @@ impl Layout {
         } else {
             samples
         };
-        self.apply_colours(self.light, true, palette);
+        self.edit_colours(palette);
     }
 
     fn edit_swatches(&mut self, ui: &mut egui::Ui) {
@@ -1492,10 +1516,7 @@ impl Layout {
             "Panels", "Windows", "Text", "Accent",
             "World canvas", "World grid", "Timeline", "Inactive segments",
         ];
-        // A single light-theme reset must not put dark-theme text on a
-        // light panel. Use the base palette underneath the active scheme.
-        let base = base_colours(self.light);
-        let theme = if self.light { "Light" } else { "Dark" };
+        let (theme, base) = self.preset_colours();
         let mut palette = self.swatches();
         let per_row = if ui.available_width() >= 460. { 2 } else { 1 };
         egui::Grid::new(("custom_colours", per_row))
@@ -1519,15 +1540,14 @@ impl Layout {
                 }
             });
         if palette != self.swatches() {
-            self.apply_colours(self.light, palette != base, palette);
+            self.edit_colours(palette);
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Reset colours")
-                .on_hover_text("Restore the Dark theme and clear the saved custom palette.")
+            if ui.add_enabled(self.swatches() != base, egui::Button::new("Reset colours"))
+                .on_hover_text(format!("Restore all eight colours to {theme}."))
                 .clicked()
             {
-                self.base(false);
-                self.saved_colours = None;
+                self.edit_colours(base);
             }
             if ui.button("Randomise colours")
                 .on_hover_text("Generate a new custom palette for the current theme.")
@@ -1544,44 +1564,55 @@ impl Layout {
     }
 
     fn schemes(&mut self, ui: &mut egui::Ui) {
-        let title = self.preset().map_or(
-            if self.custom {
-                "Custom"
-            } else if self.light {
-                "Light"
-            } else {
-                "Dark"
-            },
-            |s| s.0,
-        );
-        egui::ComboBox::from_label("Colour scheme")
+        let (name, base) = self.preset_colours();
+        let edited = self.swatches() != base;
+        let title = if edited { format!("{name} (edited)") } else { name.to_owned() };
+        egui::ComboBox::from_label("Presets")
             .selected_text(title)
             .width(230.)
             .height(310.)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                for s in SCHEMES {
+                let mut row = |label: &str, palette: Swatches, active: bool| {
                     let width = ui.available_width().max(198.);
                     let response = ui.add_sized(
                         [width, 24.],
-                        egui::Button::selectable(title == s.0, "").left_text(s.0),
+                        egui::Button::selectable(active, "").left_text(label),
                     );
                     let rect = response.rect;
-                    let selected = response.clicked();
-                    for (n,i) in [0,1,6,3,2].into_iter().enumerate() {
-                        let centre=egui::pos2(rect.right()-81.+16.*n as f32,rect.center().y);
-                        ui.painter().rect_filled(Rect::from_center_size(centre, Vec2::splat(14.)),3.,rgb(colours(s.2[i])));
+                    for (n, i) in [0, 1, 6, 3, 2].into_iter().enumerate() {
+                        let centre = egui::pos2(rect.right() - 81. + 16. * n as f32, rect.center().y);
+                        ui.painter().rect_filled(
+                            Rect::from_center_size(centre, Vec2::splat(14.)), 3., rgb(palette[i]),
+                        );
                     }
-                    if selected {
-                        self.scheme(s);
-                        // Apply the theme on the next frame while keeping the
-                        // list and its scroll position available for comparison.
+                    if response.clicked() {
+                        // Keep the list and scroll position for live comparisons.
                         ui.ctx().request_repaint();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                for (label, light) in [("Dark", false), ("Light", true)] {
+                    if row(label, base_colours(light), !edited && name == label) {
+                        self.base(light);
+                    }
+                }
+                let custom = if edited { Some(self.swatches()) } else { self.saved_colours.map(|c| c.1) };
+                if let Some(colours) = custom
+                    && row("Custom", colours, edited)
+                {
+                    self.use_custom();
+                }
+                for s in SCHEMES {
+                    if row(s.0, s.2.map(colours), !edited && name == s.0) {
+                        self.scheme(s);
                     }
                 }
             });
-        if reset::button(ui, self.custom, "Restore this theme’s base colours") {
-            self.base(self.light);
+        if reset::button(ui, edited, format!("Restore all eight colours to {name}.")) {
+            self.edit_colours(base);
         }
     }
 }
@@ -1631,7 +1662,7 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
         let _ = frame(app, vec![egui::Event::PointerMoved(pos), button(true)]);
         let _ = frame(app, vec![button(false)]);
     };
-    click(&mut app, "Colour scheme", -72.);
+    click(&mut app, "Presets", -72.);
     for name in ["Oak", "Arcade"] {
         click(&mut app, name, 0.);
         let _ = frame(&mut app, vec![]);
@@ -1650,15 +1681,20 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
 
 #[test]
 fn inline_panel_default_preserves_other_swatches_and_profile() {
-    for (light, width) in [(false, 640.), (true, 340.)] {
+    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.)] {
         let mut settings = Settings::default();
         let u = &mut settings.ui;
-        u.base(light);
-        u.use_custom();
+        if let Some(s) = SCHEMES.iter().find(|s| s.0 == name) {
+            u.scheme(s);
+        } else {
+            u.base(name == "Light");
+            u.use_custom();
+        }
+        let original_panel = u.panel;
         u.panel = [42, 36, 37];
         u.canvas = [41, 54, 87];
         let mut expected = u.clone();
-        expected.panel = base_colours(light)[0];
+        expected.panel = original_panel;
         let ctx = egui::Context::default();
         let mut frame = |events| {
             let mut out = ctx.run_ui(egui::RawInput {
@@ -1688,6 +1724,39 @@ fn inline_panel_default_preserves_other_swatches_and_profile() {
         let reopened = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
         assert_eq!(reopened.ui, expected);
     }
+}
+
+#[test]
+fn edited_colours_keep_their_origin_after_randomising_switching_and_reopening() {
+    for s in SCHEMES {
+        let mut settings = Settings::default();
+        let u = &mut settings.ui;
+        u.scheme(s);
+        let original = u.clone();
+        u.randomise_colours([[73, 34, 119]; 8]);
+        assert_ne!(u.swatches(), original.swatches());
+        let edited = u.clone();
+        u.base(!u.light);
+        let mut opened = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
+        opened.ui.use_custom();
+        assert_eq!(opened.ui, edited);
+        let mut reopened = Settings::decode_profile(&opened.encode_profile().unwrap()).unwrap();
+        let (name, base) = reopened.ui.preset_colours();
+        assert_eq!(name, s.0);
+        reopened.ui.edit_colours(base);
+        assert_eq!(reopened.ui, original);
+    }
+}
+
+#[test]
+fn pre_preset_profiles_recognise_the_named_palette_before_editing() {
+    let mut layout = Layout::default();
+    let plum = SCHEMES.iter().find(|s| s.0 == "Plum").unwrap();
+    layout.apply_colours(false, true, plum.2.map(colours));
+    assert!(layout.colour_preset.is_none());
+    layout.normalize_colours();
+    layout.text = [251, 251, 251];
+    assert_eq!(layout.preset_colours(), (plum.0, plum.2.map(colours)));
 }
 
 #[test]
