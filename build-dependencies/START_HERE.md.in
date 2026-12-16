@@ -33,7 +33,7 @@ Each loading tab shows the filename and explains the current step. You can switc
 
 ## Loading artwork
 
-Open the original gameplay log. By default, Studio automatically uses valid local artwork when you reopen it. If there is no valid cache entry, Studio asks **Cache artwork now?**
+Open the original gameplay log. By default, Studio automatically uses valid local artwork when you reopen it. If there is no valid cache entry, Studio normally asks **Cache artwork now?**
 
 - **Cache artwork now** prepares artwork from installed playback packs. It adds **0 bytes** to your log.
 - **Continue without artwork** opens the gameplay data. You can add artwork later.
@@ -42,6 +42,10 @@ Open the original gameplay log. By default, Studio automatically uses valid loca
 You can switch tabs while Studio indexes a recording or prepares its artwork.
 
 ### Missing artwork
+
+**If only `main.pak` differs**, Studio can offer **Use pack artwork anyway**. A script change can alter the entire file’s hash even when the pictures stay the same. Studio shows which pack matches the other recorded hashes. Its pictures could differ from your session.
+
+Choosing this option caches an **Art preview** locally for this recording and pack set. When you reopen the log, Studio prefers verified artwork and can reuse the preview if needed. The preview leaves the original recording unchanged. Studio excludes substitute MAIN scripts from the recording and leaves preview artwork out of exports. To share an exact copy, use **Check game files…** or **File → Auto artwork** with the matching game files.
 
 1. Choose **File → Auto artwork** to try your installed packs. If you already see **Check game files**, continue to the next step.
 2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.

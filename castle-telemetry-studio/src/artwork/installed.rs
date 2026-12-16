@@ -90,6 +90,29 @@ impl std::fmt::Display for MainPreview {
 
 impl std::error::Error for MainPreview {}
 
+impl MainPreview {
+    /// The indexer already collected these fingerprints. Offer the choice
+    /// without scanning every frame again. The artwork worker always checks
+    /// the complete source set and the selected pack again after consent.
+    pub fn for_open(info: &crate::session::Info) -> Option<Self> {
+        let recorded = info.references.recorded_sources();
+        if !recorded.contains_key("main") || !(2..=1024).contains(&recorded.len())
+            || info.assets.is_some() || info.incomplete_container
+        {
+            return None;
+        }
+        let mut expected = Fingerprints::new();
+        for (name, hashes) in recorded {
+            if hashes.len() != 1 || !super::locate::key(name) {
+                return None;
+            }
+            expected.insert(name.clone(), hashes.first()?.clone());
+        }
+        let indexes = Pages::installed().indexes();
+        select(&indexes, &expected, None).err()?.downcast::<Self>().ok()
+    }
+}
+
 fn select(
     indexes: &[(String, bool, MovieIndex)],
     expected: &Fingerprints,

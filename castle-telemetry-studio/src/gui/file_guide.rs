@@ -141,6 +141,9 @@ impl Guide {
             guide.recovered = None;
             guide.output = suggested(&info.path, "-art-updated");
             guide.offer_folder(None);
+        } else if let Some(offer) = &info.preview_offer {
+            guide.offer_folder(None);
+            guide.preview = Some(offer.clone());
         }
         guide
     }
@@ -987,16 +990,24 @@ impl App {
         if self.info.is_none() || self.guide.is_some() {
             return;
         }
-        let (mut open, mut build, mut dismiss) = (false, false, false);
+        let (mut open, mut build, mut dismiss, mut check) = (false, false, false, false);
+        let preview = self.info.as_ref().and_then(|info| info.preview_offer.as_ref()).cloned();
         let mut hide = !self.settings.show_artwork_notice;
         let rect = ctx.content_rect();
         let modal = egui::Modal::new(egui::Id::unique("recording_without_art")).show(ctx, |ui| {
             ui.set_width((rect.width()-64.).clamp(160.,485.));
             ui.spacing_mut().item_spacing.y = 8.;
-            ui.heading("Cache artwork now?");
+            ui.heading(if preview.is_some() { "Different main.pak" } else { "Cache artwork now?" });
             egui::ScrollArea::vertical().max_height((rect.height()-190.).max(80.)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label("Studio can prepare the artwork from your installed packs and keep it on this computer for faster reopening.");
+                if let Some(offer) = &preview {
+                    ui.colored_label(ui.visuals().warn_fg_color, offer.to_string());
+                    ui.label("A script edit can change the file’s hash. Studio can’t tell whether the artwork also changed.");
+                    ui.label("Use the pack for a local preview, or check the original game files for an exact match.");
+                    ui.small("Studio reuses the preview for this recording. Exports omit preview artwork and analysis ignores the substitute scripts.");
+                } else {
+                    ui.label("Studio can prepare the artwork from your installed packs and keep it on this computer for faster reopening.");
+                }
                 ui.label("The first load can take a while. You can switch tabs while it runs. Your .cctlog stays unchanged.");
                 cache_location::show_destination(ui);
                 ui.small("Change the folder in Settings → Recordings. You can also prepare artwork later in File → Auto artwork.");
@@ -1011,8 +1022,13 @@ impl App {
                 self.settings.save();
             }
             ui.horizontal_wrapped(|ui| {
-                build = ui.add_enabled(!self.busy, egui::Button::new("Cache artwork now")
-                    .fill(ui.visuals().selection.bg_fill)).clicked();
+                if preview.is_some() {
+                    build = ui.add_enabled(!self.busy, egui::Button::new("Use pack artwork anyway")).clicked();
+                    check = ui.add_enabled(!self.busy, egui::Button::new("Check game files…")).clicked();
+                } else {
+                    build = ui.add_enabled(!self.busy, egui::Button::new("Cache artwork now")
+                        .fill(ui.visuals().selection.bg_fill)).clicked();
+                }
                 dismiss = ui.button("Continue without artwork").clicked();
                 if state.copy.is_some() {
                     open = ui.add_enabled(!self.busy, egui::Button::new("Open artwork copy")).clicked();
@@ -1023,11 +1039,13 @@ impl App {
             if let Some(p) = state.copy {
                 self.open_tab(ctx,p);
             }
+        } else if check {
+            self.start_artwork();
         } else if build {
             self.playing = false;
             self.held = None;
             let path = self.info.as_ref().unwrap().path.clone();
-            self.work(Work::PackArt(path, None));
+            self.work(Work::PackArt(path, preview));
             self.caching_art = self.busy;
             if !self.caching_art { self.artwork_notice = Some(state); }
         } else if !dismiss && !modal.should_close() {

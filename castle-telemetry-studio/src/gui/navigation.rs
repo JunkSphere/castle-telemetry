@@ -369,6 +369,12 @@ impl App {
             let Some(cat) = self.info.as_ref().and_then(|i| i.assets.as_ref()) else {
                 return;
             };
+            if let Some(label) = &cat.main_preview {
+                ui.separator();
+                ui.strong("Local artwork preview");
+                ui.add(egui::Label::new(format!("{label} uses a different main.pak. Share the original log, or choose File → Auto artwork to build a copy from matching game files.")).wrap());
+                return;
+            }
             let linked = cat
                 .sources
                 .values()

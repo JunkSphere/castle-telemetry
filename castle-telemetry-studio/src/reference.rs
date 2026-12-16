@@ -186,6 +186,11 @@ fn is_level(k: &str) -> bool {
     ) && !k.starts_with("map")
 }
 impl Choices {
+    /// Raw recorded SHA-256 values, independent of the reference selection.
+    pub(crate) fn recorded_sources(&self) -> &Sources {
+        &self.seen
+    }
+
     pub fn resolve(&self, select: Select) -> Baseline<'_> {
         let embedded = select == Select::Embedded
             || (select == Select::Auto && self.guessed.is_none() && self.embedded.is_some());
