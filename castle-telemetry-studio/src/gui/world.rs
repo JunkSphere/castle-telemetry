@@ -979,6 +979,19 @@ impl Browser {
         }
         let mut missing = 0;
         for (i, n) in tree.nodes.iter().enumerate() {
+            // External loaders have their own symbol IDs, independent of
+            // hidden level shapes. Keep their recorded matrices and depth.
+            if actor_art && !old && n.clip && plan.info[i].external
+                && n.parent.is_some_and(|p| tree.nodes[p].game && enabled[p])
+                && let Some(cat) = info.assets.as_deref()
+                && let Some(movie) = screens::mount_movie(&cat.manifest.movies, tree, i)
+            {
+                self.movie_layers(
+                    ui.ctx(), tree, i, &cat.manifest.movies, settings, layers,
+                    0, false, Some(movie), None,
+                );
+                continue;
+            }
             if !enabled[i] {
                 continue;
             }

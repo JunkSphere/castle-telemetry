@@ -1,40 +1,70 @@
-Castle Telemetry 0.7.7 for an existing cc-plugins installation
+Castle Telemetry 0.7.8 preview for an existing cc-plugins installation
 
-1. Close the game. Extract the Windows download outside the game directory.
-2. Move the old telemetry DLL and artwork EXE out of plugins first.
-   Copy castle-telemetry-v0.7.7.dll and castle-telemetry-art-v0.7.7.exe from plugins into
+1. Close Castle Crashers. Extract the Windows ZIP outside the game folder.
+   Keep the regular packs in resource_packs beside Studio for audio, mod
+   detection and older recordings. Put matching Vanilla and mod playback
+   packs in resource_packs/playback. The public 0.7.7 ZIP has regular packs only.
+
+2. Move the old telemetry DLL and matching helper EXE out of plugins.
+   Copy the new pair from plugins into your CastleCrashers\plugins folder.
+   The usual Steam location is
    C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins
-   Keep the existing dinput8.dll, ping fix
-   and any telemetry INI. No new INI is needed.
-3. Play with the active mod. Exit using the in-game menu.
-4. The original is in CastleCrashers\telemetry-logs. Keep the mod in place
-   until the matching text report appears under telemetry-logs\with-artwork.
-5. Share the -art.cctlog from with-artwork. Open it in Studio and click Fit level.
-   To process an original by hand, use Auto artwork and choose the active
-   data directory. The helper is optional for capture. Without the EXE only
-   the original is recorded. Studio can stay closed during recording.
+   Keep the loader, other plugins and any telemetry INI. No new INI is needed.
 
-Enable Character sprites, Character animations and Projectiles under Display.
-Use Export > Compact copy in Studio to reduce an older file before sharing it.
-Use Apply body height to show jumps. Height guides and Height numbers are separate.
-Enable Player inputs and search for any field in Display.
-Make a fresh capture for Boomerang trails and Bomb explosions.
-Rebuild old artwork with Auto artwork to update facing, flags and animation.
-The recorded weapon remains inspectable when the beefy pose hides it.
+3. Play with the desired mod and exit normally. Studio can stay closed.
+   The recorder finishes the original .cctlog in CastleCrashers\telemetry-logs.
+   No artwork is generated on exit. File fingerprints are recorded even
+   without the helper.
 
-If startup fails, move the telemetry DLL and helper out of plugins. Keep
-the loader and your other plugins. Save any diagnostic recordings.
+4. In Studio, choose Open recording and select the gameplay log. On a new
+   profile Studio first tries the local cache and installed playback packs.
+   Only if this fails does it try a matching older -art.cctlog. On a paired
+   entry, choose Open original to skip artwork or Open artwork copy to open
+   the older copy directly.
 
-With Studio 0.7, enable Priority number, AI role and Current prey in Display.
-Space toggles playback. Tap an arrow to step or hold to play until release.
-Make a new recording to see new fields. See docs/ATTRIBUTES.md for details.
+Loading and sharing artwork
+
+File > Auto artwork > Load artwork from packs adds 0 bytes to your log.
+If all resources match, share the original log with people who have the same
+packs. Studio keeps generated artwork in a private local cache of up to
+512 MiB for up to 30 days.
+
+If the packs cannot supply the artwork, select the CastleCrashers\data folder
+used for the session. Choose Check PAK hashes and review the SHA-256 results.
+A missing required file or a hash mismatch blocks the copy. For older logs,
+verify the mod version yourself before accepting a match by name only.
+
+Choose a new file name and select Use this folder and build copy. Studio adds
+only missing resources where possible. Share the new copy with people who have
+the listed packs. Use Resource packs > Save self-contained copy to include
+linked artwork for others. Sound playback still requires regular packs.
+
+After a crash, close the game and use File > Recover log before adding artwork.
+
+Recording settings and storage
+
+Use File > Recording settings (INI) for the 47 recording rules. Changes apply
+on the next game launch. Settings > Recordings controls reopening the previous
+recording, loading artwork from packs and the missing artwork reminder.
+
+Pause playback and wait for Studio to finish any file operations.
+Hold Clear artwork cache for two seconds to free space. Open tabs,
+recordings and installed packs stay intact.
+
+Clear telemetry logs permanently deletes ALL files and subfolders inside
+the chosen telemetry-logs folder, including artwork copies and unrelated
+files. The folder itself remains. Back up anything you want to keep, close
+the game, check the path and counts, confirm the game is closed and hold
+Permanently clear telemetry logs for two seconds. This cannot be undone.
 
 Optional game startup update check
 
-Open Check for updates in Studio and tick Check when Castle Crashers starts.
-This is off by default. Install both game plugins from 0.7.7 or later.
-The check runs even when Studio is closed or recording is disabled.
+In Studio, open Check for updates and tick Check when Castle Crashers starts.
+This setting starts off. The recorder uses the matching helper for this
+check even when Studio is closed or recording is disabled. The helper checks
+GitHub for a newer stable release and shows a notice if one is available.
+It sends no recordings, player names or game paths. Close the game before
+installing updates in Studio.
 
-The matching helper checks GitHub for a newer stable release in the background.
-It sends no recordings, player names or game paths. It only displays a notice.
-Close the game and let artwork processing finish before updating in Studio.
+If the game fails to start, move the telemetry DLL and helper out of plugins.
+Keep the loader and other plugins. Save any diagnostic recordings.

@@ -119,8 +119,8 @@ fn cues_between(
         .flat_map(|(_, v)| v)
 }
 
-// A music loop is requested once. The log has no playback offset, so link
-// to that exact request without restarting it at an arbitrary later tick.
+// A loop can outlive its starting scene. Recover only the active loop in
+// this gameplay context. There is no recorded sample position.
 fn music_loop_request(info: &Info, context: u32, tick: u64) -> Option<(u64, &Cue)> {
     let mut removed = BTreeSet::new();
     for (&(_, t), cues) in info.audio.range((context, 0)..=(context, tick)).rev() {
@@ -245,6 +245,15 @@ impl Player {
         }
         let previous = self.last.map(|(_, t)| t);
         if previous != Some(tick) {
+            // On a seek or resume restore a previous loop once, without
+            // replaying old effects or duplicating a start on this tick.
+            if previous.is_none()
+                && let Some((start, cue)) = music_loop_request(info, ctx, tick)
+                && start < tick
+                && let Err(err) = self.apply(cue, gain, Some(muted))
+            {
+                self.notice = err.to_string();
+            }
             for cue in cues_between(info, ctx, previous, tick) {
                 if let Err(err) = self.apply(cue, gain, Some(muted)) {
                     self.notice = err.to_string();
@@ -440,7 +449,7 @@ impl App {
                 )).on_hover_text(&cue.id);
                 if let Ok(i) = self.indices.binary_search_by_key(&start, |&i| info.ticks[i].tick)
                     && ui.button("Go to music start")
-                        .on_hover_text("Seeking past a request skips it. Play from this tick to hear the track.")
+                        .on_hover_text("Jump to the original request. Starting playback later restarts the active loop from the beginning.")
                         .clicked()
                 {
                     self.audio.stop();
@@ -523,6 +532,40 @@ mod tests {
             "action":"music_start", "asset":"selected", "track":10, "args":[{"value":10},{"value":true}]
         }))]);
         info
+    }
+
+    #[test]
+    fn starting_on_the_map_restores_only_the_active_loop_once() {
+        let mut info = Info::default();
+        info.audio.insert((11, 16), vec![Cue::parse(&serde_json::json!({
+            "action":"music_start", "asset":"FLUTEY.wav", "track":10,
+            "args":[{"value":10},{"value":true}]
+        }))]);
+        info.audio.insert((11, 156), vec![Cue::parse(&serde_json::json!({
+            "action":"start", "asset":"old effect", "attached":true
+        }))]);
+        let mut player = Player::default();
+        let muted = BTreeSet::new();
+        player.play(&info, 11, 168, 1., &muted);
+        assert!(player.notice.contains("FLUTEY.wav"));
+        player.notice.clear();
+        player.play(&info, 11, 169, 1., &muted);
+        assert!(player.notice.is_empty());
+        player.stop();
+        info.audio.insert((11, 170), vec![Cue::parse(&serde_json::json!({
+            "action":"music_stop"
+        }))]);
+        player.play(&info, 11, 171, 1., &muted);
+        assert!(player.notice.is_empty());
+        player.play(&info, 11, 168, 1., &muted);
+        assert!(player.notice.contains("FLUTEY.wav"));
+        player.notice.clear();
+        player.stop();
+        let cue = &mut info.audio.get_mut(&(11, 16)).unwrap()[0];
+        cue.id = "ab".repeat(32);
+        let muted = BTreeSet::from([cue.id.clone()]);
+        player.play(&info, 11, 168, 1., &muted);
+        assert!(player.notice.is_empty() && player.bank.is_none());
     }
 
     #[test]

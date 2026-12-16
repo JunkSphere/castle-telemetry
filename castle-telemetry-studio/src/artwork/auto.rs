@@ -560,14 +560,19 @@ pub(super) fn prepare(
     let mut movies_added = 0;
     for stem in data.screens() {
         let sky = stem.starts_with("sky");
+        let mount = locate::MOUNTS.contains(&stem);
         if if sky {
             actors.sky_lengths.is_empty()
+        } else if mount {
+            actors.sky_lengths.is_empty() && !actors.visual_trees
         } else {
             !actors.screens
         } {
             continue;
         }
-        if builder.manifest.movies.contains_key(stem) {
+        // Keep off-stage loaders out of generic HUD movie matching.
+        let key = if mount { format!("@mount-{stem}") } else { stem.to_owned() };
+        if builder.manifest.movies.contains_key(&key) {
             continue;
         }
         progress(&format!("Checking {stem} display symbols…"));
@@ -601,7 +606,7 @@ pub(super) fn prepare(
                     w.shapes.len(),
                     w.clips.len()
                 ));
-                builder.manifest.movies.insert(stem.to_owned(), w);
+                builder.manifest.movies.insert(key, w);
                 movies_added += 1;
             }
             Err(e) => builder.report.skipped.push(format!("{stem}   {e}")),

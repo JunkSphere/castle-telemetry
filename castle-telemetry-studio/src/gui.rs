@@ -485,26 +485,8 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 let _ = otx.send(Reply::Progress(s.to_owned()));
                                 ctx.request_repaint();
                             };
-                            let prepared = if generate {
-                                file_guide::prepare_open(&path, &mut progress)
-                            } else {
-                                Ok(None)
-                            };
                             let mut failure = None;
-                            let mut opened = None;
-                            match prepared {
-                                Ok(Some(copy)) => match Session::open(&copy, &mut progress) {
-                                    Ok(session) if session.info.assets.is_some() => opened = Some(session),
-                                    Ok(_) => failure = Some("The copy contains no artwork.".into()),
-                                    Err(e) => failure = Some(format!("Could not open the artwork copy. {e:#}")),
-                                },
-                                Ok(None) => {}
-                                Err(e) => failure = Some(format!("{e:#}")),
-                            }
-                            let mut next = match opened.map(Ok).unwrap_or_else(|| Session::open(&path, |s| {
-                                let _ = otx.send(Reply::Progress(s.into()));
-                                ctx.request_repaint();
-                            })) {
+                            let mut next = match Session::open(&path, &mut progress) {
                                 Ok(next) => next,
                                 Err(e)
                                     if path
@@ -521,7 +503,18 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                             if generate && next.info.assets.is_none()
                                 && !next.info.incomplete_container && !next.info.ticks.is_empty()
                             {
-                                failure = attach_packs(&mut next, &mut progress).err().map(|err| format!("{err:#}"));
+                                // A legacy copy can omit newly supported artwork such as mounts.
+                                // Prefer the original and only fall back to a verified sibling.
+                                if let Err(err) = attach_packs(&mut next, &mut progress) {
+                                    if let Ok(Some(copy)) = file_guide::prepare_open(&path, &mut progress)
+                                        && let Ok(legacy) = Session::open(&copy, &mut progress)
+                                        && legacy.info.assets.is_some()
+                                    {
+                                        next = legacy;
+                                    } else {
+                                        failure = Some(format!("{err:#}"));
+                                    }
+                                }
                             }
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
@@ -848,7 +841,6 @@ pub struct App {
 }
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
-        let _ = castle_telemetry_studio::playback_pages::remember_studio_folder();
         Self::from_context(cc.egui_ctx.clone(), path)
     }
     fn from_context(ctx: egui::Context, path: Option<PathBuf>) -> Self {

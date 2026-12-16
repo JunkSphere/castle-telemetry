@@ -255,6 +255,8 @@ mod tests {
         assert_eq!(recipe.movies["map"], key);
         let unique = b"extra mod movie".to_vec();
         fs::write(data.join("levels/level1.pak"), &unique)?;
+        let mut targets = targets;
+        targets.insert("level1".into(), locate::Target::default());
         let both = locate::Library::open(&data, &targets)?;
         both.read("map", &targets["map"], false)?;
         let (_, hash) = both.read("level1", &locate::Target::default(), false)?;

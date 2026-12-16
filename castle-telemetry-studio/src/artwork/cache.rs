@@ -19,6 +19,17 @@ const HEADER_LIMIT: u64 = 256 << 10;
 const PREFIX: &str = "studio-art-";
 const EXT: &str = ".ctcache";
 
+fn check_directory(path: &Path) -> Result<()> {
+    let meta = path.symlink_metadata()?;
+    ensure!(meta.is_dir(), "Invalid artwork cache folder");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(meta.file_attributes() & 0x400 == 0, "Cannot use a redirected cache folder");
+    }
+    Ok(())
+}
+
 fn folder() -> Result<PathBuf> {
     #[cfg(windows)]
     let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -30,7 +41,7 @@ fn folder() -> Result<PathBuf> {
     let dir = app.join("artwork-cache");
     for part in [&app, &dir] {
         if part.try_exists()? {
-            ensure!(part.symlink_metadata()?.is_dir(), "Invalid artwork cache folder");
+            check_directory(part)?;
         }
     }
     Ok(dir)
@@ -42,7 +53,7 @@ fn prune(dir: &Path, budget: u64) -> Result<usize> {
     if !dir.try_exists()? {
         return Ok(0);
     }
-    ensure!(dir.symlink_metadata()?.is_dir(), "Invalid artwork cache folder");
+    check_directory(dir)?;
     let mut entries = vec![];
     for item in fs::read_dir(dir)? {
         let item = item?;
@@ -87,7 +98,7 @@ fn key(c: &mut Container) -> Result<String> {
     packs.sort_unstable();
     // Bump the revision for any rendering change within one Studio release.
     let mut digest = Sha256::new();
-    digest.update(b"studio-art-v1\0");
+    digest.update(b"studio-art-v2\0");
     digest.update(env!("CARGO_PKG_VERSION").as_bytes());
     digest.update(c.recording_sha256()?);
     digest.update(serde_json::to_vec(&packs)?);
@@ -132,7 +143,14 @@ fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report) -> Result<()
     let dir = path.parent().context("Missing cache directory")?;
     let header = serde_json::to_vec(&(key, &catalog.linked, report))?;
     ensure!(header.len() as u64 <= HEADER_LIMIT, "Cache header is too large");
-    fs::create_dir_all(dir)?;
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)?;
+        check_directory(parent)?;
+    }
+    if !dir.try_exists()? {
+        fs::create_dir(dir)?;
+    }
+    check_directory(dir)?;
     assets::room(dir, BUDGET)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     {

@@ -300,7 +300,7 @@ impl Browser {
             .enumerate()
             .filter(|(_, e)| {
                 (if self.filter == Kind::All {
-                    !e.paired
+                    e.original.is_none()
                 } else {
                     e.kind == self.filter
                 }) && e.search.contains(&q)
@@ -444,7 +444,7 @@ impl Browser {
         open.then(|| e.path.clone())
     }
     /// The flag is set only when the user explicitly requests the original
-    /// of a paired recording. Ordinary raw files still honour auto artwork.
+    /// of a paired recording. Ordinary gameplay logs use the opening preference.
     pub(super) fn show(&mut self, ctx: &egui::Context) -> Option<(PathBuf, bool)> {
         if !self.open {
             return None;
@@ -525,7 +525,7 @@ impl Browser {
                 scroll.show_rows(ui,row_height,self.matches.len(),|ui,range|{
                     for pos in range{
                         if let Some(path)=self.paint_row(ui,pos,row_height,wide,hint){
-                            explicit_original=self.rows[self.matches[pos]].paired;
+                            explicit_original=self.filter == Kind::Original && self.rows[self.matches[pos]].paired;
                             choice=Some(path);
                         }
                     }
@@ -540,14 +540,26 @@ impl Browser {
             ui.horizontal_wrapped(|ui|{
                 let title=match selected.map(|e|e.kind){
                     Some(Kind::Art)=>"Open artwork copy",
-                    Some(Kind::Original) if selected.is_some_and(|e|e.paired)=>"Open original",
+                    Some(Kind::Original) if self.filter==Kind::Original && selected.is_some_and(|e|e.paired)=>"Open original",
+                    Some(Kind::Original) if selected.is_some_and(|e|e.paired)=>"Open recording",
                     Some(Kind::Part)=>"Open split recording",
                     _=>"Open",
                 };
 
                 if ui.add_enabled(selected.is_some(),egui::Button::new(title).fill(ui.visuals().selection.bg_fill)).clicked() || enter {
-                    explicit_original=selected.is_some_and(|e|e.paired);
+                    explicit_original=self.filter == Kind::Original && selected.is_some_and(|e|e.paired);
                     choice=selected.map(|e|e.path.clone());
+                }
+                if let Some(row) = selected.filter(|e| self.filter == Kind::All && e.paired) {
+                    if ui.button("Open original").on_hover_text("Skip artwork for this recording").clicked() {
+                        explicit_original = true;
+                        choice = Some(row.path.clone());
+                    }
+                    if let Some(copy) = self.rows.iter().find(|e| e.original.as_ref() == Some(&row.path))
+                        && ui.button("Open artwork copy").on_hover_text(copy.path.display().to_string()).clicked()
+                    {
+                        choice = Some(copy.path.clone());
+                    }
                 }
                 if let Some(raw)=selected.and_then(|e|e.original.as_ref()) && ui.button("Open original").on_hover_text(raw.display().to_string()).clicked(){
                     explicit_original=true;
@@ -643,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn all_prefers_related_art_but_originals_remain_available() {
+    fn all_starts_from_the_original_and_keeps_related_copies_available() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("telemetry-logs");
         let out = dir.join("with-artwork");
@@ -665,6 +677,11 @@ mod tests {
             rows: scan(&dir).unwrap(),
             ..Default::default()
         };
+        b.filter_rows();
+        assert_eq!(b.matches.len(), 1);
+        assert_eq!(b.rows[b.matches[0]].path, raw);
+        assert!(b.rows[b.matches[0]].paired);
+        b.filter = Kind::Art;
         b.filter_rows();
         assert_eq!(b.matches.len(), 1);
         assert_eq!(b.rows[b.matches[0]].path, art);

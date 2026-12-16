@@ -1,10 +1,10 @@
 # Castle Telemetry
 
-**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.7 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
+**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.7 features](RELEASE_NOTES.md) · [0.7.8 preview guide](START_HERE.md) · [Build from source](BUILDING.md)
 
 Analyse a Castle Crashers play session tick by tick.
 
-The Windows ZIP contains Studio, the recorder, the artwork helper and nine resource packs.
+**The public download is 0.7.7.** Its Windows ZIP includes Studio, the recorder, the helper and nine regular resource packs. Use the guide in that ZIP for 0.7.7. The steps below describe the **0.7.8 preview**. Playback packs are separate from the regular packs in the public download.
 
 ## Features
 
@@ -14,24 +14,52 @@ The Windows ZIP contains Studio, the recorder, the artwork helper and nine resou
 - **Inspection** — Tracking by entity ID or slot, changes within a tick, live values and graphs.
 - **Analysis** — Damage, DPS, healing, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.
 - **Resource packs** — Mod detection, sprite previews and optional sound playback.
-- **File tools** — Artwork generation, interrupted log recovery, selection export, compact copies and file splitting.
+- **File tools** — Artwork loading, interrupted log recovery, selection export, compact copies and file splitting.
 - **Settings** — Recorder INI editor, keyboard shortcuts, colours, overlay styles, layout and shareable profiles.
 - **Updates** — Manual checks and optional checks when Studio or Castle Crashers starts. Downloads require approval.
 
 ## Installation
 
-1. Extract the Windows ZIP to a writable folder. Keep `resource_packs` beside Studio.
-2. For recording, close Castle Crashers. With **cc-plugins** installed, copy both files from `plugins` into `CastleCrashers\plugins`. Leave the loader and any other plugins in place.
-3. Play and exit normally. The recorder closes the log and starts the artwork helper. Studio can stay closed. Keep the same mod installed until the helper finishes.
-4. Open `castle-telemetry-studio-v0.7.7.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
+1. Extract the Windows ZIP to a writable folder. Keep the regular Vanilla and mod packs in `resource_packs` beside Studio. If you have the matching playback packs, put them in `resource_packs/playback`. The regular packs provide audio, mod detection and support for older recordings.
+2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
+3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. No artwork is generated when the game closes.
+4. Open Studio and select **Open recording**. Choose the original `.cctlog`. On a new profile, Studio tries to load artwork automatically. You can inspect gameplay without artwork.
 
-The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You only need Studio and its packs to inspect an existing artwork recording.
+The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You can review recordings without installing the game if you have the necessary artwork and packs.
 
 ## Startup checks
 
 In Studio, open **Check for updates** and tick **Check when Castle Crashers starts**. With both game plugins from 0.7.7 or later installed, the helper checks in the background even when Studio is closed or recording is disabled. It shows a notice if a newer release is available. Close the game and use Studio to approve and install updates.
 
 ## Opening recordings
+
+**Open recording** lists the game’s recordings newest first and groups matching original and artwork files. On a paired entry, choose **Open original** to skip artwork or **Open artwork copy** to open the older copy directly. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
+
+Use **+** to open another recording in a tab. Switching tabs pauses playback. Use **Ctrl+Tab** to switch tabs, **Ctrl+Shift+Tab** to go back and **Ctrl+W** to close the active tab. Close tabs you no longer need to release their memory.
+
+## Loading artwork
+
+Start with the original gameplay log. Studio still opens older `-art.cctlog` files, including copies in `telemetry-logs\with-artwork`. With automatic loading enabled, Studio first checks the local cache and installed playback packs. When the resources match, Studio loads artwork into the current tab and adds **0 bytes** to the log. The first load can take a while. Only if this fails does Studio try a matching older artwork copy.
+
+If artwork is missing, try loading it manually.
+
+1. Choose **File → Auto artwork** and select **Load artwork from packs**. If you already see **Check game files**, continue to the next step.
+2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.
+3. Review the SHA-256 results. Studio blocks the copy if hashes disagree or a file with a recorded hash is missing. Older logs may allow a match by name alone. Check that the game and mod versions are right before accepting those matches.
+4. Choose a new filename and select **Use this folder and build copy**. Studio rechecks the files, opens the new copy and leaves the original untouched. Where possible it links resources already in your packs and adds only the missing ones. Check the results for skipped artwork.
+
+After a crash, wait for the game to close and choose **File → Recover log** before loading artwork. Studio saves a separate copy up to the last recoverable tick. It can then load artwork for that copy. Artwork cannot restore missing events or placements.
+
+## Recording preferences and storage
+
+In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts** and **Load artwork from packs when opening a recording**. Both start on for new profiles. You can also turn the reminder for recordings without artwork on or off.
+
+Studio keeps generated artwork in a private local cache with a **512 MiB** limit. Entries expire after **30 days**. Pause playback and wait for file operations to finish before clearing files. Release the button or move away before two seconds to cancel.
+
+- Hold **Clear artwork cache** for two seconds to free space. Open tabs, recordings and installed packs stay intact. Studio can rebuild the artwork next time.
+- **Clear telemetry logs…** permanently deletes **every file and subfolder** under the selected `telemetry-logs` folder, including artwork copies and unrelated files. The folder itself stays in place. Back up anything you want to keep, close Castle Crashers, check the displayed path and counts, tick **I confirm Castle Crashers is closed**, then hold **Permanently clear telemetry logs** for two seconds. This cannot be undone.
+
+## Playback controls
 
 In the **Sounds** panel, select a sound and use **Up** or **Down** to preview neighbouring sounds while paused. Untick a sound to mute it during playback. **All** changes every sound in the filtered list. Clear the search and filters first to change the whole list.
 
@@ -45,21 +73,15 @@ Select **Hitbox targets** to find the previous or next tick with an attack check
 
 Use **Maximise window** for long lists. **Restore window size** returns to the previous dimensions and keeps your settings. **Settings → Defaults** shows current and default values. Tick **Changed only** to review your changes. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
 
-**Open recording** lists the game’s recordings newest first. A matching artwork copy and original share one entry. **Open original** selects the gameplay file. Choose **File Explorer** to browse elsewhere. The estimated mod uses available file fingerprints and installed resource packs. The full check runs when you open the recording.
-
-Use **+** to open another recording in a tab. Switching tabs pauses playback. Use **Ctrl+Tab** to switch tabs, **Ctrl+Shift+Tab** to go back and **Ctrl+W** to close the active tab. Close tabs you no longer need to release their memory.
-
-Under **Settings → Appearance**, **Reopen the previous recording** starts on. **Generate missing artwork on first open** starts off. With it on, Studio checks for an existing copy before generating one for a local game log. If Studio cannot verify the game files, select the matching data folder. You can also change this preference in **File → Auto artwork**.
-
 ## Recording settings
 
 Open **File → Recording settings (INI)** in Studio. You can do this without opening a log. Check the path at the top. If necessary, choose the Castle Crashers game folder to load its installed INI or create one beside the recorder.
 
-- **Standard rules** lists all 48 settings. Search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
+- **Standard rules** lists all 47 settings. Search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. Each list accepts up to 16 names. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 
-Use **Save as** to create a separate file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
+Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 
 ## Resource packs in 0.7.7
 
@@ -77,29 +99,23 @@ All mod packs reuse matching artwork and audio from Vanilla. The pack builder ch
 | Troll Mod 5.1.2 | Additional artwork, 62 sound effects, 33 music tracks, 145 level fingerprints and MAIN reference data |
 | Vanilla+ 2.6.6.2 | Additional artwork, audio where supplied and mod reference data |
 
-Packs supply reusable assets. Each run still records its own placements, frames and game events. **Resource packs → Save smaller copy** can link matching resources to installed packs. Keep the full original. Recipients need the same packs for a linked copy.
+## Sharing recordings in the 0.7.8 preview
 
-### Missing artwork or a crash
-
-Keep the original `.cctlog` under `CastleCrashers\telemetry-logs`. If the capture was interrupted, use **File → Recover log** to make a separate copy. For a complete or recovered log, choose **File → Auto artwork** and select the matching `CastleCrashers\data` folder. Use the same mod files that were active during the session. A recording cannot recover an event that was never written.
+- If Studio loaded all the artwork from packs, share the original gameplay log with anyone who has those same packs.
+- If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
+- To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
 ### Privacy
 
 Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
 
-## Development
-
-### Artwork changes in the 0.7.8 preview
+## Artwork controls in the 0.7.8 preview
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 
 **Gameplay only** keeps the view in place. Use **Display → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone.
 
-Put the matching Vanilla and mod playback packs in `resource_packs/playback` beside Studio. Keep your regular packs for sound, mod detection and older recordings. On Windows, open Studio once after installing or moving it so the artwork helper can find this folder while Studio is closed.
-
-Generate artwork from the original gameplay log with the matching game data. When all required resources match, the artwork copy keeps the gameplay and RNG streams plus a short list of resource hashes. Studio reconstructs and verifies the artwork each time the copy opens, which adds some loading time. When full reconstruction is unavailable during generation, the helper links matching shapes and embeds the remaining artwork. The accompanying report describes which method it used.
-
-Everyone opening a linked copy needs the matching packs. Choose **Resource packs → Save self-contained copy** if you need a file that carries its own artwork. Sound playback still uses the regular packs. Keep your original gameplay log.
+## Development
 
 ### Building the playback packs locally
 
