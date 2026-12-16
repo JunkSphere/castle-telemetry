@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Allow a signed, full-precision mantissa and exponent, or a 64-bit ID.
+/// This is a layout budget only. Longer strings can still expand or scroll.
+pub(super) fn numeric_width(ui: &eframe::egui::Ui, font: eframe::egui::FontId) -> f32 {
+    ui.painter().layout_no_wrap(
+        "-1.2345678901234567e-308".into(), font, ui.visuals().text_color(),
+    ).size().x.ceil()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub(super) enum Field {
     Property(String),

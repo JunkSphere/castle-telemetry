@@ -72,13 +72,8 @@ fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, cohe
                 } else {
                     "Poisson binomial"
                 };
-                let val = if prob < 0.0001 {
-                    "< 0.0001".to_owned()
-                } else {
-                    format!("= {prob:.4}")
-                };
                 ui.label(format!(
-                    "Expected {:.2}   ·   95% range {lo}–{hi}   ·   {test} p {val}",
+                    "Expected {}   ·   95% range {lo}–{hi}   ·   {test} p = {prob}",
                     c.expected
                 ));
             } else {
@@ -154,18 +149,19 @@ struct SessionReport {
     items: DropView,
     gear: equipment::Panel,
 }
+// Tables and clipboard output must agree, including sub-unit damage and coordinates.
 fn display(n: Option<f64>) -> String {
-    n.map_or_else(
-        || "—".to_owned(),
-        |x| {
-            if x.fract() == 0. {
-                format!("{x:.0}")
-            } else {
-                format!("{x:.2}")
-            }
-        },
-    )
+    n.map_or_else(|| "—".to_owned(), |x| x.to_string())
 }
+
+#[test]
+fn display_preserves_recorded_precision_and_missing_values() {
+    for n in [0., -0., 0.000001234567891, -3135.073486328125, 90. / 7.] {
+        assert_eq!(display(Some(n)).parse::<f64>().unwrap().to_bits(), n.to_bits());
+    }
+    assert_eq!(display(None), "—");
+}
+
 fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
     let mut grid = vec![
         if zero {
@@ -207,7 +203,7 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
         grid.push(row)
     }
     ui.horizontal_wrapped(|ui| {
-        ui.strong(format!("{:.2} s   ·   30 Hz", r.seconds));
+        ui.strong(format!("{} s   ·   30 Hz", r.seconds));
         if ui.add_enabled(!r.players.is_empty(), egui::Button::new("Copy table")).clicked() {
             ui.ctx().copy_text(
                 grid.iter()
@@ -218,6 +214,7 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
         }
     });
     egui::ScrollArea::horizontal().show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         egui::Grid::new("combat-results")
             .striped(true)
             .spacing([15., 7.])
@@ -355,7 +352,7 @@ fn row(ui: &mut egui::Ui, entry: MatchRow<'_>, jump: &mut Option<Jump>) {
             }
         }
         ui.monospace(format!(
-            "Death / exit {}   ·   X {:.4}   Y {:.4}   ·   Context {}",
+            "Death / exit {}   ·   X {}   Y {}   ·   Context {}",
             e.death, e.direction[0], e.direction[1], e.context
         ));
     });
@@ -669,6 +666,7 @@ impl App {
                 .auto_shrink([false, false])
                 .max_height(400.)
                 .show_rows(ui, 80., rows.len(), |ui, range| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     for i in range {
                         let current = rows[i];
                         let response = ui.push_id(i, |ui| row(ui, current, &mut jump)).response;
@@ -887,7 +885,7 @@ impl DropView {
         ui.weak("Select a tick to inspect the drop. Source comes from the checkout call chain. Unknown means the log lacks that evidence.");
         ui.separator();
         let focus = ("drop-results", ctx);
-        let mut area = egui::ScrollArea::vertical();
+        let mut area = egui::ScrollArea::both();
         if let Some(i) = list_focus::moved(ui.ctx(), focus, self.selection, found.len()) {
             self.selection = Some(i);
             area = area.vertical_scroll_offset((i as f32 * (64. + ui.spacing().item_spacing.y) - 100.).max(0.));
@@ -898,6 +896,7 @@ impl DropView {
             .max_height(360.)
             .auto_shrink([false, false])
             .show_rows(ui, 64., found.len(), |ui, range| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 for i in range {
                     let d = found[i];
                     let response = ui.push_id(i, |ui| {
@@ -909,20 +908,11 @@ impl DropView {
                                 *jump = Some((ctx, d.to, d.slot, d.uid))
                             }
                             ui.strong(&d.name);
-                            ui.add(
-                                egui::Label::new(format!(
-                                    "{}   #{}   slot {}{}",
-                                    d.scene,
-                                    d.uid,
-                                    d.slot,
-                                    if d.first < lo {
-                                        "   already present"
-                                    } else {
-                                        ""
-                                    }
-                                ))
-                                .truncate(),
-                            );
+                            ui.label(format!(
+                                "{}   #{}   slot {}{}",
+                                d.scene, d.uid, d.slot,
+                                if d.first < lo { "   already present" } else { "" }
+                            ));
                         });
                         let path = d.evidence.callers.join(" → ");
                         let actor = d.evidence.actor.map_or(String::new(), |n| format!(" #{n}"));
@@ -934,7 +924,7 @@ impl DropView {
                             display(d.y),
                             path
                         );
-                        ui.add(egui::Label::new(desc).truncate())
+                        ui.label(desc)
                             .on_hover_text(format!(
                                 "Observed {}–{}\n{}{}",
                                 d.first,

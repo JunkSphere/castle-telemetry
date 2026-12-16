@@ -19,6 +19,8 @@ You can inspect a single simulation tick or compare several recordings without i
 ## What changed in 0.8.2
 
 - Browse any dropdown with **Up** and **Down**. The list scrolls to keep the highlighted choice visible. Press **Enter** to select it or **Escape** to close the list.
+- Reopen an original Crusades 2.1 recording with the matching playback packs to see the Frost King during his recorded attacks.
+- **Inspect** gives Visual height and the recorded `body_y` separate rows in narrow sidebars. Hover for the body clip offset. Scroll sideways for long values and comparisons.
 
 ## What changed in 0.8.1
 

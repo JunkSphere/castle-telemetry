@@ -260,7 +260,7 @@ impl<'a> Compute<'a> {
                         text,
                         "   {}  {}",
                         line.name,
-                        g.state.get(i).map_or_else(|| "—".into(), fmt)
+                        g.state.get(i).map_or_else(|| "—".into(), |v| v.to_string())
                     );
                 }
             }
@@ -268,7 +268,7 @@ impl<'a> Compute<'a> {
             if t.rolls > 0 {
                 let _ = write!(
                     text,
-                    "   {} / {}   expected {:.2}   95% {:?}   p = {:.5}",
+                    "   {} / {}   expected {}   95% {:?}   p = {}",
                     t.crits,
                     t.rolls,
                     t.expected,
@@ -290,7 +290,8 @@ impl<'a> Compute<'a> {
         self.data
     }
 }
-fn fmt(x: f64) -> String {
+// Only scale ticks have a fixed character budget. Keep data labels lossless.
+fn axis_label(x: f64) -> String {
     if x.fract() == 0. && x.abs() < 1e10 {
         x.to_string()
     } else if x.abs() >= 1e7 || x.abs() < 1e-4 {
@@ -901,7 +902,7 @@ fn plot(ui: &mut egui::Ui, out: &mut Product, cur: Option<u64>, zero: &mut bool)
         p.text(
             Pos2::new(axis.left() - 7., py),
             Align2::RIGHT_CENTER,
-            fmt(v),
+            axis_label(v),
             FontId::monospace(11.),
             Color32::LIGHT_GRAY,
         );
@@ -1283,12 +1284,14 @@ impl App {
                     ui.label("No defined results. Check the source, field, condition and range.");
                 }
                 if !out.summaries.is_empty() {
+                    let height = ui.text_style_height(&egui::TextStyle::Monospace);
                     egui::ScrollArea::both()
                         .id_salt(("script-results", out.context))
                         .max_height(96.)
-                        .show_rows(ui, 17., out.summaries.len(), |ui, rows| {
+                        .show_rows(ui, height, out.summaries.len(), |ui, rows| {
                             for i in rows {
-                                ui.monospace(&out.summaries[i]);
+                                let text = egui::RichText::new(&out.summaries[i]).monospace();
+                                ui.add(egui::Label::new(text).extend());
                             }
                         });
                 }
@@ -1379,6 +1382,17 @@ mod tests {
             assert!(numeric(&v).is_none())
         }
         assert_eq!(numeric(&Value::Bool(false)), Some(0.));
+    }
+    #[test]
+    fn script_summary_preserves_the_measurement() {
+        let program = Program::compile("on ticks\nsum total = sample").unwrap();
+        let mut calc = Compute::new(&program, (2, 1, 1));
+        let value = -3135.073486328125;
+        calc.row(Event {
+            tick: 1, slot: 0, uid: 0, reset: false, group: "", note: "",
+        }, |_| Some(value));
+        let out = calc.finish();
+        assert!(out.summaries[0].contains(&value.to_string()));
     }
     #[test]
     fn discontinuities_split_lines() {
