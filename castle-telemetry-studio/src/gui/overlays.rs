@@ -207,8 +207,16 @@ impl Default for Styles {
         }
     }
 }
+fn colour_picker(ui: &mut egui::Ui, rgba: &mut [u8; 4]) {
+    // Converting to premultiplied colour and back can round translucent
+    // components. Preserve their original bytes until the user edits them.
+    let mut value = *rgba;
+    if ui.color_edit_button_srgba_unmultiplied(&mut value).changed() {
+        *rgba = value;
+    }
+}
 fn opacity(ui: &mut egui::Ui, name: &str, alpha: &mut u8) {
-    let mut pct = f32::from(*alpha) * 100. / 255.;
+    let mut pct = (f32::from(*alpha) * 100. / 255.).round();
     if ui
         .add(
             egui::Slider::new(&mut pct, 0.0..=100.)
@@ -289,13 +297,13 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles) {
     if id != BSP && id != HEIGHT {
         ui.horizontal(|ui| {
             ui.checkbox(&mut st.fill, "Fill");
-            ui.color_edit_button_srgba_unmultiplied(&mut st.inside);
+            colour_picker(ui, &mut st.inside);
         });
         opacity(ui, "Fill opacity", &mut st.inside[3]);
     }
     ui.horizontal(|ui| {
         ui.checkbox(&mut st.line, "Line");
-        ui.color_edit_button_srgba_unmultiplied(&mut st.stroke);
+        colour_picker(ui, &mut st.stroke);
     });
     opacity(ui, "Line opacity", &mut st.stroke[3]);
     ui.add_enabled_ui(st.line, |ui| {
@@ -387,7 +395,7 @@ mod tests {
             assert_eq!(visible("Use custom style"), id >= BSP);
             assert_eq!(visible("Dashed"), !matches!(id, WAYPOINT | ORIGIN));
             assert_eq!(visible("Show name"), id < BSP || id == ORIGIN);
-            assert!(styles == before);
+            assert_eq!(serde_json::to_value(&styles).unwrap(), serde_json::to_value(&before).unwrap(), "{}", NAMES[id]);
         }
     }
 }
