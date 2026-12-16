@@ -1,0 +1,45 @@
+# Castle Telemetry changelog
+
+[0.7.8 preview](#078-unreleased) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.7.8 (unreleased)
+
+### Artwork and sharing
+
+- Opening a recording reuses valid cached artwork. If there is no cache, choose **Cache artwork now** or **Continue without artwork**. **Open original** skips both the cache and the prompt.
+- With matching playback packs, share the original `.cctlog`. The local cache adds no bytes to it. Studio no longer generates artwork when the game closes.
+- If the packs are missing artwork, Studio compares the recording’s PAK hashes with the selected game files. Review the results before creating a separate shareable copy. Studio links matching resources and includes missing artwork where possible.
+- **Settings → Recordings** controls reopening, artwork prompts and storage. Clear the artwork cache separately from the telemetry logs. Clearing the logs removes all files and subfolders inside the selected folder. Both actions require a two-second hold.
+
+### Playback and inspection
+
+- Switch tabs while another recording is indexing or preparing artwork. You can open the same recording with and without artwork in separate tabs.
+- **Art** separates **Level** and **HUD**. The sky belongs to Level. HUD includes the screen filters, direction prompt and pause menu. Click within the current tab or double-click to select the topmost artwork across tabs.
+- Right-click a shape or sprite and tick **Disable all of this type**. Untick it to restore the group while preserving individually hidden placements.
+- Fixed a white rectangle in Refracted and added the missing dinosaur mount. Rebuild from the original gameplay log to see mounts absent from older artwork copies.
+- The recorder captures pause-menu frames when **Menus and HUD** is enabled. Replaying the menu selection requires a new recording.
+- Music can resume from the start of the active loop when playback starts in the middle of a scene. The Sounds panel stays selected across scene changes.
+
+### Display and settings
+
+- **Gameplay only** keeps the viewport in place. Label visibility stays in **Display**. Height guides draw over the artwork and off-screen arrows start disabled.
+- Choose styles directly in **Overlays** without closing the menu. Show or hide camera bounds and hitboxes in **Display → Camera and guides**.
+- **Restore window size** makes the window control distinct from resetting settings. The update window keeps its action buttons visible while you scroll.
+
+## 0.7.7
+
+[Released 16 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.7.7)
+
+- **Playback** skips off-screen work, keeps frequently used shapes in memory and draws smaller masked areas. These changes also help when viewing the whole level.
+- **Sounds** has a checkbox for each sound and an **All** checkbox for the filtered list. Select a sound and use the arrow keys to preview others while paused. **Match speed and pitch** lets music and effects follow playback speed from 0.25× to 8×. It is off by default.
+- **Fit camera** follows the recorded camera, with the original aspect ratio. Drag or zoom to leave this view.
+- **Open recording** lists local recordings by date, artwork status, size and estimated mod. Use **File Explorer** to browse directly. Open another tab with **+** or Ctrl+O. Each tab keeps its own position, zoom and selected actor.
+- **Settings → Appearance** can reopen the previous recording on startup. This is on by default. Generating missing artwork on first open is optional and off by default.
+- **Display** has expandable lists of the types recorded in the session, including splash magic. Switch a category off and on to show all its types. Select a label to hide all labels of that type.
+- **Hitbox targets** can jump to the previous or next recorded attack check. Refracted support includes projectile bounds and lava geyser checks. Install the updated plugins to record the target’s geyser range and immunity. Studio marks width-only checks when the range is unknown.
+- **Rendering** corrects shop prices, overlapping text and scenery, clipped text and animal orb shadows. The art panel can be made narrower.
+- **Settings → Defaults** lists current and default values. Reset individual settings, filter shortcuts by assignment, maximise windows and choose from new colour schemes including Oak, Arcade and Venom. Changes to UI scale apply when you release the slider.
+- **Studio updates** keeps the response buttons visible while the file list scrolls. The restart option reopens the current recording unless you untick it. Update both game plugins to use **Check when Castle Crashers starts** even when Studio is closed.
+- **Recorder** captures nested clips in active effects, including the fill and position of Refracted enemy health bars. Older recordings without those clips omit the mod’s bar. Studio’s separate health bar overlay remains available.
+
+All nine resource packs are unchanged.

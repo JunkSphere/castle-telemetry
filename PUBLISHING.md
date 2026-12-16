@@ -37,6 +37,12 @@ The build reads the version from Cargo, downloads the previous Windows ZIP and v
 
 To add or replace packs, first attach a ZIP called `resource-packs.zip` to a separate prerelease with a tag such as `packs-0.7.2`. The ZIP should contain just the changed `.cctpack` files in its root or in `resource_packs/`. Commit the matching hashes to `build-dependencies/packs.json` and put the staging tag alone in `build-dependencies/pack-source.txt` with the version change. The workflow verifies all names and hashes and falls back to existing packs in the previous stable ZIP. Remove the staging tag file for the following release once the new packs are in the latest player ZIP. Keep any referenced staging release available for rebuilds.
 
+## Changelogs for GitHub releases
+
+Keep [CHANGELOG.md](CHANGELOG.md) in newest-first order, starting the archive at 0.7.7. Add a heading such as `## 0.7.8 (unreleased)` for work in progress. When publishing, remove the suffix, add the release date and tag link below the heading and retain all earlier entries. Update the index at the top. Keep version-specific changes in the changelog and installation guidance in [RELEASE_NOTES.md](RELEASE_NOTES.md).
+
+The Windows release workflow puts the matching changes first and folds each previous version into its own expandable section. It leaves published releases untouched. To preview the complete GitHub description locally, run `python build-dependencies/release_notes.py 0.7.8` with the version being prepared. Check this text in the draft before publication.
+
 ## 4. Version and pack checklist
 
 - Give each new public build a new stable version, including pack-only releases. Update the version in `castle-telemetry-studio/Cargo.toml` and its matching entry in `Cargo.lock`. Update the guides and release notes, then [build both projects](BUILDING.md) and run the packager. Keep the ZIP and JSON filenames unchanged. Create a tag with a lowercase `v` followed by the three numeric components.

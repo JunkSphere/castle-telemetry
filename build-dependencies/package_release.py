@@ -151,9 +151,9 @@ def windows_files():
 
 def source_files():
     result=[(out/'START_HERE.md','START_HERE.md'),(out/'build-manifest.json','BUILD_MANIFEST.json')]
-    for n in ['README.md','BUILDING.md','PUBLISHING.md','RELEASE_NOTES.md','LICENSE','.gitignore','.gitattributes']:
+    for n in ['README.md','BUILDING.md','PUBLISHING.md','CHANGELOG.md','RELEASE_NOTES.md','LICENSE','.gitignore','.gitattributes']:
         result.append((root/n,n))
-    for name in ['package_release.py','packs.json','update_index.py','prepare_pack.py','build_playback.py','make_examples.py','restore_packs.py','tight_zip.py','START_HERE.md.in','SOURCE_README.md.in','Rebuild-artwork.cmd.in']:
+    for name in ['package_release.py','release_notes.py','packs.json','update_index.py','prepare_pack.py','build_playback.py','make_examples.py','restore_packs.py','tight_zip.py','START_HERE.md.in','SOURCE_README.md.in','Rebuild-artwork.cmd.in']:
         result.append((guides/name,'build-dependencies/'+name))
     if (guides/'pack-source.txt').is_file():
         result.append((guides/'pack-source.txt','build-dependencies/pack-source.txt'))
