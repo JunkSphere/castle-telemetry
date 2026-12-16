@@ -200,7 +200,7 @@ int main(int argc,char**argv){
         fx.table(actor,{{1,I(12)},{2,I(34)},{4,I(9)},{8,Obj(world)},{21,I(20)},{26,B(true)},{28,I(6)},{29,I(3)}});
         uint16_t label=0;Motion p{};WorldSample s{};
         auto sample_fx=[&](FxStart start={},unsigned enabled=EffectBits){
-            label=0;p={};s={};return sample_effect(mem,actor,keys,start,enabled,s,p,label);
+            label=0;p=Motion{};s=WorldSample{};return sample_effect(mem,actor,keys,start,enabled,s,p,label);
         };
         assert(sample_fx()==SplashBit&&s.values[7].bits==3&&!label);
         assert(!sample_fx({},JumpBit|AuraBit));

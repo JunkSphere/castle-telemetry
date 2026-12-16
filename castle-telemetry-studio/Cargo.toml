@@ -5,7 +5,7 @@ version = "0.7.6"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-description = "Offline Castle Crashers telemetry viewer and lossless log sharing tool"
+description = "Record, replay and analyse Castle Crashers play sessions tick by tick"
 
 [features]
 default = ["gui"]
