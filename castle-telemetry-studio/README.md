@@ -8,9 +8,9 @@ Analyse a Castle Crashers play session tick by tick.
 
 ### Graphs and custom analysis
 
-Open **Analysis → Graphs** for health. Choose **Rolling DPS** for the trailing second of effective damage, or search for a recorded field under **Choose field**. Use the legend to hide individual series. Hover for the underlying values, click to seek and use **Copy values** for tab-separated data. For a single enemy, select its tag, choose whether to follow its ID or slot and click **Graph** beside a numeric field in **Inspect**. The initial range is the current scene. Endpoints are inclusive. Press **Run** after changing them.
+Open **Analysis → Graphs** for health. Choose **Rolling DPS** for the trailing second of effective damage, or search for a recorded field under **Choose field**. Use the legend to hide individual series. Hover for the underlying values, click to seek and use **Copy values** for tab-separated data. For a single enemy, select its tag, choose whether to follow its ID or slot and click **Graph** beside a numeric field in **Inspect**. Analysis starts on **Entire recording**. Switch to **Tick range** for inclusive endpoints or **Current scene** for the visit under the playhead. The recording tab keeps that choice across reports. Graphs and custom analysis refresh when the range settles.
 
-**Analysis → Custom analysis** opens the formula editor. Each existing report has **Show / edit code**. The formulas use the same evaluator in the detail reports and in the editor. Editing a copy leaves the shipped preset intact. The detailed panels still provide navigation and extra evidence. Script runs use the selected context. Opening the whole-recording slot report in the editor selects the entire current context. Save and open plain text `.ctcalc` files to exchange formulas. A file opened from disk waits for **Run**.
+**Analysis → Custom analysis** opens the formula editor. Where available, **Show / edit code** opens an example in the editor. Use **Restore draft** to recover your custom script. Editing a copy leaves the shipped preset intact. The detailed panels still provide navigation and extra evidence. Scripts evaluate each selected timeline independently. Save and open plain text `.ctcalc` files to exchange formulas. Use **Run** after opening a file or editing code.
 
 The program below plots P1 health, marks the first low-health tick after a crossing and counts how long P1 was below 100 HP.
 
@@ -76,7 +76,7 @@ To split an already split session again, use the `join` command to reconstruct a
 
 ## Command-line tools
 
-Use `castle-telemetry-studio-v0.7.9.exe` instead of `./castle-telemetry-studio` on Windows. Paths with spaces need quotes. Output files/directories must not already exist.
+Use `castle-telemetry-studio-v0.8.0.exe` instead of `./castle-telemetry-studio` on Windows. Paths with spaces need quotes. Output files/directories must not already exist.
 
 ```bash
 ./castle-telemetry-studio recording.cctlog

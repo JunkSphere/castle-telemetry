@@ -1,4 +1,4 @@
-# Castle Telemetry 0.7.9 features
+# Castle Telemetry 0.8.0 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,14 +16,14 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
-## What changed in 0.7.9
+## What changed in 0.8.0
 
-- Each tab explains its loading progress. Select **Cancel** to stop loading that recording.
-- Expand **Targeting** to show **Current prey** with the player’s name and slot when available.
-- **Default** resets one setting at a time. The colour scheme list stays open for live previews.
-- Studio looks for installed game plugins. The game can offer to open Studio for an update review.
+- Studio prepares upcoming frames and audio in the background. Hover over **Dropped frames** to investigate skips.
+- Analysis reports share your selected range. Graphs and custom scripts refresh after a range change.
+- Filter lists by checkbox state, move with the arrow keys and hide level-start name tags independently.
+- Set the part size in MB when sharing, or preview pack artwork locally when only `main.pak` differs.
 
-See the [changelog](CHANGELOG.md) for earlier versions.
+See the [0.8.0 changelog](CHANGELOG.md#080) for details and earlier versions.
 
 ## Recordings and tabs
 
@@ -153,7 +153,7 @@ Start with **Entire recording** for the full run. **Current scene** chooses the 
 
 Where multiple gameplay sessions have results, Studio shows combined totals and individual breakdowns. Player slots and tick numbers can repeat between sessions. Graphs and custom scripts calculate each timeline independently. RNG coherence checks the shared generator in recording order before filtering the findings. Pauses have their own animation clock and do not add gameplay time.
 
-Changing a range refreshes graphs after a brief pause. Use **Run** after editing code, and **Restore draft** to get back to your custom script after opening a preset. Copy buttons send the results to your clipboard for pasting into a spreadsheet or message.
+Changing a range refreshes graphs and custom analysis after a brief pause. Use **Run** after editing code, and **Restore draft** to get back to your custom script after opening a preset. Copy buttons send the results to your clipboard for pasting into a spreadsheet or message.
 
 | Tool | Question it helps answer |
 | --- | --- |

@@ -1,8 +1,10 @@
 # Castle Telemetry changelog
 
-[0.8.0 in development](#080-unreleased) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## 0.8.0 (unreleased)
+## 0.8.0
+
+[Released 16 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.8.0)
 
 ### Sharing and artwork
 
