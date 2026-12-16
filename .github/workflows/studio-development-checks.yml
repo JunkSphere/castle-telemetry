@@ -88,7 +88,7 @@ jobs:
           gh release download v0.7.8 --pattern castle-telemetry-windows.zip --dir "$RUNNER_TEMP/packs"
           python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/packs/"*.zip
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Check the player name tag, item selector and five-frame sky against published packs
+      - name: Verify preview isolation, player HUD and sky against the published packs
         run: |
           set -euo pipefail
           cat >> castle-telemetry-studio/src/artwork/mod.rs <<'RS'
@@ -97,11 +97,38 @@ jobs:
           fn check_published_movie_controls() -> anyhow::Result<()> {
               crate::mod_pack::use_helper_installation(std::path::PathBuf::from(std::env::var_os("GITHUB_WORKSPACE").unwrap()))?;
               let mut pages = crate::playback_pages::Pages::installed();
-              for (label,base,entry) in pages.indexes() {
-                  for (name,digest) in &entry.movies {
-                      println!("PACK_ROW|{label}|{base}|{name}|{}", &digest[..16]);
-                  }
+              let editions = pages.indexes();
+              let base = &editions.iter().find(|(_,base,_)| *base).unwrap().2;
+              let edition = &editions.iter().find(|(label,_,_)| label.starts_with("Crusades playback")).unwrap().2;
+              let mut movies=base.movies.clone();
+              movies.extend(edition.movies.clone());
+              for (name,hash) in &movies {
+                  println!("PUBLIC_INDEX|{name}|{hash}");
               }
+              let mut json=String::new();
+              for (source,hash) in &movies {
+                  let hash = if source=="main" { "f".repeat(64) } else { hash.clone() };
+                  json.push_str(&serde_json::json!({"event":"actor_source","pak":source,"sha256":hash}).to_string());
+                  json.push('\n');
+              }
+              for row in [
+                  serde_json::json!({"event":"scene_state","scene":"map"}),
+                  serde_json::json!({"event":"art_source","scene":"map","sha256":movies["map"]}),
+                  serde_json::json!({"event":"tick_end","scene":"map","tick":1,"context":1}),
+              ] {json.push_str(&row.to_string());json.push('\n');}
+              let mut writer=crate::container::Writer::new(Vec::new())?;
+              writer.frame(1,json.as_bytes())?;
+              let mut c=crate::container::Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+              let err=from_packs(&mut c, |_|{}).unwrap_err();
+              println!("Preview choice: {err:#}");
+              let offer=err.downcast_ref::<MainPreview>().unwrap();
+              assert!(offer.label.contains("Crusades"));
+              let (cat,report)=installed::preview(&mut c,offer,|_|{})?;
+              assert_eq!(cat.main_preview.as_deref(),Some(offer.label.as_str()));
+              assert!(!cat.manifest.scripts.contains_key("main"));
+              assert!(cat.manifest.script_gaps.iter().any(|s|s.contains("main.pak")));
+              assert!(report.scenes>0,"{:?}",report.skipped);
+              assert_eq!(c.lengths[2],0);
               let (_,_,index)=pages.indexes().into_iter().find(|(name,_,_)| name.starts_with("Chaos Unleashed playback")).unwrap();
               let mut world = |stem: &str| -> anyhow::Result<World> {
                   let (_,raw)=pages.find(&index.movies[stem],pak::LIMIT)?;

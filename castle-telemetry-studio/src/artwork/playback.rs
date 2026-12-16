@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, path::Path};
 
 pub(super) enum Inputs<'a> {
     Folder(&'a Path),
-    Installed,
+    Installed(Option<&'a super::MainPreview>),
     Packed {
         revision: u8,
         movies: BTreeMap<String, Vec<u8>>,

@@ -88,7 +88,45 @@ fn key(c: &mut Container) -> Result<String> {
     Ok(hex(&digest.finalize()))
 }
 
+// An approved MAIN substitution belongs to this recording and pack inventory.
+// Derive a separate key without reading the recording again, including for parts.
+fn preview_entry(path: &Path, id: &str) -> (PathBuf, String) {
+    let mut hash = Sha256::new();
+    hash.update(b"studio-main-preview-v1\0");
+    hash.update(id.as_bytes());
+    let preview = hex(&hash.finalize());
+    (path.with_file_name(format!("{PREFIX}{preview}{EXT}")), preview)
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Verified,
+    MainPreview,
+}
+
+impl Kind {
+    fn check(self, report: &Report) -> Result<()> {
+        let valid = match (self, report.main_preview.as_deref()) {
+            (Self::Verified, None) => true,
+            (Self::MainPreview, Some(name)) => !name.trim().is_empty(),
+            _ => false,
+        };
+        ensure!(valid, "Wrong artwork cache type");
+        Ok(())
+    }
+
+    fn check_result(self, catalog: &Catalog, report: &Report) -> Result<()> {
+        self.check(report)?;
+        ensure!(catalog.main_preview == report.main_preview, "Inconsistent artwork preview");
+        Ok(())
+    }
+}
+
 fn read(path: &Path, key: &str) -> Result<(Catalog, Report)> {
+    read_as(path, key, Kind::Verified)
+}
+
+fn read_as(path: &Path, key: &str, kind: Kind) -> Result<(Catalog, Report)> {
     let meta = location::metadata(path)?.context("Missing artwork cache entry")?;
     ensure!(meta.is_file() && meta.len() <= BUDGET && meta.modified()?.elapsed().unwrap_or_default() <= MAX_AGE,
         "Invalid cache entry");
@@ -100,8 +138,13 @@ fn read(path: &Path, key: &str) -> Result<(Catalog, Report)> {
     let (stored, linked, mut report): (String, Linked, Report) =
         serde_json::from_slice(&c.read_stream(0, 0, header as usize)?)?;
     ensure!(stored == key, "Wrong cached recording");
-    let catalog = Catalog::cached(c, linked)?;
-    report.details.push("Loaded verified artwork from the local cache.".into());
+    kind.check(&report)?;
+    let mut catalog = Catalog::cached(c, linked)?;
+    catalog.main_preview.clone_from(&report.main_preview);
+    report.details.push(match &report.main_preview {
+        Some(pack) => format!("Loaded an artwork preview from the local cache. {pack} has a different main.pak."),
+        None => "Loaded verified artwork from the local cache.".into(),
+    });
     Ok((catalog, report))
 }
 
@@ -126,6 +169,18 @@ impl Seek for Limited<'_> {
 }
 
 fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report, load: &LoadControl) -> Result<()> {
+    save_as(path, key, catalog, report, load, Kind::Verified)
+}
+
+fn save_as(
+    path: &Path,
+    key: &str,
+    catalog: &Catalog,
+    report: &Report,
+    load: &LoadControl,
+    kind: Kind,
+) -> Result<()> {
+    kind.check_result(catalog, report)?;
     let dir = path.parent().context("Missing cache directory")?;
     let header = serde_json::to_vec(&(key, &catalog.linked, report))?;
     ensure!(header.len() as u64 <= HEADER_LIMIT, "Cache header is too large");
@@ -144,10 +199,18 @@ fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report, load: &LoadC
     Ok(())
 }
 
-// Looking up a cache entry must never generate artwork or modify the log.
+/// Display only. Prefer verified artwork, then a preview approved for this
+/// recording. Export and automatic caching always use the verified path.
 pub fn lookup(c: &mut Container, original: &Path) -> Option<(Catalog, Report)> {
     let (path, id) = entry(c, original)?;
-    read(&path, &id).ok()
+    lookup_display(&path, &id)
+}
+
+fn lookup_display(path: &Path, id: &str) -> Option<(Catalog, Report)> {
+    read(path, id).ok().or_else(|| {
+        let (path, id) = preview_entry(path, id);
+        read_as(&path, &id, Kind::MainPreview).ok()
+    })
 }
 
 fn entry(c: &mut Container, original: &Path) -> Option<(PathBuf, String)> {
@@ -172,16 +235,47 @@ pub fn load(
         return Ok(result);
     }
     c.load.check()?;
-    let mut result = super::from_packs(c, &mut progress)?;
+    let result = super::from_packs(c, &mut progress)?;
+    finish(entry, result, Kind::Verified, &c.load, progress)
+}
+
+pub fn load_preview(
+    c: &mut Container,
+    original: &Path,
+    approved: &super::MainPreview,
+    mut progress: impl FnMut(&str),
+) -> Result<(Catalog, Report)> {
+    // Revalidate a new approval against the currently installed resources.
+    let preview = entry(c, original).map(|(path, id)| preview_entry(&path, &id));
     c.load.check()?;
+    let result = super::installed::preview(c, approved, &mut progress)?;
+    finish(preview, result, Kind::MainPreview, &c.load, progress)
+}
+
+fn finish(
+    entry: Option<(PathBuf, String)>,
+    mut result: (Catalog, Report),
+    kind: Kind,
+    load: &LoadControl,
+    mut progress: impl FnMut(&str),
+) -> Result<(Catalog, Report)> {
+    load.check()?;
+    kind.check_result(&result.0, &result.1)?;
     if let Some((path, id)) = entry {
-        progress("Caching artwork for next time…");
+        progress(match kind {
+            Kind::Verified => "Caching artwork for next time…",
+            Kind::MainPreview => "Caching this artwork preview for next time…",
+        });
         // Cache unavailability must never prevent a session from opening.
-        if let Err(e) = save(&path, &id, &result.0, &result.1, &c.load) {
-            c.load.check()?;
+        if let Err(e) = save_as(&path, &id, &result.0, &result.1, load, kind) {
+            load.check()?;
             result.1.details.push(format!("Artwork loaded but could not be cached. {e:#}"));
         } else {
-            result.1.details.push("Saved the artwork to the local cache.".into());
+            let message = match kind {
+                Kind::Verified => "Saved the artwork to the local cache.",
+                Kind::MainPreview => "Saved the artwork preview separately for this recording.",
+            };
+            result.1.details.push(message.into());
         }
     } else {
         result.1.details.push("Artwork loaded but could not be cached. Cache folder unavailable.".into());
@@ -199,6 +293,46 @@ mod tests {
         let mut writer = Writer::new(Vec::new())?;
         writer.frame(1, data)?;
         Container::from_source(Box::new(Cursor::new(writer.finish()?)))
+    }
+
+    #[test]
+    fn preview_is_display_only_and_verified_art_takes_priority() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let load = LoadControl::default();
+        let id = key(&mut raw(b"one session")?)?;
+        let path = dir.path().join(format!("{PREFIX}{id}{EXT}"));
+        let (preview, preview_id) = preview_entry(&path, &id);
+        assert_ne!(id, preview_id);
+        assert_ne!(preview_id, preview_entry(&path, &key(&mut raw(b"another session")?)?).1);
+        let verified = Catalog::generated(
+            Manifest { version: 1, ..Default::default() },
+            Blobs::default(),
+            Linked::default(),
+        )?;
+        let mut art = verified.clone();
+        art.main_preview = Some("Test pack".into());
+        let report = Report { main_preview: art.main_preview.clone(), ..Default::default() };
+        assert!(save(&path, &id, &art, &report, &load).is_err());
+        assert!(save(&path, &id, &art, &Report::default(), &load).is_err());
+        assert!(save_as(&preview, &preview_id, &verified, &report, &load, Kind::MainPreview).is_err());
+        assert!(!path.exists() && !preview.exists());
+
+        finish(Some((preview.clone(), preview_id.clone())), (art, report), Kind::MainPreview, &load, |_| {})?;
+        assert!(preview.exists() && !path.exists());
+        assert!(read(&preview, &preview_id).is_err());
+        let (hit, report) = lookup_display(&path, &id).expect("approved preview");
+        assert_eq!(hit.main_preview.as_deref(), Some("Test pack"));
+        assert_eq!(hit.main_preview, report.main_preview);
+        assert!(report.details.last().unwrap().contains("different main.pak"));
+        drop(hit);
+
+        save(&path, &id, &verified, &Report::default(), &load)?;
+        assert!(read_as(&path, &id, Kind::MainPreview).is_err());
+        let (hit, report) = lookup_display(&path, &id).expect("verified cache");
+        assert!(hit.main_preview.is_none() && report.main_preview.is_none());
+        drop(hit);
+        assert_eq!(prune(dir.path(), 0)?, 2);
+        Ok(())
     }
 
     #[test]

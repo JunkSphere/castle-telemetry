@@ -317,14 +317,11 @@ fn rng(
 // A shared PNG is copied exactly once and is never transcoded.
 fn artwork(
     c: &mut Container,
-    info: &Info,
+    cat: &crate::assets::Catalog,
     used: &Used,
     ctx: u32,
     w: &mut Writer<impl Write + std::io::Seek>,
 ) -> Result<()> {
-    let Some(cat) = &info.assets else {
-        return Ok(());
-    };
     let src = &cat.manifest;
     let mut m = crate::assets::Manifest {
         version: src.version,
@@ -467,7 +464,10 @@ impl Session {
             .prefix(".cct-selection-")
             .tempfile_in(folder)?;
         let stream = BufWriter::new(file.as_file_mut());
-        let mut writer = if info.assets.is_some() {
+        // The user approved a different MAIN for local viewing only. A
+        // selection retains the recording's original fingerprints instead.
+        let shareable = info.assets.as_deref().filter(|cat| cat.main_preview.is_none());
+        let mut writer = if shareable.is_some() {
             Writer::with_assets(stream)?
         } else {
             Writer::new(stream)?
@@ -475,12 +475,52 @@ impl Session {
         let used = events(&mut self.container, info, ticks, &mut writer, &mut progress)?;
         progress("Saving selected RNG calls and initial state…");
         rng(&mut self.container, info, ticks, &mut writer)?;
-        progress("Packing selected scene artwork…");
-        artwork(&mut self.container, info, &used, ctx, &mut writer)?;
+        if let Some(cat) = shareable {
+            progress("Packing selected scene artwork…");
+            artwork(&mut self.container, cat, &used, ctx, &mut writer)?;
+        }
         writer.finish()?.flush()?;
         let len = file.as_file().metadata()?.len();
         file.persist_noclobber(output)
             .context("Could not save selection")?;
         Ok(len)
     }
+}
+
+#[test]
+fn exported_selections_keep_the_original_main_fingerprint_without_preview_art() -> Result<()> {
+    use crate::assets::{Catalog, Manifest};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir()?;
+    let original = dir.path().join("original.cctlog");
+    let mut writer = Writer::new(std::fs::File::create(&original)?)?;
+    let digest = "a".repeat(64);
+    let mut rows = Vec::new();
+    for value in [
+        json!({"event":"session","schema":1,"qpc_frequency":1000}),
+        json!({"event":"actor_source","pak":"main","sha256":digest}),
+        json!({"event":"tick_end","context":2,"tick":7,"qpc":123,"scene":"map"}),
+        json!({"event":"stopped"}),
+    ] {
+        serde_json::to_writer(&mut rows, &value)?;
+        rows.push(b'\n');
+    }
+    writer.frame(1, &rows)?;
+    drop(writer.finish()?);
+    let mut session = Session::open(&original, |_| {})?;
+    let mut catalog = Catalog::new(Manifest { version: 1, ..Default::default() });
+    catalog.main_preview = Some("Preview pack".into());
+    Arc::make_mut(&mut session.info).assets = Some(Arc::new(catalog));
+    let output = dir.path().join("selection.cctlog");
+    session.export_selection(2, 7, 7, &output, |_| {})?;
+    let selection = Session::open(&output, |_| {})?;
+    assert_eq!(selection.container.lengths[2], 0);
+    assert!(selection.info.assets.is_none());
+    assert_eq!(selection.info.ticks[0].tick, 7);
+    assert!(selection.info.metadata.iter().any(|v| {
+        v["event"] == "actor_source" && v["pak"] == "main" && v["sha256"] == digest
+    }));
+    assert!(session.info.assets.as_ref().unwrap().main_preview.is_some());
+    Ok(())
 }

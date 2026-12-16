@@ -20,6 +20,8 @@ use std::{
 
 #[derive(Debug, Default, Serialize, serde::Deserialize)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_preview: Option<String>,
     pub scenes: usize,
     pub images: usize,
     pub sprite_rules: usize,
@@ -438,9 +440,17 @@ pub(super) fn prepare(
     }
     c.load.check()?;
     let mut builder = Builder { load: c.load.clone(), ..Default::default() };
-    let inputs = if matches!(&inputs, Inputs::Installed) {
+    let inputs = if let Inputs::Installed(approved) = &inputs {
         progress("Checking installed packs against recorded SHA-256 hashes…");
-        let (resolved, links, summary) = super::installed::resolve(&targets, &actors.sources)?;
+        let (resolved, links, summary) = super::installed::resolve(&targets, &actors.sources, *approved)?;
+        if let Some(offer) = approved {
+            builder.report.main_preview = Some(offer.label.clone());
+            // Keep the original fingerprints in candidates for script validation.
+            // Only the transient visual readers may use the approved substitute.
+            for target in [targets.get_mut("main"), actors.sources.get_mut("main")].into_iter().flatten() {
+                target.hashes.clear();
+            }
+        }
         builder.installed = Some(links);
         builder.report.details.push(summary);
         resolved
@@ -448,7 +458,7 @@ pub(super) fn prepare(
         inputs
     };
     let (data, strings, font) = match inputs {
-        Inputs::Installed => unreachable!(),
+        Inputs::Installed(_) => unreachable!(),
         Inputs::Folder(root) => (
             locate::Library::open(root, &candidates)?,
             super::locale::english(root).unwrap_or_default(),
@@ -709,6 +719,11 @@ pub(super) fn prepare(
     }
     {
         builder.manifest.script_gaps.clear();
+        if builder.report.main_preview.is_some() {
+            // Never infer gameplay or analysis rules from substitute visuals.
+            evidence.remove("main");
+            builder.manifest.script_gaps.push("The recorded main.pak differs. Its scripts are unavailable in this preview.".into());
+        }
         super::scripts::collect(
             actors.paranoid,
             &data,

@@ -21,6 +21,7 @@ pub(super) struct Guide {
     output: PathBuf,
     recovered: Option<String>,
     pack_issue: Option<String>,
+    preview: Option<artwork::MainPreview>,
     check: Option<artwork::FolderCheck>,
     attached: bool,
     error: Option<String>,
@@ -110,6 +111,7 @@ impl Guide {
             data: None,
             recovered: None,
             pack_issue: None,
+            preview: None,
             check: None,
             attached: false,
             error: None,
@@ -128,6 +130,7 @@ impl Guide {
             output: PathBuf::new(),
             recovered: recovery_note(info),
             pack_issue: None,
+            preview: None,
             check: None,
             attached: false,
             error: None,
@@ -145,6 +148,7 @@ impl Guide {
         self.step = Step::Folder;
         self.running = false;
         self.pack_issue = reason.map(str::to_owned);
+        self.preview = None;
         self.error = None;
         self.check = None;
         if self.data.is_none() {
@@ -200,6 +204,7 @@ impl Guide {
             output: PathBuf::new(),
             recovered: recovery_note(info),
             pack_issue: None,
+            preview: None,
             check: None,
             attached: false,
             error: None,
@@ -270,7 +275,7 @@ impl Guide {
         }
         match self.step {
             Step::Recover => Some(Work::Recover(self.input.clone(), self.output.clone())),
-            Step::Artwork => Some(Work::PackArt(self.input.clone())),
+            Step::Artwork => Some(Work::PackArt(self.input.clone(), None)),
             Step::Folder if self.approved() => Some(Work::AutoArt(
                 self.input.clone(),
                 self.data.clone()?,
@@ -428,7 +433,12 @@ impl Guide {
             Self::path(ui, &self.input);
             return;
         }
-        if let Some(message) = &self.pack_issue {
+        if let Some(offer) = &self.preview {
+            ui.colored_label(ui.visuals().warn_fg_color, offer.to_string());
+            ui.label("A script edit can change the whole file’s hash. Studio can’t tell whether its artwork also changed.");
+            ui.label("Use the installed artwork as a preview, or check the original game files below for an exact match.");
+            ui.small("Studio caches the preview locally for this recording. Reopening it uses that preview. Exports leave it out and analysis ignores the substitute scripts.");
+        } else if let Some(message) = &self.pack_issue {
             ui.strong("Artwork unavailable from packs");
             ui.add(egui::Label::new(message).wrap().selectable(true));
             ui.label("You can keep using the original recording without artwork or check the game files for missing resources.");
@@ -518,6 +528,7 @@ impl App {
         };
         let mut close = false;
         let mut submit = false;
+        let mut use_preview = false;
         let rect = ctx.content_rect();
         let modal = egui::Modal::new(egui::Id::unique("recording_files")).show(ctx, |ui| {
             ui.set_width((rect.width() - 64.).clamp(140., 510.));
@@ -528,6 +539,7 @@ impl App {
                 Step::Artwork if recovered => "Recording recovered",
                 Step::Artwork => "Auto artwork",
                 Step::Folder if guide.check.is_some() => "Review game files",
+                Step::Folder if guide.preview.is_some() => "Different main.pak",
                 Step::Folder => "Check game files",
                 Step::Finished if guide.attached => "Artwork loaded from packs",
                 Step::Finished if guide.result.is_some() => "Artwork copy saved",
@@ -590,6 +602,9 @@ impl App {
                 }
             }
             ui.horizontal_wrapped(|ui| {
+                if guide.step == Step::Folder && guide.preview.is_some() {
+                    use_preview = ui.add_enabled(!self.busy, egui::Button::new("Use pack artwork anyway")).clicked();
+                }
                 let action = match guide.step {
                     Step::Recover => "Recover copy",
                     Step::Artwork => "Load artwork from packs",
@@ -618,6 +633,17 @@ impl App {
         });
         if !guide.running && (close || modal.should_close()) {
             return;
+        }
+        // This choice does not require a game directory or a writable destination.
+        if use_preview && !self.busy && !guide.running
+            && let Some(offer) = guide.preview.as_ref()
+            && self.info.as_ref().is_some_and(|i| i.path == guide.input && i.assets.is_none())
+        {
+            self.work(Work::PackArt(guide.input.clone(), Some(offer.clone())));
+            if self.busy {
+                self.caching_art = true;
+                return;
+            }
         }
         if submit && let Some(job) = guide.job() {
             self.work(job);
@@ -665,7 +691,7 @@ mod tests {
             path: source,
             ..Default::default()
         });
-        assert!(matches!(g.job(), Some(Work::PackArt(_))));
+        assert!(matches!(g.job(), Some(Work::PackArt(_, None))));
         assert!(g.data.is_none() && g.output.as_os_str().is_empty());
         g.offer_folder(Some("No matching pack"));
         assert!(matches!(g.job(), Some(Work::CheckArt(_, _))));
@@ -696,7 +722,7 @@ mod tests {
         let raw = tmp.path().join("shared.cctlog");
         fs::write(&raw, b"original").unwrap();
         let mut guide = Guide::artwork(&Info { path: raw.clone(), ..Default::default() });
-        assert!(matches!(guide.job(), Some(Work::PackArt(p)) if p == raw));
+        assert!(matches!(guide.job(), Some(Work::PackArt(p, None)) if p == raw));
         guide.running = true;
         assert!(guide.job().is_none());
         guide.attached(Box::new(artwork::Report {
@@ -724,7 +750,7 @@ mod tests {
         app.info = Some(Arc::new(Info { path: raw.clone(), ..Default::default() }));
         app.start_artwork();
         app.guide.as_mut().unwrap().running = true;
-        app.offer_matching_folder("Missing level14");
+        app.offer_matching_folder("Missing level14", None);
         let g = app.guide.as_mut().unwrap();
         assert_eq!(g.pack_issue.as_deref(), Some("Missing level14"));
         assert!(matches!(g.job(), Some(Work::CheckArt(i, d)) if i == raw && d == data));
@@ -742,7 +768,7 @@ mod tests {
         g.running = true;
         g.fail("The folder changed while building");
         assert!(matches!(g.job(), Some(Work::CheckArt(_, _))));
-        app.offer_matching_folder("Choose a matching folder");
+        app.offer_matching_folder("Choose a matching folder", None);
         assert_eq!(app.guide.as_ref().unwrap().output, custom);
         app.guide = None;
         assert!(!custom.exists());
@@ -758,7 +784,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::from_context(ctx.clone(), None);
         app.info = Some(Arc::new(Info { path: raw, ..Default::default() }));
-        app.offer_matching_folder("Missing level14");
+        app.offer_matching_folder("Missing level14", None);
         let draw = |app: &mut App| {
             let mut out = egui::FullOutput::default();
             for _ in 0..3 {
@@ -840,7 +866,7 @@ mod tests {
         assert!(g.step == Step::Artwork);
         assert_eq!(g.data.as_ref().unwrap(), &data);
         assert!(g.recovered.as_ref().unwrap().contains("tick 6"));
-        assert!(matches!(g.job(), Some(Work::PackArt(_))));
+        assert!(matches!(g.job(), Some(Work::PackArt(_, None))));
         assert!(g.output.as_os_str().is_empty());
         let info = app.info.clone().unwrap();
         assert!(!info.incomplete_container);
@@ -851,7 +877,7 @@ mod tests {
         assert!(Guide::after_open(None, &info, None).is_none());
         app.start_artwork();
         assert_eq!(app.guide.as_ref().unwrap().input, info.path);
-        app.offer_matching_folder("No matching packs");
+        app.offer_matching_folder("No matching packs", None);
         let g = app.guide.as_ref().unwrap();
         assert!(g.output.ends_with("interrupted-recovered-art.cctlog"));
         assert!(matches!(g.job(), Some(Work::CheckArt(_, _))));
@@ -868,7 +894,7 @@ mod tests {
         )
         .unwrap();
         let mut app = interrupted(tmp.path());
-        app.offer_matching_folder("Check the original level");
+        app.offer_matching_folder("Check the original level", None);
         submit(&mut app);
         assert!(app.guide.as_ref().unwrap().approved());
         submit(&mut app);
@@ -1001,7 +1027,7 @@ impl App {
             self.playing = false;
             self.held = None;
             let path = self.info.as_ref().unwrap().path.clone();
-            self.work(Work::PackArt(path));
+            self.work(Work::PackArt(path, None));
             self.caching_art = self.busy;
             if !self.caching_art { self.artwork_notice = Some(state); }
         } else if !dismiss && !modal.should_close() {
@@ -1108,7 +1134,7 @@ pub(super) fn prepare_open(
     Ok(None)
 }
 impl App {
-    pub(super) fn offer_matching_folder(&mut self, message: &str) {
+    pub(super) fn offer_matching_folder(&mut self, message: &str, preview: Option<artwork::MainPreview>) {
         if let Some(info) = &self.info
             && info.assets.is_none()
             && !info.incomplete_container
@@ -1117,6 +1143,7 @@ impl App {
                 .filter(|g| g.input == info.path && matches!(g.step, Step::Artwork | Step::Folder))
                 .unwrap_or_else(|| Guide::artwork(info));
             guide.offer_folder(Some(message));
+            guide.preview = preview;
             self.playing = false;
             self.held = None;
             self.artwork_notice = None;
