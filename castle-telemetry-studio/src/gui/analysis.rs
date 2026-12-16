@@ -550,6 +550,7 @@ impl App {
             }
             ui.separator();
             if s.kind == Kind::Gear {
+                super::mods::weapon_notice(ui, &info.references);
                 let range = if s.all {
                     (ctx, at(0), at(self.indices.len() - 1))
                 } else {

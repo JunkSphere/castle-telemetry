@@ -14,7 +14,7 @@
 
 ## Installation
 
-1. Extract the Windows ZIP to a writable folder. Keep the regular Vanilla and mod packs in `resource_packs` beside Studio. If you have the matching playback packs, put them in `resource_packs/playback`. The regular packs provide audio, mod detection and support for older recordings.
+1. Extract the Windows ZIP to a writable folder. Keep the included `resource_packs` folder beside Studio. It contains regular and playback packs for Vanilla and all eight supported mods.
 2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
 3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. No artwork is generated when the game closes.
 4. Open `castle-telemetry-studio-v@VERSION@.exe` and select **Open recording**. Choose the original `.cctlog`. Studio reuses cached artwork or asks if you want to prepare it.
@@ -161,7 +161,7 @@ Follow the instructions in [BUILDING.md](BUILDING.md) to build the recorder, gen
 Use Python 3.11 or newer with `zstandard==0.25.0`. Use a clean Vanilla data folder or ZIP and the supported Vanilla executable. The builder verifies the executable and reads its English text table once for all mods. It never runs the executable. Mods that change the executable are outside the supported scope.
 
 ```sh
-python build-dependencies/build_playback.py --vanilla data.zip --exe castle.exe --mod refracted Refracted 1.2.4 refracted.zip --out resource_packs/playback
+python build-dependencies/build_playback.py --vanilla data.zip --exe castle.exe --mod refracted Refracted 1.2.4 refracted.zip --out resource_packs
 ```
 
 Repeat `--mod KEY NAME VERSION SOURCE` for more mods. Each mod reuses identical Vanilla pages. The resulting files contain game resources. Keep them local and out of the source repository.

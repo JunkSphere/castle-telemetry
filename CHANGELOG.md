@@ -1,10 +1,14 @@
 # Castle Telemetry changelog
 
-[0.7.8 preview](#078-unreleased) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## 0.7.8 (unreleased)
+## 0.7.8
+
+[Released 16 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.7.8)
 
 ### Artwork and sharing
+
+- The Windows ZIP includes nine playback packs alongside the nine regular packs, covering Vanilla and all eight supported mods including Chaos Unleashed.
 
 - Opening a recording reuses valid cached artwork. If there is no cache, choose **Cache artwork now** or **Continue without artwork**. **Open original** skips both the cache and the prompt.
 - With matching playback packs, share the original `.cctlog`. The local cache adds no bytes to it. Studio no longer generates artwork when the game closes.
@@ -22,6 +26,9 @@
 
 ### Display and settings
 
+- Fixed stale swatches when switching from a preset such as Plum to Dark or Light. Studio updates all eight colours and remembers hand-edited colours for **Custom**.
+- Added Graphite, Moss, Copper, Horizon, Orchid, Cobalt, Linen, Sage, Lilac and Peach.
+- The new [feature guide](https://github.com/JunkSphere/castle-telemetry/blob/v0.7.8/FEATURES.md) lists controls, recording options and analysis tools.
 - **Gameplay only** keeps the viewport in place. Label visibility stays in **Display**. Height guides draw over the artwork and off-screen arrows start disabled.
 - Choose styles directly in **Overlays** without closing the menu. Show or hide camera bounds and hitboxes in **Display → Camera and guides**.
 - **Restore window size** makes the window control distinct from resetting settings. The update window keeps its action buttons visible while you scroll.

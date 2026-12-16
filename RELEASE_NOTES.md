@@ -1,10 +1,10 @@
 # Castle Telemetry for Windows
 
-[Changelog](CHANGELOG.md) · [Installation and controls](START_HERE.md) · [Published releases](https://github.com/JunkSphere/castle-telemetry/releases)
+[Full feature list](FEATURES.md) · [Changelog](CHANGELOG.md) · [Installation and controls](START_HERE.md) · [Published releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 The Windows ZIP includes Studio, the recorder and its matching helper. Close Castle Crashers before updating both game plugins. Keep your INI, loader and other plugins.
 
-Keep the regular resource packs for sounds and mod detection. Place the new playback packs in `resource_packs/playback` beside Studio. Share the original recording when everyone has matching packs.
+Keep the included `resource_packs` folder beside Studio. Open your original gameplay log and select **Cache artwork now**. You can share the original recording with anyone who has matching packs.
 
 <!-- version-history -->
 

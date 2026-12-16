@@ -30,7 +30,7 @@ def render(version, history, template):
     result = template.replace("# Castle Telemetry for Windows",
                               f"## Castle Telemetry {version} for Windows\n\n"
                               f"[Download for Windows]({download})", 1)
-    for doc in ("CHANGELOG.md", "START_HERE.md"):
+    for doc in ("CHANGELOG.md", "START_HERE.md", "FEATURES.md"):
         result = result.replace(f"]({doc})", f"]({REPO}/blob/{tag}/{doc})")
     return result.replace("<!-- version-history -->", "\n\n".join(body))
 

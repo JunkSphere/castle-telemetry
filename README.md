@@ -1,10 +1,10 @@
 # Castle Telemetry
 
-**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [Changelog](CHANGELOG.md) · [0.7.8 preview guide](START_HERE.md) · [Build from source](BUILDING.md)
+**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [Changelog](CHANGELOG.md) · [Full feature list](FEATURES.md) · [Installation and controls](START_HERE.md) · [Build from source](BUILDING.md)
 
 Analyse a Castle Crashers play session tick by tick.
 
-**The public download is 0.7.7.** Its Windows ZIP includes Studio, the recorder, the helper and nine regular resource packs. Use the guide in that ZIP for 0.7.7. The steps below describe the **0.7.8 preview**. Playback packs are separate from the regular packs in the public download.
+**[What’s new in 0.7.8](CHANGELOG.md#078)** · Artwork caching, selectable HUD elements, tab switching during loading and ten new colour schemes.
 
 ## Features
 
@@ -20,7 +20,7 @@ Analyse a Castle Crashers play session tick by tick.
 
 ## Installation
 
-1. Extract the Windows ZIP to a writable folder. Keep the regular Vanilla and mod packs in `resource_packs` beside Studio. If you have the matching playback packs, put them in `resource_packs/playback`. The regular packs provide audio, mod detection and support for older recordings.
+1. Extract the Windows ZIP to a writable folder. Keep the included `resource_packs` folder beside Studio. It contains regular and playback packs for Vanilla and all eight supported mods.
 2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
 3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. No artwork is generated when the game closes.
 4. Open Studio and select **Open recording**. Choose the original `.cctlog`. Studio reuses cached artwork or asks if you want to prepare it.
@@ -94,23 +94,23 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 
-## Resource packs in 0.7.7
+## Resource packs in 0.7.8
 
-All mod packs reuse matching artwork and audio from Vanilla. The pack builder checks each resource against Vanilla and compares the bytes before omitting a duplicate. Keep Vanilla installed alongside your mod packs.
+Keep both Vanilla packs installed alongside the packs for your mod.
 
 | Pack | Contents |
 | --- | --- |
 | Vanilla 3.3 | Base art, sound effects, music and reference data |
-| BossR 2.0 | Additional artwork, audio and reference data. Studio shows recorded weapon stats. Some expected stats cannot be determined from the weapon ID alone. |
-| Chaos Unleashed 4.0.7.4 | Additional artwork, audio where supplied and mod reference data |
+| BossR 2.0 | Additional artwork, audio and reference data |
+| Chaos Unleashed 4.0.7.4 | Additional artwork, audio and mod reference data |
 | Crusades 2.1 | Additional artwork, audio and reference data |
-| Industrial Prince Mod v5.1.5 | Additional artwork, audio where supplied and mod reference data |
-| Locked Level 1 1.1 | Additional artwork, audio where supplied and mod reference data |
-| Refracted 1.2.4 | Additional artwork, audio where supplied and mod reference data |
+| Industrial Prince Mod v5.1.5 | Additional artwork, audio and mod reference data |
+| Locked Level 1 1.1 | Additional artwork, audio and mod reference data |
+| Refracted 1.2.4 | Additional artwork, audio and mod reference data |
 | Troll Mod 5.1.2 | Additional artwork, 62 sound effects, 33 music tracks, 145 level fingerprints and MAIN reference data |
-| Vanilla+ 2.6.6.2 | Additional artwork, audio where supplied and mod reference data |
+| Vanilla+ 2.6.6.2 | Additional artwork, audio and mod reference data |
 
-## Sharing recordings in the 0.7.8 preview
+## Sharing recordings in 0.7.8
 
 - If Studio loaded all the artwork from packs, share the original gameplay log with anyone who has those same packs.
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
@@ -120,7 +120,7 @@ All mod packs reuse matching artwork and audio from Vanilla. The pack builder ch
 
 Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
 
-## Artwork controls in the 0.7.8 preview
+## Artwork controls in 0.7.8
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 
@@ -135,7 +135,7 @@ In **Positions → Art library → Art**, choose **Level** for scenery and skies
 Use Python 3.11 or newer with `zstandard==0.25.0`. Use a clean Vanilla data folder or ZIP and the supported Vanilla executable. The builder verifies the executable and reads its English text table once for all mods. It never runs the executable. Mods that change the executable are outside the supported scope.
 
 ```sh
-python build-dependencies/build_playback.py --vanilla data.zip --exe castle.exe --mod refracted Refracted 1.2.4 refracted.zip --out resource_packs/playback
+python build-dependencies/build_playback.py --vanilla data.zip --exe castle.exe --mod refracted Refracted 1.2.4 refracted.zip --out resource_packs
 ```
 
 Repeat `--mod KEY NAME VERSION SOURCE` for more mods. Each mod reuses identical Vanilla pages. The resulting files contain game resources. Keep them local and out of the source repository.

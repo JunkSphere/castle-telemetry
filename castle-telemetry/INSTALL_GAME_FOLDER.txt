@@ -1,9 +1,8 @@
-Castle Telemetry 0.7.8 preview for an existing cc-plugins installation
+Castle Telemetry 0.7.8 for an existing cc-plugins installation
 
 1. Close Castle Crashers. Extract the Windows ZIP outside the game folder.
-   Keep the regular packs in resource_packs beside Studio for audio, mod
-   detection and older recordings. Put matching Vanilla and mod playback
-   packs in resource_packs/playback. The public 0.7.7 ZIP has regular packs only.
+   Keep all regular and playback packs together in resource_packs beside
+   Studio. The Windows ZIP includes both packs for each supported edition.
 
 2. Move the old telemetry DLL and matching helper EXE out of plugins.
    Copy the new pair from plugins into your CastleCrashers\plugins folder.

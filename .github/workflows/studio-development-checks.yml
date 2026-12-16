@@ -1,4 +1,4 @@
-name: Studio development checks
+name: Verify and draft Castle Telemetry 0.7.8
 on:
   push:
     branches: [development/0.7.8]
@@ -27,22 +27,137 @@ jobs:
         run: |
           cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
           python3 build-dependencies/make_examples.py castle-telemetry-studio/target/debug/castle-telemetry-studio
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: linux-cli
-          path: castle-telemetry-studio/target/debug/castle-telemetry-studio
-          retention-days: 1
       - name: Check Studio tests
         run: cargo test --locked --manifest-path "$MANIFEST"
-  pack-check:
+  build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      MANIFEST: castle-telemetry-studio/Cargo.toml
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
-      - name: Verify transfer of the first playback pack segment
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Retrieve and verify the pinned packs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=a3992c005ef79c6cc6ee2865816cd7658e988959
-          gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/git/blobs/$sha" > part
-          wc -c part
-          test "$(git hash-object part)" = "$sha"
+          mkdir release-inputs
+          gh release download v0.7.7 --pattern castle-telemetry-windows.zip --dir release-inputs &
+          old=$!
+          python3 - <<'PY'
+          import hashlib, os, time, subprocess, json, zipfile, pathlib, concurrent.futures
+          from pathlib import Path
+          batch = ["a3992c005ef79c6cc6ee2865816cd7658e988959","29c6672eb263a40946c227ba8a989ff981c12a1d","10bc11c0396b1df12f10400a991c996faebd338f","b32551983571b5d58b4234f74df333aaaf5cfd60","09a265f4a0127d1186ca8cee647033904cfd82ea","2e5dcdb04ce9b2aa4c233864e98e1e87aa525fbe","2f75ea15e80cbe059bea5da362a1967ca425660c","de94e36a7066128ed1f54ebe668814e9bf1b856b","c4e4fb2962acf121a19df4c76c25789392e98a36","b70eb74223dbb659a258a64f195c7d7fc459fcda","36d9eaf21bf0310d1d1f59653e44489a274296f0","1b5e7cbd83caead904a1ae2a603a9eed4e795821","9075382f028cb9b6771e1ff3186854c8420c4daa","2256112f1b1e3ad8264cda9641cca1089666e2ee","50d68b8569f10bc865e21887d05b4042028fde52","c60174c1816a142610e4f857c16501d9c56b66be","64cb7224a592fca70f3d6ff7d1b414903eb3fc77","f6b5e48cf3db11cc2ef4552c4dc336d8b88d5248","7ceb61fb4240b72e573827d04d07e53688bcb0b2","e4b4865692b4552cc2803de6c4f389010c2d12fd","b44d2514d2987242286fe747fe7976a29633c6c2","3e1be6c2e77dc968ba70a2600c167a8b46033d11","f5f2b4aa580cfa91669a3f5a06455b95bff8f347","8dcd8f9f97d726372336a795d284bc352e584de6","c47da7e36117846c6c499496587b046386d37612","87a5bdba2f6f786dbfda8a9f85b4f1a193aa0ee5","1270e00ce99f65ccdb3e9d7a28196541d9496f77","e59a5349dced9120e0befa04e546861996f177cb","e27dd9e858cc77c6841cac4fce62309efb888986","2f92a7919c1ffe78fb277eb04b737f51f3037639","06c22acd3bc3945c21f6b5fe7c5238d92fefa37b","428820c02401fee380f2ee7aa1fabfa37bbb1e7b","03a7c9c76bcb2ae65f7cbbedf26cd81afb2fef35","4776a85aa8549f4ed51aab4c73ce2dedecf5acb6","622a3d6074fffe4828febe2f2e1be489d291f232","4b14385fc4507f85bed1c052b4cc1f7b154a0481","e741d918ddaf90d9a989ca655d906beca4e53e99","acdf12e06d1e8a91597da12141744da8e09bf892","3a056cc4d79255edd87e2e41e2cc76ce251e5c40","36920dd32c112ac9c2d898f738a79f63cfbdbac8","e6f0d0ced655f707a68a6854eca88e28f3101d15","d11fb61431271bcb8baca0cfd62ba6d378aabe54","210eb113851387b1c8d483b285ac78bc97e6a916","d2bdf75c806d84f10a11a981f83cec7d3059be5d","b97c8d303375103ce8f57c098f1e622e1c33dd52","5f35ea5d509196680ebdc517f082a32afc3a9b52","f9afb160e72a2f202be1e3b9153f8970bf435c3b","fecb702bd6250cdcfc3dd15d5170a2dbd4f8ba33","f0dd2fad64882995c68fe91c4c4125756b620b09","8c9487bd635aeb373e34e9d8e0b9cbcf4f3d1b0b","9a3b51d73d0b42252e7bc7acf808eee12831a1d0","68aff66f3d65dd3a1c7b7f10e1ec631a6a77523d","94aa6de28c8fd0ab609d9fda161e188c13529235","433761e82b3ddefbc33a61b31d9d65310a3166ab","5364b86136b46cf8cdefd910c6f112161f86dc03","a8fe959bbfef45e3f2b9de5e16a0b19ea1af073f","a5abbdfceb59377a60f55ebeeaeeb2c524e96fc5","9469c8d5cd25d2678ad77d5a558b93276c0ce3e6","811864ced8710f87280af4bab0089dca124ac172","81ccd1799d48e6af5e28b76f7c10f5359705ccb1","c2022bf8e9c56c77e665d915ad5a2819a5c26214","d0700840405548ea69b015cef86f60667d58dc51","33abcda2060830928703db996ebd9d24981914d3","f8c4bec16c15501eb2050c3be5916280988e68b7","cb7eea601c170083ad87202292fdfe554d872194","0e53fcd359f16fa04ece79ec5531d135762aaf95","c2c181931a94d5923cd038c517c8372657465aed","cdd8e81a272502e00e067cd1eb876e5c4da87b20","072332cb5585523f34c33b3f98a8f9c380ddef2c","47c31be992dcec4dca52f449a35434e1358a8ada","92bc351a8b3ba2d93e31d561c2693ab83e52c871","8def4c3f29dcac3c3a879a6f55ffcfe0b724022d","408a1fed3f92f99e2d668cba2f21b4e7443ec242"]
+          chaos = ["7066731204539fead91bfb32e7eeae929cc4a2eb","bc294d8fd705b66f8c568a8702b5a38a0e0289df","74deaa700a01b3b93006350b6bb34bbeca878282","22c1498a4d329cf40b4448934fe08a4e56e2ff9d","486bfd8c393f1110545e72390e6df07d6f8f673e","46b99c41b8db2a7157a9ef0d7ac169b05258dcd3","09521b87790adea6ff8448ecf099143c5b2b6cd3","573e8745c9a963de1ebcabad115af23ad9f5ff47","6812e4dd325e9e340e0e42cd06aaa0c2cc476ec3","c169a1404268841299c689990385ed5690351fa7","8f49c5da71d681149a1f9e1054c800f145755b0d","6c9b4ce94362a574010cc0982fa151e14fad2006","24c239bada470a8cce1522f6d143df6dc168fe51","3c3ebd9e1e83f74bf7251b2301985db1c21801f6","45556d832f1a3c09bd942030d10a61930c858f48","6d7485ae8bc96a7c6fdddf68d615e62df314852f","0e06c88c21adbc4d52a883e0bc4bdce5e8d51d3c","48bc71616685521a9b2a426544281522c20e3e7f","cce2cf3a87da3024af77c768b0d87ec618f09885","2e2d0b484642abd8065152326a1d4984c872abb7","77a69e288aa4f5e9fce129eff7445bb17ddddd14","243031faada0d0a919919cfa8a777f7e5f85861e","3b54de0f71e3cc53fa8bdf7f187869509e061083","5ea4ca15e664f2e0f21c4b7ec7f796a27d8d4c0b"]
+          audio = ['80f51a9c89a8b2266a559f93a2fe38ad7dfdb636','5546a3593fe2cfeff23f731e5e9484eddad154f2']
+          repo = os.environ['GITHUB_REPOSITORY']
+          def fetch(key):
+              for i in range(4):
+                  p = subprocess.run(['gh','api','-H','Accept: application/vnd.github.raw+json', 'repos/'+repo+'/git/blobs/'+key],stdout=subprocess.PIPE)
+                  if p.returncode == 0 and hashlib.sha1(b'blob '+str(len(p.stdout)).encode()+b'\x00'+p.stdout).hexdigest() == key:
+                      return p.stdout
+                  time.sleep((i+1)*4)
+              raise ValueError('Invalid pack segment '+key)
+          with concurrent.futures.ThreadPoolExecutor(4) as pool:
+              for keys,dest,sha in [(batch,'eight.zip','33970e70b2d7531444999c293931b79d98418d8d0f600f31428e3e43a58e72eb'), (chaos,'castle-playback-chaos-unleashed-4.0.7.4.cctpack','923cdb4916cef99c2cbb2296a933b5e61ddc237210f9f86109263332e6112b45')]:
+                  with open(dest,'xb') as out:
+                      for part in pool.map(fetch,keys):
+                          out.write(part)
+                  with open(dest,'rb') as f:
+                      assert hashlib.file_digest(f,'sha256').hexdigest() == sha
+                  print('Verified',dest,flush=True)
+              for name, data in zip(['expected_audio.json','verify_audio.py'],pool.map(fetch,audio)):
+                  Path(name).write_bytes(data)
+          pins=json.loads(Path('build-dependencies/packs.json').read_text())
+          with zipfile.ZipFile('eight.zip') as z, zipfile.ZipFile('release-inputs/playback.zip','x',compression=zipfile.ZIP_STORED) as dest:
+              assert len(z.infolist())==8
+              for info in z.infolist():
+                  name=Path(info.filename).name
+                  data=z.read(info)
+                  assert name.startswith('castle-playback-') and pins[name]==hashlib.sha256(data).hexdigest()
+                  dest.writestr(name,data)
+              dest.write('castle-playback-chaos-unleashed-4.0.7.4.cctpack')
+          PY
+          wait "$old"
+          python3 build-dependencies/restore_packs.py release-inputs/*.zip
+          python3 verify_audio.py
+          python3 - <<'PY'
+          import importlib, json
+          from pathlib import Path
+          from verify_audio import audio_pages
+          for p in Path("resource_packs").glob('castle-chaos*.cctpack'):
+              print('Chaos audio digests', json.dumps(sorted(audio_pages(p)[1])))
+          PY
+      - name: Prepare Rust and LLVM-MinGW
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnullvm
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check pefile==2024.8.26
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          file=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
+          curl --fail --location --retry 3 --proto '=https' "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$file" -o "$RUNNER_TEMP/llvm.tar.xz"
+          echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llvm"
+          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
+          echo "LLVM_MINGW=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
+      - name: Build Windows software and verify the finished ZIP
+        run: |
+          set -euo pipefail
+          export PATH="$LLVM_MINGW/bin:$PATH"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+          export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
+          export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
+          bash castle-telemetry/build.sh
+          cargo build --locked --release --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"
+          export VERSION=0.7.8
+          python3 build-dependencies/package_release.py --max-compression --essentials-only
+          export CT_RELEASE_DIR="$PWD/releases/$VERSION"
+          export CT_PACK_DIR="$PWD/resource_packs"
+          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_zip_ranges --nocapture
+          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_repair_and_install_existing_pair --nocapture
+          mkdir release-assets
+          cp "$CT_RELEASE_DIR"/castle-telemetry-{windows.zip,update.json} release-assets/
+          python3 build-dependencies/release_notes.py "$VERSION" > release-assets/RELEASE_NOTES.md
+          cd release-assets
+          sha256sum castle-telemetry-windows.zip castle-telemetry-update.json RELEASE_NOTES.md | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-build
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  draft:
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-build
+          path: release-assets
+      - name: Attach the two assets to a new draft for review
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: 0.7.8
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha256sum -c SHA256SUMS
+          gh release create "v$VERSION" castle-telemetry-windows.zip castle-telemetry-update.json \
+            -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            --title "Castle Telemetry $VERSION" --notes-file RELEASE_NOTES.md
