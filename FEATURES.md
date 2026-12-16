@@ -118,18 +118,18 @@ For actual pause-menu playback, install the updated recorder and enable **Menus 
 
 Use the **Display** search field to find an option or attribute. New profiles start with camera bounds and health bars as the visible annotations.
 
-- **Entity labels** has **Show all**, **Hide all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
-- **Actors and items** separates players, enemies, bosses, allies, animal orbs, drops and inactive objects. **Animation and height** controls sprites, poses, facing, frame counters, height numbers and guides from the ground to airborne characters.
+- **Guides → Entity labels** has **Show all**, **Hide all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
+- **Actors and items** separates players, enemies, bosses, allies, animal orbs, drops and inactive objects. **Animation and height** controls sprites, poses, facing, frame counters and the application of body height.
 - **Combat and effects** separates shots, impacts, explosions, splash magic, magic jumps, auras, trails, dust and damage numbers. Expand **Splash magic** to hide one recorded type. Switch the category off and back on to select all types.
 - **Scenery and HUD** controls the background, foreground, sky, vignettes, game HUD and menus. **HP telemetry overlay** shows internal health separately from the game’s own display.
-- **Camera and guides** includes the world grid, origin, BSP lines, waypoints and camera bounds. Untick **Position markers** to hide the white selection circle. Studio’s **Off-screen arrows** start off and are separate from the game’s hand.
+- **Guides** includes entity labels, hitboxes, hurtbox targets, height guides and numbers, the world grid, origin, BSP lines, waypoints and camera bounds. Untick **Entity circles** to hide the black dots at ground level. Untick **Position markers** to hide the white selection circle. Studio’s **Off-screen arrows** start off and are separate from the game’s hand.
 - **Attack hitboxes** (**H**) shows recorded checks. **Hitbox targets** (**Ctrl+H**) jumps between checks. Depth captions distinguish verified ground ranges from unknown ones. A check alone does not establish that damage occurred. For a Refracted geyser with an unknown target range, Studio draws only the known width.
 - **Hurtbox targets** marks a defender’s ground position at the check when captured. Older logs can show a uniquely matched tick sample in a different colour. Click the cross to inspect the check. Its size carries no collision information.
 - **Overlays** previews line patterns, colours and fills. Choose another style in the same menu to edit several guides in sequence.
 
 ## Actors and attributes
 
-Click a marker, label or **Entities** row. **Inspect** shows the selected actor and, when recorded, the order of property changes within a tick.
+Click a marker, label or **Entities** row. In **Inspect**, control rendering for that placement or every placement of its type. Re-enabling the type preserves individually hidden placements. **Inspect** shows the selected actor and, when recorded, the order of property changes within a tick.
 
 - Under **Display → Label and table values**, expand **Targeting** and tick **Current prey**. When the recorded reference matches a player on that tick, Studio shows their name and slot. **Inspect** retains the raw prey reference.
 - **AI role (derived)** interprets the recorded targeting fields using Vanilla rules. A mod may use different rules.

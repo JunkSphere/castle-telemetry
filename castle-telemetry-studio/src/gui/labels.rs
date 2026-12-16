@@ -165,47 +165,48 @@ pub(super) fn draw(
     // The DLL samples up to 512 enemies and 16 player/ally slots. Bound
     // collision checks even if a third-party file contains more than that.
     const MAX_LABELS: usize = 528;
+    // Equal-priority actors retain the scene's depth order. Selecting an
+    // enemy changes its outline, never its place in the layout queue.
     markers.sort_by_key(|m| {
-        (
-            !m.label,
-            Some(m.actor.id) != selected,
-            !m.on_screen,
-            !m.actor.active(),
-        )
+        (!m.label, m.actor.effect(), !m.on_screen, !m.actor.active())
     });
-    let eligible = markers.partition_point(|m| m.label);
-    let limit = if labels.0 || labels.1 || labels.2 || !fields.is_empty() {
-        eligible.min(MAX_LABELS)
+    let eligible = if labels.0 || labels.1 || labels.2 || !fields.is_empty() {
+        markers.partition_point(|m| m.label)
     } else {
         0
     };
-    if limit > 0 {
-        // The text filter only controls which cards are drawn. All visible
-        // subjects still occupy space, even if their own labels are disabled.
-        occupied.extend(
-            markers
-                .iter()
-                .filter(|m| !m.actor.effect() || Some(m.actor.id) == selected)
-                .flat_map(|m| {
-                    [
-                        m.body,
-                        Rect::from_min_max(
-                            m.anchor - Vec2::new(15., 25.),
-                            m.anchor + Vec2::new(15., 12.),
-                        ),
-                    ]
-                })
-                .filter(|r| r.is_finite() && bounds.intersects(*r)),
-        );
+    let obstacles = |m: &Marker<'_>| {
+        [
+            m.body,
+            Rect::from_min_max(
+                m.anchor - Vec2::new(15., 25.),
+                m.anchor + Vec2::new(15., 12.),
+            ),
+        ]
+        .into_iter()
+        .filter(move |r| r.is_finite() && bounds.intersects(*r))
+    };
+    if eligible > 0 {
+        // Reserve all visible actors, even those with their labels hidden.
+        occupied.extend(markers.iter().filter(|m| !m.actor.effect()).flat_map(obstacles));
     }
     let mut cards = Vec::new();
-    let mut skipped = if limit > 0 { eligible - limit } else { 0 };
-    for marker in &markers[..limit] {
-        // A single cast may produce many particles. Give the selected
-        // effect a card without covering actors and their health labels.
-        if marker.actor.effect() && Some(marker.actor.id) != selected {
+    let mut skipped = 0;
+    let mut remaining = MAX_LABELS;
+    for marker in &markers[..eligible] {
+        // Add the selected particle only after all persistent labels have
+        // been placed. Unselected particles use no label slots.
+        if marker.actor.effect() {
+            if Some(marker.actor.id) != selected {
+                continue;
+            }
+            occupied.extend(obstacles(marker));
+        }
+        if remaining == 0 {
+            skipped += 1;
             continue;
         }
+        remaining -= 1;
         let lines = label_lines(painter, marker.actor, fields, labels);
         if lines.is_empty() {
             continue;
@@ -274,6 +275,59 @@ pub(super) fn draw(
             .map(|(id, _)| id);
     }
     (hit, skipped, anchor)
+}
+
+#[test]
+fn selecting_a_neighbour_or_an_effect_preserves_crowded_enemy_label_rectangles() {
+    use super::attributes::actors;
+    use castle_telemetry_studio::session::Detail;
+    use serde_json::json;
+
+    let detail = Detail {
+        context: 1,
+        tick: 1,
+        records: (1..=4).map(|id| {
+            let role = if id == 4 { "fx" } else { "enemy" };
+            json!({"event":"entity", "slot":id, "uid":id, "role":role})
+        }).collect(),
+        rng: vec![],
+        state: None,
+        state_phase: String::new(),
+    };
+    let actors = actors(&detail);
+    let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(640., 400.));
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let render = |selected, click| {
+            let mut markers: Vec<_> = actors.iter().map(|&actor| {
+                // The effect sits over the first enemy's preferred card.
+                let anchor = if actor.effect() {
+                    view.center() - Vec2::new(0., 40.)
+                } else {
+                    view.center()
+                };
+                Marker {
+                    actor,
+                    anchor,
+                    body: Rect::from_center_size(anchor, Vec2::splat(24.)),
+                    on_screen: true,
+                    label: true,
+                }
+            }).collect();
+            draw(ui.painter(), view, &mut markers, vec![], &[], (true, false, false), selected, click)
+        };
+        for enemy in &actors[..3] {
+            let (_, _, rect) = render(Some(enemy.id), None);
+            let rect = rect.expect("selected enemy card");
+            for selected in std::iter::once(None).chain(actors.iter().map(|a| Some(a.id))) {
+                let (hit, _, anchor) = render(selected, Some(rect.center()));
+                assert_eq!(hit, Some(enemy.id));
+                assert_eq!(anchor, Some(rect));
+            }
+        }
+        assert!(render(Some(actors[3].id), None).2.is_some());
+    });
+    out.textures_delta.clear();
 }
 
 #[cfg(test)]

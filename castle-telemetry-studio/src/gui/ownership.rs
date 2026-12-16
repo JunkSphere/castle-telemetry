@@ -83,6 +83,8 @@ pub(super) struct Plan {
     pub info: Vec<Ink>,
     pub stencils: BTreeMap<usize, Vec<usize>>,
     pub actors: BTreeSet<ActorKey>,
+    // Includes external and hidden entities, even if they drew no layers.
+    pub claimed: BTreeSet<ActorKey>,
     pub external: usize,
 }
 
@@ -264,6 +266,7 @@ impl Plan {
             }
             plan.info.push(ink);
         }
+        plan.claimed = keys;
         plan
     }
 

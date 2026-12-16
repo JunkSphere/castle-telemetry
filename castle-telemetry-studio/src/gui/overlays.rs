@@ -328,10 +328,10 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles) {
         .show(ui, |ui| {
             for (id, name) in NAMES.into_iter().enumerate() {
                 let (section, control) = match id {
-                    MELEE..=FIRE => ("Entity labels", "Attack hitboxes"),
-                    HEIGHT => ("Animation and height", "Height guides"),
-                    ORIGIN => ("Camera and guides", "World origin (0, 0)"),
-                    _ => ("Camera and guides", name),
+                    MELEE..=FIRE => ("Guides", "Attack hitboxes"),
+                    HEIGHT => ("Guides", "Height guides"),
+                    ORIGIN => ("Guides", "World origin (0, 0)"),
+                    _ => ("Guides", name),
                 };
                 ui.selectable_value(&mut style.selected, id, name)
                     .on_hover_text(format!(

@@ -143,13 +143,14 @@ impl Settings {
         changed
     }
 
-    pub(super) fn label_options(&mut self, ui: &mut egui::Ui, search: &str, info: Option<&Info>) -> bool {
+    pub(super) fn guide_options(&mut self, ui: &mut egui::Ui, search: &str, info: Option<&Info>) -> bool {
         let query = search.trim().to_lowercase();
-        let filter = query.split_whitespace()
+        let guide_query = query.split_whitespace()
+            .filter(|word| !matches!(*word, "guides" | "guide"))
+            .collect::<Vec<_>>().join(" ");
+        let filter = guide_query.split_whitespace()
             .filter(|word| !matches!(*word, "entity" | "label" | "labels"))
             .collect::<Vec<_>>().join(" ");
-        let attack = attributes::matches_words(&filter, "Attack hitboxes hit boxes");
-        let hurt = attributes::matches_words(&filter, "Hurtbox targets hurtboxes hurt boxes");
         let groups: Vec<_> = TYPES.into_iter().filter_map(|(key, label)| {
             let kinds = info.and_then(|i| i.visual_types.get(key));
             let query = filter.split_whitespace()
@@ -159,72 +160,91 @@ impl Settings {
             (query.is_empty() || kinds.is_some_and(|m| m.values().any(|t| kind_matches(&query, t))))
                 .then_some((key, label, kinds, query))
         }).collect();
-        if groups.is_empty() && !attack && !hurt {
-            return false;
-        }
+        let d = defaults::settings();
+        // Keep each control and its default tied to the same field.
+        type Guide = (fn(&mut Settings) -> &mut bool, bool, &'static str, &'static str, &'static str);
+        let rows: &[Guide] = &[
+            (|s| &mut s.hitboxes, d.hitboxes, "Attack hitboxes", "hit boxes collision", "Show attack checks and their depth when verified. Customise the style in Overlays."),
+            (|s| &mut s.hurt_targets, d.hurt_targets, "Hurtbox targets", "hurtboxes hurt boxes defenders", "Mark defenders’ positions during checks. Click a cross to inspect the check. Older recordings use labelled tick samples."),
+            (|s| &mut s.entity_circles, d.entity_circles, "Entity circles", "black dots rings ground markers", "Show the small black circles at ground level. This leaves the white selection ring and game shadows unchanged."),
+            (|s| &mut s.position_markers, d.position_markers, "Position markers", "white selection ring circle highlight", "Show the white ring around the selected entity and markers for actors without artwork."),
+            (|s| &mut s.camera, d.camera, "Camera bounds", "frame", "Change the fill, line pattern and colour in Overlays."),
+            (|s| &mut s.height_guides, d.height_guides, "Height guides", "height ground line", "Draw the ground ring and line above the other overlays for airborne sprites."),
+            (|s| &mut s.height_values, d.height_values, "Height numbers", "height body_y", "Show nonzero height above ground. Inspect also shows the signed body_y."),
+            (|s| &mut s.world_grid, d.world_grid, "World grid", "grid", "Draw the coordinate grid behind the scene."),
+            (|s| &mut s.offscreen_arrows, d.offscreen_arrows, "Off-screen arrows", "offscreen outside view", "Point towards entities outside the view. Recorded game arrows are unaffected."),
+            (|s| &mut s.origin, d.origin, "World origin (0, 0)", "zero", "Mark world zero or point towards it when outside the view."),
+            (|s| &mut s.geometry, d.geometry, "BSP lines", "geometry", "Show the BSP symbols placed on frame 2 of game."),
+            (|s| &mut s.waypoints, d.waypoints, "Waypoints", "trailnode", "Show the authored trailnode symbols."),
+            (|s| &mut s.frame2_other, d.frame2_other, "Other frame 2 guides", "shapes", "Show other shapes added or changed on the second game frame."),
+            (|s| &mut s.screen_shake, d.screen_shake, "Screen shake", "camera rotation", "Apply recorded camera rotation around its stage pivot."),
+        ];
+        let mut filtered = rows.iter().copied().filter(|(_, _, name, terms, _)| {
+            guide_query.is_empty() || attributes::matches_words(&guide_query, &format!("{name} {terms}"))
+        }).peekable();
+        if groups.is_empty() && filtered.peek().is_none() { return false; }
         let mut changed = false;
-        let mut header = egui::CollapsingHeader::new("Entity labels").id_salt("entity-labels");
+        let mut header = egui::CollapsingHeader::new(egui::RichText::new("Guides").strong())
+            .id_salt("display-guides").default_open(true);
         if !query.is_empty() { header = header.open(Some(true)); }
         header.show(ui, |ui| {
-            let d = defaults::settings();
-            if attack {
-                changed |= defaults::compact_checkbox(ui, &mut self.hitboxes, d.hitboxes, "Attack hitboxes")
-                    .on_hover_text("Show the recorded attack checks. Customise their appearance in Overlays.").changed();
-            }
-            if hurt {
-                changed |= defaults::compact_checkbox(ui, &mut self.hurt_targets, d.hurt_targets, "Hurtbox targets")
-                    .on_hover_text("Mark defenders’ ground positions during checks. Older recordings use tick samples. Click a cross to inspect the check.").changed();
+            for (value, default, name, _, hint) in filtered {
+                changed |= defaults::compact_checkbox(ui, value(self), default, name)
+                    .on_hover_text(hint).changed();
             }
             if groups.is_empty() { return; }
-            if attack || hurt { ui.separator(); }
-            if self.gameplay_only {
-                ui.weak("Turn off Gameplay only to see entity labels.");
-            } else {
-                ui.weak("These controls change text only. Expand a category to choose recorded types.")
-                    .on_hover_text(type_filters::COUNT_HELP);
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Show all").clicked() {
-                    self.show_all_labels();
-                    changed = true;
+            let mut labels = egui::CollapsingHeader::new("Entity labels").id_salt("entity-labels");
+            if !guide_query.is_empty() { labels = labels.open(Some(true)); }
+            labels.show(ui, |ui| {
+                if self.gameplay_only {
+                    ui.weak("Turn off Gameplay only to see entity labels.");
+                } else {
+                    ui.weak("These controls change text only. Expand a category to choose recorded types.")
+                        .on_hover_text(type_filters::COUNT_HELP);
                 }
-                if ui.small_button("Hide all").clicked() {
-                    self.hide_labels = true;
-                    changed = true;
-                }
-                if defaults::button(
-                    ui,
-                    self.hide_labels != d.hide_labels || self.hidden_labels != d.hidden_labels
-                        || !self.hidden_label_types.is_empty(),
-                    "Restore all entity label choices",
-                ) {
-                    self.hide_labels = d.hide_labels;
-                    self.hidden_labels.clone_from(&d.hidden_labels);
-                    self.hidden_label_types.clear();
-                    changed = true;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Show all").clicked() {
+                        self.show_all_labels();
+                        changed = true;
+                    }
+                    if ui.small_button("Hide all").clicked() {
+                        self.hide_labels = true;
+                        changed = true;
+                    }
+                    if defaults::button(
+                        ui,
+                        self.hide_labels != d.hide_labels || self.hidden_labels != d.hidden_labels
+                            || !self.hidden_label_types.is_empty(),
+                        "Restore all entity label choices",
+                    ) {
+                        self.hide_labels = d.hide_labels;
+                        self.hidden_labels.clone_from(&d.hidden_labels);
+                        self.hidden_label_types.clear();
+                        changed = true;
+                    }
+                });
+                for (key, label, kinds, search) in groups {
+                    let Some(kinds) = kinds else {
+                        changed |= self.label_checkbox(ui, key, label);
+                        continue;
+                    };
+                    let was_on = self.label_type_enabled(key);
+                    let mut on = was_on;
+                    let hint = if session::is_effect(key) || key == "damage" {
+                        "Select an effect in the scene to see its label. The game’s artwork stays visible."
+                    } else {
+                        "Show or hide labels without changing sprites, shadows or health bars."
+                    };
+                    if type_filters::row(ui, (key, kinds), &mut self.hidden_label_types, &mut on,
+                        &format!("{label} labels"), hint, &search, d.label_type_enabled(key),
+                        type_filters::Scope::Labels)
+                    {
+                        // A child can enable its parent without losing the other exclusions.
+                        if was_on != on { self.flip_category(key); }
+                        changed = true;
+                    }
                 }
             });
-            for (key, label, kinds, search) in groups {
-                let Some(kinds) = kinds else {
-                    changed |= self.label_checkbox(ui, key, label);
-                    continue;
-                };
-                let was_on = self.label_type_enabled(key);
-                let mut on = was_on;
-                let hint = if session::is_effect(key) || key == "damage" {
-                    "Select an effect in the scene to see its label. The game’s artwork stays visible."
-                } else {
-                    "Show or hide labels without changing sprites, shadows or health bars."
-                };
-                if type_filters::row(ui, (key, kinds), &mut self.hidden_label_types, &mut on,
-                    &format!("{label} labels"), hint, &search, d.label_type_enabled(key),
-                    type_filters::Scope::Labels)
-                {
-                    // A child can enable its parent without losing the other exclusions.
-                    if was_on != on { self.flip_category(key); }
-                    changed = true;
-                }
-            }
         });
         changed
     }

@@ -349,7 +349,18 @@ impl App {
 
     fn inspect_actor(&mut self, ui: &mut egui::Ui) {
         let mut chart = None;
+        let restore = |ui: &mut egui::Ui, settings: &mut Settings| {
+            let hidden = settings.hidden_placements.len();
+            if hidden > 0 && ui.small_button(format!("Restore hidden placements ({hidden})"))
+            .on_hover_text("Clear individual exclusions in this recording. Type filters stay unchanged.")
+            .clicked()
+            {
+                settings.hidden_placements.clear();
+                ui.ctx().request_repaint();
+            }
+        };
         let Some(mut id) = self.selected else {
+            restore(ui, &mut self.settings);
             ui.label("Click a marker, a label or a row in Entities to follow its values.");
             return;
         };
@@ -402,6 +413,9 @@ impl App {
         let mut jump = None;
         let mut load = None;
         let mut comparison = None;
+        if actor.is_none() {
+            restore(ui, &mut self.settings);
+        }
         if let Some(a) = actor {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(color(a), RichText::new(a.name()).strong().size(16.));
@@ -410,7 +424,9 @@ impl App {
                     ui.weak("Inactive");
                 }
             });
+            changed |= self.settings.selected_render_options(ui, a, self.info.as_deref());
             changed |= self.settings.selected_label_option(ui, a);
+            restore(ui, &mut self.settings);
             let pose = a.motion();
             if !pose.is_empty() {
                 ui.monospace(pose);

@@ -26,7 +26,7 @@ fn shot_flag(c: &Value) -> Option<bool> {
     flag(c)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum ShotRules {
     Standard,
     Extended,
@@ -44,7 +44,10 @@ impl ShotRules {
             ) => Self::Standard,
             // f_ProjectileHit at 2838..5063 also tests non-human shots
             // against enemies. 5063..5125 adds owner.noTargetPlayers.
-            Some("7405c34232258d1bd8dd6d1372dec86b0b98596d7618f62663e349512cfe8a75") => {
+            // Chaos Unleashed 4.0.7.4 also checks non-human shots against
+            // enemies (2439..4159), with the player band gated at 4205..4270.
+            Some("7405c34232258d1bd8dd6d1372dec86b0b98596d7618f62663e349512cfe8a75"
+                | "f3b14b8f35a213b6002e05a5af4a841134fa52b74cec40d00fdbff7fc3fe5922") => {
                 Self::Extended
             }
             // Refracted calls f_TeamCheck per candidate in both loops.
@@ -715,6 +718,7 @@ mod tests {
 
     #[test]
     fn arrow_bounds_survive_an_undefined_owner_flag() {
+        assert_eq!(ShotRules::from_digest(Some("f3b14b8f35a213b6002e05a5af4a841134fa52b74cec40d00fdbff7fc3fe5922")), ShotRules::Extended);
         // Minimal reproduction of tick 13954: an arrow with one unrotated
         // shape under its flipped root. The other child has no leaves.
         let nodes = node(0, 0, 45, 249, 15, -100.)

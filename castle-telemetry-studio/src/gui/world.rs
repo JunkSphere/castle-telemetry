@@ -988,7 +988,9 @@ impl Browser {
             if actor_art && !old && n.clip && plan.info[i].external
                 && n.parent.is_some_and(|p| tree.nodes[p].game && enabled[p])
                 && let Some(cat) = info.assets.as_deref()
-                && let Some(movie) = screens::mount_movie(&cat.manifest.movies, tree, i)
+                && let Some(movie) = screens::independent_movie(
+                    &cat.manifest.movies, tree, i, plan, settings.other_fx,
+                )
             {
                 self.movie_layers(
                     ui.ctx(), tree, i, &cat.manifest.movies, settings, layers,

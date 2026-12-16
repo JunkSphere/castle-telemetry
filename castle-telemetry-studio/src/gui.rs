@@ -92,6 +92,7 @@ struct Settings {
     origin: bool,
     world_grid: bool,
     position_markers: bool,
+    entity_circles: bool,
     offscreen_arrows: bool,
     view_legend: bool,
     artwork: bool,
@@ -117,6 +118,8 @@ struct Settings {
     hidden_labels: BTreeSet<String>,
     #[serde(skip)]
     hidden_types: type_filters::Exclusions,
+    #[serde(skip)]
+    hidden_placements: BTreeSet<(u32, u64)>,
     #[serde(skip)]
     hidden_label_types: type_filters::Exclusions,
     attributes: BTreeSet<Field>,
@@ -164,6 +167,7 @@ impl Default for Settings {
             origin: false,
             world_grid: false,
             position_markers: false,
+            entity_circles: false,
             offscreen_arrows: false,
             view_legend: false,
             artwork: true,
@@ -188,6 +192,7 @@ impl Default for Settings {
             gameplay_only: false,
             hidden_labels: BTreeSet::new(),
             hidden_types: Default::default(),
+            hidden_placements: Default::default(),
             hidden_label_types: Default::default(),
             attributes: health_fields(),
             by_slot: false,
@@ -1137,6 +1142,7 @@ impl App {
                     self.mod_choice=Default::default();
                     self.capture_open = false;
                     self.settings.hidden_types.clear();
+                    self.settings.hidden_placements.clear();
                     self.settings.hidden_label_types.clear();
                     self.info = Some(info);
                     self.global_requested = None;
@@ -1492,7 +1498,7 @@ impl App {
     }
     fn display_controls(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        changed |= self.settings.label_options(ui, &self.attribute_search, self.info.as_deref());
+        changed |= self.settings.guide_options(ui, &self.attribute_search, self.info.as_deref());
         let s = &mut self.settings;
         let searching=!self.attribute_search.trim().is_empty();
         let info = self.info.as_deref();
@@ -1510,8 +1516,6 @@ impl App {
             ("Animation and height",&mut s.characters,d.characters,"Character sprites","Draw embedded sprites with recorded equipment. Select an actor for a larger preview."),
             ("Animation and height",&mut s.animations,d.animations,"Character animations","Select the embedded pose at this tick. Uncheck to use the standing artwork."),
             ("Animation and height",&mut s.body_height,d.body_height,"Apply body height","Raise the body from the ground point. Uses the recorded body offset, falling back to body_y."),
-            ("Animation and height",&mut s.height_guides,d.height_guides,"Height guides","Draw a ground ring and a line to each airborne sprite above the other overlays."),
-            ("Animation and height",&mut s.height_values,d.height_values,"Height numbers","Show nonzero height above ground on the map. Inspect shows the signed body_y as well."),
             ("Animation and height",&mut s.motion,d.motion,"Facing and frames","Show the facing direction and both recorded frame counters."),
             ("Combat and effects",&mut s.projectiles,d.projectiles,"Projectiles","Live shots in the FX pool. Requires a recording with projectile samples."),
             ("Combat and effects",&mut s.boomerang_trails,d.boomerang_trails,"Boomerang trails","Fading copies behind each throw."),
@@ -1531,21 +1535,12 @@ impl App {
             ("Scenery and HUD",&mut s.hud,d.hud,"HUD","Draw the recorded screen display list over the camera."),
             ("Scenery and HUD",&mut s.hud_values,d.hud_values,"HP telemetry overlay","Separate overlay with internal health and notices for unrecorded tally values."),
             ("Scenery and HUD",&mut s.menus,d.menus,"Lobby and menus","Show captured lobby and menu screens in the absence of a gameplay world."),
-            ("Camera and guides",&mut s.camera,d.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
-            ("Camera and guides",&mut s.screen_shake,d.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
-            ("Camera and guides",&mut s.world_grid,d.world_grid,"World grid","Draw the coordinate grid behind the scene."),
-            ("Camera and guides",&mut s.position_markers,d.position_markers,"Position markers","Show ground markers and the white circle around the selected entity."),
-            ("Camera and guides",&mut s.offscreen_arrows,d.offscreen_arrows,"Off-screen arrows","Point towards entities outside the view. Recorded game arrows are unaffected."),
-            ("Camera and guides",&mut s.origin,d.origin,"World origin (0, 0)","Mark world zero. When outside the view an arrow points toward it."),
-            ("Camera and guides",&mut s.geometry,d.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
-            ("Camera and guides",&mut s.waypoints,d.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
-            ("Camera and guides",&mut s.frame2_other,d.frame2_other,"Other frame 2 guides","Show other shapes added or changed on the second game frame."),
             ("Readouts",&mut s.view_legend,d.view_legend,"View legend","Show the actor key and view width at the bottom of the scene."),
             ("Readouts",&mut s.health,d.health,"Health bars",""),
             ("Readouts",&mut s.labels,d.labels,"Entity IDs",""),
             ("Readouts",&mut s.player_inputs,d.player_inputs,"Player inputs","Buttons the game read from each player on this tick."),
         ];
-        for group in ["Actors and items","Animation and height","Combat and effects","Scenery and HUD","Camera and guides","Readouts"] {
+        for group in ["Actors and items","Animation and height","Combat and effects","Scenery and HUD","Readouts"] {
             let all = attributes::matches_words(&self.attribute_search,group);
             let mut rows=choices.iter_mut().filter(|(g,_,_,label,_)|*g==group && (all || attributes::matches_words(&self.attribute_search, label)
                 || (searching && type_filters::types(info, label)
@@ -1561,14 +1556,12 @@ impl App {
                         "Boomerang trails" => "trail afterimage",
                         "Player inputs" => "buttons controls keys",
                         "Apply body height" => "body_y elevation",
-                        "Off-screen arrows" => "offscreen entities outside view",
-                        "Position markers" => "circles rings selected entity highlight",
                         _ => "",
                     },
                 ))).peekable();
             if rows.peek().is_none(){continue}
             let mut header=egui::CollapsingHeader::new(egui::RichText::new(group).strong())
-                .id_salt(("display-group",group)).default_open(matches!(group,"Actors and items"|"Camera and guides"));
+                .id_salt(("display-group",group)).default_open(group == "Actors and items");
             if searching {header=header.open(Some(true));}
             header.show(ui,|ui|{
                 for (_,value,default,label,hint) in rows {
@@ -2158,7 +2151,7 @@ impl App {
                             (shake.0, ground),
                         );
                     }
-                } else if positions && !shot {
+                } else if !clean && self.settings.entity_circles && !shot {
                     painter.circle_filled(
                         ground,
                         6.,
@@ -2208,7 +2201,7 @@ impl App {
                         body = mesh.calc_bounds();
                         painter.add(egui::Shape::mesh(mesh));
                     } else {
-                        if positions && actor.role() != "animal" {
+                        if !clean && self.settings.entity_circles && !shot && actor.role() != "animal" {
                             painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
                         }
                         if let Some(rect) = layered_sprite(
@@ -2863,7 +2856,7 @@ impl App {
                     ui.strong("Art library");
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, pause menu, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
                     ui.label("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices.");
-                    ui.label("In Display → Entity labels, expand a category to choose recorded types. Search by name or add “labels” to find only label options. Label choices leave sprites and health bars unchanged.");
+                    ui.label("In Display → Guides → Entity labels, expand a category to choose recorded types. Search by name or add “labels” to find only label options. Label choices leave sprites and health bars unchanged.");
                     ui.label("In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on.");
                     ui.separator();
                     ui.strong("Inspect an enemy or a slot");
@@ -4131,6 +4124,24 @@ mod tests {
         app.cursor=1;
         let out=frame(&ctx,&mut app,vec![]);
         label_pos(&out,"No capture flags on this tick.");
+    }
+
+    #[test]
+    fn guide_search_keeps_black_circles_separate_from_selection_and_hitboxes() {
+        let (ctx, mut app) = fixture();
+        app.settings = Settings::default();
+        app.settings.position_markers = true;
+        app.attribute_search = "black circles".into();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Guides");
+        click(&ctx, &mut app, label_pos(&out, "Entity circles"));
+        assert!(app.settings.entity_circles && app.settings.position_markers);
+        app.attribute_search = "hurt boxes".into();
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Hurtbox targets"));
+        assert!(app.settings.hurt_targets && !app.settings.hitboxes);
+        assert!(app.settings.hide_labels && app.settings.entity_circles);
     }
 
     #[test]
