@@ -15,6 +15,8 @@
 
 ### Display and hitboxes
 
+- **Display → Guides** brings together camera bounds, attack hitboxes, hurtbox targets, height, grid, markers and **Entity labels**. **Entity circles** controls the black dots independently of the white selection ring.
+- In **Inspect**, hide a single placement or every instance of its type. Bringing the type back keeps individual exclusions. Changing the selected enemy leaves label positions in place.
 - **Entity labels** expands by recorded type. You can hide labels for a single effect while keeping its artwork. Counts show how many distinct instances of each type appeared across the recording.
 - **Attack hitboxes** shows depth when the recorded check or a verified script establishes the range. Studio recognises Chaos Unleashed magic jump checks and labels splash checks that use the melee routine. Empty melee checks have their own count.
 - **Hurtbox targets** marks the recorded ground position of each checked defender. With the new recorder, Studio can mark the position at the check. Older logs may show a labelled tick sample. The cross does not imply a collision radius.

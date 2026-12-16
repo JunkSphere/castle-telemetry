@@ -49,14 +49,15 @@ fn stage_score(tree: &Tree, base: usize, stage: &[artwork::Placement]) -> usize 
     score
 }
 
-// Mounts are independent children of the game, with no entity of their own.
-// The loader's symbol belongs to the parent movie. Match its entire current
-// stage instead, including each direct clip's timeline length. A rider's
-// "horse" attribute disappears on dismount while the mount stays on screen.
-pub(super) fn mount_movie<'a>(
+// A dismounted animal or a detached character part can have its own
+// display branch without an entity. The loader ID belongs to the level.
+// Match the recorded stage, including each direct clip's timeline length.
+pub(super) fn independent_movie<'a>(
     movies: &'a BTreeMap<String, World>,
     tree: &Tree,
     base: usize,
+    plan: &Plan,
+    other_fx: bool,
 ) -> Option<&'a str> {
     let root = tree.nodes.get(base)?;
     if !root.clip || !root.visible || root.life == 0 || root.depth < 0
@@ -64,12 +65,20 @@ pub(super) fn mount_movie<'a>(
     {
         return None;
     }
+    let allow_effect = other_fx && !plan.claimed.contains(&(root.life, root.depth));
     let mut matched = None;
     for (key, world) in movies {
-        if !key.starts_with("@mount-") || world.stage.len() != usize::from(root.total) {
+        let character = matches!(key.as_str(), "@player" | "@player_new");
+        if world.stage.len() != usize::from(root.total)
+            || !(key.starts_with("@mount-") || character && allow_effect)
+        {
             continue;
         }
         let stage = world.stage.get(usize::from(root.frame - 1))?;
+        // Inactive player slots can contain a single persistent waterbox.
+        if character && stage.len() < 2 {
+            continue;
+        }
         let recorded = tree.nodes[base + 1..].iter()
             .take_while(|n| n.level > root.level)
             .filter(|n| n.parent == Some(base))
@@ -1472,12 +1481,13 @@ mod capture_tests {
             at, plan: Plan::build(scene.world.as_ref().unwrap(), &level, &d.records),
             tree: level, legacy: false, status: "",
         }));
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let rendered = browser.view(
                 ui, &scene, &d, &Info::default(), &settings, None, &HiddenActors::default(),
             );
             assert_eq!(rendered.captions.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), labels);
         });
+        output.textures_delta.clear();
         assert_eq!(draw(&mut browser, &d), [5, 7]);
         // Legacy screen-only fields must survive even with a level tree.
         d.records.retain(|v| v["tree"] == "screen_tree");
@@ -1513,17 +1523,69 @@ mod capture_tests {
             ],
             ..Default::default()
         };
-        assert_eq!(mount_movie(&movies, &tree, 1), Some("@mount-test"));
+        assert_eq!(independent_movie(&movies, &tree, 1, &Plan::default(), false), Some("@mount-test"));
         tree.nodes[3].total = 15;
-        assert!(mount_movie(&movies, &tree, 1).is_none());
+        assert!(independent_movie(&movies, &tree, 1, &Plan::default(), false).is_none());
         tree.nodes[1].frame = 2;
         tree.nodes[3] = clip(3, 34, 1);
-        assert!(mount_movie(&movies, &tree, 1).is_none());
+        assert!(independent_movie(&movies, &tree, 1, &Plan::default(), false).is_none());
         tree.nodes.push(clip(18, 35, 1));
-        assert_eq!(mount_movie(&movies, &tree, 1), Some("@mount-test"));
+        assert_eq!(independent_movie(&movies, &tree, 1, &Plan::default(), false), Some("@mount-test"));
         movies.insert("@mount-other".into(), w);
-        assert!(mount_movie(&movies, &tree, 1).is_none());
-        assert!(mount_movie(&BTreeMap::new(), &tree, 1).is_none());
+        assert!(independent_movie(&movies, &tree, 1, &Plan::default(), false).is_none());
+        assert!(independent_movie(&BTreeMap::new(), &tree, 1, &Plan::default(), false).is_none());
+    }
+
+    #[test]
+    fn detached_character_branch_uses_recorded_shape_once_without_an_entity() {
+        let place = |id, depth, name: &str| -> artwork::Placement {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "depth":depth, "name":name, "mask":0,
+                "transform":[1,0,0,1,0,0],
+                "tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}
+            })).unwrap()
+        };
+        let mut w = World { stage: vec![vec![]; 4], ..Default::default() };
+        w.stage[2] = vec![place(1, 1, "shadow"), place(2, 5, "body")];
+        w.clips.insert(1, vec![vec![]]);
+        w.clips.insert(2, vec![vec![], vec![place(3, 1, "")]]);
+        w.shapes.insert(3, serde_json::from_value(serde_json::json!({
+            "tag": 2, "bounds": [0., 0., 400., 200.],
+            "data": "r0100000000001015400001e064384c8e09c3873800"
+        })).unwrap());
+        let mut movies = BTreeMap::from([("@player".into(), w.clone())]);
+        let mut tree = Tree::default();
+        tree.nodes = vec![
+            Node { game: true, clip: true, ..sample_node() },
+            Node { parent: Some(0), level: 1, clip: true, frame: 3, total: 4,
+                life: 33, depth: 42, ..sample_node() },
+            Node { parent: Some(1), level: 2, clip: true, frame: 1, total: 1,
+                symbol: 1, depth: -16383, ..sample_node() },
+            Node { parent: Some(1), level: 2, clip: true, frame: 2, total: 2,
+                symbol: 2, depth: -16379, ..sample_node() },
+            Node { parent: Some(3), level: 3, symbol: 3, depth: -16383, order: 42,
+                ..sample_node() },
+        ];
+        let level = World::default();
+        let plan = Plan::build(&level, &tree, &[]);
+        assert!(independent_movie(&movies, &tree, 1, &plan, false).is_none());
+        let stem = independent_movie(&movies, &tree, 1, &plan, true).unwrap();
+        assert_eq!(stem, "@player");
+        let mut layers = Vec::new();
+        assert!(Browser::default().movie_layers(
+            &egui::Context::default(), &tree, 1, &movies, &Settings::default(),
+            &mut layers, 0, false, Some(stem), None,
+        ));
+        assert_eq!(layers.len(), 1);
+        assert_eq!((layers[0].depth, layers[0].placement), (42, 4));
+        assert_eq!(layers[0].matrix, tree.nodes[4].matrix);
+        let actor = serde_json::json!({
+            "event":"entity","role":"enemy","allocation_cookie":33,"display_depth":42
+        });
+        let owned = Plan::build(&level, &tree, &[actor]);
+        assert!(independent_movie(&movies, &tree, 1, &owned, true).is_none());
+        movies.insert("@player_new".into(), w);
+        assert!(independent_movie(&movies, &tree, 1, &plan, true).is_none());
     }
 
     #[test]

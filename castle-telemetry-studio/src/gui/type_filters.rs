@@ -32,22 +32,91 @@ pub(super) enum Scope {
 
 pub(super) const COUNT_HELP: &str = "The number in brackets counts distinct recorded instances of this type across the entire recording. An instance seen over many ticks counts once. This is not a cast count. The number is omitted if an instance ID is missing.";
 
+fn placement(actor: Actor<'_>) -> Option<(u32, u64)> {
+    match actor.id {
+        attributes::Identity::Tracked { context, uid } => Some((context, uid)),
+        attributes::Identity::Sample { .. } => None,
+    }
+}
+
+fn artwork_group<'a>(actor: Actor<'a>) -> &'a str {
+    if actor.boss_name().is_some() {
+        "boss"
+    } else {
+        session::visual_group(actor.record, actor.appearance())
+    }
+}
+
 impl Settings {
     pub(super) fn render_actor(&self, actor: Actor<'_>) -> bool {
-        if !self.visible(actor) {
+        if !self.visible(actor)
+            || (!self.hidden_placements.is_empty()
+                && placement(actor).is_some_and(|key| self.hidden_placements.contains(&key)))
+        {
             return false;
         }
         if self.hidden_types.is_empty() {
             return true;
         }
-        let group = if actor.boss_name().is_some() {
-            "boss"
-        } else {
-            session::visual_group(actor.record, actor.appearance())
-        };
-        !self.hidden_types.get(group).is_some_and(|hidden| {
+        !self.hidden_types.get(artwork_group(actor)).is_some_and(|hidden| {
             hidden.contains(&session::visual_type(actor.record, actor.appearance()))
         })
+    }
+
+    pub(super) fn selected_render_options(
+        &mut self, ui: &mut egui::Ui, actor: Actor<'_>, info: Option<&Info>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(key) = placement(actor) {
+            let mut show = !self.hidden_placements.contains(&key);
+            if defaults::compact_checkbox(ui, &mut show, true, "Show this placement")
+                .on_hover_text("Only this recorded instance, across ticks. The type filter also applies.")
+                .changed()
+            {
+                if show {
+                    self.hidden_placements.remove(&key);
+                } else {
+                    self.hidden_placements.insert(key);
+                }
+                changed = true;
+            }
+        } else {
+            ui.weak("No recorded ID for individual visibility.");
+        }
+
+        let group = artwork_group(actor);
+        let Some(kinds) = info.and_then(|i| i.visual_types.get(group)) else { return changed };
+        let id = session::visual_type(actor.record, actor.appearance());
+        let Some(title) = kinds.get(&id) else { return changed };
+        let d = defaults::settings();
+        let (on, default) = match group {
+            "player" => (&mut self.players, d.players),
+            "enemy" => (&mut self.enemies, d.enemies),
+            "boss" => (&mut self.bosses, d.bosses),
+            "ally" => (&mut self.allies, d.allies),
+            "animal" => (&mut self.animals, d.animals),
+            "drop" => (&mut self.drops, d.drops),
+            "projectile" => (&mut self.projectiles, d.projectiles),
+            "splash" => (&mut self.splash, d.splash),
+            "magic_jump" => (&mut self.magic_jump, d.magic_jump),
+            "aura" => (&mut self.aura, d.aura),
+            "boomerang_trail" => (&mut self.boomerang_trails, d.boomerang_trails),
+            "impact" => (&mut self.impacts, d.impacts),
+            "explosion" => (&mut self.explosions, d.explosions),
+            "dust" => (&mut self.dust, d.dust),
+            "fx" => (&mut self.other_fx, d.other_fx),
+            "damage" => (&mut self.damage_numbers, d.damage_numbers),
+            _ => return changed,
+        };
+        let mut show = *on && !self.hidden_types.get(group).is_some_and(|set| set.contains(&id));
+        if defaults::compact_checkbox(ui, &mut show, default, &format!("Show all {title}"))
+            .on_hover_text(format!("Show or hide all placements of {title}. Individually hidden placements stay hidden.\n{COUNT_HELP}"))
+            .changed()
+        {
+            set_child(on, &mut self.hidden_types, group, kinds, &id, show);
+            changed = true;
+        }
+        changed
     }
 
     pub(super) fn reset_type_filter(&mut self, action: &str) {
@@ -183,6 +252,67 @@ pub(super) fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspect_placement_and_type_switches_are_independent_and_reversible() {
+        let mut detail = session::Detail {
+            context: 10, tick: 12, rng: vec![], state: None, state_phase: String::new(),
+            records: [(7, "impact1"), (8, "impact1"), (9, "impact2")].into_iter()
+                .map(|(uid, label)| serde_json::json!({
+                    "event":"entity","role":"impact","uid":uid,"fx_label":label
+                })).collect(),
+        };
+        let mut info = Info::default();
+        info.visual_types.insert("impact".into(), Kinds::from([
+            ("FX · impact1".into(), "impact1 (2)".into()),
+            ("FX · impact2".into(), "impact2 (1)".into()),
+        ]));
+        let mut settings = Settings::default();
+        settings.hidden_label_types.insert("impact".into(), BTreeSet::from(["FX · impact2".into()]));
+        let original = settings.clone();
+        let ctx = egui::Context::default();
+        let actors = attributes::actors(&detail);
+        let frame = |s: &mut Settings, events| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                ui.set_width(230.);
+                s.selected_render_options(ui, actors[0], Some(&info));
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let click = |s: &mut Settings, text: &str| {
+            let _ = frame(s, vec![]);
+            let out = frame(s, vec![]);
+            let pos = out.shapes.iter().find_map(|shape| {
+                let egui::Shape::Text(t) = &shape.shape else { return None };
+                (t.galley.text() == text).then(|| t.visual_bounding_rect().center())
+            }).unwrap_or_else(|| panic!("Missing {text}"));
+            let button = |pressed| egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(s, vec![egui::Event::PointerMoved(pos), button(true)]);
+            let _ = frame(s, vec![button(false)]);
+        };
+        let visible = |s: &Settings| actors.iter().map(|a| s.render_actor(*a)).collect::<Vec<_>>();
+        click(&mut settings, "Show this placement");
+        assert_eq!(visible(&settings), [false, true, true]);
+        assert!(!serde_json::to_string(&settings).unwrap().contains("hidden_placements"));
+        click(&mut settings, "Show all impact1 (2)");
+        assert_eq!(visible(&settings), [false, false, true]);
+        assert!(settings.hidden_types["impact"].contains("FX · impact1"));
+        click(&mut settings, "Show all impact1 (2)");
+        assert_eq!(visible(&settings), [false, true, true]);
+        click(&mut settings, "↺");
+        assert_eq!(visible(&settings), [true, true, true]);
+        click(&mut settings, "Show all impact1 (2)");
+        click(&mut settings, "↺");
+        assert!(settings == original);
+        settings.hidden_placements.insert((10, 7));
+        detail.tick += 1;
+        assert!(!settings.render_actor(attributes::actors(&detail)[0]));
+        detail.context += 1;
+        assert!(settings.render_actor(attributes::actors(&detail)[0]));
+    }
 
     #[test]
     fn parent_default_restores_filtered_out_children_only_in_its_group() {

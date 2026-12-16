@@ -198,6 +198,10 @@ impl App {
             &mut self.settings.hidden_label_types,
             &mut other.settings.hidden_label_types,
         );
+        mem::swap(
+            &mut self.settings.hidden_placements,
+            &mut other.settings.hidden_placements,
+        );
         mem::swap(&mut self.recorder, &mut other.recorder);
         mem::swap(&mut self.prefs, &mut other.prefs);
         mem::swap(&mut self.home_icon, &mut other.home_icon);
@@ -578,7 +582,10 @@ mod tests {
         }
         app.cursor = 5;
         app.playing = true;
+        app.settings.hidden_placements.insert((1, 10));
         app.select_document(&ctx, 2, false);
+        assert!(app.settings.hidden_placements.is_empty());
+        assert!(app.document(0).settings.hidden_placements.contains(&(1, 10)));
         assert_eq!(app.cursor, 11);
         assert_eq!(app.center, [1., 2.]);
         assert!(!app.document(0).playing);
