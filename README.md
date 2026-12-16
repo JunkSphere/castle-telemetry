@@ -1,6 +1,6 @@
 # Castle Telemetry
 
-**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.7 features](RELEASE_NOTES.md) · [0.7.8 preview guide](START_HERE.md) · [Build from source](BUILDING.md)
+**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [Changelog](CHANGELOG.md) · [0.7.8 preview guide](START_HERE.md) · [Build from source](BUILDING.md)
 
 Analyse a Castle Crashers play session tick by tick.
 
