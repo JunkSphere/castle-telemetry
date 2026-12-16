@@ -328,7 +328,8 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
         cache[key]=e;
     }
     if(!line(f,encode(e,++sequence)))return false;
-    if((e.kind==Kind::Appearance||(e.kind==Kind::Entity&&(e.flags&(AnimalBit|DropBit|ProjectileBit|EffectBits)))) && artwork.enabled()) {
+    if(e.kind==Kind::Context||e.kind==Kind::Appearance||
+       (e.kind==Kind::Entity&&(e.flags&(AnimalBit|DropBit|ProjectileBit|EffectBits)))) {
         // Writer thread only. Use the same bounded, read-only file index as
         // the level path. No script text is used as a filesystem path.
         static std::set<std::string> checked;
@@ -339,6 +340,9 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
             return line(f,"{\"event\":\"actor_source\",\"pak\":"+quoted(key.c_str())+
                 (hash.size()==64?",\"sha256\":" : ",\"status\":")+quoted(hash.c_str())+"}\n");
         };
+        // Even a menu-only recording can be matched against MAIN. The checked
+        // set also covers later contexts and the first appearance below.
+        if(e.kind==Kind::Context)return record("main");
         if(e.kind==Kind::Entity)return record(e.flags&AnimalBit?"animals":"fx");
         if(!record("player")||!record("player_new")||!record("main"))return false;
         const auto& family=e.values[e.values[14].string_status==1?14:12];
@@ -357,7 +361,7 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
             }
         }
     }
-    if(e.kind==Kind::SceneState && e.scene_status==SceneStatus::Loaded && artwork.enabled()){
+    if(e.kind==Kind::SceneState && e.scene_status==SceneStatus::Loaded){
         const auto evidence=artwork.observe(e.name,e.values[0].text,hash_file);
         if(!evidence.empty()){
             std::string row="{\"event\":\"art_source\",\"scene\":"+quoted(e.name)+
@@ -567,7 +571,7 @@ DWORD WINAPI worker(void*) {
     const bool flushed=f->flush();
     const bool closed=f->close();
     uint64_t remaining=0;
-    if(!space.stopped && available(remaining) && DiskGuard::can_copy(remaining,f->written()+32))
+    if(artwork.enabled() && !space.stopped && available(remaining) && DiskGuard::can_copy(remaining,f->written()+32))
         artwork.finish(logpath,normal_exit_seen.load(),drained && flushed && closed && !file_errors.load());
     return 0;
 }

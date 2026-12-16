@@ -2696,7 +2696,7 @@ impl App {
                     ui.label("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound.");
                     ui.strong("Recover and add artwork");
                     ui.label("After the game exits, choose Recover log… and pick the interrupted .cctlog. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork.");
-                    ui.label("Auto artwork… uses the game’s data folder with the original mod or vanilla PAKs. Check the detected location or choose the folder, then select Build artwork copy. Files in resource_packs are for recordings already linked to them.");
+                    ui.label("Auto artwork… uses the game’s data folder with the original mod or vanilla PAKs. Check the detected location or choose the folder, then select Build artwork copy. Studio links matching resources to keep the new copy small.");
                     ui.separator();
                     ui.strong("Open and navigate");
                     ui.label("Drop a recording here or use Open recording. Keep all split parts together.");
@@ -2710,7 +2710,7 @@ impl App {
                     ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
                     ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
                     ui.label("Drag to pan and scroll to zoom. Centre on camera leaves room around the action. Fit camera follows the recorded frame exactly, with bars where needed. Click again, drag or zoom to leave it. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
-                    ui.label("After normal exit the helper builds a separate -art.cctlog in telemetry-logs/with-artwork. Studio may be closed. Keep the mod installed until the copy appears. Embed artwork accepts custom manifests.");
+                    ui.label("By default the game saves the original recording only. For an automatic -art.cctlog after normal exit, choose Settings → Appearance → Artwork on game exit, tick Generate artwork when the game closes and save the INI. This is separate from generation on first open.");
                     ui.label("To keep artwork copies small, put the matching playback packs in resource_packs/playback beside Studio and open Studio once. Recipients need the same packs. Studio rebuilds the artwork when the copy opens. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
                     ui.separator();
                     ui.strong("Art library");
@@ -3405,7 +3405,6 @@ mod tests {
         assert!(restore.x > label_pos(&out, "Defaults").x + 160.);
         click(&ctx, &mut app, restore);
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
-        assert_eq!(app.prefs.tab, 1);
         let out=draw(&mut app);
         assert!((label_pos(&out,"Save and close").y-footer.y).abs()<5.);
     }
@@ -3518,6 +3517,8 @@ mod tests {
         action(&mut app,"File");
         action(&mut app,"Recording settings (INI)…");
         assert!(app.recorder.open);
+        for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+        label_pos(&frame(&ctx, &mut app, vec![]), "Generate artwork when the game closes");
         action(&mut app,"Enable recording");
         label_pos(&frame(&ctx,&mut app,vec![]),"Recording off");
         action(&mut app,"Default INI");

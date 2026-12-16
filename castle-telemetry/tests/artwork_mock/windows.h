@@ -21,7 +21,7 @@ struct PROCESS_INFORMATION {HANDLE hProcess,hThread;};
 using Node=std::pair<std::wstring,DWORD>;
 inline std::map<std::wstring,std::vector<Node>> tree;
 inline std::wstring helper,launched;
-inline int setting=1;
+inline std::map<std::wstring,DWORD> settings;
 inline DWORD tick=1;
 inline unsigned launched_count=0;
 inline DWORD helper_attr=FILE_ATTRIBUTE_NORMAL;
@@ -34,7 +34,11 @@ inline DWORD GetEnvironmentVariableW(const wchar_t* name,wchar_t* buf,DWORD size
     std::wcscpy(buf,local_app_data.c_str());
     return local_app_data.size();
 }
-inline DWORD GetPrivateProfileIntW(const wchar_t*,const wchar_t*,int,const wchar_t*){return setting;}
+inline DWORD GetPrivateProfileIntW(const wchar_t* section,const wchar_t* key,int fallback,const wchar_t*){
+    assert(std::wcscmp(section,L"telemetry")==0);
+    const auto it=settings.find(key);
+    return it==settings.end()?DWORD(fallback):it->second;
+}
 inline DWORD GetFileAttributesW(const wchar_t* path){
     if(path==helper)return helper_attr;
     if(path==update_marker)return marker_attr;

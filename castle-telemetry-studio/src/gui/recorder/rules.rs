@@ -35,7 +35,7 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
                 | "player_names"
                 | "sounds"
                 | "flush_ms"
-                | "auto_artwork"
+                | "auto_artwork_on_exit"
                 | "diagnostic_properties"
         ) {
             return Some("Paranoid mode overrides this setting.");

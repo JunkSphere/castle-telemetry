@@ -175,6 +175,28 @@ impl Draft {
 mod tests {
     use super::*;
     #[test]
+    fn exit_artwork_requires_fresh_opt_in_without_rewriting_legacy_settings() {
+        let key = "auto_artwork_on_exit";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        assert!(!Draft::new(None).unwrap().on(key));
+        for old in ["", "auto_artwork=0\r\n", "auto_artwork=1\r\n"] {
+            let original = format!("[telemetry]\r\n{old}enabled=1\r\ncustom=keep\r\n");
+            fs::write(&path, &original).unwrap();
+            let mut draft = Draft::new(Some(path.clone())).unwrap();
+            assert!(!draft.on(key) && !draft.dirty());
+            assert_eq!(draft.preview().unwrap(), original);
+            draft.values.insert(key.into(), "1".into());
+            draft.save(&path).unwrap();
+            assert!(Draft::new(Some(path.clone())).unwrap().on(key));
+            assert_eq!(draft.preview().unwrap(), format!("{original}{key}=1\r\n"));
+            draft.reset_rule(key);
+            draft.save(&path).unwrap();
+            assert!(!draft.on(key));
+            assert_eq!(draft.preview().unwrap(), format!("{original}{key}=0\r\n"));
+        }
+    }
+    #[test]
     fn disable_and_reenable_with_no_collateral_edits() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join(NAME);
