@@ -4,7 +4,7 @@
 
 ## 0.8.2 (unreleased)
 
-- In **Settings → Appearance → Presets**, press **Up** or **Down** to browse. The list scrolls with the highlight. **Enter** applies the highlighted palette and keeps the list open. **Escape** closes the list.
+- All Studio dropdowns support **Up** and **Down**. The highlight skips disabled choices and scrolls into view. **Enter** selects the highlighted choice. **Escape** closes the dropdown without applying a pending choice. The **Presets** list stays open after each selection so you can compare colours.
 
 ## 0.8.1
 
