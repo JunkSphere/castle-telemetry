@@ -11,6 +11,7 @@
 - **Settings → Recordings → Cache artwork when the game closes** is off by default. Confirm the suggested cache folder or choose another. With both 0.7.9 game plugins installed, the helper can use Studio’s packs to cache artwork for completed logs after a normal exit, even with Studio closed. It leaves the original recording unchanged and creates no separate artwork copy.
 - Each loading tab explains what Studio is doing. **Cancel** stops that load without interrupting other tabs. Cancelling artwork preparation keeps the original recording open.
 - **Targeting** now collapses. **Current prey** identifies the targeted player by name and slot when available. Other actor references use the same matching rules. **Inspect** keeps the raw prey reference and now shows the recorded `body_y` separately from the displayed height.
+- **Sounds → Restart music mid-level** is off by default. Starting or resuming playback waits for the next recorded music cue. Continuous playback still plays recorded cues when a visual frame is skipped.
 - The guides explain where visual fallbacks and music timing can differ from the original session.
 
 ### Display and hitboxes
@@ -20,6 +21,9 @@
 - **Entity labels** expands by recorded type. You can hide labels for a single effect while keeping its artwork. Counts show how many distinct instances of each type appeared across the recording.
 - **Attack hitboxes** shows depth when the recorded check or a verified script establishes the range. Studio recognises Chaos Unleashed magic jump checks and labels splash checks that use the melee routine. Empty melee checks have their own count.
 - **Hurtbox targets** marks the recorded ground position of each checked defender. With the new recorder, Studio can mark the position at the check. Older logs may show a labelled tick sample. The cross does not imply a collision radius.
+- Select an item wheel in **Art → HUD → Screen** to hide one wheel or every wheel while leaving the player visible.
+- The recorder recognises pause menus by their recorded stage layout even when the sound properties are unavailable. Update the recorder and make a new recording for pauses that earlier versions missed.
+- Studio draws detached character effects that still have a matching recorded animation after they leave the entity list.
 - Fixed duplicated map captions when the same text field was captured in the level and HUD. Artwork caching now finds skies behind placeholder clips, including the sky in `s_level4`.
 
 ### Settings and updates

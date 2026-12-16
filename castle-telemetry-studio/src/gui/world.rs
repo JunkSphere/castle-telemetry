@@ -11,6 +11,8 @@ mod library;
 mod ownership;
 #[path = "screens.rs"]
 mod screens;
+#[path = "item_wheel.rs"]
+mod item_wheel;
 pub(super) use ownership::prominent;
 use ownership::{ActorKey, Plan, name};
 type Key = (u16, u16, usize);
@@ -191,6 +193,7 @@ pub(super) struct Browser {
     pub(super) hud_tab: bool,
     sky_selected: bool,
     hud: MovieLibrary,
+    wheels: item_wheel::Wheels,
     pause: MovieLibrary,
     pause_selected: bool,
     screen_sample: Option<((u32, u64), Option<Arc<Tree>>)>,
@@ -226,20 +229,23 @@ impl Layer {
         transform: &impl Fn(f64, f64) -> Pos2,
     ) -> Option<usize> {
         let id = self.pick?;
+        self.hit(pos, transform).then_some(id)
+    }
+    fn hit(&self, pos: Pos2, transform: &impl Fn(f64, f64) -> Pos2) -> bool {
         let [o, x, _, y] = self.corners(transform);
         let (a, b, q) = (x - o, y - o, pos - o);
         let cross = |u: Vec2, v: Vec2| u.x * v.y - u.y * v.x;
         let d = cross(a, b);
         if d.abs() < 0.0001 {
-            return None;
+            return false;
         }
         let (u, v) = (cross(q, b) / d, cross(a, q) / d);
         if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
-            return None;
+            return false;
         }
         let [w, h] = self.tile.image.resolution();
         let i = (v * h as f32) as usize * w + (u * w as f32) as usize;
-        (f32::from(*self.tile.alpha.get(i)?) * self.opacity > 8.).then_some(id)
+        self.tile.alpha.get(i).is_some_and(|&a| f32::from(a) * self.opacity > 8.)
     }
     fn corners(&self, transform: &impl Fn(f64, f64) -> Pos2) -> [Pos2; 4] {
         let [l, t, r, b] = self.tile.rect;
@@ -348,6 +354,7 @@ impl Browser {
                 sound_tab: self.sound_tab,
                 hud_tab: self.hud_tab,
                 hud: std::mem::take(&mut self.hud),
+                wheels: std::mem::take(&mut self.wheels),
                 pause: std::mem::take(&mut self.pause),
                 pause_selected: self.pause_selected,
                 map_preview: self.map_preview,
@@ -853,6 +860,7 @@ impl Browser {
         visible_area: Option<ViewArea>,
         hidden: &HiddenActors,
     ) -> Rendered {
+        self.wheels.begin(d);
         let mut rendered = Rendered::with_hidden(hidden);
         let Some(w) = &scene.world else {
             return rendered;

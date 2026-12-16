@@ -67,6 +67,7 @@ struct Settings {
     muted_sounds: BTreeSet<String>,
     sound_key_preview: bool,
     match_sound_speed: bool,
+    restart_music_mid_level: bool,
     show_artwork_notice: bool,
     audio_gain:f32,
     ui: preferences::Layout,
@@ -143,6 +144,7 @@ impl Default for Settings {
             muted_sounds: BTreeSet::new(),
             sound_key_preview: true,
             match_sound_speed: false,
+            restart_music_mid_level: false,
             show_artwork_notice: true,
             audio_gain:0.55,
             limit: parts::DEFAULT_LIMIT,
@@ -1211,7 +1213,7 @@ impl App {
             && let Some(info) = self.info.as_ref()
             && let Some(t) = self.indices.get(self.cursor).and_then(|&i| info.ticks.get(i))
         {
-            self.audio.play(info, self.context, t.tick, self.settings.audio_gain, &self.settings.muted_sounds);
+            self.audio.play(info, self.context, t.tick, &self.settings);
         }
         self.play_at = Instant::now();
         self.play_cursor = self.cursor;
@@ -1984,8 +1986,20 @@ impl App {
                 paper,
             );
         }
+        let wheel_pos = response.interact_pointer_pos().filter(|pos| {
+            self.settings.ui.art_click && response.clicked() && rect.contains(*pos)
+                && (response.double_clicked()
+                    || (self.world.open && self.world.hud_tab && !self.world.sound_tab))
+        });
+        let mut wheel_hit = None;
+        let mut draw_art = |item: &world::Paint<'_>, player| {
+            item.draw(&painter, &transform);
+            if let Some(pos) = wheel_pos {
+                self.world.wheel_hit(&mut wheel_hit, item, player, &painter, pos, &transform);
+            }
+        };
         while layers.peek().is_some_and(|l| l.depth() < i32::MIN as i64) {
-            layers.next().unwrap().draw(&painter, &transform);
+            draw_art(&layers.next().unwrap(), false);
         }
         if self.settings.artwork
             && let Some(scene) = scene
@@ -2045,7 +2059,7 @@ impl App {
             let v = actor.record;
             if let Some(depth) = v["display_depth"].as_i64() {
                 while layers.peek().is_some_and(|l| l.depth() <= depth) {
-                    layers.next().unwrap().draw(&painter, &transform);
+                    draw_art(&layers.next().unwrap(), false);
                 }
             }
             if v["display_visible"] == false || rendered.transparent(v) {
@@ -2093,7 +2107,7 @@ impl App {
                 || actor.sprite.is_some_and(|s| world::prominent(s.source_id()));
             if let Some(parts) = branch {
                 for item in rendered.actor_paint(v, parts) {
-                    item.draw(&painter, &transform);
+                    draw_art(&item, actor.role() == "player");
                     let world::Paint::Art(part) = item else { continue };
                     // Keep the click target local, but reserve actual rendered
                     // extents, including limbs beyond the actor's click target.
@@ -2311,7 +2325,7 @@ impl App {
             }
         }
         for layer in layers {
-            layer.draw(&painter, &transform);
+            draw_art(&layer, false);
         }
         screen.draw(&painter, &stationary, detail, &self.settings, &mut obstacles);
         if let Some((menu, overlay)) = &pause {
@@ -2417,17 +2431,25 @@ impl App {
                 let hud = self.world.open && !self.world.sound_tab && self.world.hud_tab;
                 // The screen is painted last. Only double-click may cross
                 // tabs so a full-screen tint cannot steal normal level clicks.
-                if (hud || response.double_clicked())
-                    && let Some((source, node)) = pause.as_ref().and_then(|(menu, overlay)| {
+                if hud || response.double_clicked() {
+                    let overlay_hit = pause.as_ref().and_then(|(menu, overlay)| {
                         overlay.clicked(&painter, pos, &stationary).map(|index| (*menu, index))
-                    }).or_else(|| screen.clicked(&painter, pos, &stationary).map(|index| (detail, index)))
-                    && self.world.reveal_hud(cat, source, node, leaf, now)
-                {
-                    self.playing = false;
-                    self.held = None;
-                    self.playback.pause();
-                    ui.ctx().request_repaint();
-                    return;
+                    }).or_else(|| screen.clicked(&painter, pos, &stationary).map(|index| (detail, index)));
+                    let revealed = if let Some((source, node)) = overlay_hit {
+                        self.world.reveal_hud(cat, source, node, leaf, now)
+                    } else if let Some(key) = wheel_hit {
+                        self.world.reveal_wheel(key);
+                        true
+                    } else {
+                        false
+                    };
+                    if revealed {
+                        self.playing = false;
+                        self.held = None;
+                        self.playback.pause();
+                        ui.ctx().request_repaint();
+                        return;
+                    }
                 }
                 if hud && !response.double_clicked() {
                     return;
@@ -2845,7 +2867,7 @@ impl App {
                     ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
                     ui.label("Click an actor label to inspect ordered property changes in a new recording. In the Art library use ↑ and ↓ to move between selected results.");
                     ui.label("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline.");
-                    ui.label("Sounds lists the current tick’s audio requests. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them.");
+                    ui.label("Sounds lists the current tick’s audio requests. By default, music starts only at recorded cues. Enable Restart music mid-level to replay the last active loop from the beginning after a seek or pause. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them.");
                     ui.label("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings.");
                     ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
                     ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");

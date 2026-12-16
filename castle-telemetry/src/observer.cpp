@@ -862,6 +862,47 @@ static void __fastcall hook_key(void* self,void*,void* vm,uint32_t name,int argc
         else {++c->input.invalid;++c->input.queries;}
     }
 }
+// The PAUSE movie can initialise before its sound properties resolve at the
+// root. Check the complete authored stage after advancing. Single-graphic
+// loading frames are insufficient. Studio independently checks its PAK
+// against the observed screen tree before displaying any menu graphics.
+static bool pause_layout(const Memory& m,Addr root) {
+    if(!root||root>UINT32_MAX-0x140)return false;
+    DrawClipTail stage{};
+    if(!m.read(root+0xc4,stage)||!stage.first)return false;
+    struct Part {uint16_t id,depth,frames;};
+    auto matches=[&](const auto& parts){
+        Addr object=stage.first;
+        for(const auto& part:parts){
+            DrawBase item{};
+            if(!object||object>UINT32_MAX-0x140||!m.read(object+0x18,item)||
+               item.id!=part.id||item.depth!=int(part.depth)-16384||
+               is_clip(item.type)!=(part.frames!=0))return false;
+            if(part.frames){
+                DrawClipTail clip{};
+                if(!m.read(object+0xc4,clip)||clip.parent!=root||clip.total!=part.frames)return false;
+            }
+            object=item.next;
+        }
+        // Dynamic children may follow the authored slots.
+        DrawBase next{};
+        return !object||(object<=UINT32_MAX-0x140&&m.read(object+0x18,next)&&next.depth>=0);
+    };
+    constexpr Part vanilla[]={{20,1,0},{556,2,264}};
+    constexpr Part refracted[]={{619,1,1},{620,3,0},{626,4,1}};
+    constexpr Part refracted_last[]={{54,1,0},{631,2,264}};
+    constexpr Part troll[]={{186,1,0},{751,2,1},{753,3,1}};
+    constexpr Part troll_last[]={{186,1,0},{753,3,1}};
+    if(stage.total==4){
+        if((stage.frame==2||stage.frame==4)&&matches(vanilla))return true;
+        if(stage.frame==2)return matches(troll);
+        if(stage.frame==3||stage.frame==4)return matches(troll_last);
+    }else if(stage.total==5){
+        if(stage.frame==2||stage.frame==4)return matches(refracted);
+        if(stage.frame==5)return matches(refracted_last);
+    }
+    return false;
+}
 static void __fastcall hook_node(void* self,void*,float delta) {
     if(!enabled.load(std::memory_order_relaxed)){original_node(self,delta);return;}
     HookCount use;
@@ -871,7 +912,10 @@ static void __fastcall hook_node(void* self,void*,float delta) {
     Frame scope{current_frame,c,false,0,0};current_frame=&scope;
     original_node(self,delta);
     if(scope.advanced&&c&&enabled.load(std::memory_order_relaxed)) {
-        ObserveScope saved;flush_writes(*c);if(c->game){snapshot(*c,scope.start,scope.advances>1);observe_inputs(*c,false);}
+        ObserveScope saved;flush_writes(*c);
+        if(config.screens&&!c->game&&!c->menu&&!c->pause_screen&&pause_layout(memory,c->root))
+            c->pause_screen=true;
+        if(c->game){snapshot(*c,scope.start,scope.advances>1);observe_inputs(*c,false);}
         else if(c->menu||c->pause_screen||config.paranoid){
             uint32_t flags=0;
             if(c->menu||c->pause_screen){observe_camera(*c,0);observe_screen(*c,0,flags);}

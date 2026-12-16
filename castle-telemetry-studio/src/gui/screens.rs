@@ -159,7 +159,7 @@ pub(super) fn dictionary<'a>(
         }
         let stage = w.stage.get(usize::from(node.frame) - 1)?;
         let score = stage_score(tree, base, stage);
-        // MAIN and PAUSE both have five frames. A partial match in an
+        // MAIN and PAUSE can share a timeline length. A partial match in an
         // ordinary HUD widget is not enough to identify a pause menu.
         if stem == "pause" && score != stage.len() {
             continue;
@@ -253,6 +253,7 @@ pub(super) enum MovieText<'a> {
         lines: &'a mut BTreeMap<usize, Caption>,
     },
     Player {
+        slot: u64,
         lines: &'a mut BTreeMap<usize, Caption>,
         output: &'a mut Vec<Caption>,
     },
@@ -368,6 +369,15 @@ impl Browser {
             let Some(p) = n.parent else { continue };
             let label = name(w, &tree, n);
             let ink = &plan.info[i];
+            let wheel_visible = if depth == 0 && n.clip && n.visible && !ink.external
+                && label == "itemselect"
+                && let Some(MovieText::Player { slot, .. }) = text.as_deref()
+                && item_wheel::verified(w, &tree, n)
+            {
+                self.wheels.register(*slot, &tree, base, i) && settings.hud
+            } else {
+                true
+            };
             let filters = if main {
                 Some(&self.hud)
             } else if pause {
@@ -377,7 +387,7 @@ impl Browser {
             } else {
                 None
             };
-            shown[i] = shown[p]
+            shown[i] = shown[p] && wheel_visible
                 && n.visible
                 && (ink.external || filters.is_none_or(|f| {
                     !f.hidden.contains(&n.key) && !f.blocked.contains(&n.symbol)
@@ -411,7 +421,7 @@ impl Browser {
                             continue;
                         }
                     }
-                    MovieText::Player { lines, output } if depth == 0 => {
+                    MovieText::Player { lines, output, .. } if depth == 0 => {
                         if let Some(line) = lines.remove(&(base + i)) {
                             if visible
                                 && !ink.external
@@ -947,6 +957,7 @@ impl Browser {
                 && v["properties"]["active"]["value"] != false
                 && v["properties"]["active"]["value"] != 0)
                 .then(|| MovieText::Player {
+                    slot: v["slot"].as_u64().unwrap_or_default(),
                     lines: player_fields
                         .get_or_insert_with(|| captions(&d.records, tree, "display_tree", None)),
                     output: &mut overlay,
@@ -1230,7 +1241,7 @@ impl Caption {
         let bounds = Rect::from_two_pos(a, c).intersect(p.clip_rect());
         (bounds.is_finite() && bounds.is_positive()).then_some(bounds)
     }
-    fn hit(&self, p: &egui::Painter, pos: Pos2, view: &impl Fn(f64, f64) -> Pos2) -> bool {
+    pub(super) fn hit(&self, p: &egui::Painter, pos: Pos2, view: &impl Fn(f64, f64) -> Pos2) -> bool {
         let opacity = self.style.map_or(255, |(_, colour)| colour.a());
         if self.text.is_empty()
             || opacity <= 8
@@ -1861,7 +1872,7 @@ mod capture_tests {
                 .iter()
                 .find(|s| s.name == info.ticks[i].scene())
                 .unwrap();
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let result = browser.view(
                     ui,
                     scene,
@@ -1878,6 +1889,7 @@ mod capture_tests {
                         .any(|c| c.text == expected && c.clip.is_some())
                 );
             });
+            output.textures_delta.clear();
         }
     }
 
@@ -2009,7 +2021,7 @@ mod capture_tests {
             .iter()
             .find(|s| s.name == info.ticks[i].scene())
             .unwrap();
-        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             let view = Browser::default().view(
                 ui,
                 scene,
@@ -2031,6 +2043,7 @@ mod capture_tests {
                 .collect();
             assert_eq!(sequence, [161, 211, 569, 570, 571]);
         });
+        output.textures_delta.clear();
     }
 
     #[test]
@@ -2167,6 +2180,7 @@ mod capture_tests {
             let mut result = Vec::new();
             for base in [1, 6] {
                 let mut fields = MovieText::Player {
+                    slot: 1,
                     lines: &mut lines,
                     output: &mut result,
                 };
