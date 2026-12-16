@@ -49,6 +49,7 @@ Open **Positions → Art library**. The panel docks on the right. Drag its left 
 | --- | --- |
 | **Symbols** | Lists the definitions embedded for this scene. Uncheck one to hide all its uses in the world. |
 | **Placements** | Lists the level objects on the selected tick in hierarchy order. Incompatible movies are excluded. Uncheck a row to hide just that placement and its children. Hover over it for depth, parent and coordinates. |
+| **Disable all of this type** | Right-click a sprite or shape in either list and tick this box to hide every copy in the scene, including copies outside the current search. Untick it to restore the copies you had visible. Individually hidden placements stay hidden. |
 | **Show matches**, **Hide matches** | Change the rows matching your search and type filter in this tab. |
 | **Reset visibility** | Clear the current scene’s symbol and placement filters. Recorded visibility still applies. |
 | **First**, **Prev**, **Play** or **Pause**, **Next** | Control the selected artwork independently. Scrub the frame bar, change speed or turn off **Loop** to stop at the last frame. |
