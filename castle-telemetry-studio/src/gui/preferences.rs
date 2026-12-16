@@ -425,20 +425,27 @@ impl App {
     }
     pub(super) fn config_menu(&mut self, ui: &mut egui::Ui) {
         super::navigation::toolbar_menu(ui, "View", |ui| {
+            let mut nav = dropdown::Cursor::controls(ui);
             let d = &reset::settings().ui;
             let u = &mut self.settings.ui;
-            reset::checkbox(ui, &mut u.sidebar, d.sidebar, "Display sidebar");
-            reset::checkbox(ui, &mut u.timeline, d.timeline, "Timeline");
-            reset::checkbox(ui, &mut u.file_tools, d.file_tools, "Quick actions");
-            reset::checkbox(ui, &mut u.status, d.status, "Status bar");
+            for (value, default, label) in [
+                (&mut u.sidebar, d.sidebar, "Display sidebar"),
+                (&mut u.timeline, d.timeline, "Timeline"),
+                (&mut u.file_tools, d.file_tools, "Quick actions"),
+                (&mut u.status, d.status, "Status bar"),
+            ] {
+                let row = reset::checkbox(ui, value, default, label);
+                nav.control(ui, &row);
+            }
             ui.separator();
-            if reset::checkbox(ui, &mut self.world.open, d.art, "Art and sound library").changed()
-                && self.world.open
-            {
+            let art = reset::checkbox(ui, &mut self.world.open, d.art, "Art and sound library");
+            nav.control(ui, &art);
+            if art.changed() && self.world.open {
                 self.tab = 0;
             }
             ui.horizontal(|ui| {
-                if ui.selectable_label(self.live_visible(), "Live values").clicked() {
+                let live = ui.selectable_label(self.live_visible(), "Live values");
+                if nav.activate(ui, &live, false) {
                     self.tab = 0;
                     self.live.mode = Some(!self.live_visible());
                 }
@@ -446,16 +453,19 @@ impl App {
                     self.live.mode = d.values;
                 }
             });
-            if reset::checkbox(ui, &mut self.targets.open, false, "Hitbox targets").changed()
-                && self.targets.open
-            {
+            let targets = reset::checkbox(ui, &mut self.targets.open, false, "Hitbox targets");
+            nav.control(ui, &targets);
+            if targets.changed() && self.targets.open {
                 self.tab = 0;
                 self.settings.hitboxes = true;
             }
-            reset::checkbox(ui, &mut self.settings.ui.swap, d.swap, "Swap left and right panels");
+            let swap = reset::checkbox(ui, &mut self.settings.ui.swap, d.swap, "Swap left and right panels");
+            nav.control(ui, &swap);
             ui.separator();
-            ui.horizontal(|ui| self.settings.ui.schemes(ui));
-            if ui.button("Reset layout").clicked() {
+            let presets = ui.horizontal(|ui| self.settings.ui.schemes(ui)).inner;
+            nav.control(ui, &presets);
+            let reset = ui.button("Reset layout");
+            if nav.activate(ui, &reset, false) {
                 self.reset_layout();
                 ui.close();
             }
@@ -651,7 +661,7 @@ impl App {
         let d = &reset::settings().ui;
         let u = &mut self.settings.ui;
         ui.strong("Colours");
-        ui.horizontal_wrapped(|ui| u.schemes(ui));
+        ui.horizontal_wrapped(|ui| { u.schemes(ui); });
         u.edit_swatches(ui);
         ui.separator();
         ui.strong("Layout and playback");
@@ -1784,11 +1794,11 @@ impl Layout {
         });
     }
 
-    fn schemes(&mut self, ui: &mut egui::Ui) {
+    fn schemes(&mut self, ui: &mut egui::Ui) -> egui::Response {
         let (name, base) = self.preset_colours();
         let edited = self.swatches() != base;
         let title = if edited { format!("{name} (edited)") } else { name.to_owned() };
-        egui::ComboBox::from_label("Presets")
+        let combo = egui::ComboBox::from_label("Presets")
             .selected_text(title)
             .width(230.)
             .height(310.)
@@ -1839,6 +1849,7 @@ impl Layout {
         if reset::button(ui, edited, format!("Restore all eight colours to {name}.")) {
             self.edit_colours(base);
         }
+        combo.response
     }
 }
 #[test]
