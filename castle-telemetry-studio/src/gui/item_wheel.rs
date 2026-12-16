@@ -68,6 +68,10 @@ impl Wheels {
             self.disabled = !show;
         }
         if current {
+            let selected = self.current.iter().position(|wheel| self.selected == Some(wheel.key));
+            if let Some(next) = list_focus::moved(ui.ctx(), "item-wheels", selected, self.current.len()) {
+                self.selected = Some(self.current[next].key);
+            }
             for wheel in &self.current {
                 ui.push_id(wheel.key, |ui| {
                     let row = ui.horizontal(|ui| {
@@ -79,7 +83,10 @@ impl Wheels {
                         let title = format!("P{} · Item wheel #{} · {}/{}",
                             wheel.slot, wheel.symbol, wheel.frame, wheel.total);
                         let response = ui.add(egui::Button::selectable(self.selected == Some(wheel.key), title).truncate());
-                        if response.clicked() { self.selected = Some(wheel.key); }
+                        if response.clicked() {
+                            self.selected = Some(wheel.key);
+                            list_focus::claim(ui.ctx(), "item-wheels");
+                        }
                     });
                     row.response.container_context_menu(|ui| {
                         if ui.checkbox(&mut self.disabled, "Disable all of this type").changed() {

@@ -53,7 +53,11 @@ impl App {
                         None
                     }
                 });
-                let mut choose = None;
+                const LIST: &str = "live-actors";
+                let index = current.and_then(|a| list.iter().position(|row| row.id == a.id));
+                let moved = list_focus::moved(ui.ctx(), LIST, index, list.len()).map(|i| list[i]);
+                let current = moved.or(current);
+                let mut choose = moved.map(|a| a.id);
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("live-actor")
                         .selected_text(
@@ -62,9 +66,10 @@ impl App {
                         .show_ui(ui, |ui| {
                             for a in &list {
                                 if ui
-                                    .selectable_label(Some(a.id) == self.selected, a.name())
+                                    .selectable_label(current.is_some_and(|c| c.id == a.id), a.name())
                                     .clicked()
                                 {
+                                    list_focus::claim(ui.ctx(), LIST);
                                     choose = Some(a.id);
                                 }
                             }
@@ -104,10 +109,13 @@ impl App {
                             .show(ui, |ui| {
                                 ui.weak("Attribute");
                                 for a in &columns {
-                                    if ui
-                                        .selectable_label(Some(a.id) == self.selected, a.name())
-                                        .clicked()
-                                    {
+                                    let selected = current.is_some_and(|c| c.id == a.id);
+                                    let header = ui.selectable_label(selected, a.name());
+                                    if moved.is_some() && selected {
+                                        header.scroll_to_me(None);
+                                    }
+                                    if header.clicked() {
+                                        list_focus::claim(ui.ctx(), LIST);
                                         choose = Some(a.id)
                                     }
                                 }

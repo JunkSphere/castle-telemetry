@@ -1,5 +1,5 @@
 use super::attributes::{Actor, Field, Identity, actors, health_fields, value_text};
-use super::{App, Settings, Work, defaults};
+use super::{App, Settings, Work, defaults, list_focus};
 use castle_telemetry_studio::slots::{Role, Slot};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Vec2};
 use serde_json::Value;
@@ -70,7 +70,63 @@ impl Settings {
     }
 }
 
-fn pin_field(ui: &mut egui::Ui, field: &Field, pins: &mut BTreeSet<Field>) -> bool {
+// Rows with no underlying model selection (e.g. checkboxes) retain a
+// keyboard cursor independently of the value being displayed or changed.
+pub(super) fn pick(ctx: &egui::Context, list: &str, row: egui::Id) {
+    list_focus::claim(ctx, list);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("row-cursor", list)), row));
+}
+
+pub(super) fn row_selection<T>(
+    ctx: &egui::Context,
+    list: &str,
+    rows: &[T],
+    key: impl Fn(&T) -> egui::Id,
+) -> (Option<usize>, Option<usize>) {
+    let selected = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new(("row-cursor", list))));
+    let current = selected.and_then(|id| rows.iter().position(|r| key(r) == id));
+    let moved = list_focus::moved(ctx, list, current, rows.len());
+    if let Some(i) = moved {
+        pick(ctx, list, key(&rows[i]));
+    }
+    (current, moved)
+}
+
+#[derive(Default)]
+pub(super) struct CheckRows(Vec<(egui::Id, egui::Response)>);
+
+impl CheckRows {
+    pub(super) fn add(&mut self, key: impl std::hash::Hash, r: &egui::Response) {
+        self.0.push((egui::Id::new(key), r.clone()));
+    }
+
+    // Collect in render order so collapsed groups and search misses are skipped.
+    fn finish(self, ui: &egui::Ui, list: &str) {
+        for (key, r) in &self.0 {
+            if r.clicked() || r.changed() {
+                pick(ui.ctx(), list, *key);
+            }
+        }
+        let (previous, moved) = row_selection(ui.ctx(), list, &self.0, |row| row.0);
+        if let Some(i) = moved.or(previous) {
+            mark_checkbox(ui, &self.0[i].1, moved.is_some());
+        }
+    }
+}
+
+pub(super) fn mark_checkbox(ui: &egui::Ui, r: &egui::Response, moved: bool) {
+    if moved {
+        r.scroll_to_me(None);
+        r.request_focus();
+    }
+    ui.painter().rect_stroke(
+        r.rect.expand(1.), 2, ui.visuals().selection.stroke, egui::StrokeKind::Inside,
+    );
+}
+
+fn pin_field(
+    ui: &mut egui::Ui, field: &Field, pins: &mut BTreeSet<Field>, nav: &mut CheckRows,
+) -> bool {
     let text = field.pin_name();
     let mut enabled = pins.contains(field);
     let default = defaults::settings().attributes.contains(field);
@@ -91,6 +147,7 @@ fn pin_field(ui: &mut egui::Ui, field: &Field, pins: &mut BTreeSet<Field>) -> bo
             ui.small(hint);
         }
     });
+    nav.add(("pin", field), &toggle);
     if !toggle.changed() {
         return false;
     }
@@ -167,6 +224,7 @@ fn display_pins(
     reference: &[Field],
     pins: &mut BTreeSet<Field>,
     has_log: bool,
+    nav: &mut CheckRows,
 ) -> bool {
     let search = search.trim();
     let include = |f: &&Field| !TARGET_PINS.contains(f) && f.matches_search(search);
@@ -214,7 +272,7 @@ fn display_pins(
                 _ => {}
             }
             for &field in rows {
-                changed |= ui.push_id(field, |ui| pin_field(ui, field, pins)).inner;
+                changed |= ui.push_id(field, |ui| pin_field(ui, field, pins, nav)).inner;
             }
         });
     };
@@ -330,7 +388,8 @@ impl App {
                 egui::ScrollArea::vertical()
                     .id_salt("display-options")
                     .show(ui, |ui| {
-                        let mut changed = self.display_controls(ui);
+                        let mut nav = CheckRows::default();
+                        let mut changed = self.display_controls(ui, &mut nav);
                         changed |= display_pins(
                             ui,
                             &self.attribute_search,
@@ -338,7 +397,9 @@ impl App {
                             &self.reference_fields,
                             &mut self.settings.attributes,
                             self.info.is_some(),
+                            &mut nav,
                         );
+                        nav.finish(ui, "display-checklist");
                         if changed {
                             self.settings.save();
                         }
@@ -643,6 +704,7 @@ impl App {
             egui::ScrollArea::vertical()
                 .id_salt(scroll_id)
                 .show(ui, |ui| {
+                    let mut nav = CheckRows::default();
                     let mut group = "";
                     for field in &self.attribute_list {
                         if !field.matches_search(&query) {
@@ -700,12 +762,12 @@ impl App {
                         // toggling it can't shift the value onto another line.
                         let text_width = (name.chars().count() + text.chars().count()) as f32 * 9.;
                         if text_width + 45. + 32. > ui.available_width() {
-                            changed |= pin_field(ui, field, &mut self.settings.attributes);
+                            changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
                             render_value(ui);
                         } else {
                             ui.horizontal(|ui| {
                                 changed |=
-                                    pin_field(ui, field, &mut self.settings.attributes);
+                                    pin_field(ui, field, &mut self.settings.attributes, &mut nav);
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     render_value,
@@ -713,6 +775,7 @@ impl App {
                             });
                         }
                     }
+                    nav.finish(ui, "inspect-fields");
                 });
         }
         if changed {
@@ -791,6 +854,29 @@ impl App {
     }
 }
 
+// Virtualised lists must reveal the destination before show_rows decides
+// which widgets to build. Cache the measured viewport, including scroll bars.
+pub(super) fn arrow_rows(
+    ui: &mut egui::Ui,
+    list: &'static str,
+    mut scroll: egui::ScrollArea,
+    height: f32,
+    len: usize,
+    moved: Option<usize>,
+    draw: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>),
+) {
+    let key = ui.make_persistent_id(("list-window", list));
+    if let Some(index) = moved {
+        let (offset, window) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(key))
+            .unwrap_or((0., ui.available_height()));
+        let pitch = height + ui.spacing().item_spacing.y;
+        scroll = scroll.vertical_scroll_offset(list_focus::reveal(index, pitch, offset, window));
+    }
+    let area = scroll.id_salt(list).show_rows(ui, height, len, draw);
+    let window = (area.state.clamped_offset().y, area.inner_rect.height());
+    ui.ctx().data_mut(|d| d.insert_temp(key, window));
+}
+
 fn draw_table(
     ui: &mut egui::Ui,
     rows: &[Actor<'_>],
@@ -801,7 +887,11 @@ fn draw_table(
     const CELL: f32 = 145.;
     const HEIGHT: f32 = 28.;
     let width = (NAME + fields.len() as f32 * CELL).max(ui.available_width() - 12.);
-    let mut clicked = None;
+    const LIST: &str = "comparison-rows";
+    let index = rows.iter().position(|a| Some(a.id) == selected);
+    let moved = list_focus::moved(ui.ctx(), LIST, index, rows.len());
+    let mut clicked = moved.map(|i| rows[i].id);
+    let selected = clicked.or(selected);
     ui.weak("Click a row to inspect the entity across ticks. Scroll sideways for more columns.");
     egui::ScrollArea::horizontal()
         .id_salt("comparison-columns")
@@ -843,9 +933,8 @@ fn draw_table(
                 "Entity",
                 Color32::LIGHT_GRAY,
             );
-            egui::ScrollArea::vertical()
-                .id_salt("comparison-rows")
-                .show_rows(ui, HEIGHT, rows.len(), |ui, range| {
+            arrow_rows(
+                ui, LIST, egui::ScrollArea::vertical(), HEIGHT, rows.len(), moved, |ui, range| {
                     for i in range {
                         let actor = rows[i];
                         let (row, response) =
@@ -861,6 +950,7 @@ fn draw_table(
                         };
                         ui.painter().rect_filled(row, 2, fill);
                         if response.clicked() {
+                            list_focus::claim(ui.ctx(), LIST);
                             clicked = Some(actor.id);
                         }
                         for (col, field) in visible() {
@@ -884,7 +974,8 @@ fn draw_table(
                         }
                         freeze_name(ui, row, fill, &actor.name(), color(actor));
                     }
-                });
+                },
+            );
         });
     clicked
 }
@@ -958,7 +1049,7 @@ mod tests {
         for _ in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(240.);
-                display_pins(ui, "targeting", &fields, &[], &mut pins, true);
+                display_pins(ui, "targeting", &fields, &[], &mut pins, true, &mut CheckRows::default());
             });
             out.textures_delta.clear();
             labels = out.shapes.iter().filter_map(|shape| {

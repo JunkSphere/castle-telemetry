@@ -1,12 +1,56 @@
 //! Advance by the recording clock. A prepared frame is displayed only
 //! when the clock reaches it, and never replaces a manual seek.
 use super::*;
+use std::sync::Weak;
+
+#[cfg(test)]
+mod prefetch_tests;
+mod diagnostics;
+
+// Keep the reader ahead of short bursts of expensive frames, including
+// scene changes. Indices always come from this recording's active context.
+const LOOKAHEAD: usize = 4;
+
+enum Prepared {
+    Pending { _ticket: Arc<()> },
+    Ready(Detail, pages::Textures),
+    Failed,
+}
+
+pub(super) struct Batch(Vec<(usize, Weak<()>)>);
+
+impl Batch {
+    // One job occupies one channel slot. Publish each complete frame as
+    // soon as it's ready so a slow page load cannot hold up earlier ticks.
+    pub(super) fn read(
+        self,
+        ctx: &egui::Context,
+        mut session: Option<&mut Session>,
+        cache: &mut pages::Cache,
+        replies: &mpsc::Sender<Reply>,
+    ) {
+        for (index, ticket) in self.0 {
+            if ticket.strong_count() == 0 {
+                continue;
+            }
+            let prepared = session.as_deref_mut().and_then(|reader| {
+                let detail = reader.detail(index).ok()?;
+                if ticket.strong_count() == 0 {
+                    return None;
+                }
+                let textures = cache.for_tick(ctx, reader, index, &detail).ok()?;
+                Some((detail, textures))
+            });
+            if ticket.strong_count() != 0 && replies.send(Reply::Ahead(index, prepared)).is_err() {
+                return;
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Playback {
-    ahead: Option<(usize, Detail, pages::Textures)>,
-    fetching: Option<usize>,
-    missed: Option<usize>,
+    ahead: BTreeMap<usize, Prepared>,
     meter: Meter,
     pauses: Option<Vec<(u64, usize)>>,
     pause_pending: Option<usize>,
@@ -18,6 +62,7 @@ pub(super) struct Playback {
 struct Meter {
     dropped: u64,
     shown: u64,
+    timing: diagnostics::Timing,
     // Context-local position, never an absolute tick or a UI redraw count.
     last: Option<(usize, bool)>,
 }
@@ -83,6 +128,29 @@ impl Playback {
 
     pub(super) fn pause(&mut self) {
         self.meter.last = None;
+        self.ahead.clear();
+    }
+
+    fn fill(&mut self, indices: &[usize], cursor: usize, reverse: bool, tx: &mpsc::SyncSender<Work>) {
+        // Refill in groups instead of waking the UI once per decoding job.
+        if self.ahead.len() > LOOKAHEAD / 2
+            || self.ahead.values().any(|f| matches!(f, Prepared::Pending { .. }))
+        {
+            return;
+        }
+        let mut requests = Vec::new();
+        for step in 1..=LOOKAHEAD {
+            let pos = if reverse { cursor.checked_sub(step) } else { cursor.checked_add(step) };
+            let Some(&index) = pos.and_then(|p| indices.get(p)) else { break };
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.ahead.entry(index) {
+                let ticket = Arc::new(());
+                requests.push((index, Arc::downgrade(&ticket)));
+                entry.insert(Prepared::Pending { _ticket: ticket });
+            }
+        }
+        if !requests.is_empty() && tx.try_send(Work::Ahead(Batch(requests))).is_err() {
+            self.ahead.retain(|_, f| !matches!(f, Prepared::Pending { .. }));
+        }
     }
 }
 impl App {
@@ -101,6 +169,13 @@ impl App {
         if !self.playing {
             return;
         }
+        // A cold sound can finish on a later repaint. Keep pumping the UI,
+        // but do not charge that wait against subsequent recorded ticks.
+        let waiting = self.audio.waiting();
+        if waiting {
+            self.play_cursor = self.cursor;
+            self.play_at = Instant::now();
+        }
         let Some(&first) = self.indices.get(self.play_cursor) else {
             self.playing = false;
             return;
@@ -111,7 +186,9 @@ impl App {
             .indices
             .partition_point(|i| info.ticks[*i].qpc as f64 <= target)
             .saturating_sub(1);
-        self.cursor = next.max(self.play_cursor).min(self.indices.len() - 1);
+        if !waiting {
+            self.cursor = next.max(self.play_cursor).min(self.indices.len() - 1);
+        }
         let game = &info.ticks[self.indices[self.cursor]];
         let pauses = self.playback.pauses.get_or_insert_with(|| {
             let mut frames: Vec<_> = info.ticks.iter().enumerate()
@@ -145,6 +222,10 @@ impl App {
                 info.ticks[self.indices[self.cursor]].tick,
                 &self.settings,
             );
+            if self.audio.waiting() {
+                ctx.request_repaint_after(Duration::from_millis(4));
+                return;
+            }
         }
         // Wake in time for the next deadline. While waiting, a ready worker
         // reply may also trigger a repaint without advancing the timeline.
@@ -155,19 +236,21 @@ impl App {
     }
 
     pub(super) fn accept_ahead(&mut self, index: usize, result: Option<(Detail, pages::Textures)>) {
-        if self.playback.fetching != Some(index) {
+        let Some(frame) = self.playback.ahead.get_mut(&index) else {
+            return;
+        };
+        if !matches!(frame, Prepared::Pending { .. }) {
             return;
         }
-        self.playback.fetching = None;
-        if let Some((d, textures)) = result {
-            if d.context == self.context {
-                self.playback.ahead = Some((index, d, textures));
-            }
-        } else {
-            // Read again normally if selected so an error is reported only
-            // for a frame the viewer actually requested.
-            self.playback.missed = Some(index);
-        }
+        *frame = match result {
+            Some((d, textures)) if d.context == self.context
+                && self.info.as_ref().and_then(|i| i.ticks.get(index))
+                    .is_some_and(|t| (t.context, t.tick) == (d.context, d.tick)) =>
+                Prepared::Ready(d, textures),
+            // Retry normally only if selected. A speculative read failure
+            // must not interrupt playback of an unrelated tick.
+            _ => Prepared::Failed,
+        };
     }
 
     pub(super) fn present(&mut self, info: &Info) {
@@ -180,22 +263,38 @@ impl App {
             self.playback.pause_frame = None;
         }
         if self.tab == 5 {
-            if self.cursor + 1 == self.indices.len() {
+            if self.cursor + 1 == self.indices.len() && !self.audio.waiting() {
                 self.playing = false;
             }
-            self.playback.meter.last = None;
+            self.playback.pause();
             return;
         }
-        if !self.busy && self.requested != Some(idx) {
-            if let Some((_, detail, textures)) = self.playback.ahead.take_if(|(i, _, _)| *i == idx)
-            {
+        let direction = self.direction();
+        let prefetch = direction.filter(|_| !self.busy && self.speed <= 1.);
+        // A jump or reversal drops obsolete tickets before enqueuing a
+        // foreground seek. Keep a ready manual target, never wait for a
+        // speculative read when scrubbing through unrelated ticks.
+        let window = match prefetch {
+            Some(true) => &self.indices[self.cursor.saturating_sub(LOOKAHEAD)..=self.cursor],
+            Some(false) => &self.indices[self.cursor..(self.cursor + LOOKAHEAD + 1).min(self.indices.len())],
+            None => &[][..],
+        };
+        self.playback.ahead.retain(|&index, frame| {
+            window.contains(&index) || (index == idx && matches!(frame, Prepared::Ready(..)))
+        });
+        if !self.busy && self.requested != Some(idx)
+            && !matches!(self.playback.ahead.get(&idx), Some(Prepared::Pending { .. }))
+        {
+            if let Some(Prepared::Ready(detail, textures)) = self.playback.ahead.remove(&idx) {
                 self.detail = Some(detail);
                 self.textures = textures;
                 self.requested = Some(idx);
-            } else if self.playback.fetching != Some(idx) {
-                self.playback.ahead = None;
-                self.requested = Some(idx);
+            } else {
+                self.playback.ahead.clear();
                 self.work(Work::Seek(idx));
+                if self.busy {
+                    self.requested = Some(idx);
+                }
             }
         }
         let displayed = self
@@ -207,44 +306,35 @@ impl App {
                     .binary_search_by_key(&d.tick, |&i| info.ticks[i].tick)
                     .ok()
             });
-        let direction = self.direction();
-        self.playback
-            .meter
-            .observe(self.cursor, displayed, direction);
+        let meter = &mut self.playback.meter;
+        let before = meter.last;
+        let count = meter.dropped;
+        meter.observe(self.cursor, displayed, direction);
+        if let (Some((previous, dir)), Some((shown, _)), Some(now)) = (before, meter.last, direction)
+            && dir == now
+        {
+            if meter.dropped != count {
+                meter.timing.skip(info, &self.indices, previous, shown, self.playing && self.speed <= 1.);
+            }
+            if shown != previous {
+                meter.timing.shown(shown, dir);
+            }
+            if displayed != Some(self.cursor) && self.cursor != shown {
+                meter.timing.wait(self.cursor);
+            }
+        } else {
+            meter.timing.clear_waits();
+        }
         if displayed != Some(self.cursor) {
             return;
         }
-        if self.playing && self.cursor + 1 == self.indices.len() {
+        if self.playing && self.cursor + 1 == self.indices.len() && !self.audio.waiting() {
             self.playing = false;
-            self.playback.meter.last = None;
-        }
-        // Keep a single, cancellable frame ahead of normal-speed playback.
-        // Fast shuttling already jumps over frames, so request its target only.
-        let Some(reverse) = direction else {
-            return;
-        };
-        if self.busy || self.speed > 1. || self.playback.fetching.is_some() {
+            self.playback.pause();
             return;
         }
-        let next = if reverse {
-            self.cursor.checked_sub(1)
-        } else {
-            self.cursor.checked_add(1)
-        };
-        let Some(&index) = next.and_then(|pos| self.indices.get(pos)) else {
-            return;
-        };
-        if self.playback.missed != Some(index)
-            && self
-                .playback
-                .ahead
-                .as_ref()
-                .is_none_or(|(i, _, _)| *i != index)
-            && self.tx.try_send(Work::Ahead(index)).is_ok()
-        {
-            self.playback.ahead = None;
-            self.playback.fetching = Some(index);
-            self.playback.missed = None;
+        if let Some(reverse) = prefetch {
+            self.playback.fill(&self.indices, self.cursor, reverse, &self.tx);
         }
     }
     pub(super) fn dropped_readout(&mut self, ui: &mut egui::Ui) {
@@ -255,8 +345,10 @@ impl App {
         } else {
             text
         };
-        ui.label(text).on_hover_text(format!(
-            "{} frames advanced on screen. Counts recorded frames skipped during playback or held arrows, including at high speeds. Manual seeks, repeat redraws and gaps in the recording are excluded. Resets on context change.",m.shown));
+        ui.label(text).on_hover_ui(|ui| {
+            ui.label(format!("{} frames advanced on screen. Counts recorded ticks skipped during playback or held arrows. Manual seeks, repeat redraws and gaps in the recording are excluded.", m.shown));
+            if m.dropped > 0 { m.timing.explain(ui); }
+        });
         if ui
             .small_button("Reset counter")
             .on_hover_text("Reset the dropped frame counter")
@@ -264,6 +356,7 @@ impl App {
         {
             m.dropped = 0;
             m.shown = 0;
+            m.timing = Default::default();
         }
     }
 }

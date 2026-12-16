@@ -22,6 +22,7 @@ mod hurt_targets;
 mod inspect;
 mod label_options;
 mod labels;
+mod list_focus;
 mod live;
 mod logo;
 mod overlays;
@@ -39,6 +40,8 @@ mod settings_undo;
 mod log_browser;
 mod mod_estimate;
 mod selection;
+mod scope;
+mod visibility_filter;
 #[cfg(windows)]
 mod shortcut;
 mod sounds;
@@ -444,7 +447,7 @@ impl Settings {
 enum Work {
     Open(PathBuf, bool),
     Seek(usize),
-    Ahead(usize),
+    Ahead(playback::Batch),
     PauseFrame(usize),
     Reference(Slot, Occupant),
     Global(usize),
@@ -510,6 +513,13 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
             let mut session: Option<Session> = None;
             let mut cache = pages::Cache::default();
             while let Ok(work) = rx.recv() {
+                if let Work::Ahead(batch) = work {
+                    batch.read(&ctx, session.as_mut(), &mut cache, &otx);
+                    // The playback clock already wakes for each due tick.
+                    // Avoid a forced full draw per speculative frame.
+                    ctx.request_repaint();
+                    continue;
+                }
                 let cancellable = work.cancellable();
                 let result = (|| -> anyhow::Result<Reply> {
                     Ok(match work {
@@ -557,14 +567,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                         }
                         Work::PauseFrame(index) => Reply::PauseFrame(index,
                             session.as_mut().and_then(|s| s.detail(index).ok())),
-                        Work::Ahead(index) => {
-                            let prepared = session.as_mut().and_then(|reader| {
-                                let detail = reader.detail(index).ok()?;
-                                let textures = cache.for_tick(&ctx, reader, index, &detail).ok()?;
-                                Some((detail, textures))
-                            });
-                            Reply::Ahead(index, prepared)
-                        }
+                        Work::Ahead(_) => unreachable!("batches publish their own replies"),
                         Work::Seek(index) => {
                             let reader = session
                                 .as_mut()
@@ -814,6 +817,7 @@ pub struct App {
     mod_choice:castle_telemetry_studio::reference::Select,
     graphs: graphs::Panel,
     analysis: analysis::Window,
+    analysis_scope: scope::Choice,
     targets: eligibility::Panel,
     prefs: preferences::Dialog,
     recorder: recorder::Editor,
@@ -947,6 +951,7 @@ impl App {
             entity_search: String::new(),
             graphs: Default::default(),
             analysis: Default::default(),
+            analysis_scope: Default::default(),
             mod_choice:Default::default(),
             targets: Default::default(),
             prefs: Default::default(),
@@ -1035,6 +1040,7 @@ impl App {
         self.audio=Default::default();
         self.selection = None;
         self.analysis = Default::default();
+        self.analysis_scope = Default::default();
         self.graphs = Default::default();
         self.held = None;
         self.context = c;
@@ -1078,6 +1084,25 @@ impl App {
         self.fit = true;
         self.follow = true;
         self.fit_camera = false;
+    }
+    fn seek_still_relevant(&self, d: &Detail) -> bool {
+        let Some(index) = self.requested else { return false };
+        let Some(tick) = self.info.as_ref().and_then(|info| info.ticks.get(index)) else {
+            return false;
+        };
+        if d.context != self.context || d.context != tick.context || d.tick != tick.tick {
+            return false;
+        }
+        let Ok(position) = self.indices.binary_search(&index) else { return false };
+        // A slow foreground read can trail the clock or held arrows. Only
+        // accept it along the current run, never ahead of a manual seek.
+        if self.playing {
+            (self.play_cursor..=self.cursor).contains(&position)
+        } else if let Some(hold) = self.held {
+            (hold.from.min(self.cursor)..=hold.from.max(self.cursor)).contains(&position)
+        } else {
+            position == self.cursor
+        }
     }
     fn poll(&mut self) {
         while let Some(reply) = self.documents.pending.take().or_else(|| self.rx.try_recv().ok()) {
@@ -1156,9 +1181,11 @@ impl App {
                 Reply::Ahead(index, frame) => self.accept_ahead(index, frame),
                 Reply::Detail(d, textures) => {
                     self.busy = false;
-                    if d.context == self.context {
+                    if self.seek_still_relevant(&d) {
                         self.textures = textures;
                         self.detail = Some(d);
+                    } else {
+                        self.requested = None;
                     }
                     self.status = "Ready".into();
                 }
@@ -2436,9 +2463,14 @@ impl App {
                         overlay.clicked(&painter, pos, &stationary).map(|index| (*menu, index))
                     }).or_else(|| screen.clicked(&painter, pos, &stationary).map(|index| (detail, index)));
                     let revealed = if let Some((source, node)) = overlay_hit {
-                        self.world.reveal_hud(cat, source, node, leaf, now)
+                        let picked = self.world.reveal_hud(cat, source, node, leaf, now);
+                        if picked {
+                            list_focus::claim(ui.ctx(), self.world.art_list());
+                        }
+                        picked
                     } else if let Some(key) = wheel_hit {
                         self.world.reveal_wheel(key);
+                        list_focus::claim(ui.ctx(), "item-wheels");
                         true
                     } else {
                         false
@@ -2469,6 +2501,7 @@ impl App {
                 if let Some(node) = pick
                     && self.world.reveal_placement(w, cat, node, leaf, now)
                 {
+                    list_focus::claim(ui.ctx(), self.world.art_list());
                     self.playing = false;
                     self.held = None;
                     self.playback.pause();
@@ -2760,6 +2793,7 @@ impl App {
         self.start_settings_frame(ui.ctx());
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
+        list_focus::begin(ui.ctx(), self);
         if !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
             self.shortcuts(ui.ctx());
         } else {
@@ -2865,7 +2899,7 @@ impl App {
                     ui.label("Space plays or pauses. Tap ← or → for one tick. Hold an arrow to shuttle at the selected speed and release to pause.");
                     ui.label("Expand Targeting to see recorded priority and the inferred AI role. Current prey shows the matching actor in this tick, including player slot and name when recorded. Inspect shows the raw reference.");
                     ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
-                    ui.label("Click an actor label to inspect ordered property changes in a new recording. In the Art library use ↑ and ↓ to move between selected results.");
+                    ui.label("Click an actor label to inspect ordered property changes in a new recording. Select a list row and use ↑ and ↓ to move through the visible results.");
                     ui.label("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline.");
                     ui.label("Sounds lists the current tick’s audio requests. By default, music starts only at recorded cues. Enable Restart music mid-level to replay the last active loop from the beginning after a seek or pause. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them.");
                     ui.label("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings.");
@@ -3791,6 +3825,37 @@ mod tests {
             verified: false,
         });
         (ctx, app)
+    }
+    #[test]
+    fn analysis_modes_share_the_rng_choices_and_remember_manual_endpoints() {
+        let (ctx, mut app) = handoff_fixture();
+        let draw = |app: &mut App| {
+            for _ in 0..3 { frame(&ctx,app,vec![]); }
+            frame(&ctx,app,vec![])
+        };
+        app.open_analysis("rng-coherence");
+        let out = draw(&mut app);
+        assert!(app.analysis_scope.all);
+        let p = label_pos(&out,"Tick range");
+        click(&ctx, &mut app, p);
+        app.cursor = 1;
+        let p = label_pos(&draw(&mut app), "Start here");
+        click(&ctx, &mut app, p);
+        let expected = app.analysis_scope;
+        assert_eq!(expected.ranges(app.info.as_ref().unwrap(),app.context), [(10,2,2)]);
+        for key in ["damage","zero","crits","gear","items","carry","rng-coherence"] {
+            app.open_analysis(key);
+            let out = draw(&mut app);
+            for label in ["Entire recording","Tick range","Current scene","Whole context"] {
+                label_pos(&out,label);
+            }
+            assert_eq!(app.analysis_scope, expected, "{key}");
+        }
+        let p = label_pos(&draw(&mut app), "Entire recording");
+        click(&ctx,&mut app,p);
+        assert!(app.analysis_scope.all);
+        app.open_analysis("items");
+        assert!(app.analysis_scope.all);
     }
     #[test]
     fn range_search_includes_prior_spawn_and_jumps_to_selection() {

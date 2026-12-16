@@ -1,5 +1,5 @@
 //! Read-only recording picker. Both directory reads and estimates stay off the UI thread.
-use super::egui;
+use super::{egui, list_focus};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -433,6 +433,7 @@ impl Browser {
             );
         }
         if response.clicked() {
+            list_focus::claim(ui.ctx(), "recording_list");
             self.selected = pos;
         }
         let open = response.double_clicked();
@@ -473,12 +474,23 @@ impl Browser {
                 }
             });
             let search_id=ui.make_persistent_id("search_logs");
-            // Take plain navigation keys before the single-line search field consumes them.
-            let editing=ui.memory(|m|m.focused().is_none_or(|id|id==search_id));
+            // This picker deliberately starts in its own single-line search.
+            // Keep the search-and-open shortcut local to that field.
+            let focused = ui.memory(|m| m.focused());
+            let active = ui.input(|i| i.focused) && !egui::Popup::is_any_open(ctx);
+            let editing = active && focused.is_none_or(|id| id == search_id);
             let enter=editing && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Enter));
-            let step=ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown) as isize-i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp) as isize);
+            let step = list_focus::step(ctx, "recording_list");
+            let step = if step == 0 && active && focused == Some(search_id) {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown) as isize-i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp) as isize)
+            } else {
+                step
+            };
             let edit=ui.add(egui::TextEdit::singleline(&mut self.query).id(search_id).desired_width(f32::INFINITY).hint_text("Search by file name or date"));
-            if std::mem::take(&mut self.focus_search){edit.request_focus()}
+            if std::mem::take(&mut self.focus_search) {
+                list_focus::claim(ctx, "recording_list");
+                edit.request_focus();
+            }
             let mut changed=edit.changed();
             ui.horizontal_wrapped(|ui| {
                 for kind in [Kind::All, Kind::Art, Kind::Original, Kind::Part, Kind::Legacy] {

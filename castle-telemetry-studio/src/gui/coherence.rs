@@ -4,6 +4,7 @@ use castle_telemetry_studio::rng::coherence::{Coherence, Range, Report};
 #[derive(Default)]
 pub(super) struct Check {
     cache: Option<(Range, Report)>,
+    selected: Option<usize>,
 }
 impl Check {
     pub(super) fn show(
@@ -14,6 +15,7 @@ impl Check {
     ) -> Option<(u32, u64, u64)> {
         if self.cache.as_ref().is_none_or(|(r, _)| *r != range) {
             self.cache = Some((range, data.report(range)));
+            self.selected = None;
         }
         let report = &self.cache.as_ref()?.1;
         let c = report.counts;
@@ -63,7 +65,7 @@ impl Check {
             ));
         }
         ui.label("This checks the game’s Mersenne Twister (MT19937) sequence. A match cannot prove a run was unmodified.");
-        ui.small("Extra calls from mods or practice binds are allowed. Seeds, reseeds and initial snapshots are starting assumptions. Coherence tests what follows them. It cannot establish the original seed or whether the script requested the right bound.");
+        ui.small("Seeds, reseeds and initial snapshots are starting assumptions. Coherence tests what follows them. It cannot establish the original seed or whether the script requested the right bound.");
         ui.collapsing("What is checked?",|ui|{
             ui.label("Studio follows the shared Mersenne Twister generator in stream order across all contexts. It compares outputs and tick indices to the seeded or checkpointed state, then compares all 624 words at the next checkpoint.");
             ui.label("For a known bound above one, Studio pairs the call with its native draw and checks the masked remainder. Undefined, zero and one return zero without a draw. String conversion and gaps are marked incomplete.");
@@ -97,7 +99,26 @@ impl Check {
         if !report.rows.is_empty() {
             ui.separator();
             ui.small("Select a tick to inspect the RNG record. Hover for details.");
-            egui::ScrollArea::vertical().max_height(260.).show_rows(
+            let focus = "rng-coherence-findings";
+            let mut area = egui::ScrollArea::vertical().max_height(260.);
+            let step = list_focus::step(ui.ctx(), focus);
+            if let Some(mut selected) = self.selected && step != 0 {
+                let mut remaining = step.unsigned_abs();
+                while let Some(i) = selected.checked_add_signed(step.signum()).filter(|&i| i < report.rows.len()) {
+                    selected = i;
+                    let f = &data.issues[report.rows[i]];
+                    if let Some((c, t)) = f.at {
+                        self.selected = Some(i);
+                        jump = Some((c,t,f.sequence));
+                        remaining -= 1;
+                        if remaining == 0 { break; }
+                    }
+                }
+                if let Some(i) = self.selected {
+                    area = area.vertical_scroll_offset((i as f32 * (24. + ui.spacing().item_spacing.y) - 90.).max(0.));
+                }
+            }
+            area.show_rows(
                 ui,
                 24.,
                 report.rows.len(),
@@ -115,11 +136,13 @@ impl Check {
                             f.reason
                         ));
                         if ui
-                            .add_enabled(f.at.is_some(), egui::Button::new(&label).truncate())
+                            .add_enabled(f.at.is_some(), egui::Button::selectable(self.selected == Some(row), &label).truncate())
                             .on_hover_text(&label)
                             .clicked()
                             && let Some((c, t)) = f.at
                         {
+                            list_focus::claim(ui.ctx(), focus);
+                            self.selected = Some(row);
                             jump = Some((c, t, f.sequence));
                         }
                     }
