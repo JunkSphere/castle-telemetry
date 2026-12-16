@@ -162,7 +162,7 @@ pub(super) const BSP: usize = 6;
 pub(super) const WAYPOINT: usize = 7;
 pub(super) const HEIGHT: usize = 8;
 pub(super) const ORIGIN: usize = 9;
-const NAMES: [&str; 10] = [
+pub(super) const NAMES: [&str; 10] = [
     "Camera bounds",
     "Melee",
     "Projectiles",

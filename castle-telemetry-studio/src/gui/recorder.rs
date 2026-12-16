@@ -251,13 +251,13 @@ impl Editor {
         let mut close = false;
         let rect = ctx.content_rect();
         let size = egui::vec2(738., 610.).min(rect.size() * 0.9);
-        egui::Window::new("Recording settings  ·  castle-telemetry.ini")
+        super::window_size::fit(ctx,"ini",egui::Window::new("Recording settings  ·  castle-telemetry.ini")
             .id(egui::Id::unique("recorder_ini"))
             .open(&mut open)
             .default_pos(rect.center()-size*0.5)
             .default_size(size)
             .min_width(340.)
-            .resizable(true)
+            .resizable(true))
             .show(ctx,|ui|{
                 if self.confirm.is_some(){
                     ui.strong("Discard the unsaved changes to this INI?");
@@ -269,6 +269,7 @@ impl Editor {
                 }
                 self.files(ui);
                 ui.horizontal_wrapped(|ui|{
+                    super::window_size::button(ui,"ini");
                     for (tab,title) in [(Tab::Rules,"Standard rules"),(Tab::Custom,"Custom rules"),(Tab::Preview,"INI preview"),(Tab::DefaultIni,"Default INI")] {
                         if ui.selectable_value(&mut self.tab,tab,title).changed(){self.note.clear();}
                     }

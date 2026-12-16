@@ -14,6 +14,7 @@ pub(super) struct Trace {
     pub(super) raster_errors: Vec<u16>,
     pub(super) unresolved: Vec<(bool, u16, u16, u16, bool)>,
     pub(super) matches: BTreeSet<String>,
+    pub(super) named_orb_shadows: BTreeSet<u64>,
 }
 #[derive(Default)]
 struct Count {
@@ -133,7 +134,12 @@ fn frame(
         .scenes
         .iter()
         .find(|scene| scene.name == resolved);
-    let mut r = scene.map_or_else(Rendered::default, |scene| b.view(ui, scene, d, info, s));
+    let actors = attributes::styled(d, Some(info));
+    let hidden = HiddenActors::from_samples(&actors, s);
+    let mut r = scene.map_or_else(
+        || Rendered::with_hidden(&hidden),
+        |scene| b.view(ui, scene, d, info, s, None, &hidden),
+    );
     let mut out = [0; 15];
     if let Some(sample) = b
         .sample
@@ -147,6 +153,14 @@ fn frame(
         }
         let w = scene.unwrap().world.as_ref().unwrap();
         let mut unmatched = BTreeMap::<u16, usize>::new();
+        let mut fields = screens::captions(
+            &d.records,
+            &sample.tree,
+            "display_tree",
+            Some(&cat.manifest.field_strings),
+        );
+        let mut clip = screens::CaptionMasks::default();
+        let enabled = allowed(&sample.tree, &b.hidden, &b.blocked);
         let mut uncertain = 0;
         let mut located = 0;
         for (i, n) in nodes.iter().enumerate() {
@@ -170,7 +184,16 @@ fn frame(
                 }
                 continue;
             }
-            if w.captions.contains_key(&n.symbol) && ink.masks.is_empty() {
+            if let Some(line) = fields.get_mut(&i) {
+                let status = if ink.masks.is_empty() {
+                    "recorded_text"
+                } else if clip.apply(line, w, &sample.tree, &sample.plan, &enabled, i) {
+                    "rectangular_text_clip"
+                } else {
+                    "unsupported_text_clip"
+                };
+                a.note(status, "", &format!("#{}", n.symbol), 0, 1);
+            } else if w.captions.contains_key(&n.symbol) && ink.masks.is_empty() {
                 a.note(
                     "localized_font_fallback",
                     "",
@@ -198,6 +221,9 @@ fn frame(
         if w.map_id().is_some() && r.map_bounds.is_none() {
             a.count("map_no_bounds", 1);
         }
+    }
+    if let Some(t) = &mut b.audit {
+        t.named_orb_shadows.clear();
     }
     b.draw_visuals(ui.ctx(), d, cat, s, &mut r);
     let screen = b.screen(
@@ -246,11 +272,11 @@ fn frame(
             );
         }
     }
-    for actor in attributes::styled(d, Some(info)) {
+    for actor in actors {
         let v = actor.record;
         let role = actor.role();
         let uid = v["uid"].as_u64().unwrap_or_default();
-        if !s.visible(actor)
+        if !s.render_actor(actor)
             || v["display_visible"] == false
             || session::display_position(v).is_none()
         {
@@ -275,6 +301,9 @@ fn frame(
                 out[14] += branch.len();
                 ("tree_branch", false)
             }
+        } else if actor.needs_live_bar() {
+            out[12] += 1;
+            ("unrecorded_healthbar_fill", true)
         } else if actor.effect() && actor.sprite.is_none() && actor.animation.is_some() {
             out[12] += 1;
             ("unrecorded_fx_children", true)
@@ -310,8 +339,21 @@ fn frame(
             uid,
             1,
         );
-        if role == "animal" && !cat.manifest.sprites.iter().any(|sp| sp.orb_shadow(v)) {
-            a.note("orb_no_shadow", role, &describe(actor), uid, 1);
+        if role == "animal" {
+            // An observed fake_shadow placement may be hidden or on its
+            // blank frame. Atlas coverage alone says nothing about visibility.
+            let kind = if b
+                .audit
+                .as_ref()
+                .is_some_and(|t| t.named_orb_shadows.contains(&uid))
+            {
+                "orb_named_shadow"
+            } else if cat.manifest.sprites.iter().any(|sp| sp.orb_shadow(v)) {
+                "orb_shadow_atlas"
+            } else {
+                "orb_no_matching_shadow_atlas"
+            };
+            a.note(kind, role, &describe(actor), uid, 1);
         }
     }
     out

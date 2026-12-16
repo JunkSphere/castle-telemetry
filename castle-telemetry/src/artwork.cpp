@@ -122,17 +122,38 @@ static DWORD launch(const wchar_t* exe,wchar_t* line) {
     CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
     return ERROR_SUCCESS;
 }
-void check_updates_at_start(const std::wstring& plugins,const std::wstring& host) {
-    if(folded(host)!=L"castle.exe")return;
+// Studio controls this per-user preference. Read only the file attributes.
+// Its contents and location never select the helper or its arguments.
+static bool startup_preference() {
+    const DWORD size=GetEnvironmentVariableW(L"LOCALAPPDATA",nullptr,0);
+    if(!size)return false;
+    std::wstring path(size,L'\0');
+    const DWORD used=GetEnvironmentVariableW(L"LOCALAPPDATA",path.data(),size);
+    if(used<3||used>=size)return false;
+    path.resize(used);
+    const wchar_t drive=path.front();
+    if(!((drive>=L'A'&&drive<=L'Z')||(drive>=L'a'&&drive<=L'z'))||
+       path[1]!=L':'||(path[2]!=L'\\'&&path[2]!=L'/')||
+       path.find(L':',2)!=std::wstring::npos)return false;
+    while(path.back()==L'\\'||path.back()==L'/')path.pop_back();
+    path+=L"\\CastleTelemetryStudio\\game-update-check.enabled";
+    const DWORD attr=GetFileAttributesW(path.c_str());
+    return attr!=INVALID_FILE_ATTRIBUTES&&!(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
+}
+static bool startup_option() {
     int count=0;
     auto args=CommandLineToArgvW(GetCommandLineW(),&count);
-    if(!args)return;
+    if(!args)return false;
     bool requested=false;
     for(int i=1;i<count;++i){
         if(std::wcscmp(args[i],L"-cct-check-updates")==0){requested=true;break;}
     }
     LocalFree(args);
-    if(!requested)return;
+    return requested;
+}
+void check_updates_at_start(const std::wstring& plugins,const std::wstring& host) {
+    if(folded(host)!=L"castle.exe")return;
+    if(!startup_option()&&!startup_preference())return;
     const auto exe=matching_helper(plugins);
     if(exe.empty())return;
     auto command=L"\""+exe+L"\" --check-updates";

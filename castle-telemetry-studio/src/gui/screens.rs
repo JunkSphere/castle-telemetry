@@ -127,6 +127,33 @@ fn unrecorded_fade(stem: &str, w: &World, tree: &Tree, n: &Node, label: &str) ->
             })
 }
 
+// Match the recorded placement in this pose. Some animal poses begin with
+// a bubble or the body instead of a shadow, and symbols can be reused.
+fn filter_orb_shadow(
+    tree: &mut Tree,
+    page: &[artwork::Placement],
+    separate: bool,
+    enabled: bool,
+) -> bool {
+    let mut named = false;
+    for (i, p) in page.iter().enumerate() {
+        let shadow = p.name.eq_ignore_ascii_case("fake_shadow");
+        // The separate atlas is built only for an unnamed first marker.
+        if !shadow && !(separate && i == 0 && p.name.is_empty()) {
+            continue;
+        }
+        if let Some(n) = tree.nodes.iter_mut().find(|n| {
+            n.parent == Some(0) && n.symbol == p.id && n.depth == i32::from(p.depth) - 16384
+        }) {
+            named |= shadow;
+            // A separate texture, when present, is drawn at ground level.
+            // Never force the recorded clip on if the game hid it.
+            n.visible &= enabled && !separate;
+        }
+    }
+    named
+}
+
 // Display text references the original index in its own tree. Screen
 // nodes retain that ordinal through nested movie loaders. Actor nodes
 // keep their world depth, so resolve them from the original subtree base.
@@ -216,6 +243,7 @@ impl Browser {
         };
         let plan = Plan::build(w, &tree, &[]);
         let mut shown = vec![true; tree.nodes.len()];
+        let mut caption_masks = CaptionMasks::default();
         let mut complete = true;
         let old = self.dictionary;
         self.dictionary = slot;
@@ -229,17 +257,19 @@ impl Browser {
                 && (settings.vignettes || !label.to_ascii_lowercase().contains("vignette"));
             // Resolve native text only in its owning movie. A nested PAK
             // can reuse the very same symbol number for unrelated content.
-            // Text currently has no clip-path renderer, so hide masked text.
             if !n.clip
                 && let Some(fields) = text.as_deref_mut()
             {
                 let visible =
-                    shown[i] && ink.stencil.is_none() && ink.masks.is_empty() && ink.opacity > 0.;
+                    shown[i] && ink.stencil.is_none() && ink.opacity > 0.;
                 match fields {
                     MovieText::Screen { lines, .. } => {
                         let key = n.order as usize;
                         if let Some(line) = lines.get_mut(&key) {
-                            if !visible {
+                            if !visible
+                                || (!ink.masks.is_empty() && ink.external)
+                                || !caption_masks.apply(line, w, &tree, &plan, &shown, i)
+                            {
                                 lines.remove(&key);
                             } else if !ink.external
                                 && (line.style.is_none() || n.colour_sampled)
@@ -255,8 +285,9 @@ impl Browser {
                         if let Some(line) = lines.remove(&(base + i)) {
                             if visible
                                 && !ink.external
-                                && let Some(caption) =
+                                && let Some(mut caption) =
                                     hud::player_field(w, &tree, n, line, ink.opacity)
+                                && caption_masks.apply(&mut caption, w, &tree, &plan, &shown, i)
                             {
                                 output.push(caption);
                             }
@@ -282,6 +313,7 @@ impl Browser {
             }
             if ink.external {
                 if n.clip && !plan.info[p].external {
+                    let start = layers.len();
                     complete &= self.movie_layers(
                         ctx,
                         &tree,
@@ -294,6 +326,13 @@ impl Browser {
                         None,
                         text.as_deref_mut(),
                     );
+                    // The nested movie indexed its nodes relative to this
+                    // subtree. Restore the original display-list indices.
+                    if base != 0 {
+                        for part in &mut layers[start..] {
+                            part.placement += base;
+                        }
+                    }
                 }
                 continue;
             }
@@ -313,6 +352,7 @@ impl Browser {
                 layers.push(Layer {
                     rgb: modulation(n),
                     pick: None,
+                    placement: base + i,
                     reserve: ink.reserve,
                     depth: n.order,
                     tile,
@@ -335,9 +375,20 @@ impl Browser {
         bounds: Option<[f64; 4]>,
         has_level: bool,
     ) -> Screen {
+        // A map can be present entirely under MAIN's screen loader. Having
+        // level artwork is not evidence of a world-space camera in this case.
+        // Backdrops may extend well past the recorded screen dimensions.
+        let screen_map = has_level
+            && bounds.is_none()
+            && !d.records.iter().any(|v| v["event"] == "display_tree")
+            && d.records.iter().find(|v| v["event"] == "tick_end")
+                .and_then(|v| v["scene"].as_str())
+                .and_then(|scene| bundle?.manifest.scenes.iter().find(|s| s.name == scene))
+                .and_then(|s| s.world.as_ref()?.map_id())
+                .is_some();
         let mut screen = Screen {
             bounds,
-            gameplay: has_level
+            gameplay: (has_level && !screen_map)
                 || d.records
                     .iter()
                     .any(|v| v["event"] == "entity" && v["role"] == "player"),
@@ -647,6 +698,11 @@ impl Browser {
             let Some(key) = ownership::actor_key(v) else {
                 continue;
             };
+            // Player names are emitted independently of the actor's layers.
+            // Skip the whole branch before either artwork or captions are built.
+            if result.hidden_actors.contains(key) {
+                continue;
+            }
             let Some(&Some(i)) = roots.get(&key) else {
                 continue;
             };
@@ -710,6 +766,9 @@ impl Browser {
             // A verified branch can contain just transparent zones during a
             // death flash. Preserve the blank rather than drawing a marker.
             if complete || !layers.is_empty() {
+                for line in &mut overlay {
+                    line.owner = Some(key);
+                }
                 result.captions.extend(overlay);
                 result.actors.insert(key, layers);
             }
@@ -736,17 +795,18 @@ impl Browser {
                     || v["role"].as_str().is_some_and(session::is_effect))
                 && let Some(uid) = v["uid"].as_u64()
                 && uid > 0
+                && let Some(key) = ownership::actor_key(v)
+                && !result.hidden_actors.contains(key)
             {
                 if v["role"] == "animal"
                     && let Some(w) = animals
-                    && let Some(key) = ownership::actor_key(v)
                     && v["frames"].as_u64() == Some(w.stage.len() as u64)
                     && let Some(frame) = v["frame"].as_u64().and_then(|f| u16::try_from(f).ok())
                     && w.empty_stage.contains(&frame)
                 {
                     result.actors.entry(key).or_default();
                 }
-                picks.insert(uid, v);
+                picks.insert(uid, (v, key));
             }
         }
         for (i, v) in d.records.iter().enumerate() {
@@ -756,10 +816,7 @@ impl Browser {
             let Some(uid) = v["uid"].as_u64() else {
                 continue;
             };
-            let Some(entity) = picks.remove(&uid) else {
-                continue;
-            };
-            let Some(key) = ownership::actor_key(entity) else {
+            let Some((entity, key)) = picks.remove(&uid) else {
                 continue;
             };
             let count = d.records[i..]
@@ -793,20 +850,17 @@ impl Browser {
             } else {
                 "@pooled"
             };
-            if dictionary(&cat.manifest.movies, &tree, 0, false, Some(library)).is_some() {
-                // Render the origin shadow once via its independent checkbox.
+            if let Some((_, _, w)) =
+                dictionary(&cat.manifest.movies, &tree, 0, false, Some(library))
+            {
                 if library == "@animals"
-                    && cat.manifest.sprites.iter().any(|sp| sp.orb_shadow(entity))
-                    && let Some(first) = animals
-                        .and_then(|w| w.stage.get(usize::from(root.frame - 1)))
-                        .and_then(|page| page.first())
-                    && let Some(n) = tree.nodes.iter_mut().find(|n| {
-                        n.parent == Some(0)
-                            && n.symbol == first.id
-                            && n.depth.checked_add(16384) == Some(i32::from(first.depth))
-                    })
+                    && let Some(page) = w.stage.get(usize::from(root.frame - 1))
                 {
-                    n.visible = false;
+                    let separate = cat.manifest.sprites.iter().any(|sp| sp.orb_shadow(entity));
+                    let named = filter_orb_shadow(&mut tree, page, separate, s.orb_shadows);
+                    if named && let Some(trace) = &mut self.audit {
+                        trace.named_orb_shadows.insert(uid);
+                    }
                 }
                 self.movie_layers(
                     ctx,
@@ -826,15 +880,80 @@ impl Browser {
     }
 }
 
+// A clip is local to this one recorded display tree. Reuse its decoded
+// path across all the fields on the same scrolling panel for this tick.
+#[derive(Default)]
+pub(super) struct CaptionMasks(BTreeMap<usize, Option<[f64; 4]>>);
+
+impl CaptionMasks {
+    fn rectangle(w: &World, tree: &Tree, idx: usize) -> Option<[f64; 4]> {
+        let n = tree.nodes.get(idx)?;
+        let [a, b, c, d, x, y] = n.matrix;
+        if !n.visible || n.clip || !((b == 0. && c == 0.) || (a == 0. && d == 0.)) {
+            return None;
+        }
+        let [l, t, r, bottom] = w.rectangular_mask(n.symbol)?;
+        let (x0, x1) = (x + a * l + c * t, x + a * r + c * bottom);
+        let (y0, y1) = (y + b * l + d * t, y + b * r + d * bottom);
+        let rect = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+        (rect.iter().all(|v| v.is_finite()) && rect[0] < rect[2] && rect[1] < rect[3])
+            .then_some(rect)
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        line: &mut Caption,
+        w: &World,
+        tree: &Tree,
+        plan: &Plan,
+        enabled: &[bool],
+        leaf: usize,
+    ) -> bool {
+        for key in &plan.info[leaf].masks {
+            // Never replace a union of distinct paths with a bounding box.
+            let Some([part]) = plan.stencils.get(key).map(Vec::as_slice) else {
+                return false;
+            };
+            if !enabled[*part] || plan.info[*part].external {
+                return false;
+            }
+            let Some(mut rect) = *self
+                .0
+                .entry(*part)
+                .or_insert_with(|| Self::rectangle(w, tree, *part))
+            else {
+                return false;
+            };
+            if let Some([x0, y0, x1, y1]) = line.clip {
+                rect = [
+                    x0.max(rect[0]),
+                    y0.max(rect[1]),
+                    x1.min(rect[2]),
+                    y1.min(rect[3]),
+                ];
+                if rect[0] >= rect[2] || rect[1] >= rect[3] {
+                    return false;
+                }
+            }
+            line.clip = Some(rect);
+        }
+        true
+    }
+}
+
 // Screen and level text share the same placement numbering as their tree.
 // Missing, truncated or unreadable cells must not erase an authored glyph.
 pub(in crate::gui) struct Caption {
-    order: i64,
+    pub(super) order: i64,
+    pub(super) placement: usize,
+    pub(super) owner: Option<ActorKey>,
     direct: bool,
     at: [f64; 2],
     text: String,
     size: f64,
+    size_x: f64,
     style: Option<(Align2, Color32)>,
+    clip: Option<[f64; 4]>,
 }
 fn before_layer<'a>(rest: &mut &'a [Caption], depth: i64) -> &'a [Caption] {
     let mut count = 0;
@@ -850,6 +969,7 @@ impl Caption {
         let layout = Self::literal(field, n, opacity);
         self.at = layout.at;
         self.size = layout.size;
+        self.size_x = layout.size_x;
         self.style = layout.style;
     }
     pub(super) fn with_layout(
@@ -884,10 +1004,14 @@ impl Caption {
         );
         Self {
             order: n.order,
+            placement: 0,
+            owner: None,
             at: [a * u + c * v + x, b * u + d * v + y],
             direct: false,
+            clip: None,
             text: field.text.clone(),
             size: field.height * c.hypot(d),
+            size_x: field.height * a.hypot(b),
             style: Some((anchor, colour)),
         }
     }
@@ -895,10 +1019,31 @@ impl Caption {
         if self.text.is_empty() {
             return;
         }
+        let clipped;
+        let p = if let Some([l, t, r, b]) = self.clip {
+            let a = view(l, t);
+            let next = view(r, t);
+            let c = view(r, b);
+            // A rotated camera cannot express the stencil as a scissor.
+            // Suppress unsupported clips rather than spill text outside them.
+            if !((a.y == next.y && next.x == c.x) || (a.x == next.x && next.y == c.y)) {
+                return;
+            }
+            let bounds = Rect::from_two_pos(a, c).intersect(p.clip_rect());
+            if !bounds.is_finite() || !bounds.is_positive() {
+                return;
+            }
+            clipped = p.with_clip_rect(bounds);
+            &clipped
+        } else {
+            p
+        };
         let [x, y] = self.at;
         let start = view(x, y);
         let height = start.distance(view(x, y + self.size));
-        if !start.is_finite() || !height.is_finite() || height < 1.0 {
+        let width = start.distance(view(x + self.size_x, y));
+        let em = Vec2::new(width, height);
+        if !start.is_finite() || !em.is_finite() || height < 1.0 || width <= 0. {
             return;
         }
         if let Some((align, colour)) = self.style {
@@ -908,7 +1053,7 @@ impl Caption {
                 start + Vec2::new(0., height * 0.5),
                 centred,
                 &self.text,
-                height,
+                em,
                 colour,
             ) {
                 return;
@@ -918,7 +1063,7 @@ impl Caption {
             start + Vec2::splat(1.),
             Align2::LEFT_TOP,
             &self.text,
-            height,
+            em,
             Color32::BLACK,
         ) {
             game_font::draw(
@@ -926,7 +1071,7 @@ impl Caption {
                 start,
                 Align2::LEFT_TOP,
                 &self.text,
-                height,
+                em,
                 Color32::WHITE,
             );
             return;
@@ -993,17 +1138,21 @@ pub(super) fn captions(
         } else {
             continue;
         };
-        let [_, _, c, d, x, y] = node.matrix;
+        let [a, b, c, d, x, y] = node.matrix;
         let size = 16. * c.hypot(d);
         if size > 0. && size.is_finite() {
             lines.insert(
                 index,
                 Caption {
                     order: node.order,
+                    placement: index,
+                    owner: None,
                     direct,
                     at: [x, y],
+                    clip: None,
                     text,
                     size,
+                    size_x: 16. * a.hypot(b),
                     style: node.colour_sampled.then(|| {
                         let [r, g, b, a] = node.live_colour.unwrap_or([0.; 4]);
                         (
@@ -1045,6 +1194,302 @@ mod capture_tests {
             key: 0,
             level: 0,
         }
+    }
+
+    #[test]
+    fn orb_shadow_switch_matches_only_the_current_stage_placement() {
+        let place = |id: u16, depth: u16, name: &str| -> artwork::Placement {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "depth": depth, "name": name, "mask": 0,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "tint": {"multiplier": [1, 1, 1, 1], "offset": [0, 0, 0, 0]}
+            }))
+            .unwrap()
+        };
+        let child = |symbol, depth| Node {
+            parent: Some(0),
+            symbol,
+            depth: depth - 16384,
+            clip: true,
+            ..sample_node()
+        };
+        let mut tree = Tree::default();
+        tree.nodes = vec![sample_node(), child(2, 1), child(7, 3), child(2, 5)];
+        let page = [place(2, 1, "fake_shadow"), place(7, 3, "bubble")];
+        assert!(filter_orb_shadow(&mut tree, &page, false, true));
+        assert!(tree.nodes[1].visible);
+        assert!(filter_orb_shadow(&mut tree, &page, false, false));
+        assert!(!tree.nodes[1].visible);
+        assert!(tree.nodes[2].visible && tree.nodes[3].visible);
+        assert!(filter_orb_shadow(&mut tree, &page, false, true));
+        assert!(!tree.nodes[1].visible);
+
+        // Frame 23 starts with a bubble. Even a mismatched atlas must
+        // never make its first named placement disappear.
+        tree.nodes.remove(1);
+        assert!(!filter_orb_shadow(&mut tree, &page[1..], true, false));
+        assert!(tree.nodes.iter().all(|n| n.visible));
+        assert!(!filter_orb_shadow(
+            &mut tree,
+            &[place(7, 3, "")],
+            true,
+            true
+        ));
+        assert!(!tree.nodes[1].visible && tree.nodes[2].visible);
+    }
+
+    #[test]
+    fn rectangular_caption_masks_intersect_and_other_masks_stay_hidden() {
+        // Synthetic DefineShape polygons with the same advertised bounds.
+        // The first draws a 20 by 10 rectangle. The other has a sloping top.
+        let mut w = World::default();
+        for (id, data) in [
+            (77, "r0100000000001015400001e064384c8e09c3873800"),
+            (78, "r0100000000001015400001e2c800bc261f04e1c39c00"),
+        ] {
+            w.shapes.insert(
+                id,
+                serde_json::from_value(serde_json::json!({
+                    "tag": 2, "bounds": [0., 0., 400., 200.], "data": data
+                }))
+                .unwrap(),
+            );
+        }
+        assert_eq!(w.rectangular_mask(77), Some([0., 0., 20., 10.]));
+        assert!(w.rectangular_mask(78).is_none());
+        let mut tree = Tree::default();
+        tree.nodes.push(sample_node());
+        tree.nodes.push(Node {
+            matrix: [-1., 0., 0., 1., 37., 68.],
+            ..sample_node()
+        });
+        tree.nodes.push(sample_node());
+        let mut plan = Plan::default();
+        plan.info.resize_with(3, Default::default);
+        plan.info[2].masks = vec![0, 1];
+        plan.stencils.insert(0, vec![0]);
+        plan.stencils.insert(1, vec![1]);
+        let caption = || {
+            Caption::literal(
+                &artwork::FieldLabel {
+                    origin: [0., 0.],
+                    text: "text".into(),
+                    height: 18.,
+                    align: 0,
+                    colour: [255; 4],
+                },
+                &sample_node(),
+                1.,
+            )
+        };
+        let mut line = caption();
+        let enabled = [true; 3];
+        let mut clips = CaptionMasks::default();
+        assert!(clips.apply(&mut line, &w, &tree, &plan, &enabled, 2));
+        assert_eq!(line.clip, Some([17., 70., 29., 78.]));
+        assert!(!clips.apply(&mut caption(), &w, &tree, &plan, &[false, true, true], 2));
+        tree.nodes[1].matrix[1] = 0.1;
+        assert!(!CaptionMasks::default().apply(&mut caption(), &w, &tree, &plan, &enabled, 2));
+        tree.nodes[1].matrix = [1., 0., 0., 1., 500., 500.];
+        assert!(!CaptionMasks::default().apply(&mut caption(), &w, &tree, &plan, &enabled, 2));
+        plan.stencils.insert(0, vec![0, 1]);
+        assert!(!CaptionMasks::default().apply(&mut caption(), &w, &tree, &plan, &enabled, 2));
+    }
+
+    #[test]
+    #[ignore = "requires CT_MAP_SESSION with the Hall of Fame gallery and level24"]
+    fn clipped_text_uses_recorded_scroll_positions() {
+        let path = std::env::var_os("CT_MAP_SESSION").unwrap();
+        let mut session = session::Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let ctx = egui::Context::default();
+        let mut browser = Browser::default();
+        for (tick, expected) in [(3030, "Oak"), (7331, "167")] {
+            let i = info
+                .ticks
+                .iter()
+                .position(|t| t.context == 11 && t.tick == tick)
+                .unwrap();
+            let detail = session.detail(i).unwrap();
+            let scene = info
+                .assets
+                .as_ref()
+                .unwrap()
+                .manifest
+                .scenes
+                .iter()
+                .find(|s| s.name == info.ticks[i].scene())
+                .unwrap();
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let result = browser.view(
+                    ui,
+                    scene,
+                    &detail,
+                    &info,
+                    &Settings::default(),
+                    None,
+                    &HiddenActors::default(),
+                );
+                assert!(
+                    result
+                        .captions
+                        .iter()
+                        .any(|c| c.text == expected && c.clip.is_some())
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_field_keeps_independent_horizontal_and_vertical_scales() {
+        let n = Node {
+            matrix: [0.75, 0., 0., 1.5, 40., 12.],
+            ..sample_node()
+        };
+        let field = artwork::FieldLabel {
+            origin: [8., 2.],
+            text: "20".into(),
+            height: 18.,
+            align: 2,
+            colour: [255; 4],
+        };
+        let line = Caption::literal(&field, &n, 1.);
+        assert_eq!(line.at, [46., 15.]);
+        assert_eq!((line.size_x, line.size), (13.5, 27.));
+    }
+
+    #[test]
+    #[ignore = "requires CT_MAP_SESSION with the item delivery screen"]
+    fn map_prices_use_the_recorded_viewport_and_their_own_fields() {
+        let path = std::env::var_os("CT_MAP_SESSION").unwrap();
+        let mut session = session::Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let i = info.ticks.iter().position(|t| t.context == 11 && t.tick == 7625).unwrap();
+        let d = session.detail(i).unwrap();
+        let mut browser = Browser::default();
+        let screen = browser.screen(
+            &egui::Context::default(), &d, info.assets.as_deref(), &Settings::default(), None, true,
+        );
+        assert!(!screen.gameplay);
+        assert_eq!(screen.bounds, Some([0., 848., 0., 480.]));
+        for (order, value) in [(636, "16"), (654, "20"), (672, "20")] {
+            let price = screen.captions.iter().find(|c| c.order == order).unwrap();
+            assert_eq!(price.text, value);
+            assert_eq!(price.style.unwrap().0, Align2::CENTER_TOP);
+            assert!((price.size - 18. * 1.06599525).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn world_text_obeys_depth_and_placement_and_stays_with_its_actor() {
+        let ctx = egui::Context::default();
+        let tile = Tile {
+            alpha: vec![255].into(),
+            image: ctx.load_texture(
+                "test",
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255; 4]),
+                Default::default(),
+            ),
+            rect: [0., 0., 1., 1.],
+            cost: 4,
+        };
+        let art = |depth, placement| Layer {
+            rgb: Color32::WHITE,
+            pick: None,
+            placement,
+            reserve: false,
+            depth,
+            tile: tile.clone(),
+            matrix: sample_node().matrix,
+            opacity: 1.,
+        };
+        let mut tree = Tree::default();
+        for order in [-20, 8, 8, 8, 12] {
+            tree.nodes.push(Node {
+                order,
+                ..sample_node()
+            });
+        }
+        let rows = [0, 2, 4].map(|i| {
+            serde_json::json!({
+                "event":"display_text","tree":"display_tree","node":i,"native_text":"observed"
+            })
+        });
+        let mut scene = Rendered::default();
+        scene.layers = vec![art(8, 1), art(8, 3)];
+        scene.captions = captions(&rows, &tree, "display_tree", None)
+            .into_values()
+            .collect();
+        scene.captions[2].owner = Some((42, 12));
+        let order = |item: Paint<'_>| match item {
+            Paint::Art(part) => part.placement,
+            Paint::Text(line) => line.placement,
+        };
+        assert_eq!(
+            scene.world_paint().map(order).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        let parts = [art(12, 3), art(12, 5)];
+        let actor = |id| serde_json::json!({"allocation_cookie":id,"display_depth":12});
+        assert_eq!(
+            scene
+                .actor_paint(&actor(42), &parts)
+                .map(order)
+                .collect::<Vec<_>>(),
+            [3, 4, 5]
+        );
+        assert_eq!(
+            scene
+                .actor_paint(&actor(43), &parts)
+                .map(order)
+                .collect::<Vec<_>>(),
+            [3, 5]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires CT_MAP_SESSION with the level39 dialogue"]
+    fn level39_counters_are_behind_the_bubble_and_its_text_is_in_front() {
+        let path = std::env::var_os("CT_MAP_SESSION").unwrap();
+        let mut session = session::Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let i = info
+            .ticks
+            .iter()
+            .position(|t| t.context == 11 && t.tick == 8268)
+            .unwrap();
+        let detail = session.detail(i).unwrap();
+        let scene = info
+            .assets
+            .as_ref()
+            .unwrap()
+            .manifest
+            .scenes
+            .iter()
+            .find(|s| s.name == info.ticks[i].scene())
+            .unwrap();
+        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let view = Browser::default().view(
+                ui,
+                scene,
+                &detail,
+                &info,
+                &Settings::default(),
+                None,
+                &HiddenActors::default(),
+            );
+            let sequence: Vec<_> = view
+                .world_paint()
+                .filter_map(|item| match item {
+                    Paint::Art(part) if part.placement == 569 => Some(part.placement),
+                    Paint::Text(line) if [161, 211, 570, 571].contains(&line.placement) => {
+                        Some(line.placement)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sequence, [161, 211, 569, 570, 571]);
+        });
     }
 
     #[test]

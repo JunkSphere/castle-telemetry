@@ -10,7 +10,7 @@ mod motion;
 pub mod scripts;
 pub mod rules;
 mod work;
-pub use auto::{Report, default_data, embed, finish, ready_path};
+pub use auto::{Report, default_data, embed, finish, on_first_open, ready_path};
 mod bits;
 mod movie;
 pub use movie::world::{Colour, FieldLabel, Guide, GuideKind, MaskGroup, Placement, World};

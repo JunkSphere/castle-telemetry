@@ -10,7 +10,7 @@ mod win {
     unsafe extern "C" {
         fn ct_audio_open() -> Handle;
         fn ct_audio_close(d: Handle);
-        fn ct_audio_pump(d: Handle, gain: f32);
+        fn ct_audio_pump(d: Handle, gain: f32, rate: f32);
         fn ct_audio_control(d: Handle, id: u64, action: i32, x: f32);
         fn ct_audio_start(
             d: Handle,
@@ -23,6 +23,7 @@ mod win {
             volume: f32,
             pan: f32,
             repeat: i32,
+            asset: u64,
         ) -> i32;
     }
     pub(super) struct Output(Handle);
@@ -43,10 +44,10 @@ mod win {
         pub fn control(&self, id: u64, op: i32, x: f32) {
             unsafe { ct_audio_control(self.0, id, op, x) }
         }
-        pub fn pump(&self, volume: f32) {
-            unsafe { ct_audio_pump(self.0, volume) }
+        pub fn pump(&self, volume: f32, rate: f32) {
+            unsafe { ct_audio_pump(self.0, volume, rate) }
         }
-        pub fn start(&self, id: u64, c: &Cue, s: &Clip, looping: bool) -> Result<()> {
+        pub fn start(&self, id: u64, c: &Cue, s: &Clip, looping: bool, asset: u64) -> Result<()> {
             // The backend takes its own copy before returning.
             let hr = unsafe {
                 ct_audio_start(
@@ -60,6 +61,7 @@ mod win {
                     c.volume,
                     c.pan,
                     i32::from(looping),
+                    asset,
                 )
             };
             ensure!(hr == 0, "Audio start failed (0x{hr:08x})");
@@ -77,8 +79,8 @@ impl Output {
         anyhow::bail!("Sound output requires Windows")
     }
     fn control(&self, _: u64, _: i32, _: f32) {}
-    fn pump(&self, _: f32) {}
-    fn start(&self, _: u64, _: &Cue, _: &Clip, _: bool) -> Result<()> {
+    fn pump(&self, _: f32, _: f32) {}
+    fn start(&self, _: u64, _: &Cue, _: &Clip, _: bool, _: u64) -> Result<()> {
         anyhow::bail!("Sound output requires Windows")
     }
 }
@@ -87,7 +89,11 @@ impl Output {
 pub(super) struct Player {
     bank: Option<Bank>,
     output: Option<Output>,
-    cache: BTreeMap<String, Clip>,
+    // A token identifies a cached clip throughout this device's lifetime.
+    // Never truncate the SHA-256 or derive it from the game object handle.
+    cache: BTreeMap<String, (u64, Clip)>,
+    silenced: BTreeSet<String>,
+    rate: Option<f32>,
     last: Option<(u32, u64)>,
     notice: String,
     disabled: bool,
@@ -144,7 +150,7 @@ impl Player {
         }
         self.last = None
     }
-    fn apply(&mut self, c: &Cue, gain: f32, preview: bool) -> Result<()> {
+    fn apply(&mut self, c: &Cue, gain: f32, playback: Option<&BTreeSet<String>>) -> Result<()> {
         let key = id(c);
         if !c.start() {
             if let Some(d) = &self.output {
@@ -170,6 +176,11 @@ impl Player {
         {
             d.control(key, 1, 0.)
         }
+        // A muted loop or music replacement still ends the previous voice on
+        // this object. Pan, volume and stop events always go through as recorded.
+        if playback.is_some_and(|m| m.contains(&c.id)) {
+            return Ok(());
+        }
         ensure!(c.linked, "Sound object had no confirmed attachment");
         ensure!(c.id.len() == 64, "No recorded asset hash for {}", c.asset);
         if self.bank.is_none() {
@@ -177,7 +188,8 @@ impl Player {
         }
         if !self.cache.contains_key(&c.id) {
             let clip = self.bank.as_ref().unwrap().load(&c.id)?;
-            self.cache.insert(c.id.clone(), clip);
+            let asset = self.cache.len() as u64 + 1;
+            self.cache.insert(c.id.clone(), (asset, clip));
         }
         if self.output.is_none() {
             match Output::open() {
@@ -189,10 +201,37 @@ impl Player {
             }
         }
         let out = self.output.as_ref().unwrap();
-        out.pump(gain);
-        out.start(key, c, &self.cache[&c.id], !preview && c.repeat)
+        out.pump(gain, self.rate.unwrap_or(1.));
+        let (asset, clip) = &self.cache[&c.id];
+        out.start(
+            key,
+            c,
+            clip,
+            playback.is_some() && c.repeat,
+            if playback.is_some() { *asset } else { 0 },
+        )
     }
-    pub(super) fn play(&mut self, info: &Info, ctx: u32, tick: u64, gain: f32) {
+    fn silence_new_mutes(&mut self, muted: &BTreeSet<String>) {
+        if self.silenced == *muted {
+            return;
+        }
+        if let Some(out) = &self.output {
+            for name in muted.difference(&self.silenced) {
+                if let Some(&(token, _)) = self.cache.get(name) {
+                    out.control(token, 4, 0.);
+                }
+            }
+        }
+        self.silenced.clone_from(muted);
+    }
+    pub(super) fn play(
+        &mut self,
+        info: &Info,
+        ctx: u32,
+        tick: u64,
+        gain: f32,
+        muted: &BTreeSet<String>,
+    ) {
         if self.disabled {
             return;
         }
@@ -202,17 +241,67 @@ impl Player {
             self.stop();
         }
         if let Some(d) = &self.output {
-            d.pump(gain)
+            d.pump(gain, self.rate.unwrap_or(1.))
         }
         let previous = self.last.map(|(_, t)| t);
         if previous != Some(tick) {
             for cue in cues_between(info, ctx, previous, tick) {
-                if let Err(err) = self.apply(cue, gain, false) {
+                if let Err(err) = self.apply(cue, gain, Some(muted)) {
                     self.notice = err.to_string();
                 }
             }
             self.last = Some((ctx, tick));
         }
+    }
+}
+// A preference belongs to the exact audio asset. Two versions can share
+// a name, and the script can reuse the same object for unrelated sounds.
+fn identified(c: &Cue) -> bool {
+    c.start() && c.linked && c.id.len() == 64 && c.id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn set_audible(muted: &mut BTreeSet<String>, c: &Cue, enabled: bool) {
+    if !identified(c) {
+        return;
+    }
+    if enabled {
+        muted.remove(&c.id);
+    } else if !muted.contains(&c.id) {
+        muted.insert(c.id.clone());
+    }
+}
+fn sound_switch(ui: &mut egui::Ui, muted: &mut BTreeSet<String>, c: &Cue) {
+    let mut enabled = identified(c) && !muted.contains(&c.id);
+    if ui.add_enabled(identified(c),egui::Checkbox::new(&mut enabled,""))
+          .on_hover_text("Include this sound in playback for every recording. Preview once works even when muted.")
+          .on_disabled_hover_text("No matching audio reference was recorded.")
+          .changed() {
+        set_audible(muted,c,enabled);
+    }
+}
+fn all_switch<'a>(
+    ui: &mut egui::Ui,
+    muted: &mut BTreeSet<String>,
+    cues: impl Iterator<Item = &'a Cue> + Clone,
+) {
+    let available = cues.filter(|c| identified(c));
+    let mut on = false;
+    let mut off = false;
+    for c in available.clone() {
+        if muted.contains(&c.id) {
+            off = true
+        } else {
+            on = true
+        }
+        if on && off {
+            break;
+        }
+    }
+    let mut enabled = on && !off;
+    if ui.add_enabled(on||off,egui::Checkbox::new(&mut enabled,"All").indeterminate(on&&off))
+        .on_hover_text("Change only the sounds in this filtered list. The choice applies wherever the same audio appears.")
+        .on_disabled_hover_text("No identified sounds in this list.")
+        .changed() {
+        for cue in available { set_audible(muted,cue,enabled); }
     }
 }
 impl App {
@@ -221,7 +310,25 @@ impl App {
     pub(super) fn sync_playback_mute(&mut self) -> bool {
         // An uncached visual frame sets busy while the worker reads it.
         // The indexed audio timeline can keep playing during that read.
-        let audible = self.playing && self.settings.play_sounds && self.speed <= 1.;
+        let audible = self.playing
+            && self.settings.play_sounds
+            && (self.speed <= 1. || self.settings.match_sound_speed);
+        let rate = audible.then_some(if self.settings.match_sound_speed {
+            self.speed.clamp(0.25, 8.) as f32
+        } else {
+            1.
+        });
+        if audible {
+            self.audio.silence_new_mutes(&self.settings.muted_sounds);
+            // Move existing voices to the new rate without replaying a start
+            // event, even if the clock still points at the same tick.
+            if rate != self.audio.rate
+                && let (Some(output), Some(ratio)) = (&self.audio.output, rate)
+            {
+                output.pump(self.settings.audio_gain, ratio);
+            }
+        }
+        self.audio.rate = rate;
         if !audible && self.audio.active() {
             // Destroy all queued voices and forget the last audible tick.
             // On resuming, only cues on the current tick are eligible.
@@ -231,7 +338,7 @@ impl App {
         audible
     }
 
-    fn sound_controls(&mut self, ui: &mut egui::Ui) {
+    fn sound_controls(&mut self, ui: &mut egui::Ui, compact: bool) {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .checkbox(&mut self.settings.play_sounds, "Sound playback")
@@ -251,16 +358,32 @@ impl App {
                 self.audio.stop();
                 self.playing = false;
             }
+            if ui
+                .add_enabled(
+                    !self.settings.muted_sounds.is_empty(),
+                    egui::Button::new("Reset mutes"),
+                )
+                .on_hover_text("Unmute every saved sound, including sounds outside this list.")
+                .clicked()
+            {
+                self.settings.muted_sounds.clear();
+            }
         });
         if let Some(d) = &self.audio.output {
-            d.pump(self.settings.audio_gain)
+            d.pump(self.settings.audio_gain, self.audio.rate.unwrap_or(1.))
         }
-        if self.settings.play_sounds && self.speed > 1. {
-            ui.label("Muted above 1×. Return to 1× or slower to hear new sounds.");
-        } else {
-            ui.weak("Audio follows forward playback up to 1×. Seeking starts at the selected tick. Clips play at their original pitch and duration.");
+        ui.checkbox(&mut self.settings.match_sound_speed, "Match speed and pitch")
+            .on_hover_text("Music and effects slow down and sound lower, or speed up and sound higher. Previews stay at 1×.");
+        if self.settings.play_sounds && self.settings.match_sound_speed {
+            ui.weak(format!("Music and effects play at {}× with pitch changes.", self.speed));
+        } else if self.settings.play_sounds && self.speed > 1. {
+            ui.label("Muted above 1×. Enable Match speed and pitch to hear fast playback.");
+        } else if !compact {
+            ui.weak("By default, clips play at their original speed and mute above 1×. Seeking starts at the selected tick.");
         }
-        ui.weak("These are game requests. Speaker output, in-game master settings and mixer limits are unknown. Only matching local pack files can play.");
+        if !compact {
+            ui.weak("These are game requests. Speaker output, in-game master settings and mixer limits are unknown. Only matching local pack files can play.");
+        }
         if !self.audio.notice.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.audio.notice);
         }
@@ -270,7 +393,7 @@ impl App {
         }
     }
     pub(super) fn sounds(&mut self, ui: &mut egui::Ui) {
-        self.sound_controls(ui);
+        self.sound_controls(ui, false);
         let Some(info) = self.info.as_ref() else {
             return;
         };
@@ -332,9 +455,15 @@ impl App {
             ui.weak("No audio requests on this tick.");
             return;
         };
+        if cues.iter().any(Cue::start) {
+            all_switch(ui, &mut self.settings.muted_sounds, cues.iter());
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for cue in cues {
                 ui.horizontal_wrapped(|ui| {
+                    if cue.start() {
+                        sound_switch(ui, &mut self.settings.muted_sounds, cue);
+                    }
                     ui.monospace(format!("#{}", cue.seq));
                     ui.strong(&cue.action);
                     if let Some(n) = cue.track {
@@ -360,7 +489,7 @@ impl App {
                             self.audio.disabled = false;
                             self.audio.notice = self
                                 .audio
-                                .apply(cue, self.settings.audio_gain, true)
+                                .apply(cue, self.settings.audio_gain, None)
                                 .err()
                                 .map(|e| e.to_string())
                                 .unwrap_or_default();
@@ -548,6 +677,38 @@ mod tests {
     }
 
     #[test]
+    fn speed_and_pitch_follow_the_clock_without_restarting_music() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.settings = Settings::default();
+        assert!(!app.settings.match_sound_speed);
+        app.settings.play_sounds = true;
+        app.settings.match_sound_speed = true;
+        app.playing = true;
+        app.audio.last = Some((7, 1234));
+        for speed in [0.25, 0.5, 1., 2., 4., 8., 0.5] {
+            app.speed = speed;
+            assert!(app.sync_playback_mute());
+            assert_eq!(app.audio.rate, Some(speed as f32));
+            assert_eq!(app.audio.last, Some((7, 1234)));
+        }
+        app.settings.match_sound_speed = false;
+        assert!(app.sync_playback_mute());
+        assert_eq!(app.audio.rate, Some(1.));
+        app.speed = 4.;
+        assert!(!app.sync_playback_mute());
+        assert_eq!(app.audio.rate, None);
+        assert!(!app.audio.active());
+        app.settings.match_sound_speed = true;
+        app.settings.play_sounds = false;
+        assert!(!app.sync_playback_mute());
+        app.playing = false;
+        app.settings.play_sounds = true;
+        assert!(!app.sync_playback_mute());
+        assert_eq!(app.audio.rate, None);
+    }
+
+    #[test]
     fn sequential_sound_events_include_skipped_frames_once() {
         let mut info = Info::default();
         for (c, t, n) in [(10, 7, 1), (10, 8, 2), (10, 8, 3), (10, 12, 4), (15, 9, 5)] {
@@ -588,8 +749,43 @@ struct SoundList {
     selected: Option<usize>,
     filter: String,
     scope: u8,
+    kind: u8,
+    focused: bool,
+    list_window: Option<(f32, f32)>,
 }
 impl SoundList {
+    fn visible(&self, lo: u64, hi: u64, tick: u64) -> Vec<(usize, usize, bool)> {
+        let query = self.filter.to_lowercase();
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                if self.kind == 1 && !r.cue.music()
+                    || self.kind == 2 && r.cue.music()
+                    || !query.split_whitespace().all(|part| r.search.contains(part))
+                {
+                    return None;
+                }
+                let ticks = r.between(lo, hi);
+                (!ticks.is_empty()).then_some((i, ticks.len(), ticks.binary_search(&tick).is_ok()))
+            })
+            .collect()
+    }
+
+    fn navigate(&mut self, rows: &[(usize, usize, bool)], step: isize) -> Option<usize> {
+        if !self.focused || step == 0 {
+            return None;
+        }
+        let selected = self.selected?;
+        let current = rows.iter().position(|r| r.0 == selected)?;
+        let next = current.saturating_add_signed(step).min(rows.len() - 1);
+        if current == next {
+            return None;
+        }
+        self.selected = Some(rows[next].0);
+        Some(next)
+    }
+
     fn index(&mut self, info: &Info, ctx: u32) {
         if self.context == Some(ctx) {
             return;
@@ -626,15 +822,17 @@ impl SoundList {
         self.rows = rows.into_values().collect();
         self.context = Some(ctx);
         self.selected = None;
+        self.focused = false;
+        self.list_window = None;
     }
 }
 impl App {
-    pub(super) fn sound_library(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn sound_library(&mut self, ui: &mut egui::Ui, step: isize, command: &str) {
         if self.info.is_none() || self.indices.get(self.cursor).is_none() {
             ui.weak("Open a recording and choose a tick.");
             return;
         }
-        self.sound_controls(ui);
+        self.sound_controls(ui, true);
         let info = self.info.as_ref().unwrap();
         if info.audio.is_empty() {
             return;
@@ -643,12 +841,25 @@ impl App {
         let tick = at(self.cursor);
         let list = &mut self.audio.library;
         list.index(info, self.context);
+        if ui.input(|i| i.pointer.any_pressed() || !i.focused) || ui.ctx().text_edit_focused() {
+            list.focused = false;
+        }
         ui.separator();
         let requests = info.audio.get(&(self.context, tick)).map_or(0, Vec::len);
         ui.strong(format!("Tick {tick}   ·   {requests} requests")).on_hover_text("Includes controls such as pan and stop. The list counts starts. Open the main Sounds view for the event order.");
+        let mut reset_scroll = false;
         ui.horizontal_wrapped(|ui| {
             for (id, name) in ["Scene", "Tick", "Context"].into_iter().enumerate() {
-                ui.selectable_value(&mut list.scope, id as u8, name);
+                reset_scroll |= ui
+                    .selectable_value(&mut list.scope, id as u8, name)
+                    .changed();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in ["All types", "Music", "Effects"].into_iter().enumerate() {
+                reset_scroll |= ui
+                    .selectable_value(&mut list.kind, id as u8, name)
+                    .changed();
             }
         });
         let scene = self
@@ -666,32 +877,49 @@ impl App {
         } else {
             bounds
         };
-        ui.add(
-            egui::TextEdit::singleline(&mut list.filter)
-                .hint_text("Search names, music, effect or SHA-256")
-                .desired_width(f32::INFINITY),
-        );
-        let query = list.filter.trim().to_lowercase();
-        let visible: Vec<_> = list
-            .rows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| {
-                if !r.search.contains(&query) {
-                    return None;
-                }
-                let ticks = r.between(lo, hi);
-                (!ticks.is_empty()).then_some((i, ticks.len(), ticks.binary_search(&tick).is_ok()))
-            })
-            .collect();
+        ui.horizontal(|ui| {
+            let spare = if list.filter.is_empty() { 0. } else { 50. };
+            reset_scroll |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut list.filter)
+                        .hint_text("Search names or SHA-256")
+                        .desired_width((ui.available_width() - spare).max(24.)),
+                )
+                .changed();
+            if !list.filter.is_empty() && ui.small_button("Clear").clicked() {
+                list.filter.clear();
+                reset_scroll = true;
+            }
+        });
+        let visible = list.visible(lo, hi, tick);
         let mut preview = None;
+        let mut stop_preview = false;
         let mut jump = None;
+        let next_row = list.navigate(&visible, step);
+        if ui.checkbox(&mut self.settings.sound_key_preview,"Preview on ↑ / ↓")
+           .on_hover_text("While paused, select a row and use Up or Down to hear the next sound. The Art list navigation keys also apply here.")
+           .changed() && list.selected.is_some(){ list.focused=true; }
         if let Some(i) = list.selected
             && let Some(r) = list.rows.get(i)
             && visible.iter().any(|v| v.0 == i)
         {
             ui.separator();
-            ui.strong(&r.title).on_hover_text(&r.cue.id);
+            ui.add(egui::Label::new(egui::RichText::new(&r.title).strong()).truncate())
+                .on_hover_text(format!("{}\n{}", r.title, r.cue.id));
+            if list.focused && command == "art_hide" {
+                let audible = self.settings.muted_sounds.contains(&r.cue.id);
+                set_audible(&mut self.settings.muted_sounds, &r.cue, audible);
+            }
+            if !self.playing
+                && list.focused
+                && (command == "art_play" || next_row.is_some() && self.settings.sound_key_preview)
+            {
+                // Moving onto an unavailable row must stop the previous preview too.
+                stop_preview = true;
+                if identified(&r.cue) {
+                    preview = Some(r.cue.clone());
+                }
+            }
             let ticks = r.between(bounds.0, bounds.1);
             let prev = ticks
                 .partition_point(|&t| t < tick)
@@ -707,6 +935,7 @@ impl App {
                     .clicked()
                 {
                     preview = Some(r.cue.clone());
+                    list.focused = true;
                 }
                 for (name, to) in [("Previous", prev), ("Next", next)] {
                     if ui
@@ -726,35 +955,61 @@ impl App {
             ui.weak("No matching starts in this range.");
             return;
         }
-        ui.small(format!(
-            "{} sounds   ·   Highlighted starts on this tick",
-            visible.len()
-        ));
+        ui.horizontal_wrapped(|ui| {
+            all_switch(
+                ui,
+                &mut self.settings.muted_sounds,
+                visible.iter().map(|&(i, _, _)| &list.rows[i].cue),
+            );
+            ui.small(format!(
+                "{} sounds   ·   Highlighted starts on this tick",
+                visible.len()
+            ));
+        });
         let height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical()
-            .id_salt("sound-library")
-            .show_rows(ui, height, visible.len(), |ui, range| {
-                for &(idx, n, current) in &visible[range] {
-                    let row = &list.rows[idx];
-                    let label = egui::RichText::new(format!("{n} ×  {}", row.title));
-                    let label = if current {
-                        label.strong().color(ui.visuals().hyperlink_color)
-                    } else {
-                        label
-                    };
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), height],
-                            egui::Button::selectable(list.selected == Some(idx), label).truncate(),
-                        )
-                        .on_hover_text(format!("{}\n{}", row.title, row.cue.id))
-                        .clicked()
-                    {
-                        list.selected = Some(idx);
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(next) = next_row {
+            let pitch = height + ui.spacing().item_spacing.y;
+            let top = next as f32 * pitch;
+            let (offset, window) = list.list_window.unwrap_or((0., ui.available_height()));
+            scroll =
+                scroll.vertical_scroll_offset(offset.min(top).max(top + pitch - window.max(pitch)));
+        } else if reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        let area =
+            scroll
+                .id_salt("sound-library")
+                .show_rows(ui, height, visible.len(), |ui, range| {
+                    for &(idx, n, current) in &visible[range] {
+                        let row = &list.rows[idx];
+                        let label = egui::RichText::new(format!("{n} ×  {}", row.title));
+                        let label = if current {
+                            label.strong().color(ui.visuals().hyperlink_color)
+                        } else {
+                            label
+                        };
+                        ui.push_id(idx, |ui| {
+                            ui.horizontal(|ui| {
+                                sound_switch(ui, &mut self.settings.muted_sounds, &row.cue);
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), height],
+                                        egui::Button::selectable(list.selected == Some(idx), label)
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(format!("{}\n{}", row.title, row.cue.id))
+                                    .clicked()
+                                {
+                                    list.selected = Some(idx);
+                                    list.focused = true;
+                                }
+                            })
+                        });
                     }
-                }
-            });
-        if jump.is_some() || preview.is_some() {
+                });
+        list.list_window = Some((area.state.clamped_offset().y, area.inner_rect.height()));
+        if jump.is_some() || preview.is_some() || stop_preview {
             self.audio.stop();
             self.held = None;
             self.playing = false;
@@ -770,7 +1025,7 @@ impl App {
             self.audio.disabled = false;
             self.audio.notice = self
                 .audio
-                .apply(&cue, self.settings.audio_gain, true)
+                .apply(&cue, self.settings.audio_gain, None)
                 .err()
                 .map(|e| e.to_string())
                 .unwrap_or_default();
@@ -800,4 +1055,137 @@ fn library_respects_context_distinct_versions_and_repeated_starts() {
     list.index(&info, 11);
     assert_eq!(list.rows.len(), 1);
     assert_eq!(list.rows[0].ticks, [3]);
+}
+
+#[cfg(test)]
+mod mute_tests {
+    use super::*;
+
+    fn cue(digit: char, action: &str) -> Cue {
+        Cue::parse(&serde_json::json!({
+            "action": action,
+            "asset": "same-name",
+            "sha256": digit.to_string().repeat(64),
+            "attached": true,
+            "sound_object": "0x4321"
+        }))
+    }
+
+    #[test]
+    fn asset_switch_is_exact_and_saved_in_settings() {
+        let a = cue('a', "start");
+        let b = cue('b', "start");
+        let mut profile: Settings = serde_json::from_str("{}").unwrap();
+        assert!(profile.muted_sounds.is_empty());
+        set_audible(&mut profile.muted_sounds, &a, false);
+        set_audible(&mut profile.muted_sounds, &cue('b', "pan"), false);
+        set_audible(&mut profile.muted_sounds, &cue('z', "start"), false);
+        let saved = serde_json::to_string(&profile).unwrap();
+        let restored: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.muted_sounds, BTreeSet::from([a.id.clone()]));
+        assert!(!restored.muted_sounds.contains(&b.id));
+        let mut p = Player::default();
+        p.apply(&a, 1., Some(&restored.muted_sounds)).unwrap();
+        assert!(p.bank.is_none() && p.output.is_none());
+        let mut info = Info::default();
+        info.audio
+            .insert((3, 45), vec![a, cue('a', "stop"), cue('a', "music_start")]);
+        p.play(&info, 3, 45, 1., &restored.muted_sounds);
+        assert_eq!(p.last, Some((3, 45)));
+        assert!(p.bank.is_none() && p.notice.is_empty());
+    }
+
+    #[test]
+    fn sound_navigation_stays_inside_the_filter_and_requires_focus() {
+        let mut info = Info::default();
+        info.audio.insert(
+            (3, 10),
+            vec![
+                cue('a', "start"),
+                cue('b', "music_start"),
+                cue('c', "start"),
+                cue('d', "music_start"),
+            ],
+        );
+        let mut list = SoundList::default();
+        list.index(&info, 3);
+        list.kind = 1;
+        let music = list.visible(10, 10, 10);
+        assert_eq!(music.len(), 2);
+        assert!(music.iter().all(|r| list.rows[r.0].cue.music()));
+        list.selected = Some(music[0].0);
+        assert_eq!(list.navigate(&music, 1), None);
+        list.focused = true;
+        assert_eq!(list.navigate(&music, 1), Some(1));
+        assert_eq!(list.selected, Some(music[1].0));
+        assert_eq!(list.navigate(&music, 1), None);
+        assert_eq!(list.navigate(&music, -1), Some(0));
+        list.kind = 2;
+        let effects = list.visible(10, 10, 10);
+        assert!(effects.iter().all(|r| !list.rows[r.0].cue.music()));
+        assert_eq!(list.navigate(&effects, 1), None);
+        list.filter = "EFFECT SAME".into();
+        assert_eq!(list.visible(10, 10, 10), effects);
+        assert!(list.visible(11, 11, 11).is_empty());
+    }
+
+    #[test]
+    fn all_switch_changes_only_the_filtered_assets() {
+        let rows = [
+            cue('a', "start"),
+            cue('a', "start"),
+            cue('b', "music_start"),
+            cue('c', "stop"),
+        ];
+        let outside = cue('d', "start").id;
+        let mut muted = BTreeSet::from([outside.clone(), rows[0].id.clone()]);
+        let ctx = egui::Context::default();
+        let frame = |events, muted: &mut BTreeSet<String>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    all_switch(ui, muted, rows.iter());
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let out = frame(vec![], &mut muted);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "All" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let click = |muted: &mut BTreeSet<String>| {
+            for pressed in [true, false] {
+                frame(
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    muted,
+                );
+            }
+        };
+        click(&mut muted);
+        assert_eq!(muted, BTreeSet::from([outside.clone()]));
+        click(&mut muted);
+        assert_eq!(
+            muted,
+            BTreeSet::from([outside, rows[0].id.clone(), rows[2].id.clone()])
+        );
+    }
 }

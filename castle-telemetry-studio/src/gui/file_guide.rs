@@ -452,6 +452,10 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     guide.content(ui, self.updates.game_plugins());
+                    if guide.step == Step::Artwork {
+                        ui.separator();
+                        self.opening.options(ui, true, self.info.as_ref().map(|i|i.path.as_path()));
+                    }
                     if let Some(err) = &guide.error {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
@@ -667,7 +671,7 @@ pub(super) struct Notice {
 // Auto artwork preserves compressed telemetry frames and appends stream 3.
 // Check both ends of the recording and the stream boundary, without indexing
 // another long session just to offer a button. Opening still uses the full reader.
-fn looks_related(input: &Path, candidate: &Path) -> std::io::Result<bool> {
+pub(super) fn looks_related(input: &Path, candidate: &Path) -> std::io::Result<bool> {
     use std::fs::File;
     use std::io::{Read, Seek, SeekFrom};
     let mut art = File::open(candidate)?;
@@ -793,7 +797,7 @@ impl App {
         });
         if open {
             if let Some(p) = state.copy {
-                self.open(p);
+                self.open_tab(ctx,p);
             }
         } else if build {
             self.start_artwork();
@@ -837,4 +841,110 @@ fn artwork_match_checks_stream_and_old_and_new_folders() {
     changed[40] ^= 1;
     fs::write(&raw, changed).unwrap();
     assert_eq!(find_artwork(&raw), None);
+}
+
+// Cheap edge samples suffice for offering a link. Before automatically
+// substituting a second recording, compare every compressed gameplay byte.
+fn same_gameplay(input: &Path, copy: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !looks_related(input, copy)? {
+        return Ok(false);
+    }
+    let mut src = std::fs::File::open(input)?;
+    let mut dst = std::fs::File::open(copy)?;
+    let mut remaining = src.metadata()?.len().saturating_sub(48);
+    src.seek(SeekFrom::Start(16))?;
+    dst.seek(SeekFrom::Start(16))?;
+    let mut a = vec![0; 256 * 1024];
+    let mut b = vec![0; 256 * 1024];
+    while remaining > 0 {
+        let size = remaining.min(a.len() as u64) as usize;
+        src.read_exact(&mut a[..size])?;
+        dst.read_exact(&mut b[..size])?;
+        if a[..size] != b[..size] {
+            return Ok(false);
+        }
+        remaining -= size as u64;
+    }
+    Ok(true)
+}
+pub(super) fn prepare_open(
+    path: &Path,
+    mut progress: impl FnMut(&str),
+) -> anyhow::Result<Option<PathBuf>> {
+    if !path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
+    {
+        return Ok(None);
+    }
+    // Leave interrupted captures to the normal recovery dialogue.
+    let Ok(c) = container::Container::open(path) else {
+        return Ok(None);
+    };
+    if !c.clean || c.lengths[2] != 0 {
+        return Ok(None);
+    }
+    drop(c);
+    if let Some(copy) = find_artwork(path) {
+        progress("Checking the existing artwork copy…");
+        anyhow::ensure!(
+            same_gameplay(path, &copy)?,
+            "The artwork copy belongs to a different recording. Choose a new location."
+        );
+        return Ok(Some(copy));
+    }
+    if artwork::default_data(path).is_none()
+        || !path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("telemetry-"))
+    {
+        anyhow::bail!("Choose the matching Castle Crashers data folder for this recording.");
+    }
+    let copy = artwork::ready_path(path)?;
+    progress("Preparing artwork for first open…");
+    if let Err(err) = artwork::on_first_open(path, &mut progress) {
+        // A helper that was already running may have completed first.
+        if !same_gameplay(path, &copy).unwrap_or(false) {
+            return Err(err);
+        }
+    }
+    Ok(Some(copy))
+}
+impl App {
+    pub(super) fn offer_matching_folder(&mut self, message: &str) {
+        if let Some(info) = &self.info
+            && info.assets.is_none()
+            && !info.incomplete_container
+        {
+            let mut guide = Guide::artwork(info);
+            guide.error = Some(message.into());
+            self.artwork_notice = None;
+            self.guide = Some(guide);
+        }
+    }
+}
+#[test]
+fn auto_open_verifies_the_middle_of_the_recording_and_skips_art() {
+    let root = tempfile::tempdir().unwrap();
+    let raw = root.path().join("some.cctlog");
+    let copy = root.path().join("some-art.cctlog");
+    let mut a = container::Writer::new(Vec::new()).unwrap();
+    let mut b = container::Writer::with_assets(Vec::new()).unwrap();
+    let bytes: Vec<u8> = (0..30000u32)
+        .flat_map(|v| v.wrapping_mul(912387).to_be_bytes())
+        .collect();
+    a.frame(1, &bytes).unwrap();
+    b.frame(1, &bytes).unwrap();
+    b.frame(3, b"art").unwrap();
+    std::fs::write(&raw, a.finish().unwrap()).unwrap();
+    let mut full = b.finish().unwrap();
+    assert!(full.len() > 16000);
+    std::fs::write(&copy, &full).unwrap();
+    assert_eq!(prepare_open(&raw, |_| {}).unwrap(), Some(copy.clone()));
+    assert_eq!(prepare_open(&copy, |_| {}).unwrap(), None);
+    full[10000] ^= 1;
+    std::fs::write(&copy, &full).unwrap();
+    assert!(looks_related(&raw, &copy).unwrap());
+    assert!(prepare_open(&raw, |_| {}).is_err());
 }

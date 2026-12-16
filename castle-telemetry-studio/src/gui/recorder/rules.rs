@@ -65,9 +65,17 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
 fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     let key = f.key;
     let default = &DEFAULTS[key];
+    let mut reset = false;
     let value = d.values.get_mut(key).unwrap();
     ui.push_id(key, |ui| {
         ui.horizontal_wrapped(|ui| {
+            reset = ui
+                .add_enabled(value != default, egui::Button::new("Reset").small())
+                .on_hover_text(format!(
+                    "Restore {key}={default} in this draft. Other rules stay unchanged."
+                ))
+                .on_disabled_hover_text("Already at the recorder default.")
+                .clicked();
             match f.kind {
                 Kind::Toggle => {
                     let mut on = value == "1";
@@ -95,31 +103,13 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
                 }
             }
             ui.small(egui::RichText::new(key).monospace());
-            if matches!(f.kind, Kind::List(..)) {
-                if ui
-                    .add_enabled(value != default, egui::Button::new("Reset").small())
-                    .on_hover_text(default)
-                    .clicked()
-                {
-                    *value = default.clone();
-                }
-            } else {
+            if !matches!(f.kind, Kind::List(..)) {
                 let caption = match f.kind {
-                    Kind::Toggle => {
-                        if default == "1" {
-                            "On"
-                        } else {
-                            "Off"
-                        }
-                    }
+                    Kind::Toggle if default == "1" => "On",
+                    Kind::Toggle => "Off",
                     _ => default.as_str(),
                 };
-                let label = format!("Default · {caption}");
-                if value == default {
-                    ui.weak(label);
-                } else if ui.small_button(format!("Reset · {caption}")).clicked() {
-                    *value = default.clone();
-                }
+                ui.weak(format!("Default · {caption}"));
             }
         });
         if let Kind::List(..) = f.kind {
@@ -132,6 +122,9 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
         }
         ui.label(f.help);
     });
+    if reset {
+        d.reset_rule(key);
+    }
     if let Err(msg) = d.validate(key) {
         ui.colored_label(ui.visuals().error_fg_color, msg);
     } else if let Some(msg) = hint(d, key) {

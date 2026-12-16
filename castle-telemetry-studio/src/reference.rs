@@ -81,7 +81,7 @@ pub struct Candidate {
     pub changed: Vec<String>,
     pub linked: bool,
     pub has_profile: bool,
-    profile: Profile,
+    profile: std::sync::Arc<Profile>,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Choices {
@@ -187,10 +187,10 @@ impl Choices {
             vanilla: lookup(Edition::Vanilla0614).and_then(|p| p.profile.rules(&self.seen)),
         }
     }
-    pub fn inspect(info: &Info) -> Self {
+    fn sources(rows: &[serde_json::Value]) -> (Self, BTreeSet<String>) {
         let mut x = Self::default();
         let mut levels = BTreeSet::new();
-        for row in &info.metadata {
+        for row in rows {
             let art = row["event"] == "art_source";
             if !art && row["event"] != "actor_source" {
                 continue;
@@ -213,6 +213,10 @@ impl Choices {
                 .or_default()
                 .insert(hash.to_ascii_lowercase());
         }
+        (x, levels)
+    }
+    pub fn inspect(info: &Info) -> Self {
+        let (mut x, levels) = Self::sources(&info.metadata);
         if let Some(art) = info.assets.as_deref() {
             for (scene, doc) in &art.manifest.scripts {
                 let k = scene.to_ascii_lowercase();
@@ -256,7 +260,7 @@ impl Choices {
                 changed: vec![],
                 linked: linked.is_some_and(|s| s.contains(&id)),
                 has_profile: profile.has_sources(),
-                profile,
+                profile: profile.into(),
             });
         }
         x.score(&levels);
@@ -359,6 +363,21 @@ impl Choices {
         .into();
     }
 }
+/// Reuse the installed pack profiles across a folder scan. Estimates are only
+/// for the recording picker. Opening a recording still checks the full log.
+pub struct SourceIndex(Vec<Candidate>);
+impl SourceIndex {
+    pub fn installed() -> Self {
+        Self(Choices::inspect(&Info::default()).packs)
+    }
+    pub fn estimate(&self, rows: &[serde_json::Value]) -> Option<String> {
+        let (mut sample, levels) = Choices::sources(rows);
+        sample.packs = self.0.clone();
+        sample.score(&levels);
+        let id = sample.guessed?;
+        self.0.iter().find(|p| p.id == id).map(|p| p.label.clone())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,7 +392,7 @@ mod tests {
         }
         Candidate {
             id,
-            profile,
+            profile: profile.into(),
             label: id.display_name(),
             has_profile: true,
             linked: false,
@@ -412,6 +431,20 @@ mod tests {
         }
         c.score(&levels);
         c
+    }
+    #[test]
+    fn browser_estimates_do_not_share_evidence() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let index = SourceIndex(vec![
+            pack(Edition::Vanilla0614, &[("level1", &a)]),
+            pack(Edition::Troll512v0614, &[("level1", &b)]),
+        ]);
+        let row = |h: &str| serde_json::json!({"event":"art_source","scene":"level1","sha256":h});
+        assert_eq!(index.estimate(&[row(&b)]), Some(index.0[1].label.clone()));
+        assert_eq!(index.estimate(&[row(&a)]), Some(index.0[0].label.clone()));
+        assert_eq!(index.estimate(&[row(&a), row(&b)]), None);
+        assert_eq!(index.estimate(&[]), None);
     }
     #[test]
     fn practice_changes_do_not_outvote_matching_levels() {

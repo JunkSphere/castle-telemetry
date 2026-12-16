@@ -295,6 +295,10 @@ pub(super) struct Panel {
 
     pub focus: Option<(u32, u64, u64)>,
 }
+fn adjacent_checks(ticks: &[u64], tick: u64) -> (Option<u64>, Option<u64>) {
+    (ticks[..ticks.partition_point(|&t| t < tick)].last().copied(),
+     ticks.get(ticks.partition_point(|&t| t <= tick)).copied())
+}
 impl App {
     pub(super) fn target_panel(&mut self, ctx: &egui::Context) {
         if !self.targets.open {
@@ -302,12 +306,30 @@ impl App {
         }
         let mut chosen = None;
         let mut focus = self.targets.focus;
+        let mut jump = None;
 
         egui::Window::new("Hitbox targets").id(egui::Id::unique("target_checks"))
           .open(&mut self.targets.open).default_width(468.).default_height(370.).resizable(true).vscroll(true)
           .show(ctx,|ui|{
             let Some((d,info))=self.detail.as_ref().zip(self.info.as_deref())else{ui.weak("Open a recording to inspect attack checks.");return};
             ui.strong(format!("Tick {}   ·   Assuming contact",d.tick));
+            let ticks = info.attack_ticks.get(&d.context).map(Vec::as_slice).unwrap_or_default();
+            if !ticks.is_empty() {
+                let (prev, next) = adjacent_checks(ticks, d.tick);
+                ui.horizontal_wrapped(|ui| {
+                    for (text, dest) in [("Previous check",prev),("Next check",next)] {
+                        let r = ui.add_enabled(dest.is_some(), egui::Button::new(text));
+                        if r.clicked() { jump = dest; }
+                        if let Some(t) = dest { r.on_hover_text(format!("Go to tick {t}")); }
+                    }
+                    ui.weak(format!("{} ticks with checks", ticks.len()));
+                });
+                if self.settings.gameplay_only {
+                    ui.label("Turn off Gameplay only to see hitboxes.");
+                } else {
+                    ui.checkbox(&mut self.settings.hitboxes, "Show attack hitboxes");
+                }
+            }
             ui.small("Ignores range and overlap. Each row follows a recorded check in call order. Eligible means the listed gates pass. Blocking, callbacks and other effects can still change HP.");
             let reference=info.references.resolve(self.mod_choice);
             ui.small(format!("{} · Conditional on the recorded target state. Only supported checks have a verdict.",reference.label()));
@@ -320,7 +342,7 @@ impl App {
                 let selected=focus==Some((d.context,d.tick,id));
                 let vanilla=reference.known_gate(c["name"].as_str().unwrap_or(""));
                 let title=label(c,c["name"].as_str().unwrap_or("Attack"),vanilla);
-                let (verdict,reason)=if !vanilla{(Unknown,"Rule set unverified")}else{check(c).unwrap_or((Unknown,"Required dispatch values were not captured"))};
+                let (verdict,reason)=if !vanilla{(Unknown,hitboxes::geometry_note(c,reference).unwrap_or("Rule set unverified"))}else{check(c).unwrap_or((Unknown,"Required dispatch values were not captured"))};
                 let (badge,colour)=verdict.badge();
                 ui.separator();
                 ui.push_id(id,|ui|{
@@ -350,10 +372,29 @@ impl App {
                     });
                 });
             }
-            if count==0{ui.label("No recorded attack checks at this tick. Use hitboxes=1 when recording.");}
+            if count == 0 {
+                if info.metadata.iter().any(|m| m["event"] == "session" && m["hitboxes"] == false) {
+                    ui.label("Hitbox recording was off. Enable hitboxes in Recording settings for your next session.");
+                } else if ticks.is_empty() {
+                    ui.label("No attack checks were recorded in this context.");
+                } else {
+                    ui.label("No attack checks on this tick. Choose Previous check or Next check to find one.");
+                }
+            }
             ui.separator();
             if reference.known_gate("f_MeleeCheckHit") {ui.small("Air branch in vanilla requires the normal path to fail, body_y < 0 and the attacker's timer to be clear. hitnohit can bypass nohit. It does not cancel invincible_timer. A juggle can move a target without costing HP.");}
         });
+        if let Some(tick) = jump
+            && let Some(info) = self.info.as_ref()
+            && let Ok(index) = self.indices.binary_search_by_key(&tick, |&i| info.ticks[i].tick)
+        {
+            self.cursor = index;
+            self.playing = false;
+            self.held = None;
+            self.playback.pause();
+            focus = None;
+            ctx.request_repaint();
+        }
         self.targets.focus = focus;
         if let Some(id) = chosen {
             self.select_actor(Some(id));
@@ -367,6 +408,15 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn jump_over_ticks_without_checks() {
+        let ticks = [4, 8, 15];
+        assert_eq!(adjacent_checks(&[], 0), (None, None));
+        assert_eq!(adjacent_checks(&ticks, 4), (None, Some(8)));
+        assert_eq!(adjacent_checks(&ticks, 7), (Some(4), Some(8)));
+        assert_eq!(adjacent_checks(&ticks, 8), (Some(4), Some(15)));
+        assert_eq!(adjacent_checks(&ticks, u64::MAX), (Some(15), None));
+    }
     fn attack100() -> Value {
         json!({"event":"call_enter","name":"f_MeleeCheckHit","hit_state":{"attacker":{"punch_group":100,"punch_num":3,"stomping":0,"splashattack":0,"hitnohit":0,"unblockable":0,"invincible_timer":0,"body_y":0},"target":{"health":10,"body_y":-12,"alive":1,"jumping":1,"invincible_timer":0,"nohit":0,"blocking":0,"frozen":0}}})
     }

@@ -17,7 +17,7 @@ struct Metrics {
     pairs: HashMap<(char, char), f32>,
 }
 
-struct Atlas {
+pub(super) struct Atlas {
     metrics: Metrics,
     texture: egui::TextureHandle,
 }
@@ -178,6 +178,12 @@ fn id() -> egui::Id {
     egui::Id::unique("recording-screen-font")
 }
 
+pub(super) fn current(ctx:&egui::Context) -> Option<Arc<Atlas>> {
+    ctx.data(|d|d.get_temp::<Arc<Atlas>>(id()))
+}
+pub(super) fn restore(ctx:&egui::Context, font:Option<Arc<Atlas>>) {
+    if let Some(font)=font {ctx.data_mut(|d| d.insert_temp(id(),font));} else {clear(ctx)}
+}
 pub(super) fn clear(ctx: &egui::Context) {
     ctx.data_mut(|data| data.remove::<Arc<Atlas>>(id()));
 }
@@ -206,15 +212,17 @@ pub(super) fn draw(
     pos: Pos2,
     align: Align2,
     text: &str,
-    height: f32,
+    em: Vec2,
     colour: Color32,
 ) -> bool {
     let Some(atlas) = p.ctx().data(|data| data.get_temp::<Arc<Atlas>>(id())) else {
         return false;
     };
     let metrics = &atlas.metrics;
-    let scale = height / metrics.line;
-    if !pos.is_finite() || !scale.is_finite() || scale <= 0. {
+    // Apply both the field's and viewport's measured scales to glyph
+    // bearings, alignment and advances, not just the final texture quad.
+    let scale = em / metrics.line;
+    if !pos.is_finite() || !scale.is_finite() || scale.x <= 0. || scale.y <= 0. {
         return false;
     }
     let Some(mut size) = metrics.layout(text, |_, _| {}) else {
@@ -290,6 +298,27 @@ mod tests {
         }
         dds.extend([0, 0, 0, 0, 100, 100, 100, 100]);
         (fnt, dds)
+    }
+
+    #[test]
+    fn horizontal_scale_applies_to_advance_alignment_and_glyphs() {
+        let (fnt, dds) = fixture();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(install(ui.ctx(), &fnt, &dds));
+            assert!(draw(
+                ui.painter(), Pos2::new(50., 50.), Align2::CENTER_CENTER,
+                "AA", Vec2::new(4., 8.), Color32::WHITE,
+            ));
+        });
+        out.textures_delta.clear();
+        let mesh = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Mesh(m) if m.vertices.len() == 8 => Some(m),
+            _ => None,
+        }).unwrap();
+        let bounds = mesh.calc_bounds();
+        assert_eq!(bounds.min, Pos2::new(47.5, 48.));
+        assert_eq!(bounds.size(), Vec2::new(2.5, 1.));
     }
 
     #[test]
@@ -394,7 +423,7 @@ mod tests {
                 Pos2::new(240., 160.),
                 Align2::CENTER_CENTER,
                 s,
-                22.,
+                Vec2::splat(22.),
                 Color32::BLACK
             ));
         }
@@ -404,7 +433,7 @@ mod tests {
             Pos2::ZERO,
             Align2::LEFT_TOP,
             "A",
-            20.,
+            Vec2::splat(20.),
             Color32::WHITE
         ));
     }

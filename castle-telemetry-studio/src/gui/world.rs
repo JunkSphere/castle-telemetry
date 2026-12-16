@@ -15,6 +15,44 @@ pub(super) use ownership::prominent;
 use ownership::{ActorKey, Plan, name};
 type Key = (u16, u16, usize);
 type CachedKey = (Key, Vec<artwork::MaskGroup>, [u64; 6], usize);
+
+// Only a recorded allocation and depth together identify a display branch.
+// Keep every entity in the ownership plan so hiding a type cannot turn its
+// display list into scenery. A second owner makes the match ambiguous.
+#[derive(Clone, Default)]
+pub(super) struct HiddenActors(Option<Arc<[ActorKey]>>);
+impl HiddenActors {
+    pub(super) fn from_samples(samples: &[Actor<'_>], settings: &Settings) -> Self {
+        // In the common case all actors are enabled. Avoid building any
+        // collection or resolving display keys until there is an exclusion.
+        let mut hidden = BTreeMap::new();
+        for (i, actor) in samples.iter().enumerate() {
+            if !settings.render_actor(*actor)
+                && let Some(key) = ownership::actor_key(actor.record)
+            {
+                hidden.insert(key, i);
+            }
+        }
+        if hidden.is_empty() {
+            return Self::default();
+        }
+        for (i, actor) in samples.iter().enumerate() {
+            if let Some(key) = ownership::actor_key(actor.record)
+                && hidden.get(&key).is_some_and(|&other| i != other)
+            {
+                hidden.remove(&key);
+            }
+        }
+        Self(Some(hidden.into_keys().collect()))
+    }
+
+    fn contains(&self, key: ActorKey) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|keys| keys.binary_search(&key).is_ok())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Rendered {
     pub layers: Vec<Layer>,
@@ -22,9 +60,58 @@ pub(super) struct Rendered {
     pub paper: Option<Color32>,
     actors: BTreeMap<ActorKey, Vec<Layer>>,
     transparent: BTreeSet<ActorKey>,
+    hidden_actors: HiddenActors,
     pub captions: Vec<screens::Caption>,
 }
+
+// Descendants of one game object share its world depth. Their original
+// preorder indices determine which child covers which, including text.
+pub(super) enum Paint<'a> {
+    Art(&'a Layer),
+    Text(&'a screens::Caption),
+}
+impl<'a> Paint<'a> {
+    pub(super) fn depth(&self) -> i64 {
+        match self {
+            Self::Art(layer) => layer.depth,
+            Self::Text(line) => line.order,
+        }
+    }
+
+    pub(super) fn draw(&self, p: &egui::Painter, view: &impl Fn(f64, f64) -> Pos2) {
+        match self {
+            Self::Art(layer) => layer.draw(p, view),
+            Self::Text(line) => line.draw(p, view),
+        }
+    }
+}
+
+fn interleave<'a>(
+    layers: &'a [Layer],
+    captions: &'a [screens::Caption],
+) -> impl Iterator<Item = Paint<'a>> {
+    let mut art = layers.iter().peekable();
+    let mut text = captions.iter().peekable();
+    std::iter::from_fn(move || {
+        if let Some(line) = text.peek()
+            && art.peek().is_none_or(|layer| {
+                (line.order, line.placement) < (layer.depth, layer.placement)
+            })
+        {
+            return text.next().map(Paint::Text);
+        }
+        art.next().map(Paint::Art)
+    })
+}
+
 impl Rendered {
+    pub(super) fn with_hidden(hidden: &HiddenActors) -> Self {
+        Self {
+            hidden_actors: hidden.clone(),
+            ..Default::default()
+        }
+    }
+
     pub fn transparent(&self, v: &Value) -> bool {
         !self.transparent.is_empty()
             && ownership::actor_key(v).is_some_and(|k| self.transparent.contains(&k))
@@ -33,6 +120,27 @@ impl Rendered {
         self.actors
             .get(&ownership::actor_key(v)?)
             .map(Vec::as_slice)
+    }
+
+    pub(super) fn world_paint(&self) -> impl Iterator<Item = Paint<'_>> {
+        let n = self.captions.partition_point(|line| line.owner.is_none());
+        interleave(&self.layers, &self.captions[..n])
+    }
+
+    pub(super) fn actor_paint<'a>(
+        &'a self,
+        record: &Value,
+        parts: &'a [Layer],
+    ) -> impl Iterator<Item = Paint<'a>> {
+        let mut lines = &self.captions[..0];
+        if self.captions.last().is_some_and(|line| line.owner.is_some())
+            && let Some(owner) = ownership::actor_key(record)
+        {
+            let start = self.captions.partition_point(|line| line.owner < Some(owner));
+            let end = self.captions.partition_point(|line| line.owner <= Some(owner));
+            lines = &self.captions[start..end];
+        }
+        interleave(parts, lines)
     }
 }
 struct Sample {
@@ -48,6 +156,12 @@ struct Tile {
     image: egui::TextureHandle,
     rect: [f64; 4],
     cost: usize,
+}
+// An animation can introduce a new masked texture every tick. A second
+// chance keeps frequently used scenery resident at the same memory budget.
+struct Resident {
+    tile: Option<Tile>,
+    reused: bool,
 }
 #[derive(Default)]
 pub(super) struct Browser {
@@ -65,7 +179,7 @@ pub(super) struct Browser {
     hidden: BTreeSet<u64>,
     blocked: BTreeSet<u16>,
     used: usize,
-    cache: BTreeMap<CachedKey, Option<Tile>>,
+    cache: BTreeMap<CachedKey, Resident>,
     queue: std::collections::VecDeque<CachedKey>,
 }
 // Pass measured RGB through the four mesh vertices. This lets two actors
@@ -77,6 +191,7 @@ fn modulation(node: &Node) -> Color32 {
 pub(super) struct Layer {
     rgb: Color32,
     pick: Option<usize>,
+    placement: usize,
     pub(super) reserve: bool,
     pub depth: i64,
     tile: Tile,
@@ -186,6 +301,7 @@ impl Overlays {
                     Layer {
                         rgb: Color32::WHITE,
                         pick: None,
+                        placement: 0,
                         reserve: false,
                         depth: 0,
                         opacity: 1.,
@@ -423,6 +539,106 @@ fn legacy(w: &World, d: &Detail) -> Tree {
         world_only: true,
     }
 }
+// Tile preparation precedes the toolbar and camera controls. Reserve the
+// entire remaining panel height and a border for nearby objects. On a view
+// change fall back to normal drawing, so no previous camera is ever used.
+#[derive(Clone, Copy)]
+pub(super) struct ViewArea([f64; 4]);
+impl ViewArea {
+    pub(super) fn current(ui: &egui::Ui, centre: [f64; 2], span: f64) -> Option<Self> {
+        if !centre.iter().all(|v| v.is_finite()) || !(span > 0. && span.is_finite()) {
+            return None;
+        }
+        let changing = ui.input(|i| {
+            i.pointer.any_down()
+                || i.pointer.any_released()
+                || i.smooth_scroll_delta != Vec2::ZERO
+                || i.key_pressed(egui::Key::Space)
+                || i.key_pressed(egui::Key::Enter)
+        });
+        if changing {
+            return None;
+        }
+        let area = ui.available_size().max(Vec2::splat(20.));
+        let unit = span / f64::from(area.x);
+        let dx = span * 0.5 + 96. * unit;
+        let dy = (f64::from(area.y) * 0.5 + 96.) * unit;
+        Some(Self([
+            centre[0] - dx,
+            centre[1] - dy,
+            centre[0] + dx,
+            centre[1] + dy,
+        ]))
+    }
+
+    pub(super) fn camera(ui: &egui::Ui, [l, r, t, b]: [f64; 4]) -> Option<Self> {
+        // Unlike an ordinary zoom, this view clips to the camera even if the
+        // panel is wider. Re-evaluate against this tick's bounds on every draw.
+        if !(l < r && t < b) {
+            return None;
+        }
+        let area = Self::current(ui, [(l + r) * 0.5, (t + b) * 0.5], r - l)?;
+        let guard = (l - area.0[0]).max((b - t) * 0.25);
+        Some(Self([l - guard, t - guard, r + guard, b + guard]))
+    }
+
+    fn excludes(self, bounds: [f64; 4], matrix: [f64; 6]) -> bool {
+        let [l, t, r, b] = self.0;
+        let [x0, y0, x1, y1] = bounds;
+        if !(x0 < x1 && y0 < y1) || !bounds.iter().chain(&matrix).all(|v| v.is_finite()) {
+            return false;
+        }
+        // Transform the full local rectangle, including reflected or rotated edges.
+        let [a, k, c, d, x, y] = matrix;
+        let x0 = x0 - 3.;
+        let x1 = x1 + 3.;
+        let y0 = y0 - 3.;
+        let y1 = y1 + 3.;
+        x + (a * x0).max(a * x1) + (c * y0).max(c * y1) < l
+            || x + (a * x0).min(a * x1) + (c * y0).min(c * y1) > r
+            || y + (k * x0).max(k * x1) + (d * y0).max(d * y1) < t
+            || y + (k * x0).min(k * x1) + (d * y0).min(d * y1) > b
+    }
+}
+// Each stencil is a union of parts. Nested stencils intersect. Matrices
+// are already in the leaf's coordinate system (game units, not twips).
+// Treat invalid or unknown geometry as potentially visible. A small guard
+// band retains the renderer's normal edge coverage at mask boundaries.
+fn outside_masks(w: &World, leaf: u16, groups: &[artwork::MaskGroup]) -> bool {
+    let Some([l, t, r, b]) = w.bounds_for_leaf(leaf) else {
+        return false;
+    };
+    if !(l < r && t < b && [l, t, r, b].iter().all(|v| v.is_finite())) {
+        return false;
+    }
+    groups.iter().any(|parts| {
+        !parts.is_empty()
+            && parts.iter().all(|&(symbol, bits)| {
+                let Some([x0, y0, x1, y1]) = w.bounds_for_leaf(symbol) else {
+                    return false;
+                };
+                if !(x0 < x1 && y0 < y1) {
+                    return false;
+                }
+                let [a, k, c, d, x, y] = bits.map(f64::from_bits);
+                let xx = [a * x0, a * x1];
+                let xy = [c * y0, c * y1];
+                let yx = [k * x0, k * x1];
+                let yy = [d * y0, d * y1];
+                if ![x, y, xx[0], xx[1], xy[0], xy[1], yx[0], yx[1], yy[0], yy[1]]
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() < 1e9)
+                {
+                    return false;
+                }
+                const PAD: f64 = 3.;
+                x + xx[0].max(xx[1]) + xy[0].max(xy[1]) < l - PAD
+                    || x + xx[0].min(xx[1]) + xy[0].min(xy[1]) > r + PAD
+                    || y + yx[0].max(yx[1]) + yy[0].max(yy[1]) < t - PAD
+                    || y + yx[0].min(yx[1]) + yy[0].min(yy[1]) > b + PAD
+            })
+    })
+}
 impl Browser {
     fn tile(&mut self, ctx: &egui::Context, w: &World, key: Key) -> Option<Tile> {
         self.paint_tile(ctx, w, key, Vec::new(), Default::default())
@@ -435,9 +651,15 @@ impl Browser {
         groups: Vec<artwork::MaskGroup>,
         colour: artwork::Colour,
     ) -> Option<Tile> {
+        // A scrolling stencil changes its exact transform on every tick.
+        // Do not fill the tile cache with pictures that have no visible area.
+        if !groups.is_empty() && outside_masks(w, key.0, &groups) {
+            return None;
+        }
         let stamp = (key, groups, colour.key(), self.dictionary);
-        if let Some(t) = self.cache.get(&stamp) {
-            return t.clone();
+        if let Some(t) = self.cache.get_mut(&stamp) {
+            t.reused = true;
+            return t.tile.clone();
         }
         let tile = if stamp.1.is_empty() && stamp.2 == artwork::Colour::default().key() {
             w.preview(key.0, key.1, None, key.2, &BTreeSet::new())
@@ -459,17 +681,33 @@ impl Browser {
                 rect: pic.rect,
             }
         });
-        while self.cache.len() > 4096 || self.used > 192 * 1024 * 1024 {
-            let Some(k) = self.queue.pop_front() else {
+        self.cache.insert(
+            stamp.clone(),
+            Resident {
+                tile: tile.clone(),
+                reused: false,
+            },
+        );
+        self.queue.push_back(stamp);
+        self.trim_tiles(4096, 192 * 1024 * 1024);
+        tile
+    }
+    fn trim_tiles(&mut self, entries: usize, budget: usize) {
+        while self.cache.len() > entries || self.used > budget {
+            let Some(key) = self.queue.pop_front() else {
                 break;
             };
-            if let Some(Some(t)) = self.cache.remove(&k) {
-                self.used -= t.cost;
+            let Some(row) = self.cache.get_mut(&key) else {
+                continue;
+            };
+            if std::mem::take(&mut row.reused) {
+                self.queue.push_back(key);
+            } else if let Some(row) = self.cache.remove(&key)
+                && let Some(tile) = row.tile
+            {
+                self.used -= tile.cost;
             }
         }
-        self.cache.insert(stamp.clone(), tile.clone());
-        self.queue.push_back(stamp);
-        tile
     }
     // A scene-load event can precede removal of the previous stage.
     // Resolve from this tick only. Never infer missing placements from time.
@@ -588,8 +826,10 @@ impl Browser {
         d: &Detail,
         info: &Info,
         settings: &Settings,
+        visible_area: Option<ViewArea>,
+        hidden: &HiddenActors,
     ) -> Rendered {
-        let mut rendered = Rendered::default();
+        let mut rendered = Rendered::with_hidden(hidden);
         let Some(w) = &scene.world else {
             return rendered;
         };
@@ -622,6 +862,7 @@ impl Browser {
                     rendered.layers.push(Layer {
                         rgb: Color32::WHITE,
                         pick: None,
+                        placement: 0,
                         reserve: false,
                         depth: i64::MIN,
                         tile,
@@ -638,7 +879,9 @@ impl Browser {
         let plan = &sample.plan;
         if actor_art {
             for &key in &plan.actors {
-                rendered.actors.insert(key, Vec::new());
+                if !hidden.contains(key) {
+                    rendered.actors.insert(key, Vec::new());
+                }
             }
         }
         if actor_art
@@ -678,22 +921,30 @@ impl Browser {
                     };
             }
         }
+        let mut caption_masks = screens::CaptionMasks::default();
         if art && !old {
-            for (i, line) in screens::captions(
+            for (i, mut line) in screens::captions(
                 &d.records,
                 tree,
                 "display_tree",
                 info.assets.as_deref().map(|a| &a.manifest.field_strings),
             ) {
                 let ink = &plan.info[i];
-                if !enabled[i] || ink.external {
+                if !enabled[i]
+                    || ink.external
+                    || ink.actor.is_some_and(|key| hidden.contains(key))
+                {
                     continue;
                 }
                 enabled[i] = false;
                 // Never allow a masked, cleared or unreadable EditText
                 // to fall through to the artwork's default glyphs.
-                if ink.stencil.is_none() && ink.masks.is_empty() && ink.opacity > 0. {
+                if ink.stencil.is_none()
+                    && ink.opacity > 0.
+                    && caption_masks.apply(&mut line, w, tree, plan, &enabled, i)
+                {
                     let node = &tree.nodes[i];
+                    line.owner = ink.actor;
                     rendered.captions.push(match w.captions.get(&node.symbol) {
                         Some(field) => line.with_layout(field, node, ink.opacity),
                         None => line,
@@ -753,6 +1004,7 @@ impl Browser {
                         layers.push(Layer {
                             rgb: Color32::WHITE,
                             pick: None,
+                            placement: i,
                             reserve: false,
                             opacity: 1.,
                             depth: n.order,
@@ -769,19 +1021,36 @@ impl Browser {
             if n.clip || ink.external || ink.stencil.is_some() || ink.opacity <= 0.0 {
                 continue;
             }
+            // The same test applies to literal captions, actor art and FX.
+            // Leave stencil geometry available for neighbouring visible art.
+            if ink.actor.is_some_and(|key| hidden.contains(key)) {
+                continue;
+            }
             if ink.actor.is_some() && !actor_art || ink.actor.is_none() && !art {
                 continue;
             }
-            if ink.masks.is_empty()
-                && let Some(field) = w.captions.get(&n.symbol)
-            {
-                rendered
-                    .captions
-                    .push(screens::Caption::literal(field, n, ink.opacity));
-                continue;
+            if let Some(field) = w.captions.get(&n.symbol) {
+                let mut line = screens::Caption::literal(field, n, ink.opacity);
+                line.owner = ink.actor;
+                line.placement = i;
+                if caption_masks.apply(&mut line, w, tree, plan, &enabled, i) {
+                    rendered.captions.push(line);
+                    continue;
+                }
+                // A non-rectangular stencil can still clip authored vector
+                // glyphs below. A live field has already consumed its node.
             }
             if !w.shapes.contains_key(&n.symbol) {
                 missing += 1;
+                continue;
+            }
+            // Keep the full display hierarchy, labels, masks and actor branches
+            // available for picking and inspection. Only skip preparing imagery.
+            if ink.actor.is_none()
+                && let Some(area) = visible_area
+                && let Some(bounds) = w.bounds_for_leaf(n.symbol)
+                && area.excludes(bounds, n.matrix)
+            {
                 continue;
             }
             let Some(masks) = plan.masks(tree, &enabled, i) else {
@@ -794,6 +1063,7 @@ impl Browser {
                 let layer = Layer {
                     rgb: modulation(n),
                     pick: Some(i),
+                    placement: i,
                     reserve: ink.reserve,
                     depth: n.order,
                     tile,
@@ -821,11 +1091,12 @@ impl Browser {
                 }
                 if missing > 0 {
                     ui.weak(format!("{missing} unavailable"))
-                        .on_hover_text("Missing shape artwork or unrecorded nested frames.");
+                        .on_hover_text("Missing shapes or unrecorded nested frames. Raster errors are counted only for artwork prepared for this view.");
                 }
             });
         }
         layers.sort_by_key(|l| l.depth);
+        rendered.captions.sort_by_key(|c| (c.owner, c.order, c.placement));
         rendered
     }
 }
@@ -880,6 +1151,192 @@ pub(super) fn scene_at<'a>(info: &'a Info, d: &Detail) -> &'a str {
 #[cfg(test)]
 mod filter_tests {
     use super::*;
+    #[test]
+    fn actor_filters_require_unambiguous_recorded_display_keys() {
+        let record = |uid: u64, role: &str, cookie: u32, depth: i32| {
+            serde_json::json!({
+                "event": "entity", "role": role, "uid": uid,
+                "allocation_cookie": cookie, "display_depth": depth
+            })
+        };
+        let d = Detail {
+            context: 1,
+            tick: 2,
+            records: vec![
+                record(1, "splash", 20, -80),
+                record(2, "projectile", 20, -81),
+                record(3, "splash", 22, 4),
+                record(4, "projectile", 22, 4),
+                record(5, "splash", 0, 6),
+            ],
+            rng: vec![],
+            state: None,
+            state_phase: String::new(),
+        };
+        let actors = attributes::actors(&d);
+        let mut s = Settings::default();
+        s.splash = false;
+        let hidden = HiddenActors::from_samples(&actors, &s);
+        assert!(hidden.contains((20, -80)));
+        assert!(!hidden.contains((20, -81)));
+        assert!(!hidden.contains((22, 4)));
+        assert!(!hidden.contains((0, 6)));
+        s.splash = true;
+        assert!(!HiddenActors::from_samples(&actors, &s).contains((20, -80)));
+    }
+
+    #[test]
+    fn the_view_keeps_partial_rotated_and_reflected_sprites() {
+        let area = ViewArea([-100., -50., 100., 50.]);
+        let local = [0., 0., 40., 60.];
+        assert!(area.excludes(local, [1., 0., 0., 1., 120., 0.]));
+        assert!(!area.excludes(local, [1., 0., 0., 1., 100., 0.]));
+        assert!(!area.excludes(local, [0., 1., -1., 0., 155., 0.]));
+        assert!(!area.excludes(local, [-1., 0., 0., 1., 138., 0.]));
+        assert!(!area.excludes(local, [f64::NAN, 0., 0., 1., 500., 0.]));
+        assert!(!area.excludes([0.; 4], [1., 0., 0., 1., 500., 0.]));
+    }
+    #[test]
+    fn scrolling_effects_do_not_flush_frequently_used_scenery() {
+        let mut b = Browser::default();
+        let key = |symbol| ((symbol, symbol, 0), vec![], [0; 6], 0);
+        for i in 0..5 {
+            b.cache.insert(
+                key(i),
+                Resident {
+                    tile: None,
+                    reused: i < 2,
+                },
+            );
+            b.queue.push_back(key(i));
+        }
+        b.trim_tiles(3, usize::MAX);
+        assert_eq!(b.queue.len(), 3);
+        assert!(b.cache.contains_key(&key(0)) && b.cache.contains_key(&key(1)));
+        assert!(b.cache.contains_key(&key(4)));
+        for row in b.cache.values_mut() {
+            row.reused = true;
+        }
+        b.trim_tiles(0, usize::MAX);
+        assert!(b.cache.is_empty() && b.queue.is_empty());
+    }
+    #[test]
+    fn clip_rejection_requires_every_part_of_one_group_to_miss() {
+        let shape = serde_json::json!({"tag":2,"bounds":[0,0,200,200],"data":"r00"});
+        let w: World = serde_json::from_value(serde_json::json!({
+            "items":[],"clips":{},"shapes":{"1":shape,"2":shape},"omitted":0,"rect":[0,0,10,10]
+        }))
+        .unwrap();
+        let part = |id, tx: [f64; 6]| (id, tx.map(f64::to_bits));
+        let far = part(2, [1., 0., 0., 1., 15., 0.]);
+        let near = part(2, [1., 0., 0., 1., 12., 0.]);
+        let overlap = part(2, [0., -1., -1., 0., 16., 16.]);
+        let skew = part(2, [1., 0., -1.5, 1., 20., 0.]);
+        let outside = |g: &[artwork::MaskGroup]| outside_masks(&w, 1, g);
+        assert!(outside(&[vec![far]]));
+        assert!(outside(&[vec![near, overlap], vec![far]]));
+        for keep in [
+            near,
+            overlap,
+            skew,
+            (3, far.1),
+            part(2, [f64::NAN, 0., 0., 1., 20., 0.]),
+        ] {
+            assert!(!outside(&[vec![far, keep]]));
+        }
+        assert!(!outside(&[vec![]]));
+        assert!(!outside_masks(&w, 3, &[vec![far]]));
+    }
+    #[test]
+    fn masked_literal_without_vector_glyphs_respects_stencil_visibility() {
+        let mut world = World::default();
+        world.shapes.insert(
+            77,
+            serde_json::from_value(serde_json::json!({
+                "tag":2, "bounds":[0,0,400,200],
+                "data":"r0100000000001015400001e064384c8e09c3873800"
+            }))
+            .unwrap(),
+        );
+        world.captions.insert(
+            78,
+            artwork::FieldLabel {
+                origin: [0., 0.],
+                text: "20".into(),
+                height: 8.,
+                align: 0,
+                colour: [255; 4],
+            },
+        );
+        let scene = assets::Scene {
+            world: Some(world),
+            ..Default::default()
+        };
+        let detail = Detail {
+            context: 1,
+            tick: 2,
+            records: vec![],
+            rng: vec![],
+            state: None,
+            state_phase: String::new(),
+        };
+        let mut tree = Tree::default();
+        for symbol in [77, 78] {
+            tree.nodes.push(Node {
+                symbol,
+                parent: None,
+                life: 0,
+                depth: 0,
+                frame: 1,
+                total: 1,
+                clip: false,
+                own_visible: true,
+                visible: true,
+                game: false,
+                matrix: [1., 0., 0., 1., 0., 0.],
+                colour_sampled: false,
+                live_colour: None,
+                order: i64::from(symbol),
+                key: u64::from(symbol),
+                level: 0,
+            });
+        }
+        let mut plan = Plan::default();
+        plan.info.resize_with(2, Default::default);
+        plan.info[0].stencil = Some(0);
+        plan.info[1].masks = vec![0];
+        plan.info[1].opacity = 1.;
+        plan.stencils.insert(0, vec![0]);
+        let mut browser = Browser::default();
+        browser.sample = Some(Arc::new(Sample {
+            at: (1, 2),
+            tree,
+            plan,
+            legacy: false,
+            status: "",
+        }));
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let mut count = |browser: &mut Browser, d: &Detail| {
+                browser
+                    .view(
+                        ui,
+                        &scene,
+                        d,
+                        &Info::default(),
+                        &Settings::default(),
+                        None,
+                        &HiddenActors::default(),
+                    )
+                    .captions
+                    .len()
+            };
+            assert_eq!(count(&mut browser, &detail), 1);
+            browser.blocked.insert(77);
+            assert_eq!(count(&mut browser, &detail), 0);
+        });
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn map_bounds_use_stage_clip_and_recorded_resolution() {
         let mut data = Vec::new();

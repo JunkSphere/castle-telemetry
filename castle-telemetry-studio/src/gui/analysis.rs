@@ -463,7 +463,7 @@ impl App {
         let title = s.kind.title();
         let mut show_code = false;
         let mut rng_jump = None;
-        let body = |ui: &mut egui::Ui| {
+        let mut body = |ui: &mut egui::Ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(baseline.label());
                 ui.weak(if baseline.embedded {
@@ -675,7 +675,10 @@ impl App {
         } else {
             window.default_width(650.)
         };
-        window.min_width(350.).resizable(true).show(ui.ctx(), body);
+        super::window_size::fit(ui.ctx(),"analysis", window.min_width(350.).resizable(true)).show(ui.ctx(), |ui| {
+            super::window_size::button(ui,"analysis");
+            body(ui)
+        });
         if show_code {
             use castle_telemetry_studio::analysis::script;
             let src = match s.kind {

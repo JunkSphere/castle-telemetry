@@ -155,7 +155,16 @@ impl Batch {
                 && f.properties.y.status == "ok"
                 && !fields.fx_seen.insert(f.layout())
             {
-                let v = serde_json::json!({"event":"entity","seq":f.seq,"context":f.context,"tick":f.tick,"qpc":f.qpc,"role":"fx","uid":f.uid,"slot":f.slot});
+                // Preserve the visual identity even after this layout was seen.
+                // Distinct mod labels can use identical compact FX schemas.
+                let mut v = serde_json::json!({"event":"entity","seq":f.seq,"context":f.context,"tick":f.tick,"qpc":f.qpc,"role":"fx","uid":f.uid,"slot":f.slot,"fx_label":f.fx_label});
+                if let Some(number) = f.display_number {
+                    v["display_number"] = number.into();
+                }
+                if f.fx_label.trim().is_empty() {
+                    v["frame"] = f.frame.into();
+                    v["frames"] = f.frames.into();
+                }
                 self.rows.push((off, (end - start) as u32, v));
                 continue;
             }
@@ -308,6 +317,37 @@ mod tests {
         .unwrap();
         result.3 = fields.names.len();
         result
+    }
+    #[test]
+    fn repeated_fx_layout_retains_each_visual_type() {
+        let axis = serde_json::json!({"status":"ok","raw_bits":"00","type":4,"value":1.0});
+        let row = serde_json::json!({
+            "seq":4,"qpc":1,"thread":1,"context":5,"tick":4,"flags":0,
+            "slot":3,"object":"0x1","allocation_cookie":9,"uid":7,
+            "properties":{"x":axis,"y":axis},"frame":12,"frames":250,
+            "x_scale":1.0,"y_scale":1.0,"facing":"left","display_depth":23,
+            "display_visible":true
+        });
+        let mut batch = Batch::default();
+        for name in ["first", "second", "damage_val", ""] {
+            let line = format!(
+                r#"{{"event":"entity","role":"fx","fx_label":"{name}",{}"#,
+                &row.to_string()[1..]
+            );
+            let start = batch.bytes.len();
+            batch.bytes.extend_from_slice(line.as_bytes());
+            batch.lines.push((start as u64, start, batch.bytes.len()));
+        }
+        let mut fields = Fields::default();
+        batch.parse(&mut fields).unwrap();
+        assert_eq!(fields.fx_seen.len(), 1);
+        assert!(batch.rows[1].2.get("object").is_none());
+        assert_eq!(visual_type(&batch.rows[1].2, &Value::Null), "FX · second");
+        assert_eq!(visual_group(&batch.rows[2].2, &Value::Null), "damage");
+        assert_eq!(
+            visual_type(&batch.rows[3].2, &Value::Null),
+            "Unlabelled FX · root 12/250"
+        );
     }
     #[test]
     fn parallel_scan_preserves_offsets_fields_and_order() {

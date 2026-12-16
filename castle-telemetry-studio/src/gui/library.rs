@@ -7,12 +7,25 @@ impl App {
         if self.tab != 0 || !self.world.open {
             return;
         }
-        let max = (ui.available_width() - 270.).clamp(282., 760.);
-        (if self.settings.ui.swap{egui::Panel::left("scene-art-reverse")}else{egui::Panel::right("scene-art-library")})
-            .default_size(344.)
-            .size_range(282. ..= max)
+        let max = (ui.available_width() - 270.).clamp(176., 760.);
+        let panel = if self.settings.ui.swap {
+            egui::Panel::left("scene-art-reverse")
+        } else {
+            egui::Panel::right("scene-art-library")
+        };
+        let response = panel
+            .default_size(self.settings.ui.art_width.min(max))
+            .size_range(176. ..=max)
             .resizable(true)
-            .show(ui, |ui| {
+            .show(ui, |parent| {
+                // PanelState remembers the outer size after the drag ends.
+                // Keep the natural width of playback controls and long titles
+                // out of that measurement, even as the selection changes.
+                let area = parent.available_rect_before_wrap();
+                parent.expand_to_include_rect(area);
+                let mut content = parent.new_child(egui::UiBuilder::new().max_rect(area));
+                content.shrink_clip_rect(area);
+                let ui = &mut content;
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.world.sound_tab,false,"Art");
                     ui.selectable_value(&mut self.world.sound_tab,true,"Sounds");
@@ -20,7 +33,15 @@ impl App {
                         if ui.small_button("Close").clicked() {self.world.open=false;}
                     });
                 });
-                if self.world.sound_tab { self.sound_library(ui); return; }
+                if self.world.sound_tab {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(42., 100.);
+                    // Consume the same customisable shortcuts as the Art list.
+                    // Never carry a sound-list navigation event into Art.
+                    let step = std::mem::take(&mut self.world.library.nav_step);
+                    let command = std::mem::take(&mut self.world.library.command);
+                    self.sound_library(ui, step, &command);
+                    return;
+                }
                 let Some((info, d))=self.info.as_deref().zip(self.detail.as_ref()) else {
                     ui.weak("Open an artwork recording and select a tick.");
                     return;
@@ -38,7 +59,15 @@ impl App {
                     ui.weak("Level artwork is off in Display.");
                 }
                 self.world.objects(ui,w,&sample);
-            });
+            }).response;
+        let edge = if self.settings.ui.swap { response.rect.right() } else { response.rect.left() };
+        if ui.ctx().drag_stopped_id().is_some()
+            && ui.input(|i| i.pointer.latest_pos().is_some_and(|p| (p.x - edge).abs() < 8.))
+            && (self.settings.ui.art_width - response.rect.width()).abs() >= 0.5
+        {
+            self.settings.ui.art_width = response.rect.width().clamp(176., 760.);
+            self.settings.save();
+        }
     }
 }
 
@@ -330,12 +359,13 @@ impl Browser {
             )
             .truncate(),
         );
+        let reserve = if ui.available_width() < 280. { 374. } else { 300. };
         let h = (ui.available_height() * 0.35)
-            .min(ui.available_height() - 300.)
+            .min(ui.available_height() - reserve)
             .clamp(62., 310.);
         self.preview(ui, w, h);
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.library.placements, false, "Symbols")
                 .on_hover_text("A checkbox controls every copy of the symbol.");
             ui.selectable_value(&mut self.library.placements, true, "Placements")
@@ -347,7 +377,7 @@ impl Browser {
         });
         let lib = &mut self.library;
         lib.rows(w, sample);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut lib.kind, 0, "All");
             ui.selectable_value(&mut lib.kind, 1, "Sprites");
             ui.selectable_value(&mut lib.kind, 2, "Shapes");
@@ -394,7 +424,7 @@ impl Browser {
             .collect();
         let mut picked = None;
         let mut bulk = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.weak(format!("{} / {}", rows.len(), list.len()));
             let hint = if lib.placements {
                 "All matching placements and their children"
@@ -571,7 +601,8 @@ impl Browser {
         let now = ui.input(|i| i.time);
         let lib = &mut self.library;
         let root = lib.selected.map_or(0, |sel| sel.id);
-        ui.horizontal(|ui| {
+        let width = ui.available_width();
+        ui.horizontal_wrapped(|ui| {
             if root == 0 {
                 ui.strong("Artwork preview");
             } else {
@@ -584,7 +615,8 @@ impl Browser {
                         .find(|t| t.0 == track)
                         .map_or("", |t| t.1.as_str());
                     egui::ComboBox::from_id_salt("art-playhead")
-                        .width((ui.available_width() - 2.).max(88.))
+                        .width(if ui.available_width() < 88. { width - 2. } else { ui.available_width() - 2. })
+                        .truncate()
                         .selected_text(current)
                         .show_ui(ui, |ui| {
                             for (id, label) in &lib.tracks {
@@ -607,7 +639,13 @@ impl Browser {
         ui.add_enabled_ui(count > 1, |ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             ui.horizontal(|ui| {
-                ui.spacing_mut().slider_width = (ui.available_width() - 80.).max(90.);
+                let counter = format!("{} / {count}", p.frame + 1);
+                let width = ui.painter().layout_no_wrap(
+                    format!("{count} / {count}"),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                ).size().x;
+                ui.spacing_mut().slider_width = (ui.available_width() - width - 10.).max(34.);
                 let mut frame = p.frame + 1;
                 if ui
                     .add(egui::Slider::new(&mut frame, 1..=count).show_value(false))
@@ -615,9 +653,9 @@ impl Browser {
                 {
                     p.seek(frame - 1);
                 }
-                ui.monospace(format!("{} / {count}", p.frame + 1));
+                ui.monospace(counter);
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("First").clicked() {
                     p.seek(0);
                 }

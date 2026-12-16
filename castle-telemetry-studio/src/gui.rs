@@ -30,12 +30,18 @@ mod preferences;
 mod random_view;
 mod recorder;
 mod recording_folder;
+mod documents;
+mod defaults;
+mod window_size;
+mod log_browser;
+mod mod_estimate;
 mod selection;
 mod sounds;
 mod mods;
 mod navigation;
 mod update_view;
 mod tree;
+mod type_filters;
 mod world;
 #[cfg(test)]
 use attributes::actors;
@@ -53,6 +59,9 @@ pub(crate) use world::audit::run as audit;
 #[serde(default = "Settings::profile_defaults")]
 struct Settings {
     play_sounds:bool,
+    muted_sounds: BTreeSet<String>,
+    sound_key_preview: bool,
+    match_sound_speed: bool,
     show_artwork_notice: bool,
     audio_gain:f32,
     ui: preferences::Layout,
@@ -100,6 +109,8 @@ struct Settings {
     hide_labels: bool,
     gameplay_only: bool,
     hidden_labels: BTreeSet<String>,
+    #[serde(skip)]
+    hidden_types: type_filters::Exclusions,
     attributes: BTreeSet<Field>,
     by_slot: bool,
     compare_slot: bool,
@@ -117,6 +128,9 @@ impl Default for Settings {
         Self {
             ui: Default::default(),
             play_sounds:false,
+            muted_sounds: BTreeSet::new(),
+            sound_key_preview: true,
+            match_sound_speed: false,
             show_artwork_notice: true,
             audio_gain:0.55,
             limit: parts::DEFAULT_LIMIT,
@@ -163,6 +177,7 @@ impl Default for Settings {
             hide_labels: true,
             gameplay_only: false,
             hidden_labels: BTreeSet::new(),
+            hidden_types: Default::default(),
             attributes: health_fields(),
             by_slot: false,
             compare_slot: true,
@@ -408,7 +423,7 @@ impl Settings {
     }
 }
 enum Work {
-    Open(PathBuf),
+    Open(PathBuf, bool),
     Seek(usize),
     Ahead(usize),
     Reference(Slot, Occupant),
@@ -431,6 +446,7 @@ enum Work {
 enum Reply {
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
+    ArtworkNeeded(String),
     Interrupted(PathBuf, String),
     Detail(Detail, pages::Textures),
     Ahead(usize, Option<(Detail, pages::Textures)>),
@@ -450,11 +466,31 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
             while let Ok(work) = rx.recv() {
                 let result = (|| -> anyhow::Result<Reply> {
                     Ok(match work {
-                        Work::Open(path) => {
-                            let mut next = match Session::open(&path, |s| {
+                        Work::Open(path, generate) => {
+                            let mut progress = |s: &str| {
+                                let _ = otx.send(Reply::Progress(s.to_owned()));
+                                ctx.request_repaint();
+                            };
+                            let prepared = if generate {
+                                file_guide::prepare_open(&path, &mut progress)
+                            } else {
+                                Ok(None)
+                            };
+                            let mut failure = None;
+                            let mut opened = None;
+                            match prepared {
+                                Ok(Some(copy)) => match Session::open(&copy, &mut progress) {
+                                    Ok(session) if session.info.assets.is_some() => opened = Some(session),
+                                    Ok(_) => failure = Some("The copy contains no artwork.".into()),
+                                    Err(e) => failure = Some(format!("Could not open the artwork copy. {e:#}")),
+                                },
+                                Ok(None) => {}
+                                Err(e) => failure = Some(format!("{e:#}")),
+                            }
+                            let mut next = match opened.map(Ok).unwrap_or_else(|| Session::open(&path, |s| {
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
-                            }) {
+                            })) {
                                 Ok(next) => next,
                                 Err(e)
                                     if path
@@ -471,7 +507,12 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
-                            Reply::Opened(info, None)
+                            if let Some(message) = failure {
+                                let _ = otx.send(Reply::Opened(info, None));
+                                Reply::ArtworkNeeded(message)
+                            } else {
+                                Reply::Opened(info, None)
+                            }
                         }
                         Work::Ahead(index) => {
                             let prepared = session.as_mut().and_then(|reader| {
@@ -682,6 +723,20 @@ fn scene_edge(rect: Rect, at: usize, count: usize) -> f32 {
         (tick_center(rect, at - 1, count) + tick_center(rect, at, count)) * 0.5
     }
 }
+// The stored span covers the entire panel so a manual pan can leave the
+// letterboxed view without changing scale. Only the inner rectangle is drawn.
+fn camera_frame(panel: Rect, [left, right, top, bottom]: [f64; 4]) -> Option<(Rect, f64)> {
+    let (w, h) = (right - left, bottom - top);
+    if !panel.is_finite() || !panel.is_positive() || !(w > 0. && h > 0.) {
+        return None;
+    }
+    let scale = (f64::from(panel.width()) / w).min(f64::from(panel.height()) / h);
+    let span = f64::from(panel.width()) / scale;
+    let size = Vec2::new((scale * w) as f32, (scale * h) as f32);
+    let image = Rect::from_center_size(panel.center(), size).intersect(panel);
+    (image.is_positive() && span.is_finite() && span > 0.).then_some((image, span))
+}
+
 pub struct App {
     mod_choice:castle_telemetry_studio::reference::Select,
     graphs: graphs::Panel,
@@ -691,6 +746,10 @@ pub struct App {
     recorder: recorder::Editor,
     guide: Option<file_guide::Guide>,
     artwork_notice: Option<file_guide::Notice>,
+    documents: documents::Tabs,
+    default_search: String,
+    log_browser: log_browser::Browser,
+    opening: recording_folder::Opening,
     random: random_view::Panel,
     live: live::Live,
     world: world::Browser,
@@ -722,6 +781,7 @@ pub struct App {
     global_requested: Option<usize>,
     last_view_scene: String,
     follow: bool,
+    fit_camera: bool,
     center: [f64; 2],
     span: f64,
     fit: bool,
@@ -753,7 +813,10 @@ impl App {
         Self::from_context(cc.egui_ctx.clone(), path)
     }
     fn from_context(ctx: egui::Context, path: Option<PathBuf>) -> Self {
-        ctx.set_visuals(egui::Visuals::dark());
+        Self::create(ctx, path, true)
+    }
+    fn create(ctx: egui::Context, path: Option<PathBuf>, primary: bool) -> Self {
+        if primary { ctx.set_visuals(egui::Visuals::dark()); }
         let (tx, rx) = spawn(ctx.clone());
         let mut app = Self {
             settings: Settings::load(),
@@ -784,6 +847,7 @@ impl App {
             global_requested: None,
             last_view_scene: String::new(),
             follow: true,
+            fit_camera: false,
             center: [0., 0.],
             span: 1500.,
             fit: true,
@@ -810,11 +874,15 @@ impl App {
             recorder: Default::default(),
             guide: None,
             artwork_notice: None,
+            documents: Default::default(),
+            default_search: String::new(),
+            log_browser: Default::default(),
+            opening: recording_folder::Opening::load(),
             random: Default::default(),
             live: Default::default(),
             world: Default::default(),
             selection: None,
-            updates: update_view::Panel::new(&ctx),
+            updates: if primary { update_view::Panel::new(&ctx) } else { Default::default() },
             pack_form: None,
             show_help: false,
             capture_open: false,
@@ -843,7 +911,9 @@ impl App {
         }
     }
     fn open(&mut self, path: PathBuf) {
+        self.documents.loading = Some(path.clone());
         self.artwork_notice = None;
+        self.log_browser = Default::default();
         self.targets = Default::default();
         self.random = Default::default();
         self.world = Default::default();
@@ -869,7 +939,7 @@ impl App {
                 self.work(Work::Convert(path, out));
             }
         } else {
-            self.work(Work::Open(path));
+            self.work(Work::Open(path, self.opening.artwork));
         }
     }
     fn select_context(&mut self, c: u32) {
@@ -918,6 +988,7 @@ impl App {
         self.playing = false;
         self.fit = true;
         self.follow = true;
+        self.fit_camera = false;
     }
     fn poll(&mut self) {
         while let Ok(reply) = self.rx.try_recv() {
@@ -930,7 +1001,9 @@ impl App {
                     self.status = format!("The file could not be opened. {message}");
                     self.guide = Some(file_guide::Guide::recover(path));
                 }
+                Reply::ArtworkNeeded(message) => self.offer_matching_folder(&message),
                 Reply::Opened(info, report) => {
+                    self.documents.loading = None;
                     self.after_file_open(&info, report);
                     self.textures.clear();
                     self.show_auxiliary = false;
@@ -943,6 +1016,7 @@ impl App {
                     let context = info.preferred_context();
                     self.mod_choice=Default::default();
                     self.capture_open = false;
+                    self.settings.hidden_types.clear();
                     self.info = Some(info);
                     self.global_requested = None;
                     self.global.clear();
@@ -1008,7 +1082,7 @@ impl App {
             && let Some(info) = self.info.as_ref()
             && let Some(t) = self.indices.get(self.cursor).and_then(|&i| info.ticks.get(i))
         {
-            self.audio.play(info, self.context, t.tick, self.settings.audio_gain);
+            self.audio.play(info, self.context, t.tick, self.settings.audio_gain, &self.settings.muted_sounds);
         }
         self.play_at = Instant::now();
         self.play_cursor = self.cursor;
@@ -1290,6 +1364,8 @@ impl App {
         changed |= self.settings.label_options(ui, &self.attribute_search);
         let s = &mut self.settings;
         let searching=!self.attribute_search.trim().is_empty();
+        let info = self.info.as_deref();
+        let search = self.attribute_search.trim();
         let mut choices = [
             ("Actors and items",&mut s.players,"Players",""),
             ("Actors and items",&mut s.enemies,"Enemies",""),
@@ -1340,6 +1416,8 @@ impl App {
         for group in ["Actors and items","Animation and height","Combat and effects","Scenery and HUD","Camera and guides","Readouts"] {
             let all = attributes::matches_words(&self.attribute_search,group);
             let mut rows=choices.iter_mut().filter(|(g,_,label,_)|*g==group && (all || attributes::matches_words(&self.attribute_search, label)
+                || (searching && type_filters::types(info, label)
+                    .is_some_and(|(_, kinds)| type_filters::matches(kinds, search)))
                 || attributes::matches_words(
                     &self.attribute_search,
                     match *label {
@@ -1360,8 +1438,12 @@ impl App {
             if searching {header=header.open(Some(true));}
             header.show(ui,|ui|{
                 for (_,value,label,hint) in rows {
-                    let r=ui.checkbox(value,*label);changed|=r.changed();
-                    if !hint.is_empty(){r.on_hover_text(*hint);}
+                    if let Some(types) = type_filters::types(info, label) {
+                        changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search);
+                    } else {
+                        let r=ui.checkbox(value,*label);changed|=r.changed();
+                        if !hint.is_empty(){r.on_hover_text(*hint);}
+                    }
                 }
             });
         }
@@ -1467,11 +1549,34 @@ impl App {
             .map_or("", |info| self.world.resolve_scene(info, detail));
         let bundle = self.info.as_ref().and_then(|s| s.assets.as_deref());
         let scene = bundle.and_then(|b| b.manifest.scenes.iter().find(|s| s.name == scene_name));
-        let mut rendered = scene
-            .zip(self.info.as_deref())
-            .map_or_else(world::Rendered::default, |(s, info)| {
-                self.world.view(ui, s, detail, info, &self.settings)
-            });
+        let map = scene
+            .and_then(|s| s.world.as_ref())
+            .and_then(artwork::World::map_id)
+            .is_some();
+        let visible_area = if self.fit
+            || map
+            || self.settings.screen_shake
+            || self.last_view_scene != scene_name
+        {
+            None
+        } else if self.follow {
+            bounds.and_then(|b| {
+                let centre = [(b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5];
+                if self.fit_camera {
+                    world::ViewArea::camera(ui, b)
+                } else {
+                    world::ViewArea::current(ui, centre, self.span)
+                }
+            })
+        } else {
+            world::ViewArea::current(ui, self.center, self.span)
+        };
+        let samples = attributes::styled(detail, self.info.as_deref());
+        let hidden = world::HiddenActors::from_samples(&samples, &self.settings);
+        let mut rendered = scene.zip(self.info.as_deref()).map_or_else(
+            || world::Rendered::with_hidden(&hidden),
+            |(s, info)| self.world.view(ui, s, detail, info, &self.settings, visible_area, &hidden),
+        );
         if self.settings.characters
             && self.settings.animations
             && let Some(cat) = bundle
@@ -1479,10 +1584,6 @@ impl App {
             self.world
                 .draw_visuals(ui.ctx(), detail, cat, &self.settings, &mut rendered);
         }
-        let map = scene
-            .and_then(|s| s.world.as_ref())
-            .and_then(artwork::World::map_id)
-            .is_some();
         let bounds = if map { rendered.map_bounds } else { bounds };
         let screen = self.world.screen(
             ui.ctx(),
@@ -1493,7 +1594,7 @@ impl App {
             scene.is_some(),
         );
         let bounds = bounds.or(screen.bounds);
-        let mut layers = rendered.layers.iter().peekable();
+        let mut layers = rendered.world_paint().peekable();
         let level_bounds = scene.and_then(|s| {
             if let Some(w) = &s.world {
                 return Some(w.rect);
@@ -1517,30 +1618,51 @@ impl App {
             }
         }
         let mut fit_level = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(bounds.is_some(), egui::Button::new("Centre on camera"))
                 .clicked()
             {
+                self.fit_camera = false;
+                self.follow = true;
+                self.fit = true;
+            }
+            if ui
+                .add_enabled(
+                    bounds.is_some() || self.fit_camera,
+                    egui::Button::new("Fit camera").selected(self.fit_camera),
+                )
+                .on_hover_text("Follow the recorded camera and show only what fits inside it. Click again for the wider view.")
+                .on_disabled_hover_text("No camera bounds were recorded for this tick.")
+                .clicked()
+            {
+                self.fit_camera = !self.fit_camera;
                 self.follow = true;
                 self.fit = true;
             }
             if ui.button("Fit all entities").clicked() {
+                self.fit_camera = false;
                 self.follow = false;
                 self.fit = true;
             }
             if level_bounds.is_some() && ui.button("Fit level").clicked() {
+                self.fit_camera = false;
                 self.follow = false;
                 fit_level = true;
                 self.fit = true;
             }
-            if ui.checkbox(&mut self.follow, "Follow camera").changed() && self.follow {
-                self.fit = true;
+            if ui.checkbox(&mut self.follow, "Follow camera").changed() {
+                self.fit_camera = false;
+                self.fit = self.follow;
             }
             if ui.button("−").clicked() {
+                self.fit_camera = false;
+                self.fit = false;
                 self.span = (self.span * 1.25).min(1e9);
             }
             if ui.button("+").clicked() {
+                self.fit_camera = false;
+                self.fit = false;
                 self.span = (self.span / 1.25).max(10.);
             }
             ui.add(
@@ -1591,17 +1713,23 @@ impl App {
             egui::Sense::click_and_drag(),
         );
         let rect = response.rect;
-        let samples = attributes::styled(detail, self.info.as_deref());
-        let selected = self.resolve_actor(&samples).map(|actor| actor.id);
+        let selected_actor = self.resolve_actor(&samples);
+        let selected = selected_actor.map(|actor| actor.id);
         let mut points: Vec<(Actor<'_>, f64, f64)> = samples
             .into_iter()
-            .filter(|actor| self.settings.visible(*actor))
+            .filter(|actor| self.settings.render_actor(*actor))
             .filter_map(|actor| {
                 let (x, y) = session::display_position(actor.record)?;
                 Some((actor, x, y))
             })
             .collect();
-        if self.fit {
+        let exact = bounds
+            .filter(|_| self.fit_camera && self.follow)
+            .and_then(|b| camera_frame(rect, b));
+        if let Some((_, span)) = exact {
+            self.span = span;
+            self.fit = false;
+        } else if self.fit {
             if self.follow
                 && let Some(b) = bounds
             {
@@ -1642,14 +1770,19 @@ impl App {
             self.center[0] -= delta.x as f64 * self.span / rect.width().max(1.) as f64;
             self.center[1] -= delta.y as f64 * self.span / rect.width().max(1.) as f64;
             self.follow = false;
+            self.fit_camera = false;
         }
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0. {
+                self.fit_camera = false;
                 self.span = (self.span * (-scroll as f64 * 0.002).exp()).clamp(10., 1e9);
             }
         }
         let scale = rect.width() as f64 / self.span;
+        painter.rect_filled(rect, 0, preferences::rgb(self.settings.ui.canvas));
+        let rect = exact.filter(|_| self.fit_camera).map_or(rect, |(r, _)| r);
+        let painter = painter.with_clip_rect(rect);
         let stationary = |x: f64, y: f64| {
             Pos2::new(
                 rect.center().x + ((x - self.center[0]) * scale) as f32,
@@ -1667,7 +1800,6 @@ impl App {
                 pivot + turn * (q - pivot)
             }
         };
-        painter.rect_filled(rect, 0, preferences::rgb(self.settings.ui.canvas));
         if !clean && self.settings.world_grid {
             // Keep the grid behind the illustration and all vector overlays.
             // Choose a regular world distance with about 60–120 px between lines.
@@ -1678,7 +1810,7 @@ impl App {
                 .map(|step| step * base)
                 .find(|&step| step >= target_step)
                 .unwrap_or(10. * base);
-            let xmin = self.center[0] - self.span * 0.5;
+            let xmin = self.center[0] - rect.width() as f64 / scale * 0.5;
             let ymin = self.center[1] - rect.height() as f64 / scale * 0.5;
             let grid = Stroke::new(1., preferences::rgb(self.settings.ui.grid));
             for n in 0..=256 {
@@ -1718,7 +1850,7 @@ impl App {
                 paper,
             );
         }
-        while layers.peek().is_some_and(|l| l.depth < i32::MIN as i64) {
+        while layers.peek().is_some_and(|l| l.depth() < i32::MIN as i64) {
             layers.next().unwrap().draw(&painter, &transform);
         }
         if self.settings.artwork
@@ -1777,7 +1909,7 @@ impl App {
         for (actor, x, y) in points {
             let v = actor.record;
             if let Some(depth) = v["display_depth"].as_i64() {
-                while layers.peek().is_some_and(|l| l.depth <= depth) {
+                while layers.peek().is_some_and(|l| l.depth() <= depth) {
                     layers.next().unwrap().draw(&painter, &transform);
                 }
             }
@@ -1787,7 +1919,7 @@ impl App {
             let branch = rendered.actor(v);
             // Never use the uncoloured atlas for scripted dust without a
             // matching measured display branch. The row stays inspectable.
-            if v["fx_label"] == "dust_custom" && branch.is_none() {
+            if (v["fx_label"] == "dust_custom" || actor.needs_live_bar()) && branch.is_none() {
                 continue;
             }
             if castle_telemetry_studio::animation::is_popup(v) {
@@ -1825,8 +1957,9 @@ impl App {
                     .as_str().is_some_and(world::prominent)
                 || actor.sprite.is_some_and(|s| world::prominent(s.source_id()));
             if let Some(parts) = branch {
-                for part in parts {
-                    part.draw(&painter, &transform);
+                for item in rendered.actor_paint(v, parts) {
+                    item.draw(&painter, &transform);
+                    let world::Paint::Art(part) = item else { continue };
                     // Keep the click target local, but reserve actual rendered
                     // extents, including limbs beyond the actor's click target.
                     if cards && (prominent || part.reserve || !actor.world_object()) {
@@ -2055,9 +2188,6 @@ impl App {
         for layer in layers {
             layer.draw(&painter, &transform);
         }
-        for line in &rendered.captions {
-            line.draw(&painter, &transform)
-        }
         screen.draw(&painter, &stationary, detail, &self.settings, &mut obstacles);
         if !clean && let Some(scene) = scene {
             self.world
@@ -2065,7 +2195,7 @@ impl App {
         }
         let point = response
             .interact_pointer_pos()
-            .filter(|_| response.clicked());
+            .filter(|p| response.clicked() && rect.contains(*p));
         let hit_check = if !clean && self.settings.hitboxes
             && let Some(info) = self.info.as_deref()
         {
@@ -2092,9 +2222,7 @@ impl App {
             .collect();
         let mut bounds = rect.shrink(5.);
         bounds.max.y -= 26.;
-        let click = response
-            .interact_pointer_pos()
-            .filter(|_| response.clicked());
+        let click = point;
         let (hit, skipped, card) = labels::draw(
             &painter,
             bounds,
@@ -2169,8 +2297,14 @@ impl App {
             ui.ctx().request_repaint();
         } else if cards {
             let frequency = self.info.as_ref().map_or(0, |s| s.frequency);
-            self.changes
-                .draw(ui.ctx(), detail, selected, card, frequency);
+            self.changes.draw(
+                ui.ctx(),
+                detail,
+                selected_actor,
+                card,
+                frequency,
+                &mut self.settings,
+            );
         }
         if clean || !self.settings.view_legend {
             return;
@@ -2181,7 +2315,7 @@ impl App {
             if skipped > 0 {
                 format!("{skipped} overlapping labels · Live values shows selected fields")
             } else {
-                format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {:.0} units across", self.span)
+                format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {:.0} units across", f64::from(rect.width()) / scale)
             },
             FontId::proportional(12.),
             Color32::GRAY,
@@ -2439,19 +2573,20 @@ impl App {
     fn render(&mut self, ui: &mut egui::Ui) {
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
-        if !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
+        if !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
             self.shortcuts(ui.ctx());
         } else {
             self.prefs.call.clear();
         }
         self.poll();
-        if !self.busy && self.guide.is_none() && self.artwork_notice.is_none() {
+        if !self.log_browser.is_open() && !self.busy && self.guide.is_none() && self.artwork_notice.is_none() {
             let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
             if let Some(p) = drop {
-                self.open(p);
+                self.open_tab(ui.ctx(), p);
             }
         }
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        self.document_bar(ui);
         if self.settings.ui.status && (self.info.is_some() || self.error || self.busy || !self.status.starts_with("Open a .cctlog")) {
             egui::Panel::bottom("status")
                 .exact_size(28.)
@@ -2514,8 +2649,14 @@ impl App {
         self.sync_playback_mute();
         self.file_guide(ui.ctx());
         self.artwork_prompt(ui.ctx());
+        if let Some((path,original)) = self.log_browser.show(ui.ctx()) {
+            let automatic = self.opening.artwork;
+            if original { self.opening.artwork=false; }
+            self.open_tab(ui.ctx(), path);
+            self.opening.artwork=automatic;
+        }
         self.pack_editor(ui.ctx());
-        self.updates.show(ui.ctx(),self.busy||self.playing||self.guide.is_some()||self.artwork_notice.is_some());
+        self.updates.show(ui.ctx(),self.busy||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
         self.capture_details(ui.ctx());
         if self.show_help {
             egui::Window::new("Using Telemetry Studio")
@@ -2536,17 +2677,17 @@ impl App {
                     ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
                     ui.label("Click an actor label to inspect ordered property changes in a new recording. In the Art library use ↑ and ↓ to move between selected results.");
                     ui.label("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline.");
-                    ui.label("Sounds lists the current tick’s audio requests. Sound playback mutes automatically above 1×. At 1× or slower it resumes with new sounds. You can also preview a single clip. Inputs shows player names where the game exposed them.");
+                    ui.label("Sounds lists the current tick’s audio requests. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them.");
                     ui.label("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings.");
                     ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
                     ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
-                    ui.label("Drag to pan and scroll to zoom. Centre on camera follows recorded bounds when available. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
+                    ui.label("Drag to pan and scroll to zoom. Centre on camera leaves room around the action. Fit camera follows the recorded frame exactly, with bars where needed. Click again, drag or zoom to leave it. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
                     ui.label("After normal exit the helper builds a separate -art.cctlog in telemetry-logs/with-artwork. Studio may be closed. Keep the mod installed until the copy appears. Embed artwork accepts custom manifests.");
                     ui.separator();
                     ui.strong("Art library");
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. On the Art tab, click a sprite or shape to preview it. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. An unchecked row hides art from the view. Checking it never forces a hidden object to appear.");
                     ui.label("Gameplay only hides Studio annotations. Hide labels removes the entity boxes while keeping health bars. Both preserve your individual display choices.");
-                    ui.label("Use Display → Entity labels to hide text for individual categories. Level artwork controls scenery.");
+                    ui.label("Click a label to hide or show every label of its type. Display → Entity labels lists all categories. In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on.");
                     ui.separator();
                     ui.strong("Inspect an enemy or a slot");
                     ui.label("Display lists fields seen anywhere in this recording. The vanilla reference also lists absent script names for lookup. Search for wander or magic_timer and pin values from Inspect. A dash means there is no observed value.");
@@ -2569,7 +2710,8 @@ impl eframe::App for App {
         self.settings.save();
     }
 }
-pub fn run(path: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(path: Option<PathBuf>, no_reopen: bool) -> anyhow::Result<()> {
+    let path = path.or_else(|| (!no_reopen).then(recording_folder::resume).flatten());
     eframe::run_native(
         "Castle Telemetry Studio",
         eframe::NativeOptions {
@@ -3140,6 +3282,33 @@ mod tests {
         output
     }
     #[test]
+    fn settings_colour_dropdown_and_maximise_are_clickable() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.prefs.open=true;
+        let draw=|app:&mut App|{
+            for _ in 0..2 {frame(&ctx,app,vec![]);}
+            frame(&ctx,app,vec![])
+        };
+        let out=draw(&mut app);
+        let dropdown=label_pos(&out,"Colour scheme")-Vec2::new(72.,0.);
+        click(&ctx,&mut app,dropdown);
+        let out=draw(&mut app);
+        click(&ctx,&mut app,label_pos(&out,"Oak"));
+        let out=draw(&mut app);
+        assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
+        click(&ctx,&mut app,label_pos(&out,"Shortcuts"));
+        let out=draw(&mut app);
+        let footer=label_pos(&out,"Save and close");
+        click(&ctx,&mut app,label_pos(&out,"Maximise"));
+        let out=draw(&mut app);
+        let after=label_pos(&out,"Save and close");
+        assert!(after.y>footer.y+50. && after.y<860.,"{footer:?} {after:?}");
+        click(&ctx,&mut app,label_pos(&out,"Restore"));
+        let out=draw(&mut app);
+        assert!((label_pos(&out,"Save and close").y-footer.y).abs()<5.);
+    }
+    #[test]
     fn space_tap_hold_reverse_release_and_text_focus() {
         use egui::Key::{ArrowLeft, ArrowRight, Space};
         let (ctx, mut app) = fixture();
@@ -3406,6 +3575,83 @@ mod tests {
         let out = frame(&ctx, &mut app, vec![]);
         assert!((label_pos(&out, "Mode unknown").y - scene_y).abs() < 5.);
     }
+    #[test]
+    fn splash_filters_affect_only_selected_visuals_and_the_parent_resets_them() {
+        let (ctx, mut app) = fixture();
+        let detail = app.detail.as_mut().unwrap();
+        let mut kinds = BTreeMap::new();
+        for (i, name) in [(2, "area_fire1"), (3, "area_crimson")] {
+            let v = &mut detail.records[i];
+            v["role"] = "splash".into();
+            v["fx_label"] = name.into();
+            kinds.insert(session::visual_type(v, &Value::Null), name.to_owned());
+        }
+        Arc::make_mut(app.info.as_mut().unwrap()).visual_types.insert("splash".into(), kinds);
+        app.attribute_search = "area fire".into();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "area_fire1"));
+        let visibility = |app: &App| {
+            actors(app.detail.as_ref().unwrap()).into_iter()
+                .filter(|a| a.role() == "splash")
+                .map(|a| app.settings.render_actor(a))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visibility(&app), [false, true]);
+        assert!(app.settings.splash);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Splash magic"));
+        assert_eq!(visibility(&app), [false, false]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Splash magic"));
+        assert_eq!(visibility(&app), [true, true]);
+        assert!(app.settings.hidden_types.is_empty());
+    }
+
+    #[test]
+    fn clicking_an_orb_label_can_hide_and_restore_the_whole_type() {
+        let (ctx, mut app) = fixture();
+        let d = app.detail.as_mut().unwrap();
+        for idx in [2, 3] {
+            d.records[idx]["role"] = "animal".into();
+            d.records[idx]["properties"]["animal_type"] =
+                serde_json::json!({"status":"ok", "value":idx});
+        }
+        d.records[3]["properties"]["x"]["value"] = (-300.).into();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Orb 3  #3");
+        click(&ctx, &mut app, label_pos(&out, "Orb 2  #2"));
+        assert!(app.changes.open);
+        frame(&ctx, &mut app, vec![]);
+        let control = "Show labels for all animal orbs";
+        let out = frame(&ctx, &mut app, vec![]);
+        let positions: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(t) = &shape.shape else {
+                    return None;
+                };
+                (t.galley.text() == control).then_some(t.visual_bounding_rect().center())
+            })
+            .collect();
+        assert_eq!(positions.len(), 2, "Inspect and the label popup");
+        let popup = *positions.iter().find(|p| p.x > 260.).unwrap();
+        click(&ctx, &mut app, popup);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(app.settings.animals && app.settings.hidden_labels.contains("animal"));
+        assert!(!app.settings.hidden_labels.contains("player"));
+        assert!(!out.shapes.iter().any(|v| matches!(&v.shape,
+            egui::Shape::Text(t) if t.galley.text().starts_with("Orb 3  #"))));
+        label_pos(&out, "P1  #1");
+        let sidebar = label_pos(&out, control);
+        click(&ctx, &mut app, sidebar);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Orb 3  #3");
+        assert!(app.settings.hidden_labels.is_empty());
+    }
+
     #[test]
     fn hidden_orb_text_does_not_hide_or_disable_the_orb() {
         let (ctx, mut app) = fixture();
@@ -3918,11 +4164,57 @@ mod tests {
     }
 
     #[test]
+    fn camera_frame_contains_the_full_image_after_resizing() {
+        for (w, h, expected) in [
+            (1600., 900., [1600., 900.]),
+            (1400., 450., [800., 450.]),
+            (800., 1200., [800., 450.]),
+        ] {
+            let panel = Rect::from_min_size(Pos2::new(330., 175.), Vec2::new(w, h));
+            let (image, span) = camera_frame(panel, [-700., 900., -800., 100.]).unwrap();
+            assert_eq!(image.center(), panel.center());
+            assert_eq!(image.size(), Vec2::from(expected));
+            assert_eq!(f64::from(w) / span, f64::from(expected[0]) / 1600.);
+        }
+        assert!(camera_frame(Rect::EVERYTHING, [0., 0., 0., 0.]).is_none());
+    }
+
+    #[test]
+    fn fit_camera_tracks_changes_and_releases_on_manual_zoom() {
+        let (ctx, mut app) = fixture();
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Centre on camera"));
+        let out = frame(&ctx, &mut app, vec![]);
+        let padded = app.span;
+        click(&ctx, &mut app, label_pos(&out, "Fit camera"));
+        assert!(app.fit_camera && app.follow);
+        let exact = app.span;
+        assert!(
+            (padded / exact - 1.7).abs() < 1e-5,
+            "padded {padded}, exact {exact}"
+        );
+        let record = &mut app.detail.as_mut().unwrap().records[0];
+        record["properties"]["left"]["value"] = serde_json::json!(100.);
+        record["properties"]["right"]["value"] = serde_json::json!(1796.);
+        record["properties"]["bottom"]["value"] = serde_json::json!(480.);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.center, [948., 0.]);
+        assert!((app.span - exact * 2.).abs() < 0.01);
+        click(&ctx, &mut app, label_pos(&out, "−"));
+        assert!(!app.fit_camera && app.follow);
+        let zoom = app.span;
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(zoom, app.span);
+    }
+
+    #[test]
     fn camera_pan_and_recentre_controls() {
         let (ctx, mut app) = fixture();
         let out = frame(&ctx, &mut app, vec![]);
         assert_eq!(app.center, [0., -240.]);
         assert!(out.shapes.len() > 30);
+        click(&ctx, &mut app, label_pos(&out, "Fit camera"));
+        assert!(app.fit_camera);
         let p = Pos2::new(850., 400.);
         frame(
             &ctx,
@@ -3952,7 +4244,7 @@ mod tests {
                 modifiers: Modifiers::default(),
             }],
         );
-        assert!(!app.follow);
+        assert!(!app.follow && !app.fit_camera);
         assert!(app.center[0] < 0.);
         let out = frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, label_pos(&out, "Centre on camera"));
@@ -4063,6 +4355,52 @@ mod tests {
         label_pos(&out, "Placements");
         (ctx, app, out)
     }
+    #[test]
+    fn art_panel_keeps_the_dragged_width_after_release_and_selection() {
+        let mut w = artwork::World {
+            rect: [0., 0., 2., 2.],
+            ..Default::default()
+        };
+        w.clips.insert(17, vec![vec![], vec![]]);
+        let (ctx, mut app, _) = browse_art(w);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Sprite #17  ·  2 frames"));
+        let out = frame(&ctx, &mut app, vec![]);
+        let art = label_pos(&out, "Art");
+        // Drag the actual library separator from its default width to 198 points.
+        let start = Pos2::new(1360. - 344., 335.);
+        let end = Pos2::new(1360. - 198., start.y);
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)]);
+        frame(&ctx, &mut app, vec![pointer(start, true)]);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)]);
+        frame(&ctx, &mut app, vec![pointer(end, false)]);
+        for _ in 0..4 {
+            let out = frame(&ctx, &mut app, vec![]);
+            let moved = label_pos(&out, "Art").x - art.x;
+            assert!((moved - (end.x - start.x)).abs() < 2., "moved {moved}");
+            for text in ["Symbols", "Placements", "Loop", "Reset visibility", "Hide matches", "Clear"] {
+                let x = out.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center().x),
+                    _ => None,
+                }).max_by(f32::total_cmp).unwrap_or_default();
+                assert!(x > end.x && x < 1360., "{text} at {x} escaped the panel");
+            }
+        }
+        assert!((app.settings.ui.art_width - 198.).abs() < 2., "saved {}", app.settings.ui.art_width);
+        app.world.sound_tab = true;
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Sound playback");
+        app.world.sound_tab = false;
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!((label_pos(&out, "Art").x - art.x - 146.).abs() < 2.);
+    }
+
     #[test]
     fn side_library_switches_to_sounds_and_back() {
         let (ctx,mut app,out)=browse_art(artwork::World{rect:[0.,0.,2.,2.],..Default::default()});
@@ -4232,6 +4570,30 @@ mod tests {
             .iter()
             .position(|&idx| session.info.ticks[idx].tick == start)
             .unwrap();
+        if std::env::var_os("CT_FIT_LEVEL").is_some() {
+            app.follow = false;
+            app.fit = false;
+            let info = &session.info;
+            let scene = info.ticks[app.indices[begin]].scene();
+            let [x1, y1, x2, y2] = info
+                .assets
+                .as_ref()
+                .unwrap()
+                .manifest
+                .scenes
+                .iter()
+                .find(|s| s.name == scene)
+                .unwrap()
+                .world
+                .as_ref()
+                .unwrap()
+                .rect;
+            app.center = [(x1 + x2) * 0.5, (y1 + y2) * 0.5];
+            // Leave enough vertical room for the complete level in a 1360 x 860 test window.
+            app.span = (x2 - x1).max((y2 - y1) * 2.5) * 1.06;
+            println!("Full level · {scene} · span {}", app.span);
+        }
+        app.fit_camera = std::env::var_os("CT_FIT_CAMERA").is_some();
         for cursor in begin..(begin + count).min(app.indices.len()) {
             let idx = app.indices[cursor];
             let clock = Instant::now();
@@ -4273,6 +4635,7 @@ mod tests {
             );
         }
     }
+
     #[test]
     #[ignore = "Exports native UI meshes for local software rendering; set CT_UI_DUMP_DIR"]
     fn export_ui_meshes() {
@@ -4296,6 +4659,7 @@ mod tests {
                     .position(|i| session.info.ticks[*i].tick == tick)
                     .unwrap();
             }
+            app.fit_camera = std::env::var_os("CT_UI_FIT_CAMERA").is_some();
             app.world.map_preview = std::env::var_os("CT_UI_MAP_ART").is_some();
             app.settings.screen_shake = std::env::var_os("CT_UI_SHAKE").is_some();
             if std::env::var_os("CT_UI_NO_GUIDES").is_some() {

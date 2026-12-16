@@ -19,14 +19,52 @@ pub(super) const TYPES: [(&str, &str); 15] = [
 ];
 
 impl Settings {
-    pub(super) fn label_enabled(&self, actor: Actor<'_>) -> bool {
-        let key = match actor.role() {
+    fn label_type(actor: Actor<'_>) -> (&'static str, &'static str) {
+        let role = match actor.role() {
             "enemy" if actor.boss_name().is_some() => "boss",
-            role if TYPES.iter().any(|&(key, _)| key == role) => role,
-            _ if actor.boss_name().is_some() => "boss",
-            _ => "enemy",
+            role => role,
         };
-        !self.hidden_labels.contains(key)
+        TYPES
+            .into_iter()
+            .find(|&(key, _)| key == role)
+            .unwrap_or(TYPES[1])
+    }
+
+    pub(super) fn label_enabled(&self, actor: Actor<'_>) -> bool {
+        !self.hidden_labels.contains(Self::label_type(actor).0)
+    }
+
+    fn label_checkbox(&mut self, ui: &mut egui::Ui, key: &str, caption: &str) -> bool {
+        let mut show = !self.hidden_labels.contains(key);
+        if !ui.checkbox(&mut show, caption)
+            .on_hover_text("Applies to every label of this type. Sprites, shadows and health bars are unchanged.")
+            .changed()
+        {
+            return false;
+        }
+        if show {
+            self.hidden_labels.remove(key);
+        } else {
+            self.hidden_labels.insert(key.into());
+        }
+        ui.ctx().request_repaint();
+        true
+    }
+
+    pub(super) fn selected_label_option(&mut self, ui: &mut egui::Ui, actor: Actor<'_>) -> bool {
+        let (key, category) = Self::label_type(actor);
+        let name = match category {
+            "NPC allies" => category.to_owned(),
+            "Other FX" => "other FX".into(),
+            _ => category.to_lowercase(),
+        };
+        let changed = self.label_checkbox(ui, key, &format!("Show labels for all {name}"));
+        if self.gameplay_only {
+            ui.weak("Gameplay only hides all labels.");
+        } else if self.hide_labels {
+            ui.weak("Hide labels is on for every type.");
+        }
+        changed
     }
 
     pub(super) fn label_options(&mut self, ui: &mut egui::Ui, search: &str) -> bool {
@@ -61,15 +99,7 @@ impl Settings {
                 if !matches(label) {
                     continue;
                 }
-                let mut show = !self.hidden_labels.contains(key);
-                if ui.checkbox(&mut show, label).changed() {
-                    if show {
-                        self.hidden_labels.remove(key);
-                    } else {
-                        self.hidden_labels.insert(key.into());
-                    }
-                    changed = true;
-                }
+                changed |= self.label_checkbox(ui, key, label);
             }
         });
         changed

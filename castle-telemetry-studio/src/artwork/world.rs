@@ -184,6 +184,24 @@ impl World {
         self.coloured_leaf(id, groups, Colour::default())
     }
     pub fn coloured_leaf(&self, id: u16, groups: &[MaskGroup], colour: Colour) -> Result<Pixels> {
+        self.leaf_image(
+            id,
+            groups,
+            colour,
+            render::Playback {
+                crop_masked_leaf: !groups.is_empty(),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn leaf_image(
+        &self,
+        id: u16,
+        groups: &[MaskGroup],
+        colour: Colour,
+        playback: render::Playback,
+    ) -> Result<Pixels> {
         if groups.is_empty()
             && let Some(pic) = self.plane(id, colour)
         {
@@ -275,7 +293,7 @@ impl World {
             2_097_152,
             2048,
             None,
-            Default::default(),
+            playback,
             false,
         )?;
         ensure!(raster.warnings.is_empty(), "Incomplete masked artwork");
@@ -578,6 +596,49 @@ impl Guide {
 }
 
 impl World {
+    /// Only a single, closed, filled rectangular path is safe to use as
+    /// a text scissor. A shape's bounding box alone does not establish this.
+    pub fn rectangular_mask(&self, id: u16) -> Option<[f64; 4]> {
+        use vello_cpu::kurbo::PathEl::{ClosePath, LineTo, MoveTo};
+        let s = self.shapes.get(&id)?;
+        if !matches!(s.tag, 2 | 22 | 32 | 83) {
+            return None;
+        }
+        let [l, t, r, b] = s.bounds;
+        let shape = Shape {
+            tag: s.tag,
+            bounds: Rect::new(l, t, r, b),
+            bytes: s.data.as_slice().into(),
+        };
+        let fills = crate::artwork::shapes::paths(&shape, &mut 10000).ok()?;
+        let [fill] = fills.as_slice() else {
+            return None;
+        };
+        if fill.width.is_some() {
+            return None;
+        }
+        let [
+            MoveTo(a),
+            LineTo(b),
+            LineTo(c),
+            LineTo(d),
+            LineTo(end),
+            ClosePath,
+        ] = fill.path.elements()
+        else {
+            return None;
+        };
+        if end != a || a.x == c.x || a.y == c.y {
+            return None;
+        }
+        let u = Point::new(a.x, c.y);
+        let v = Point::new(c.x, a.y);
+        if !((*b == u && *d == v) || (*b == v && *d == u)) {
+            return None;
+        }
+        Some([a.x.min(c.x), a.y.min(c.y), a.x.max(c.x), a.y.max(c.y)].map(|v| v / 20.))
+    }
+
     /// The optional library preview is local to the map clip. Use the
     /// solid paper colour from the stage underneath it, if one exists.
     pub fn map_paper(&self) -> Option<[u8; 4]> {
@@ -781,6 +842,50 @@ impl Movie<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cropped_leaf_matches_the_full_raster_on_its_original_pixel_grid() {
+        // Use bitmap-derived paths so this exercises vector clipping without
+        // game files. Cover both ends of the union, a reflected part, a
+        // second mask and a moving edge at a fractional pixel position.
+        let solid = |width: f64, height: f64| VectorShape {
+            tag: 148,
+            bounds: [0., 0., width * 20., height * 20.],
+            data: std::sync::Arc::new(vec![255; 64 * 64 * 4]),
+        };
+        let mut w = World::default();
+        w.shapes.insert(1, solid(320., 192.));
+        w.shapes.insert(2, solid(32., 32.));
+        let part = |coeffs: [f64; 6]| (2, coeffs.map(f64::to_bits));
+        for x in [94.25, 95.75] {
+            let groups = [
+                vec![
+                    part([1., 0., 0., 1., x, 68.75]),
+                    part([-1., 0., 0., 1., x + 80., 68.75]),
+                ],
+                vec![part([3., 0., 0., 1., x - 8., 84.5])],
+            ];
+            let full = w
+                .leaf_image(1, &groups, Colour::default(), Default::default())
+                .unwrap();
+            let crop = w.masked_leaf(1, &groups).unwrap();
+            let [fw, fh] = full.size;
+            let [cw, ch] = crop.size;
+            assert!(cw * ch < fw * fh / 4);
+            let dx = crop.rect[0] - full.rect[0];
+            let dy = crop.rect[1] - full.rect[1];
+            assert_eq!(dx, dx.round());
+            assert_eq!(dy, dy.round());
+            assert_eq!(crop.rect[2] - crop.rect[0], cw as f64);
+            assert_eq!(crop.rect[3] - crop.rect[1], ch as f64);
+            let mut restored = vec![0u8; full.rgba.len()];
+            for (row, bytes) in crop.rgba.chunks_exact(cw * 4).enumerate() {
+                let start = ((row + dy as usize) * fw + dx as usize) * 4;
+                restored[start..start + bytes.len()].copy_from_slice(bytes);
+            }
+            assert!(restored == full.rgba, "pixel change at x = {x}");
+        }
+    }
+
     #[test]
     #[ignore = "Set CT_LEVEL_PAK to a local level PAK"]
     fn full_stage_roundtrip() {

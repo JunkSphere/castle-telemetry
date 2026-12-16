@@ -736,12 +736,11 @@ static void observe_world(Context& c,Addr world,uint64_t stamp,uint64_t& spent,u
         if(e.parent_call)flags|=256;
         if(e.flags==DropBit)flush_drop(c,key-MaxAnimals,e);
         if(!publish(e))flags|=32;
-        // The digit and critical children have independent selectors. Custom
-        // dust is recoloured below its root, even on a one-frame clip.
-        // A tagged FX whose token is the parent has no single child that
-        // can describe it. Capture its actual children, including their
-        // terminal empty frames. The parent can outlive all of its art.
-        else if((ordinary||shot||(effect&&(e.measured||effect==DustBit||fx_pose.inner_frames>1||sample.token==o)))&&config.motion&&config.scenery&&
+        // Every surviving object here is an occupied, enabled world slot.
+        // Even a single-frame wrapper may hold independently animated clips
+        // or a script-controlled mask. Capture their placement and playheads
+        // under the same budget as the rest of the world.
+        else if(config.motion && config.scenery &&
                 !observe_visual(c,o,uid,limit?start+limit+(spent-previous):0))flags|=512;
     }
 }

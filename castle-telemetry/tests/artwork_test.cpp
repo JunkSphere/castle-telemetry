@@ -83,6 +83,35 @@ int main(){
     game_args={game,L"--other",option,L"sample path",option};
     check(L"CASTLE.EXE",2);
     assert(launched==L"\""+helper+L"\" --check-updates");
+    // An opt-in marker is a second way to request the same single check.
+    game_args={game};
+    marker_attr=FILE_ATTRIBUTE_NORMAL;
+    const auto suffix=L"\\CastleTelemetryStudio\\game-update-check.enabled";
+    for(auto invalid : {L"relative",L"C:relative",L"\\rooted",L"\\\\server\\user",L"1:\\invalid",L"C:\\dir:stream"}){
+        local_app_data=invalid;
+        update_marker=local_app_data+suffix;
+        check(game,2);
+    }
+    local_app_data=L"d:\\Users\\Test User\\AppData\\Local";
+    update_marker=local_app_data+suffix;
+    for(auto attr : {INVALID_FILE_ATTRIBUTES,FILE_ATTRIBUTE_REPARSE_POINT,FILE_ATTRIBUTE_DIRECTORY}){
+        marker_attr=attr;
+        check(game,2);
+    }
+    marker_attr=FILE_ATTRIBUTE_NORMAL;
+    check(L"other.exe",2);
+    helper.clear();
+    check(game,2);
+    helper=plugins+L"castle-telemetry-art-v0.0.1.exe";
+    check(game,2);
+    helper=plugins+CT_ARTWORK_HELPER;
+    check(game,3);
+    assert(launched==L"\""+helper+L"\" --check-updates");
+    game_args={game,option};
+    check(game,4);
+    game_args.clear();
+    local_app_data+=L"\\";
+    check(game,5);
     std::cout<<"Native artwork and startup update worker mock checks passed.\n";
 }
 
