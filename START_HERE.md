@@ -1,4 +1,4 @@
-# Castle Telemetry 0.7.9 for Windows
+# Castle Telemetry 0.8.0 for Windows
 
 [Full feature list](FEATURES.md) · [Changelog](CHANGELOG.md)
 
@@ -112,6 +112,10 @@ Expand **Guides → Entity labels** or **Combat and effects** to choose individu
 
 **Attack hitboxes** (**H**) includes a depth range when Studio can verify it. A separate **Hurtbox targets** cross marks a defender’s ground position. New recordings can show the position at the check. In older logs a uniquely matched sample from the same tick is marked **Target · tick sample**. A cross has no implied size.
 
+Choose **Enabled only** or **Disabled only** to take a snapshot of the matching checkboxes. This works in Art, Sounds, Raw fields and the Display and Inspect field lists. Tick or untick rows without losing your place. Click the current filter to refresh or **Show all** to clear the checkbox filter. Your search stays in place. **Up** and **Down** move in the most recently selected list.
+
+In **Art → HUD → Screen**, untick **Player name tags** to hide all level-start names, shadows and arrows, or click a name or arrow and untick its player row. **Display → Guides → Entity labels** controls Studio’s own labels separately.
+
 In **Art → HUD → Screen**, click the visible item wheel in the scene to select it. Untick its row to hide that wheel or untick **Item wheels** to hide them all. For pause menus, use **Art → HUD → Pause menu**. If an older recording contains no pause frames, you’ll need a new recording with the updated plugin.
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
@@ -145,7 +149,7 @@ Above the Positions view, **Gameplay only** hides Studio annotations while keepi
 | Inspect an entity | Select its label |
 | Select a scene | Scene visit |
 
-**Display** controls visibility. **Inspect** shows the selected entity. **Analysis** uses the current scene or a selected tick range. **Sounds** includes optional playback. **Settings** contains key bindings and colour schemes.
+**Display** controls visibility. **Inspect** shows the selected entity. **Analysis** starts on **Entire recording** and remembers **Tick range** or **Current scene** across reports in the same tab. **Sounds** includes optional playback. **Settings** contains key bindings and colour schemes.
 
 ## Recorded display and overlays
 

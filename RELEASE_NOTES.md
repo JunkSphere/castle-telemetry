@@ -8,7 +8,7 @@ The Windows ZIP includes Studio, the recorder and its matching helper. Close Cas
 
 Keep the included `resource_packs` folder beside Studio. Open your original gameplay log and select **Cache artwork now** if prompted. You can share the original recording with anyone who has matching packs.
 
-To prepare artwork with Studio closed, update both game plugins to 0.7.9 and tick **Settings → Recordings → Cache artwork when the game closes**. Confirm the suggested cache folder or choose another. This is off by default. After a normal exit the helper caches artwork for successfully completed logs without creating separate copies.
+To prepare artwork with Studio closed, update both game plugins to 0.7.9 or later and tick **Settings → Recordings → Cache artwork when the game closes**. Confirm the suggested cache folder or choose another. This is off by default. After a normal exit the helper caches artwork for successfully completed logs without creating separate copies.
 
 <!-- version-history -->
 

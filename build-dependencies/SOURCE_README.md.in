@@ -52,12 +52,15 @@ After a crash, wait for the game to close and choose **File → Recover log** be
 
 ## Recording preferences and storage
 
-In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts**. The two artwork options are independent and both start on by default.
+In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts**. You can also choose when to prepare and load artwork.
 
-- **Use cached artwork when opening recordings** loads existing local artwork automatically.
-- **Ask to cache artwork when none is available** shows the prompt for an uncached log.
+- **Use cached artwork when opening recordings** is on by default. Studio loads valid local artwork automatically.
+- **Ask to cache artwork when none is available** is on by default. Studio prompts you when you open an uncached log.
+- **Cache artwork when the game closes** is off by default. Update both game plugins to 0.7.9 or later before enabling it.
 
-Studio keeps generated artwork in a private local cache with a **512 MiB** limit. Entries expire after **30 days**. Pause playback and wait for file operations to finish before clearing files. Release the button or move away before two seconds to cancel.
+With caching on exit enabled, the helper prepares artwork even when Studio is closed. It runs only if the game exits normally and the recording finishes successfully. It uses the packs in Studio’s `resource_packs` folder. It leaves the original log unchanged and creates no separate artwork copy. If the packs can’t supply the artwork, open the log in Studio and follow the usual prompt.
+
+Studio and the helper share a **512 MiB** cache. When enabling caching on exit, accept the suggested location or select **Choose folder…**, then **Use this folder and enable**. Studio keeps old cache files in their original location. You can see the path and open the active folder in **Settings → Recordings**. The default is `%LOCALAPPDATA%\CastleTelemetryStudio\artwork-cache`. Entries expire after **30 days**. Pause playback and wait for file operations to finish before clearing files. Release the button or move away before two seconds to cancel.
 
 - Hold **Clear artwork cache** for two seconds to free space. Open tabs, recordings and installed packs stay intact. You can cache the artwork again next time.
 - **Clear telemetry logs…** permanently deletes **every file and subfolder** under the selected `telemetry-logs` folder, including artwork copies and unrelated files. The folder itself stays in place. Back up anything you want to keep, close Castle Crashers, check the displayed path and counts, tick **I confirm Castle Crashers is closed**, then hold **Permanently clear telemetry logs** for two seconds. This cannot be undone.
@@ -99,6 +102,10 @@ Expand **Guides → Entity labels** or **Combat and effects** to choose individu
 
 **Attack hitboxes** (**H**) includes a depth range when Studio can verify it. A separate **Hurtbox targets** cross marks a defender’s ground position. New recordings can show the position at the check. In older logs a uniquely matched sample from the same tick is marked **Target · tick sample**. A cross has no implied size.
 
+Choose **Enabled only** or **Disabled only** to take a snapshot of the matching checkboxes. This works in Art, Sounds, Raw fields and the Display and Inspect field lists. Tick or untick rows without losing your place. Click the current filter to refresh or **Show all** to clear the checkbox filter. Your search stays in place. **Up** and **Down** move in the most recently selected list.
+
+In **Art → HUD → Screen**, untick **Player name tags** to hide all level-start names, shadows and arrows, or click a name or arrow and untick its player row. **Display → Guides → Entity labels** controls Studio’s own labels separately.
+
 In **Art → HUD → Screen**, click the visible item wheel in the scene to select it. Untick its row to hide that wheel or untick **Item wheels** to hide them all. For pause menus, use **Art → HUD → Pause menu**. If an older recording contains no pause frames, you’ll need a new recording with the updated plugin.
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
@@ -120,7 +127,7 @@ Starting or resuming mid-song waits for the next recorded music cue by default. 
 | Inspect an entity | Select its label |
 | Select a scene | Scene visit |
 
-**Display** controls visibility. **Inspect** shows the selected entity. **Analysis** uses the current scene or a selected tick range. **Sounds** includes optional playback. **Settings** contains key bindings and colour schemes.
+**Display** controls visibility. **Inspect** shows the selected entity. **Analysis** starts on **Entire recording** and remembers **Tick range** or **Current scene** across reports in the same tab. **Sounds** includes optional playback. **Settings** contains key bindings and colour schemes.
 
 ## Artwork controls
 
@@ -144,23 +151,26 @@ Recordings can include player names, text and script data. Check the contents be
 
 ## Optional Windows updates
 
-Select **Check for updates** in Studio. Both startup checks are off by default. You can enable either one independently.
+In Studio, open **Check for updates**. The Studio and Castle Crashers startup checks are independent and both are off by default.
 
-- In Studio, tick **Check when Studio starts and ask before updating** to see a prompt when updates are available.
-- To check when the game starts, install both game plugins from 0.7.7 or later and tick **Check when Castle Crashers starts**. This setting applies to your Windows account.
+- **Check when Studio starts and ask before updating** looks for a release when you open Studio.
+- **Check when Castle Crashers starts** lets the helper check in the background even if Studio is closed or recording is disabled. Open the original versioned Studio executable once with this setting enabled to register its location.
 
-The helper checks for a newer release in the background, even when Studio is closed or recording is disabled. If it finds one, it displays a notice. No update is installed while you play.
+With both game plugins on version 0.7.9 or later, the helper verifies the registered Studio executable against its GitHub release before offering to open it. Choose **No** to keep playing. **Yes** asks Castle Crashers to close normally and waits for it to exit before opening Studio. **Unsaved progress may be lost.** Older helpers can only show a notice. If the helper can’t verify Studio or the game stays open, close the game yourself when ready and open **Check for updates** manually.
 
-1. Close Castle Crashers. Pause Studio playback and finish any file operations.
-2. Select **Check for updates**. To include the installed plugins, select **Choose game plugins folder…** and choose `CastleCrashers\plugins` beside `castle.exe`. The folder must already contain one matching recorder DLL and helper. Studio remembers it until you select **Stop updating the game folder**.
-3. Review the file paths and download size. Click **Download and install** to proceed, or **Not now** to cancel. Keep Studio open while it installs.
-4. Select **Restart Studio**. Untick **Reopen current recording** for a single restart without a recording. Studio updates its Windows Search shortcut automatically. Repoint any manually created shortcuts to the new EXE.
+### Review and install
+
+1. Close Castle Crashers before updating the game plugins. Pause playback and finish any file operations. In Studio, open **Check for updates** if the review isn’t already open.
+2. **Update game plugins** is ticked by default. Studio tries to detect the game folder. If necessary, select **Choose folder…** and choose `CastleCrashers` or its `plugins` folder. The plugins folder must already contain one matching recorder DLL and helper.
+3. Untick **Update game plugins** to update only the Studio folder. Studio remembers the path and leaves the game startup check unchanged. Without a detected or selected folder, only the Studio folder is updated.
+4. Check the file paths and download size. Even if you chose **Yes** in the game, installation requires **Download and install** in Studio. Choose **Not now** to cancel. Keep Studio open during installation.
+5. Select **Restart Studio**. Untick **Reopen current recording** for a single restart without a recording. Studio updates its Windows Search shortcut automatically. Repoint any manually created shortcuts to the new EXE.
 
 Checks fetch release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). No recordings, player names, local paths or settings are sent. Studio verifies the file index and changed files using SHA-256. It requests only the changed sections of the ZIP where possible. The server may send the entire ZIP.
 
-Studio leaves your INI files, loader, unrelated plugins, custom packs, game data and recordings in place. It keeps temporary copies until installation succeeds so it can restore replaced files if installation fails. Tick **Keep backups after updating** to retain copies in `telemetry-update-backups` for manual recovery. This is off by default. Existing backups stay in place. The first update from 0.7.5 still uses that version’s backup settings.
+Studio leaves your INI files, loader, unrelated plugins, custom packs, game data and recordings in place. It keeps temporary copies until installation succeeds so it can restore replaced files if installation fails. Tick **Keep backups after updating** to retain copies in `telemetry-update-backups` for manual recovery. This is off by default. Existing backups stay in place.
 
-Keep Studio in a separate writable folder. If Windows blocks changes to the game folder, select **Stop updating the game folder**, update Studio and copy the new plugin pair by hand. Studio does not request administrator rights.
+Keep Studio in a separate writable folder. If Windows blocks changes to the game folder, untick **Update game plugins**, update Studio and copy the new plugin pair by hand. Studio does not request administrator rights.
 
 ## Building and testing
 
@@ -188,7 +198,7 @@ From the Studio directory run `cargo test --release --locked --test compact`. Th
 
 ## Artwork capture and playback
 
-The recorder writer in `castle-telemetry/src/artwork.cpp` fingerprints candidate PAKs independently of the matching helper. Studio uses those fingerprints to load matching resources at playback time. The game starts the helper only for an enabled startup update check.
+The recorder writer in `castle-telemetry/src/artwork.cpp` fingerprints candidate PAKs independently of the matching helper. Studio uses those fingerprints to load matching resources at playback time. The helper handles optional startup update checks and artwork caching on game exit.
 
 The importer lives in `castle-telemetry-studio/src/artwork/`. Its `playback.rs`, `folder_check.rs` and `cache.rs` modules handle pack reconstruction, game folder checks and the local cache. The checked-in `pi.bin` is a generated set of cipher constants. Regenerate it with `python tools/generate_pi_table.py` if needed. No game files are required to build the recorder or Studio.
 

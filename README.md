@@ -4,9 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What’s new in 0.7.9](CHANGELOG.md#079)** · Cancel loading in one tab, identify an enemy’s target, preview colour schemes and reset individual settings.
-
-**Planned for 0.8.0** · Reduce dropped playback frames, starting with level transitions. Test regular play, crowded scenes and wide zoom levels while keeping sound in sync with the recorded clock.
+**[What’s new in 0.8.0](CHANGELOG.md#080)** · Studio prepares frames and audio ahead of playback. Analysis reports share your range, starting with the entire recording. You can also filter lists by checkbox state and preview artwork when only `main.pak` differs.
 
 ## Features
 
@@ -57,6 +55,10 @@ You can switch tabs while Studio indexes a recording or prepares its artwork.
 
 ### Missing artwork
 
+**If only `main.pak` differs**, Studio can offer **Use pack artwork anyway**. A script change can alter the entire file’s hash even when the pictures stay the same. Studio shows which pack matches the other recorded hashes. Its pictures could differ from your session.
+
+Choosing this option caches an **Art preview** locally for this recording and pack set. When you reopen the log, Studio prefers verified artwork and can reuse the preview if needed. The preview leaves the original recording unchanged. Studio excludes substitute MAIN scripts from the recording and leaves preview artwork out of exports. To share an exact copy, use **Check game files…** or **File → Auto artwork** with the matching game files.
+
 1. Choose **File → Auto artwork** to try your installed packs. If you already see **Check game files**, continue to the next step.
 2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.
 3. Review the SHA-256 results. Studio blocks the copy if hashes disagree or a file with a recorded hash is missing. Older logs may allow a match by name alone. Check that the game and mod versions are right before accepting those matches.
@@ -97,6 +99,10 @@ Expand **Guides → Entity labels** or **Combat and effects** to choose individu
 
 **Attack hitboxes** (**H**) includes a depth range when Studio can verify it. A separate **Hurtbox targets** cross marks a defender’s ground position. New recordings can show the position at the check. In older logs a uniquely matched sample from the same tick is marked **Target · tick sample**. A cross has no implied size.
 
+Choose **Enabled only** or **Disabled only** to take a snapshot of the matching checkboxes. This works in Art, Sounds, Raw fields and the Display and Inspect field lists. Tick or untick rows without losing your place. Click the current filter to refresh or **Show all** to clear the checkbox filter. Your search stays in place. **Up** and **Down** move in the most recently selected list.
+
+In **Art → HUD → Screen**, untick **Player name tags** to hide all level-start names, shadows and arrows, or click a name or arrow and untick its player row. **Display → Guides → Entity labels** controls Studio’s own labels separately.
+
 In **Art → HUD → Screen**, click the visible item wheel in the scene to select it. Untick its row to hide that wheel or untick **Item wheels** to hide them all. For pause menus, use **Art → HUD → Pause menu**. If an older recording contains no pause frames, you’ll need a new recording with the updated plugin.
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
@@ -123,7 +129,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 
-## Resource packs in 0.7.9
+## Resource packs in 0.8.0
 
 Keep both Vanilla packs installed alongside the packs for your mod.
 
@@ -139,17 +145,19 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 | Troll Mod 5.1.2 | Additional artwork, 62 sound effects, 33 music tracks, 145 level fingerprints and MAIN reference data |
 | Vanilla+ 2.6.6.2 | Additional artwork, audio and mod reference data |
 
-## Sharing recordings in 0.7.9
+## Sharing recordings in 0.8.0
 
 - If Studio loaded all the artwork from packs, share the original gameplay log with anyone who has those same packs.
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
 - To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
+**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. The default is 19 MB including each header. Keep all parts together and open any one of them.
+
 ### Privacy
 
 Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
 
-## Artwork controls in 0.7.9
+## Artwork controls in 0.8.0
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 
