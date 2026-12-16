@@ -871,6 +871,11 @@ pub struct App {
     reference: Option<(Slot, Occupant, Arc<Detail>)>,
     requested_reference: Option<(Slot, Occupant)>,
     sidebar: Sidebar,
+    // Each recording tab owns its own filters. Pins are shared settings,
+    // but the snapshot a user is editing belongs to just one list.
+    raw_filter: visibility_filter::Filter<String>,
+    display_pin_filter: visibility_filter::Filter<Field>,
+    inspect_pin_filter: visibility_filter::Filter<Field>,
     attribute_list: Vec<Field>,
     reference_fields: Vec<Field>,
     actor_search: String,
@@ -941,6 +946,9 @@ impl App {
             reference: None,
             requested_reference: None,
             sidebar: Sidebar::Display,
+            raw_filter: Default::default(),
+            display_pin_filter: Default::default(),
+            inspect_pin_filter: Default::default(),
             attribute_list: vec![],
             reference_fields: Field::reference(&[]),
             actor_search: String::new(),
@@ -1137,6 +1145,7 @@ impl App {
                     self.caching_art = false;
                     game_font::restore(&ctx, font);
                     self.busy = false;
+                    self.world.clear_tiles();
                     self.info = Some(info);
                     self.textures.clear();
                     self.requested = None;
@@ -1171,6 +1180,10 @@ impl App {
                     self.settings.hidden_types.clear();
                     self.settings.hidden_placements.clear();
                     self.settings.hidden_label_types.clear();
+                    self.raw_filter.clear();
+                    self.display_pin_filter.clear();
+                    self.inspect_pin_filter.clear();
+                    self.world.clear_tiles();
                     self.info = Some(info);
                     self.global_requested = None;
                     self.global.clear();
@@ -1611,25 +1624,34 @@ impl App {
         ui.label("Fields in raw records");
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search recorded fields"));
         if let Some(info) = &self.info {
+            let refreshed = self.raw_filter.show(ui, self.settings.hidden.iter().cloned());
             ui.horizontal(|ui| {
-                if ui.small_button("Show all").clicked() {
+                if ui.small_button("Enable all").on_hover_text("Enable every raw field, including filtered rows.").clicked() {
                     self.settings.hidden.clear();
                     changed = true;
                 }
-                if ui.small_button("Hide all").clicked() {
+                if ui.small_button("Disable all").on_hover_text("Disable every raw field, including filtered rows.").clicked() {
                     self.settings.hidden = info.fields.clone();
                     changed = true;
                 }
             });
+            let query = self.search.to_lowercase();
             let fields: Vec<&String> = info
                 .fields
                 .iter()
-                .filter(|s| s.to_lowercase().contains(&self.search.to_lowercase()))
+                .filter(|s| self.raw_filter.includes(s) && (query.is_empty() || s.to_lowercase().contains(&query)))
                 .collect();
+            if fields.is_empty() {
+                ui.weak("No matching raw fields.");
+            }
             const LIST: &str = "fields";
             let (previous, moved) = inspect::row_selection(ui.ctx(), LIST, &fields, |name| egui::Id::unique(name));
+            let mut scroll = egui::ScrollArea::vertical();
+            if refreshed {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
             inspect::arrow_rows(
-                ui, LIST, egui::ScrollArea::vertical(), 21., fields.len(), moved,
+                ui, LIST, scroll, 21., fields.len(), moved,
                 |ui, range| {
                     for i in range {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -3629,6 +3651,34 @@ mod tests {
         output
     }
     #[test]
+    fn raw_field_filter_preserves_toggled_rows_and_the_search_until_refreshed() {
+        let (ctx, mut app) = fixture();
+        app.sidebar = Sidebar::Raw;
+        app.settings.ui.sidebar = true;
+        app.settings.hidden.clear();
+        app.world.open = false;
+        app.search = "entity.r".into();
+        frame(&ctx, &mut app, vec![]);
+        let press = |app: &mut App, label| {
+            let out = frame(&ctx, app, vec![]);
+            click(&ctx, app, label_pos(&out, label));
+        };
+        press(&mut app, "Enabled only");
+        press(&mut app, "entity.role");
+        assert!(app.settings.hidden.contains("entity.role"));
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "entity.role");
+        press(&mut app, "Enabled only");
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "No matching raw fields.");
+        press(&mut app, "Show all");
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "entity.role");
+        assert_eq!(app.search, "entity.r");
+        assert!(app.settings.hidden.contains("entity.role"));
+    }
+
+    #[test]
     fn entity_arrows_follow_filtered_rows_until_a_checkbox_is_clicked() {
         let (ctx, mut app) = fixture();
         app.tab = 1;
@@ -3927,6 +3977,10 @@ mod tests {
         assert!(app.analysis_scope.all);
         let p = label_pos(&out,"Tick range");
         click(&ctx, &mut app, p);
+        // The fixture has a one-tick scene followed by a loading tick.
+        assert_eq!(app.analysis_scope.ranges(app.info.as_ref().unwrap(),app.context), [(10,1,1)]);
+        let p = label_pos(&draw(&mut app), "Whole context");
+        click(&ctx, &mut app, p);
         app.cursor = 1;
         let p = label_pos(&draw(&mut app), "Start here");
         click(&ctx, &mut app, p);
@@ -4077,7 +4131,7 @@ mod tests {
         click(&ctx, &mut app, label_pos(&out, "Penguin trail (3)"));
         assert_eq!(visibility(&app), [true, false, true]);
         let out = frame(&ctx, &mut app, vec![]);
-        click(&ctx, &mut app, label_pos(&out, "Show all"));
+        click(&ctx, &mut app, label_pos(&out, "Enable all"));
         assert_eq!(visibility(&app), [true, true, true]);
         assert!(app.settings.hidden_label_types.is_empty());
     }
@@ -4336,12 +4390,12 @@ mod tests {
         assert!(!visible(&out, "P1  #1") && !visible(&out, "E2  #2"));
         for (control, player, enemy) in [
             ("Players", true, false),
-            ("Show all", true, true),
-            ("Hide all", false, false),
+            ("Enable all", true, true),
+            ("Disable all", false, false),
             ("Enemies", false, true),
             ("Enemies", false, false),
-            ("Show all", true, true),
-            ("Hide all", false, false),
+            ("Enable all", true, true),
+            ("Disable all", false, false),
         ] {
             click(&ctx, &mut app, label_pos(&out, control));
             out = frame(&ctx, &mut app, vec![]);

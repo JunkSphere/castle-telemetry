@@ -1,5 +1,5 @@
 use super::attributes::{Actor, Field, Identity, actors, health_fields, value_text};
-use super::{App, Settings, Work, defaults, list_focus};
+use super::{App, Settings, Work, defaults, list_focus, visibility_filter::Filter};
 use castle_telemetry_studio::slots::{Role, Slot};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Vec2};
 use serde_json::Value;
@@ -223,20 +223,35 @@ fn display_pins(
     fields: &[Field],
     reference: &[Field],
     pins: &mut BTreeSet<Field>,
+    filter: &mut Filter<Field>,
     has_log: bool,
     nav: &mut CheckRows,
 ) -> bool {
     let search = search.trim();
     let include = |f: &&Field| !TARGET_PINS.contains(f) && f.matches_search(search);
-    let visible: Vec<_> = TARGET_PINS.iter().filter(|f| f.matches_search(search))
+    let mut visible: Vec<_> = TARGET_PINS.iter().filter(|f| f.matches_search(search))
         .chain(fields.iter().filter(include))
         .collect();
-    let absent: Vec<_> = reference.iter().filter(include).collect();
+    let mut absent: Vec<_> = reference.iter().filter(include).collect();
     if visible.is_empty() && absent.is_empty() {
         return false;
     }
     ui.separator();
-    ui.strong("Label and table values");
+    ui.strong("Label and table values").on_hover_text("Enabled fields are pinned to labels and the entity table.");
+    // Capture every field, including ones outside the current search and
+    // collapsed groups. Identically named properties and records stay distinct.
+    filter.show(
+        ui,
+        TARGET_PINS.iter().chain(fields).chain(reference)
+            .filter(|field| !pins.contains(*field)).cloned(),
+    );
+    if filter.active() {
+        visible.retain(|field| filter.includes(field));
+        absent.retain(|field| filter.includes(field));
+        if visible.is_empty() && absent.is_empty() {
+            ui.weak("No matching fields.");
+        }
+    }
     let mut changed = false;
     let searching = !search.is_empty();
     if !searching {
@@ -245,7 +260,7 @@ fn display_pins(
                 *pins = health_fields();
                 changed = true;
             }
-            if ui.small_button("Clear").clicked() {
+            if ui.small_button("Clear pins").clicked() {
                 pins.clear();
                 changed = true;
             }
@@ -396,6 +411,7 @@ impl App {
                             &self.attribute_list,
                             &self.reference_fields,
                             &mut self.settings.attributes,
+                            &mut self.display_pin_filter,
                             self.info.is_some(),
                             &mut nav,
                         );
@@ -697,88 +713,98 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.actor_search).hint_text("Search this actor"),
             );
+            let refreshed = self.inspect_pin_filter.show(
+                ui,
+                self.attribute_list.iter()
+                    .filter(|field| !self.settings.attributes.contains(*field)).cloned(),
+            );
             let query = self.actor_search.trim().to_lowercase();
             let scroll_id = if self.settings.by_slot && slot.is_some() {
                 format!("slot-{slot:?}")
             } else {
                 format!("actor-{:?}", a.id)
             };
-            egui::ScrollArea::vertical()
-                .id_salt(scroll_id)
-                .show(ui, |ui| {
-                    let mut nav = CheckRows::default();
-                    let mut group = "";
-                    for field in &self.attribute_list {
-                        if !field.matches_search(&query) {
-                            continue;
-                        }
-                        let cell = a.cell(field);
-                        let prior = comparison.and_then(|old| old.cell(field));
-                        if cell.is_none() && prior.is_none() {
-                            continue;
-                        }
-                        let (text, equal) = display_value(
-                            a.readout(field).as_deref(),
-                            comparison.and_then(|old| old.readout(field)).as_deref(),
-                            comparison.is_some(),
-                        );
-                        if self.equal_only && comparison.is_some() && !equal {
-                            continue;
-                        }
-                        if group != field.group() {
-                            group = field.group();
-                            ui.separator();
-                            ui.strong(group);
-                        }
-                        let mut value = RichText::new(&text).monospace().color(Color32::WHITE);
-                        if field.is_health() {
-                            value = value.size(16.).strong().color(color(a));
-                        }
-                        let name = field.pin_name();
-                        let render_value = |ui: &mut egui::Ui| {
-                            if cell.and_then(super::graphs::numeric).is_some()
-                                && ui
-                                    .small_button("Graph")
-                                    .on_hover_text("Plot this value for the followed actor or slot")
-                                    .clicked()
-                            {
-                                chart = super::graphs::for_actor(a, field, self.settings.by_slot);
-                            }
-                            ui.add(egui::Label::new(value).wrap().selectable(true))
-                                .on_hover_ui(|ui| {
-                                    if let Some(v) = prior {
-                                        ui.strong("Previous");
-                                        ui.monospace(
-                                            serde_json::to_string_pretty(v).unwrap_or_default(),
-                                        );
-                                    }
-                                    if let Some(v) = cell {
-                                        ui.strong("Current");
-                                        ui.monospace(
-                                            serde_json::to_string_pretty(v).unwrap_or_default(),
-                                        );
-                                    }
-                                });
-                        };
-                        // Keep space for the reset even before a pin changes, so
-                        // toggling it can't shift the value onto another line.
-                        let text_width = (name.chars().count() + text.chars().count()) as f32 * 9.;
-                        if text_width + 45. + 32. > ui.available_width() {
-                            changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
-                            render_value(ui);
-                        } else {
-                            ui.horizontal(|ui| {
-                                changed |=
-                                    pin_field(ui, field, &mut self.settings.attributes, &mut nav);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    render_value,
-                                );
-                            });
-                        }
+            let mut scroll = egui::ScrollArea::vertical().id_salt(scroll_id);
+            if refreshed {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show(ui, |ui| {
+                let mut nav = CheckRows::default();
+                let mut group = "";
+                for field in &self.attribute_list {
+                    if !self.inspect_pin_filter.includes(field) || !field.matches_search(&query) {
+                        continue;
                     }
-                    nav.finish(ui, "inspect-fields");
-                });
+                    let cell = a.cell(field);
+                    let prior = comparison.and_then(|old| old.cell(field));
+                    if cell.is_none() && prior.is_none() {
+                        continue;
+                    }
+                    let (text, equal) = display_value(
+                        a.readout(field).as_deref(),
+                        comparison.and_then(|old| old.readout(field)).as_deref(),
+                        comparison.is_some(),
+                    );
+                    if self.equal_only && comparison.is_some() && !equal {
+                        continue;
+                    }
+                    if group != field.group() {
+                        group = field.group();
+                        ui.separator();
+                        ui.strong(group);
+                    }
+                    let mut value = RichText::new(&text).monospace().color(Color32::WHITE);
+                    if field.is_health() {
+                        value = value.size(16.).strong().color(color(a));
+                    }
+                    let name = field.pin_name();
+                    let render_value = |ui: &mut egui::Ui| {
+                        if cell.and_then(super::graphs::numeric).is_some()
+                            && ui
+                                .small_button("Graph")
+                                .on_hover_text("Plot this value for the followed actor or slot")
+                                .clicked()
+                        {
+                            chart = super::graphs::for_actor(a, field, self.settings.by_slot);
+                        }
+                        ui.add(egui::Label::new(value).wrap().selectable(true))
+                            .on_hover_ui(|ui| {
+                                if let Some(v) = prior {
+                                    ui.strong("Previous");
+                                    ui.monospace(
+                                        serde_json::to_string_pretty(v).unwrap_or_default(),
+                                    );
+                                }
+                                if let Some(v) = cell {
+                                    ui.strong("Current");
+                                    ui.monospace(
+                                        serde_json::to_string_pretty(v).unwrap_or_default(),
+                                    );
+                                }
+                            });
+                    };
+                    // Keep space for the reset even before a pin changes, so
+                    // toggling it can't shift the value onto another line.
+                    let text_width = (name.chars().count() + text.chars().count()) as f32 * 9.;
+                    if text_width + 45. + 32. > ui.available_width() {
+                        changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
+                        render_value(ui);
+                    } else {
+                        ui.horizontal(|ui| {
+                            changed |=
+                                pin_field(ui, field, &mut self.settings.attributes, &mut nav);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                render_value,
+                            );
+                        });
+                    }
+                }
+                if nav.0.is_empty() {
+                    ui.weak("No matching fields for this actor.");
+                }
+                nav.finish(ui, "inspect-fields");
+            });
         }
         if changed {
             self.settings.save();
@@ -1051,7 +1077,7 @@ mod tests {
         for _ in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(240.);
-                display_pins(ui, "targeting", &fields, &[], &mut pins, true, &mut CheckRows::default());
+                display_pins(ui, "targeting", &fields, &[], &mut pins, &mut Filter::default(), true, &mut CheckRows::default());
             });
             out.textures_delta.clear();
             labels = out.shapes.iter().filter_map(|shape| {

@@ -213,11 +213,11 @@ impl Settings {
                         .on_hover_text(type_filters::COUNT_HELP);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Show all").clicked() {
+                    if ui.small_button("Enable all").clicked() {
                         self.show_all_labels();
                         changed = true;
                     }
-                    if ui.small_button("Hide all").clicked() {
+                    if ui.small_button("Disable all").clicked() {
                         self.hide_labels = true;
                         changed = true;
                     }
