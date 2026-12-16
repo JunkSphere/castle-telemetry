@@ -27,6 +27,7 @@ mod overlays;
 mod pages;
 mod playback;
 mod preferences;
+mod cleanup;
 mod random_view;
 mod recorder;
 mod recording_folder;
@@ -462,7 +463,7 @@ enum Reply {
     Error(String),
 }
 fn attach_packs(reader: &mut Session, progress: impl FnMut(&str)) -> anyhow::Result<artwork::Report> {
-    let (catalog, report) = artwork::from_packs(&mut reader.container, progress)?;
+    let (catalog, report) = artwork::cache::load(&mut reader.container, &reader.info.path, progress)?;
     let info = Arc::make_mut(&mut reader.info);
     info.assets = Some(Arc::new(catalog));
     info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
@@ -517,11 +518,10 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 }
                                 Err(e) => return Err(e),
                             };
-                            if generate && failure.is_none() && next.info.assets.is_none()
+                            if generate && next.info.assets.is_none()
                                 && !next.info.incomplete_container && !next.info.ticks.is_empty()
-                                && let Err(err) = attach_packs(&mut next, &mut progress)
                             {
-                                failure = Some(format!("{err:#}"));
+                                failure = attach_packs(&mut next, &mut progress).err().map(|err| format!("{err:#}"));
                             }
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
@@ -2770,8 +2770,8 @@ impl App {
                     ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
                     ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
                     ui.label("Drag to pan and scroll to zoom. Centre on camera leaves room around the action. Fit camera follows the recorded frame exactly, with bars where needed. Click again, drag or zoom to leave it. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
-                    ui.label("By default the game saves the original recording only. For an automatic -art.cctlog after normal exit, choose Settings → Appearance → Artwork on game exit, tick Generate artwork when the game closes and save the INI. This is separate from generation on first open.");
-                    ui.label("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
+                    ui.label("The game saves gameplay recordings only. In Settings → Recordings, choose whether Studio loads artwork on open. Studio caches generated artwork locally so it can reopen the recording faster. Clearing the artwork cache keeps your recordings and packs.");
+                    ui.label("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. If some PAKs were missing, share the copy Studio built from your verified data folder. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
                     ui.separator();
                     ui.strong("Art library");
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
@@ -3578,7 +3578,7 @@ mod tests {
         action(&mut app,"Recording settings (INI)…");
         assert!(app.recorder.open);
         for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
-        label_pos(&frame(&ctx, &mut app, vec![]), "Generate artwork when the game closes");
+        label_pos(&frame(&ctx, &mut app, vec![]), "Enable recording");
         action(&mut app,"Enable recording");
         label_pos(&frame(&ctx,&mut app,vec![]),"Recording off");
         action(&mut app,"Default INI");

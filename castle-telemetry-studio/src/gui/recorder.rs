@@ -77,12 +77,6 @@ impl Editor {
         }
     }
 
-    pub(super) fn show_exit_artwork(&mut self) {
-        self.tab = Tab::Rules;
-        self.group = 0;
-        self.search = "auto_artwork_on_exit".into();
-    }
-
     fn request(&mut self, change: Change) {
         if self.draft.as_ref().is_some_and(Draft::dirty) {
             self.confirm = Some(change);

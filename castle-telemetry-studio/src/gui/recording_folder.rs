@@ -1,5 +1,5 @@
 //! Folder choices stay local to this computer, outside shareable profiles.
-//! Remember directories only, and only after Studio opens a recording.
+//! Remember the recording itself only when reopening the previous file is enabled.
 use super::{Deserialize, PathBuf, Serialize, preferences, settings_path};
 use std::path::Path;
 
@@ -60,22 +60,15 @@ impl History {
         &self,
         plugins: Option<&Path>,
         steam_games: impl IntoIterator<Item = PathBuf>,
-        recovery: bool,
     ) -> Option<PathBuf> {
-        let roots = plugins
+        // Start at the gameplay logs. The browser includes older artwork
+        // subfolders in this view, even when they no longer receive new files.
+        plugins
             .and_then(Path::parent)
             .map(|dir| dir.join(LOGS))
             .into_iter()
             .chain(self.logs.iter().cloned())
             .chain(steam_games.into_iter().map(|game| game.join(LOGS)))
-            .collect::<Vec<_>>();
-        // The helper may create the folder after Studio starts. Check again
-        // on every click and allow empty folders while processing is in progress.
-        if !recovery && let Some(folder) = roots.iter().map(|p| p.join(ART)).find(|p| p.is_dir()) {
-            return Some(folder);
-        }
-        roots
-            .into_iter()
             .chain(self.last_folder.iter().cloned())
             .find(|p| p.is_dir())
     }
@@ -120,8 +113,8 @@ pub(super) fn game_plugins() -> Option<PathBuf> {
         .map(|p| p.join("plugins"))
 }
 
-pub(super) fn initial(plugins: Option<&Path>, recovery: bool) -> Option<PathBuf> {
-    History::load().choose(plugins, steam_roots(), recovery)
+pub(super) fn initial(plugins: Option<&Path>, _recovery: bool) -> Option<PathBuf> {
+    History::load().choose(plugins, steam_roots())
 }
 
 #[cfg(test)]
@@ -130,24 +123,20 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn game_folder_preferred_and_art_rechecked_each_time() {
+    fn open_at_gameplay_logs_even_if_older_artwork_exists() {
         let tmp = tempfile::tempdir().unwrap();
         let game = tmp.path().join("CastleCrashers");
         let plugins = game.join("plugins");
         let logs = game.join(LOGS);
         let art = logs.join(ART);
         let history = History::default();
-        let open = || history.choose(Some(&plugins), [], false);
+        let open = || history.choose(Some(&plugins), []);
         assert_eq!(open(), None);
         fs::create_dir_all(&logs).unwrap();
         assert_eq!(open(), Some(logs.clone()));
         fs::create_dir(&art).unwrap();
-        assert_eq!(open(), Some(art.clone()));
-        assert_eq!(
-            history.choose(None, [game.clone()], false),
-            Some(art.clone())
-        );
-        assert_eq!(history.choose(Some(&plugins), [], true), Some(logs.clone()));
+        assert_eq!(open(), Some(logs.clone()));
+        assert_eq!(history.choose(None, [game.clone()]), Some(logs.clone()));
         fs::remove_dir(art).unwrap();
         assert_eq!(open(), Some(logs));
     }
@@ -164,13 +153,12 @@ mod tests {
         let bytes = serde_json::to_vec(&history).unwrap();
         assert!(!String::from_utf8_lossy(&bytes).contains(".cct"));
         let restored: History = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(restored.choose(None, [], false), Some(art));
-        assert_eq!(restored.choose(None, [], true), Some(logs));
+        assert_eq!(restored.choose(None, []), Some(logs));
         let configured = tmp.path().join("configured");
-        let preferred = configured.join(LOGS).join(ART);
-        fs::create_dir_all(&preferred).unwrap();
+        let preferred = configured.join(LOGS);
+        fs::create_dir_all(preferred.join(ART)).unwrap();
         assert_eq!(
-            restored.choose(Some(&configured.join("plugins")), [], false),
+            restored.choose(Some(&configured.join("plugins")), []),
             Some(preferred)
         );
     }
@@ -186,7 +174,7 @@ pub(super) struct Opening {
 impl Default for Opening {
     fn default() -> Self {
         Self {
-            artwork: false,
+            artwork: true,
             reopen: true,
         }
     }
@@ -195,6 +183,27 @@ impl Opening {
     pub(super) fn load() -> Self {
         History::load().opening
     }
+    pub(super) fn reopen_options(
+        &mut self,
+        ui: &mut super::egui::Ui,
+        current: Option<&Path>,
+    ) {
+        let old = *self;
+        ui.checkbox(
+            &mut self.reopen,
+            "Reopen the previous recording when Studio starts",
+        );
+        if ui
+            .add_enabled(
+                self.reopen != Self::default().reopen,
+                super::egui::Button::new("Reset reopen").small(),
+            )
+            .clicked()
+        {
+            self.reopen = Self::default().reopen;
+        }
+        self.save_if_changed(old, ui, current);
+    }
     pub(super) fn options(
         &mut self,
         ui: &mut super::egui::Ui,
@@ -202,38 +211,28 @@ impl Opening {
         current: Option<&Path>,
     ) {
         let old = *self;
-        if !prompt {
-            ui.checkbox(
-                &mut self.reopen,
-                "Reopen the previous recording when Studio starts",
-            );
-        } else {
+        if prompt {
             ui.strong("For future recordings");
         }
-        ui.checkbox(&mut self.artwork, "Generate missing artwork on first open");
-        ui.small("Studio opens an existing artwork copy or loads verified packs into the current tab. This can take a while. Using the game folder needs your confirmation.");
-        if !prompt {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.reopen,
-                        super::egui::Button::new("Reset reopen").small(),
-                    )
-                    .clicked()
-                {
-                    self.reopen = true;
-                }
-                if ui
-                    .add_enabled(
-                        self.artwork,
-                        super::egui::Button::new("Reset artwork").small(),
-                    )
-                    .clicked()
-                {
-                    self.artwork = false;
-                }
-            });
+        ui.checkbox(&mut self.artwork, "Load artwork from packs when opening a recording");
+        ui.small("Studio opens a matching artwork copy if available. Otherwise it loads verified packs and caches the artwork locally for faster reopening. Open original skips artwork for that recording.");
+        if !prompt && ui
+            .add_enabled(
+                self.artwork != Self::default().artwork,
+                super::egui::Button::new("Reset artwork").small(),
+            )
+            .clicked()
+        {
+            self.artwork = Self::default().artwork;
         }
+        self.save_if_changed(old, ui, current);
+    }
+    fn save_if_changed(
+        &self,
+        old: Self,
+        ui: &mut super::egui::Ui,
+        current: Option<&Path>,
+    ) {
         if *self != old
             && let Some(file) = history_file()
         {
@@ -273,7 +272,11 @@ pub(super) fn clear_previous() {
 #[test]
 fn local_defaults_and_history_migration() {
     let h: History = serde_json::from_str(r#"{"last_folder":"logs"}"#).unwrap();
-    assert!(h.opening.reopen && !h.opening.artwork && h.last_file.is_none());
+    assert!(h.opening.reopen && h.opening.artwork && h.last_file.is_none());
+    let h: History = serde_json::from_str(r#"{"opening":{"reopen":false}}"#).unwrap();
+    assert!(!h.opening.reopen && h.opening.artwork);
+    let h: History = serde_json::from_str(r#"{"opening":{"artwork":false}}"#).unwrap();
+    assert!(h.opening.reopen && !h.opening.artwork);
     let o = Opening {
         artwork: true,
         reopen: false,

@@ -209,6 +209,7 @@ pub(super) struct Dialog {
     assigned_only: bool,
     pub call: String,
     pending: Option<Settings>,
+    cleanup: super::cleanup::Cleanup,
 }
 #[derive(Clone, Copy, PartialEq)]
 struct Palette {
@@ -453,6 +454,7 @@ impl App {
     pub(super) fn preferences(&mut self, ctx: &egui::Context) {
         self.sync_layout();
         if !self.prefs.open {
+            self.prefs.cleanup.reset();
             return;
         }
         let mut open = true;
@@ -461,8 +463,9 @@ impl App {
           .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false))
           .show(ctx,|ui|{
             ui.horizontal_wrapped(|ui| {
-                for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Defaults"].iter().enumerate() {
+                for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Defaults", "Recordings"].iter().enumerate() {
                     if ui.selectable_value(&mut self.prefs.tab, i, *title).changed() {
+                        self.prefs.cleanup.reset();
                         self.prefs.listen = None;
                         self.prefs.notice.clear();
                     }
@@ -527,27 +530,24 @@ impl App {
                     ui.checkbox(&mut u.status,"Show status bar");
                     ui.checkbox(&mut u.file_tools,"Show quick actions");
                     ui.separator();
-                    ui.strong("Opening recordings");
-                    self.opening.options(ui, false, self.info.as_ref().map(|i|i.path.as_path()));
-                    ui.checkbox(&mut self.settings.show_artwork_notice, "Show a reminder when opening a recording without artwork");
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Artwork on game exit…")
-                            .on_hover_text("Open the recorder’s INI setting for generation when the game closes.")
-                            .clicked()
-                        {
-                            self.prefs.open = false;
-                            self.prefs.listen = None;
-                            self.open_recorder();
-                            self.recorder.show_exit_artwork();
-                        }
-                        ui.weak("Separate recorder setting. Off by default.");
-                    });
-
-            if ui.button("Reset layout").clicked(){self.reset_layout();}
+                    if ui.button("Reset layout").clicked(){self.reset_layout();}
                     ui.small("Use Overlays for per-category line and fill opacity.");
                 });},
                 1=>self.key_editor(ui),
                 3=>self.defaults_tab(ui),
+                4=>{egui::ScrollArea::vertical().id_salt("settings-recordings").show(ui, |ui| {
+                    let current = self.info.as_ref().map(|i| i.path.as_path());
+                    ui.heading("Opening recordings");
+                    self.opening.reopen_options(ui, current);
+                    ui.separator();
+                    ui.heading("Artwork");
+                    self.opening.options(ui, false, current);
+                    ui.checkbox(&mut self.settings.show_artwork_notice, "Show a reminder when opening a recording without artwork");
+                    ui.separator();
+                    ui.heading("Storage");
+                    ui.label("Studio keeps up to 512 MiB of generated artwork for up to 30 days. Clearing it leaves your recordings, open tabs and installed packs intact.");
+                    self.prefs.cleanup.ui(ui, self.updates.game_plugins(), current, self.busy || self.playing);
+                });},
                 _=>{
                     ui.heading("Share a Studio profile");
                     ui.label("Includes layout, colours, shortcuts, playback speed, overlays, pinned fields, display filters and split size. Custom field names may identify a mod.");
@@ -587,6 +587,7 @@ impl App {
             });
         });
         if !open || save {
+            self.prefs.cleanup.reset();
             self.sync_layout();
             self.prefs.listen = None;
             match self.settings.local_save() {

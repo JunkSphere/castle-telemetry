@@ -315,7 +315,7 @@ pub struct Bundle {
 
 // A manifest or a single PNG may span many frames. Keep the container's
 // per-read limit and assemble only the range validated by the asset reader.
-fn read_asset(container: &mut Container, offset: u64, len: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_asset(container: &mut Container, offset: u64, len: usize) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     while data.len() < len {
         let size = CHUNK.min(len - data.len());
@@ -324,12 +324,20 @@ fn read_asset(container: &mut Container, offset: u64, len: usize) -> Result<Vec<
     Ok(data)
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Linked {
     pub packs: std::collections::BTreeSet<crate::vanilla::Edition>,
     pub count: usize,
     pub bytes: usize,
     pub playback_inputs: usize,
+}
+// Keep the verified cache handle alive for lazy texture reads even after a
+// cache clear. Its offsets have no relation to the open gameplay file.
+struct Cached(std::sync::Mutex<Container>);
+impl std::fmt::Debug for Cached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cached artwork")
+    }
 }
 /// The viewer retains only verified logical byte locations. These work for
 /// a single recording and for a reader spanning many split files.
@@ -339,6 +347,7 @@ pub struct Catalog {
     pub sources: BTreeMap<String, (u64, usize)>,
     shared: Option<crate::vanilla::Pack>,
     generated: Option<Arc<std::sync::Mutex<tempfile::SpooledTempFile>>>,
+    cached: Option<Arc<Cached>>,
     pub linked: Linked,
     by_id: BTreeMap<String, usize>,
     by_role: BTreeMap<String, Vec<usize>>,
@@ -395,8 +404,25 @@ impl Catalog {
         catalog.generated = Some(Arc::new(std::sync::Mutex::new(blobs.file)));
         Ok(catalog)
     }
+    pub(crate) fn write_cache<W: Write + Seek>(&self, writer: &mut Writer<W>) -> Result<()> {
+        let mut images = self.generated.as_ref().context("Expected generated artwork")?
+            .lock().map_err(|_| anyhow::anyhow!("Generated artwork unavailable"))?;
+        writer.manifest(&self.manifest)?;
+        images.rewind()?;
+        writer.stream(3, &mut *images)
+    }
+    pub(crate) fn cached(mut c: Container, linked: Linked) -> Result<Self> {
+        let mut catalog = catalog_inner(&mut c, true)?.context("Missing cached artwork")?;
+        catalog.linked = linked;
+        catalog.cached = Some(Arc::new(Cached(std::sync::Mutex::new(c))));
+        Ok(catalog)
+    }
     pub fn load(&self, c: &mut Container, hash: &str) -> Result<Vec<u8>> {
         let &(offset, length) = self.sources.get(hash).context("Missing artwork source")?;
+        if let Some(file) = &self.cached {
+            let mut cache = file.0.lock().map_err(|_| anyhow::anyhow!("Cached artwork unavailable"))?;
+            return checked_image(&mut cache, hash, offset, length);
+        }
         if let Some(file) = &self.generated {
             let mut file = file.lock().map_err(|_| anyhow::anyhow!("Generated artwork unavailable"))?;
             file.seek(SeekFrom::Start(offset))?;
@@ -452,6 +478,9 @@ impl Read for ManifestInput<'_> {
     }
 }
 pub fn catalog(c: &mut Container) -> Result<Option<Catalog>> {
+    catalog_inner(c, false)
+}
+fn catalog_inner(c: &mut Container, embedded_only: bool) -> Result<Option<Catalog>> {
     let len = c.lengths[2];
     if len == 0 {
         return Ok(None);
@@ -474,12 +503,21 @@ pub fn catalog(c: &mut Container) -> Result<Option<Catalog>> {
             remaining: n,
         },
     ))?;
+    if embedded_only {
+        ensure!(
+            manifest.playback.is_none() && manifest.art_pack.is_none()
+                && manifest.images.iter().all(|i| i.offset != crate::vanilla::SHARED)
+                && manifest.movies.values().chain(manifest.scenes.iter().filter_map(|s| s.world.as_ref()))
+                    .all(|w| w.shared_shapes.is_empty()),
+            "Expected self-contained cached artwork"
+        );
+    }
     if manifest.playback.is_some() {
-        ensure!(start == len && n <= 1024 * 1024, "Invalid pack-backed artwork manifest");
+        ensure!(n <= 1024 * 1024, "Invalid pack-backed artwork manifest");
         manifest.validate()?;
     }
     if let Some(playback) = manifest.playback.take() {
-        return playback.open(c).map(Some);
+        return playback.open(c, start).map(Some);
     }
     let counters = crate::vanilla::resolve(&mut manifest)?;
     manifest.validate()?;

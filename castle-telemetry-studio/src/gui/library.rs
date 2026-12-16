@@ -69,7 +69,7 @@ impl App {
                     .and_then(|b| b.manifest.scenes.iter().find(|s| s.name==scene_name))
                     .and_then(|s| s.world.as_ref().map(|w|(s,w))) else {
                     ui.label("This scene has no embedded symbol library.");
-                    ui.weak("Open the matching -art.cctlog or run Auto artwork with the data folder used for this session. Older recordings can lack placement samples.");
+                    ui.weak("Choose File → Auto artwork to load artwork from installed packs. Older recordings can lack placement samples.");
                     return;
                 };
                 let sample=self.world.prepare(scene,w,d,info);

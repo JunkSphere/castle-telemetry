@@ -449,7 +449,7 @@ DWORD WINAPI worker(void*) {
     std::wstring exe_path(path);auto exe_slash=exe_path.find_last_of(L"\\/");
     if(exe_slash==std::wstring::npos){OutputDebugStringW(L"CastleTelemetry: executable path has no directory\n");return 1;}
     // start_worker admits one worker per plugin. The startup update check is
-    // independent of capture, the artwork setting and available log space.
+    // independent of capture and available log space.
     check_updates_at_start(dir,exe_path.substr(exe_slash+1));
     std::wstring ini=dir+L"castle-telemetry.ini";read_config(ini.c_str());
     if(!GetPrivateProfileIntW(L"telemetry",L"enabled",1,ini.c_str()))return 0;
@@ -479,11 +479,10 @@ DWORD WINAPI worker(void*) {
     static char disk_buffer[1<<20];setvbuf(disk,disk_buffer,_IOFBF,sizeof(disk_buffer));
     LogSink sink;if(!sink.open(disk)){OutputDebugStringW(L"CastleTelemetry: cannot initialize compressed log\n");return 3;}
     LogSink* f=&sink;StartupSink startup(f);
-    Artwork artwork;
-    artwork.configure(dir,exe_path.substr(0,exe_slash+1),ini);
+    Artwork artwork(exe_path.substr(0,exe_slash+1));
     std::string header="{\"event\":\"session\",\"schema\":1,\"build\":\"analysis-1\",\"role_evidence\":"+(std::string(config.role_evidence?"true":"false"))+",\"combat\":"+(config.combat?"true":"false")+",\"scenery\":"+(config.scenery?"true":"false")+",\"shutdown_mode\":\"normal_process_exit\",\"exit_wait_ms\":"+num(kExitWaitMs)+",\"entry_mode\":"+quoted(startup_origin)+",\"diagnostic_only\":"+(config.diagnostic_only?"true":"false")+",\"tick_basis\":\"native_root_advance_in_node_update\",\"scene_detection\":\"script_path_loader_and_function\",\"rng_enabled\":"+(config.rng_enabled?"true":"false")+",\"rng_format\":\"CCTRNG01\",\"container\":\"CCTLOG01\",\"compression\":\"zstd-2\",\"rng_stream\":2,\"qpc_frequency\":"+num(qpc_frequency)+",\"pid\":"+num(GetCurrentProcessId())+",\"expected_exe_sha256\":"+quoted(kExeHash)+",\"properties\":[";
     for(unsigned i=0;i<config.prop_count;++i){if(i)header+=',';header+=quoted(config.props[i]);}
-    header+="],\"display_tree_v1\":"+std::string(config.scenery?"true":"false")+",\"placement_budget_us\":"+num(config.placement_budget_us)+",\"auto_artwork\":"+std::string(artwork.enabled()?"true":"false")+",\"trace_all\":"+std::string(config.trace_all?"true":"false")+",\"max_enemies\":"+num(config.max_enemies)+",\"call_budget\":"+num(config.call_budget)+",\"snapshot_budget_us\":"+num(config.snapshot_budget_us);
+    header+="],\"display_tree_v1\":"+std::string(config.scenery?"true":"false")+",\"placement_budget_us\":"+num(config.placement_budget_us)+",\"auto_artwork\":false,\"trace_all\":"+std::string(config.trace_all?"true":"false")+",\"max_enemies\":"+num(config.max_enemies)+",\"call_budget\":"+num(config.call_budget)+",\"snapshot_budget_us\":"+num(config.snapshot_budget_us);
     header+=",\"sounds\":"+std::string(config.sounds?"true":"false");
     header+=",\"player_names\":"+std::string(config.player_names?"true":"false");
     header+=",\"paranoid\":"+std::string(config.paranoid?"true":"false")+",\"screens\":"+(config.screens?"true":"false")+",\"hitboxes\":"+(config.hitboxes?"true":"false")+",\"flush_ms\":"+num(config.flush_ms);
@@ -568,11 +567,8 @@ DWORD WINAPI worker(void*) {
     const bool drained=!active_hooks.load();
     disk_ok(f->written());
     line(f,stats(++sequence,drained?"stopped":"stopped_callbacks_pending",space.stopped));
-    const bool flushed=f->flush();
-    const bool closed=f->close();
-    uint64_t remaining=0;
-    if(artwork.enabled() && !space.stopped && available(remaining) && DiskGuard::can_copy(remaining,f->written()+32))
-        artwork.finish(logpath,normal_exit_seen.load(),drained && flushed && closed && !file_errors.load());
+    // LogSink::close flushes the final records and seals the container.
+    if(!f->close())++file_errors;
     return 0;
 }
 }

@@ -349,7 +349,7 @@ impl Panel {
         ui.add_enabled_ui(self.rx.is_none(), |ui| {
             if let Some(dir) = &self.prefs.plugins {
                 ui.label(dir.display().to_string());
-                ui.label("Also replace the matching recorder DLL and artwork helper here. Close the game and let the helper finish first.");
+                ui.label("Also replace the matching recorder DLL and artwork helper here. Close the game first.");
                 if ui.button("Stop updating the game folder").clicked() {
                     self.prefs.plugins = None;
                     self.save();
@@ -392,7 +392,7 @@ impl Panel {
             ui.weak("Studio keeps temporary copies for rollback until installation succeeds. Existing backups stay in place.");
         }
         ui.label("After approval, Studio downloads the changed files and new official packs and checks their SHA-256 hashes. If partial downloads are unavailable it may fetch the entire ZIP.");
-        ui.label("Your INI, loader, other plugins, custom packs, game data and recordings stay in place. Close the game and let the artwork helper finish first. Studio needs write access and never asks for administrator rights.");
+        ui.label("Your INI, loader, other plugins, custom packs, game data and recordings stay in place. Close the game first. Studio needs write access and never asks for administrator rights.");
         if let Some(plan) = &self.plan {
             ui.separator();
             ui.strong("Files to update");

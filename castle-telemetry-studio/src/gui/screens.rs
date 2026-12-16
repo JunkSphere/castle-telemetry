@@ -127,6 +127,16 @@ fn unrecorded_fade(stem: &str, w: &World, tree: &Tree, n: &Node, label: &str) ->
             })
 }
 
+// The game moves this helper to the bottom of the actor's display list.
+// It can contain an opaque rectangle with no authored clip depth. Match
+// the stage placement, not the shape shared with other parts of the movie.
+fn actor_waterbox(stem: &str, n: &Node, label: &str) -> bool {
+    n.clip
+        && n.parent == Some(0)
+        && label.eq_ignore_ascii_case("waterbox")
+        && (matches!(stem, "@player" | "@player_new") || stem.starts_with("@actor-"))
+}
+
 // Match the recorded placement in this pose. Some animal poses begin with
 // a bubble or the body instead of a shadow, and symbols can be reused.
 fn filter_orb_shadow(
@@ -290,6 +300,7 @@ impl Browser {
                     !f.hidden.contains(&n.key) && !f.blocked.contains(&n.symbol)
                 }))
                 && !unrecorded_fade(stem, w, &tree, n, label)
+                && (ink.stencil.is_some() || !actor_waterbox(stem, n, label))
                 && (settings.vignettes || !label.to_ascii_lowercase().contains("vignette"));
             // Resolve native text only in its owning movie. A nested PAK
             // can reuse the very same symbol number for unrelated content.
