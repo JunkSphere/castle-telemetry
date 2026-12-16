@@ -12,6 +12,56 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(crate) const INDEX_MAGIC: &[u8; 8] = b"CTPLAY01";
+pub(crate) const INDEX_LIMIT: usize = 256 * 1024;
+
+/// Names identify movies within an edition, never filesystem paths. The
+/// actual page is still verified by digest before any bytes reach playback.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MovieIndex {
+    pub movies: BTreeMap<String, String>,
+    pub labels: Option<String>,
+    pub font: Option<String>,
+}
+
+impl MovieIndex {
+    pub(crate) fn valid_stem(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 100
+            && name.trim() == name
+            && !matches!(name, "." | "..")
+            && !name.ends_with(".pak")
+            && !name.chars().any(|c| {
+                c.is_control() || c.is_uppercase() || r#"\/:"*?<>|"#.contains(c)
+            })
+    }
+
+    fn valid(&self) -> bool {
+        self.movies.len() <= 1024
+            && self.movies.keys().all(|name| Self::valid_stem(name))
+            && self.movies.values().chain(&self.labels).chain(&self.font).all(|key| {
+                key.len() == 64 && key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            })
+    }
+
+    pub(crate) fn page(&self) -> Result<Vec<u8>> {
+        ensure!(self.valid(), "Invalid playback movie index");
+        let mut bytes = INDEX_MAGIC.to_vec();
+        serde_json::to_writer(&mut bytes, self)?;
+        ensure!(bytes.len() <= INDEX_LIMIT, "Playback movie index is too large");
+        Ok(bytes)
+    }
+
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > INDEX_LIMIT {
+            return None;
+        }
+        let index: Self = serde_json::from_slice(bytes.strip_prefix(INDEX_MAGIC)?).ok()?;
+        index.valid().then_some(index)
+    }
+}
+
 fn local_path(path: &Path) -> bool {
     #[cfg(windows)]
     if !matches!(
@@ -107,7 +157,7 @@ pub fn supplements() -> Vec<pack_info::Item> {
 }
 
 pub(crate) struct Pages {
-    files: Vec<(Edition, PathBuf)>,
+    files: Vec<pack_info::Item>,
     // Cache per file, not per edition: a damaged local copy and a verified
     // Studio copy can advertise the same index.
     opened: BTreeMap<usize, Option<Pack>>,
@@ -134,7 +184,7 @@ impl Pages {
 
     fn new(files: Vec<pack_info::Item>) -> Self {
         Self {
-            files: files.into_iter().map(|item| (item.id, item.path)).collect(),
+            files,
             opened: BTreeMap::new(),
         }
     }
@@ -142,7 +192,12 @@ impl Pages {
     #[cfg(test)]
     pub(crate) fn from_pack(id: Edition, pack: Pack) -> Self {
         Self {
-            files: vec![(id, PathBuf::new())],
+            files: vec![pack_info::Item {
+                id,
+                path: PathBuf::new(),
+                label: pack_info::fallback(id),
+                present: true,
+            }],
             opened: BTreeMap::from([(0, Some(pack))]),
         }
     }
@@ -162,6 +217,31 @@ impl Pages {
         self.files.is_empty()
     }
 
+    /// A missing or corrupt directory does not invalidate other packs or
+    /// prevent previously recorded exact-hash references from resolving.
+    pub(crate) fn indexes(&mut self) -> Vec<(String, bool, MovieIndex)> {
+        let mut seen = BTreeSet::new();
+        let mut indexes = Vec::new();
+        for (i, item) in self.files.iter().enumerate() {
+            if seen.contains(&item.id) {
+                continue;
+            }
+            let pack = self.opened.entry(i)
+                .or_insert_with(|| Pack::open_edition(&item.path, item.id).ok());
+            let Some(index) = pack.as_ref()
+                .and_then(|pack| pack.first_page(INDEX_MAGIC).ok().flatten())
+                .and_then(|bytes| MovieIndex::parse(&bytes))
+            else {
+                continue;
+            };
+            let vanilla = item.id == Edition::Vanilla0614
+                || matches!(pack_info::Meta::open(&item.path), Ok(Some(meta)) if meta.key == "playback-vanilla");
+            seen.insert(item.id);
+            indexes.push((item.label.clone(), vanilla, index));
+        }
+        indexes
+    }
+
     // A missing optional page is normal when comparing a large shape library.
     pub(crate) fn lookup(&mut self, digest: &str, limit: usize) -> Option<(Edition, Vec<u8>)> {
         self.lookup_in(None, digest, limit)
@@ -173,20 +253,20 @@ impl Pages {
         digest: &str,
         limit: usize,
     ) -> Option<(Edition, Vec<u8>)> {
-        for (index, (id, path)) in self.files.iter().enumerate() {
-            if edition.is_some_and(|required| required != *id) {
+        for (index, item) in self.files.iter().enumerate() {
+            if edition.is_some_and(|required| required != item.id) {
                 continue;
             }
             let pack = self
                 .opened
                 .entry(index)
-                .or_insert_with(|| Pack::open_edition(path, *id).ok());
+                .or_insert_with(|| Pack::open_edition(&item.path, item.id).ok());
             if let Some(pack) = pack
                 && let Some(len) = pack.size(digest)
                 && len <= limit
                 && let Ok(page) = pack.read(digest, len)
             {
-                return Some((*id, page));
+                return Some((item.id, page));
             }
         }
         None
@@ -198,6 +278,87 @@ mod tests {
     use super::*;
     use crate::container::hex;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn movie_index_rejects_paths_bad_hashes_and_unbounded_directories() {
+        let mut index = MovieIndex::default();
+        let key = "ab".repeat(32);
+        for name in ["", ".", "..", "../map", "x\\map", "c:main", "menu.pak", "MAIN"] {
+            index.movies = BTreeMap::from([(name.into(), key.clone())]);
+            assert!(index.page().is_err());
+        }
+        index.movies = BTreeMap::from([("level18".into(), key.clone())]);
+        for bad in [key.to_uppercase(), "ff".repeat(31), "xx".repeat(32)] {
+            index.font = Some(bad);
+            assert!(index.page().is_err());
+        }
+        index.font = None;
+        index.movies = (0..1025).map(|n| (format!("level{n}"), key.clone())).collect();
+        assert!(index.page().is_err());
+        assert!(MovieIndex::parse(&vec![0; INDEX_LIMIT + 1]).is_none());
+    }
+
+    #[test]
+    fn index_pages_are_verified_in_supplements_and_custom_packs() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let packs = root.path().join("resource_packs");
+        fs::create_dir_all(packs.join("playback"))?;
+        let mut directory = MovieIndex::default();
+        let key = hex(&Sha256::digest(b"movie"));
+        directory.movies.insert("map".into(), key.clone());
+        let page = directory.page()?;
+        assert_eq!(
+            std::str::from_utf8(&page)?,
+            format!(r#"CTPLAY01{{"movies":{{"map":"{key}"}},"labels":null,"font":null}}"#)
+        );
+        for (name, profile) in [("vanilla", false), ("custom", true), ("damaged", true)] {
+            let mut rows = vec![page.as_slice(), b"movie".as_slice()];
+            if profile {
+                rows.insert(0, b"CTREF001{}");
+            }
+            if name == "damaged" {
+                rows.push(b"distinct index");
+            }
+            let mut file = b"CCTVAN01".to_vec();
+            file.extend((rows.len() as u32).to_le_bytes());
+            for row in &rows {
+                file.extend(Sha256::digest(row));
+                file.extend((row.len() as u32).to_le_bytes());
+            }
+            let index = hex(&Sha256::digest(&file));
+            for row in rows {
+                let start = file.len();
+                file.extend_from_slice(row);
+                if name == "damaged" && row.starts_with(INDEX_MAGIC) {
+                    // Still valid JSON, but the recorded page digest is wrong.
+                    let at = row.windows(3).position(|w| w == b"map").unwrap();
+                    file[start + at] = b'n';
+                }
+            }
+            pack_info::Meta {
+                key: format!("playback-{name}"),
+                name: name.to_owned(),
+                version: "1".into(),
+                index,
+            }.write(&mut file)?;
+            let dir = if profile { packs.clone() } else { packs.join("playback") };
+            fs::write(dir.join(format!("{name}.cctpack")), file)?;
+        }
+        let files = scan([packs]);
+        assert_eq!(files.len(), 3);
+        let custom = files.iter().find(|item| item.label == "custom 1").unwrap();
+        let pack = Pack::open_edition(&custom.path, custom.id)?;
+        assert_eq!(pack.first_page(b"CTREF001")?.unwrap(), b"CTREF001{}");
+        let mut pages = Pages::new(files);
+        let indexes = pages.indexes();
+        assert_eq!(indexes.len(), 2);
+        for (name, vanilla, index) in indexes {
+            assert_eq!(name, if vanilla { "vanilla 1" } else { "custom 1" });
+            assert_eq!(index.movies["map"], key);
+        }
+        assert_eq!(pages.find(&key, 16)?.1, b"movie");
+        Ok(())
+    }
 
     #[test]
     fn helper_and_studio_packs_combine_without_hiding_a_good_copy() -> Result<()> {

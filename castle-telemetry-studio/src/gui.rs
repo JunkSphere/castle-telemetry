@@ -442,13 +442,17 @@ enum Work {
     Compact(PathBuf, PathBuf),
     Convert(PathBuf, PathBuf),
     Extract(PathBuf),
-    AutoArt(PathBuf, PathBuf, PathBuf),
+    PackArt(PathBuf),
+    CheckArt(PathBuf, PathBuf),
+    AutoArt(PathBuf, PathBuf, PathBuf, artwork::FolderCheck),
     Bundle(PathBuf, Vec<PathBuf>, PathBuf),
 }
 enum Reply {
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
     ArtworkNeeded(String),
+    ArtChecked(artwork::FolderCheck),
+    ArtAttached(Arc<Info>, Box<artwork::Report>),
     Interrupted(PathBuf, String),
     Detail(Detail, pages::Textures),
     Ahead(usize, Option<(Detail, pages::Textures)>),
@@ -456,6 +460,13 @@ enum Reply {
     Global(Vec<Value>),
     Done(String),
     Error(String),
+}
+fn attach_packs(reader: &mut Session, progress: impl FnMut(&str)) -> anyhow::Result<artwork::Report> {
+    let (catalog, report) = artwork::from_packs(&mut reader.container, progress)?;
+    let info = Arc::make_mut(&mut reader.info);
+    info.assets = Some(Arc::new(catalog));
+    info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
+    Ok(report)
 }
 fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) {
     let (tx, rx) = mpsc::sync_channel::<Work>(2);
@@ -506,6 +517,12 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 }
                                 Err(e) => return Err(e),
                             };
+                            if generate && failure.is_none() && next.info.assets.is_none()
+                                && !next.info.incomplete_container && !next.info.ticks.is_empty()
+                                && let Err(err) = attach_packs(&mut next, &mut progress)
+                            {
+                                failure = Some(format!("{err:#}"));
+                            }
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
@@ -648,8 +665,27 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                             }
                             Reply::Done(format!("Lossless streams exported to {}", dir.display()))
                         }
-                        Work::AutoArt(path, data, out) => {
-                            let report = artwork::embed(&path, &data, &out, false, |progress| {
+                        Work::PackArt(path) => {
+                            let reader = session.as_mut().ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
+                            anyhow::ensure!(reader.info.path == path, "The selected recording changed.");
+                            match attach_packs(reader, |progress| {
+                                let _ = otx.send(Reply::Progress(progress.to_owned()));
+                                ctx.request_repaint();
+                            }) {
+                                Ok(report) => {
+                                    cache = pages::Cache::default();
+                                    Reply::ArtAttached(game_font::on_open(&ctx, reader), Box::new(report))
+                                }
+                                Err(e) => Reply::ArtworkNeeded(format!("{e:#}")),
+                            }
+                        }
+                        Work::CheckArt(path, data) => {
+                            let _ = otx.send(Reply::Progress("Checking recorded PAK hashes…".into()));
+                            ctx.request_repaint();
+                            Reply::ArtChecked(artwork::check_folder(&path, &data)?)
+                        }
+                        Work::AutoArt(path, data, out, check) => {
+                            let report = artwork::embed_checked(&path, &data, &out, &check, |progress| {
                                 let _ = otx.send(Reply::Progress(progress.to_string()));
                                 ctx.request_repaint();
                             })?;
@@ -1004,7 +1040,31 @@ impl App {
                     self.status = format!("The file could not be opened. {message}");
                     self.guide = Some(file_guide::Guide::recover(path));
                 }
-                Reply::ArtworkNeeded(message) => self.offer_matching_folder(&message),
+                Reply::ArtworkNeeded(message) => {
+                    self.busy = false;
+                    self.status = "Choose whether to check local game files".into();
+                    self.offer_matching_folder(&message);
+                }
+                Reply::ArtChecked(check) => {
+                    self.busy = false;
+                    self.status = check.summary.clone();
+                    if let Some(guide) = &mut self.guide {
+                        guide.checked(check);
+                    }
+                }
+                Reply::ArtAttached(info, report) => {
+                    self.busy = false;
+                    self.info = Some(info);
+                    self.textures.clear();
+                    self.requested = None;
+                    self.detail = None;
+                    self.playback = Default::default();
+                    self.artwork_notice = None;
+                    self.status = "Artwork loaded from packs. The recording is unchanged.".into();
+                    if let Some(guide) = &mut self.guide {
+                        guide.attached(report);
+                    }
+                }
                 Reply::Opened(info, report) => {
                     self.documents.loading = None;
                     self.after_file_open(&info, report);
@@ -2696,7 +2756,7 @@ impl App {
                     ui.label("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound.");
                     ui.strong("Recover and add artwork");
                     ui.label("After the game exits, choose Recover log… and pick the interrupted .cctlog. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork.");
-                    ui.label("Auto artwork… uses the game’s data folder with the original mod or vanilla PAKs. Check the detected location or choose the folder, then select Build artwork copy. Studio links matching resources to keep the new copy small.");
+                    ui.label("Auto artwork… first checks installed packs. A match loads the artwork directly into this tab and leaves the recording unchanged. Otherwise choose a game data folder, check the PAK hashes and review the results before creating a separate copy.");
                     ui.separator();
                     ui.strong("Open and navigate");
                     ui.label("Drop a recording here or use Open recording. Keep all split parts together.");
@@ -2711,7 +2771,7 @@ impl App {
                     ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
                     ui.label("Drag to pan and scroll to zoom. Centre on camera leaves room around the action. Fit camera follows the recorded frame exactly, with bars where needed. Click again, drag or zoom to leave it. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
                     ui.label("By default the game saves the original recording only. For an automatic -art.cctlog after normal exit, choose Settings → Appearance → Artwork on game exit, tick Generate artwork when the game closes and save the INI. This is separate from generation on first open.");
-                    ui.label("To keep artwork copies small, put the matching playback packs in resource_packs/playback beside Studio and open Studio once. Recipients need the same packs. Studio rebuilds the artwork when the copy opens. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
+                    ui.label("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
                     ui.separator();
                     ui.strong("Art library");
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
@@ -4047,9 +4107,9 @@ mod tests {
         frame(&ctx, &mut app, vec![]);
         let view = frame(&ctx, &mut app, vec![]);
         assert!(
-            label_pos(&view, "Default Steam location").y < label_pos(&view, "Build artwork copy").y
+            label_pos(&view, "Installed resource packs").y < label_pos(&view, "Load artwork from packs").y
         );
-        assert!(view.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("CastleCrashers\\data"))));
+        assert!(!view.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Choose data folder…")));
         click(&ctx, &mut app, label_pos(&view, "Cancel"));
         assert!(app.guide.is_none());
         assert_eq!(app.info.as_ref().unwrap().path, input);

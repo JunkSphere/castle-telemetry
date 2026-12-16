@@ -211,7 +211,7 @@ impl Opening {
             ui.strong("For future recordings");
         }
         ui.checkbox(&mut self.artwork, "Generate missing artwork on first open");
-        ui.small("Studio can open a matching copy or build one in with-artwork for local game logs. This can take a while. The original stays intact.");
+        ui.small("Studio opens an existing artwork copy or loads verified packs into the current tab. This can take a while. Using the game folder needs your confirmation.");
         if !prompt {
             ui.horizontal_wrapped(|ui| {
                 if ui

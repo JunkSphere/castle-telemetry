@@ -1,5 +1,6 @@
 //! The file paths displayed in this dialog are the ones passed to the reader.
-//! Recovery and art embedding are distinct jobs. Both always write new files.
+//! Pack loading and hash checks are read-only. Only recovery and a confirmed
+//! folder build create a new recording.
 use super::*;
 use std::path::Path;
 
@@ -9,6 +10,7 @@ const STEAM_DATA: &str = r"C:\Program Files (x86)\Steam\steamapps\common\CastleC
 enum Step {
     Recover,
     Artwork,
+    Folder,
     Finished,
 }
 
@@ -18,6 +20,9 @@ pub(super) struct Guide {
     data: Option<PathBuf>,
     output: PathBuf,
     recovered: Option<String>,
+    pack_issue: Option<String>,
+    check: Option<artwork::FolderCheck>,
+    attached: bool,
     error: Option<String>,
     running: bool,
     result: Option<Box<artwork::Report>>,
@@ -104,6 +109,9 @@ impl Guide {
             input,
             data: None,
             recovered: None,
+            pack_issue: None,
+            check: None,
+            attached: false,
             error: None,
             running: false,
             result: None,
@@ -113,27 +121,56 @@ impl Guide {
         if info.incomplete_container {
             return Self::recover(info.path.clone());
         }
-        Self {
+        let mut guide = Self {
             step: Step::Artwork,
             input: info.path.clone(),
-            data: folder_for(&info.path),
-            output: suggested(
-                &info.path,
-                if info.assets.is_some() {
-                    "-art-updated"
-                } else {
-                    "-art"
-                },
-            ),
-            recovered: if info.assets.is_none() {
-                recovery_note(info)
-            } else {
-                None
-            },
+            data: None,
+            output: PathBuf::new(),
+            recovered: recovery_note(info),
+            pack_issue: None,
+            check: None,
+            attached: false,
             error: None,
             running: false,
             result: None,
+        };
+        if info.assets.is_some() {
+            guide.recovered = None;
+            guide.output = suggested(&info.path, "-art-updated");
+            guide.offer_folder(None);
         }
+        guide
+    }
+    fn offer_folder(&mut self, reason: Option<&str>) {
+        self.step = Step::Folder;
+        self.running = false;
+        self.pack_issue = reason.map(str::to_owned);
+        self.error = None;
+        self.check = None;
+        if self.data.is_none() {
+            self.data = folder_for(&self.input);
+        }
+        if self.output.as_os_str().is_empty() {
+            self.output = suggested(&self.input, "-art");
+        }
+    }
+    fn choose_folder(&mut self, path: PathBuf) {
+        self.data = Some(data_folder(path));
+        self.check = None;
+        self.error = None;
+    }
+    pub(super) fn checked(&mut self, check: artwork::FolderCheck) {
+        self.running = false;
+        self.error = None;
+        self.check = Some(check);
+    }
+    pub(super) fn attached(&mut self, report: Box<artwork::Report>) {
+        self.step = Step::Finished;
+        self.running = false;
+        self.error = None;
+        self.output = PathBuf::new();
+        self.attached = true;
+        self.result = Some(report);
     }
     fn after_open(
         current: Option<Self>,
@@ -151,7 +188,9 @@ impl Guide {
         let previous = current.filter(|d| d.running && d.output == info.path)?;
         if previous.step == Step::Recover && info.assets.is_none() && !info.ticks.is_empty() {
             let mut next = Self::artwork(info);
-            next.data = artwork::default_data(&previous.input).or(next.data);
+            // The recovered file may be saved outside the game directory.
+            // Retain the original folder as a suggestion only if packs fail.
+            next.data = artwork::default_data(&previous.input);
             return Some(next);
         }
         Some(Self {
@@ -160,6 +199,9 @@ impl Guide {
             data: previous.data,
             output: PathBuf::new(),
             recovered: recovery_note(info),
+            pack_issue: None,
+            check: None,
+            attached: false,
             error: None,
             running: false,
             result,
@@ -169,6 +211,7 @@ impl Guide {
         if self.running {
             self.running = false;
             self.error = Some(message.to_owned());
+            self.check = None;
         }
     }
     fn validate(&self) -> Result<(), &'static str> {
@@ -179,6 +222,9 @@ impl Guide {
             return Err("The selected recording is unavailable. Check its location.");
         }
         if self.step == Step::Artwork {
+            return Ok(());
+        }
+        if self.step == Step::Folder {
             let Some(root) = &self.data else {
                 return Err("Choose the game’s data folder to continue.");
             };
@@ -189,6 +235,9 @@ impl Guide {
             }
             if !root.is_dir() {
                 return Err("The game data folder is unavailable. Choose its current location.");
+            }
+            if !self.approved() {
+                return Ok(());
             }
         }
         if !self
@@ -212,17 +261,23 @@ impl Guide {
         }
         Ok(())
     }
+    fn approved(&self) -> bool {
+        self.check.as_ref().is_some_and(|check| check.allowed)
+    }
     fn job(&self) -> Option<Work> {
         if self.running || self.validate().is_err() {
             return None;
         }
         match self.step {
             Step::Recover => Some(Work::Recover(self.input.clone(), self.output.clone())),
-            Step::Artwork => Some(Work::AutoArt(
+            Step::Artwork => Some(Work::PackArt(self.input.clone())),
+            Step::Folder if self.approved() => Some(Work::AutoArt(
                 self.input.clone(),
                 self.data.clone()?,
                 self.output.clone(),
+                self.check.clone()?,
             )),
+            Step::Folder => Some(Work::CheckArt(self.input.clone(), self.data.clone()?)),
             Step::Finished => None,
         }
     }
@@ -248,8 +303,7 @@ impl Guide {
             picker = picker.set_directory(folder);
         }
         if let Some(folder) = picker.pick_folder() {
-            self.data = Some(data_folder(folder));
-            self.error = None;
+            self.choose_folder(folder);
         }
     }
     fn select_output(&mut self) {
@@ -320,14 +374,25 @@ impl Guide {
             Self::path(ui, &self.input);
             self.output_row(ui, "2   Recovered copy");
             ui.add_space(6.);
-            ui.label("If artwork is missing, Studio will offer to rebuild it after recovery.");
+            ui.label("If artwork is missing, Studio will offer to load it from your packs after recovery.");
             return;
         }
         if self.step == Step::Finished {
-            ui.label("The new recording is open.");
+            if self.attached {
+                ui.label("The artwork is available for this session. Studio added 0 bytes to the recording and saved no extra copy.");
+            } else {
+                ui.label("The new recording is open.");
+            }
             Self::path(ui, &self.input);
             if let Some(r) = &self.result {
                 ui.label(r.summary());
+                if !r.details.is_empty() {
+                    ui.collapsing("Artwork details", |ui| {
+                        for line in &r.details {
+                            ui.label(line);
+                        }
+                    });
+                }
                 if !r.skipped.is_empty() {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
@@ -343,48 +408,70 @@ impl Guide {
                 if let Some(note) = &self.recovered {
                     ui.label(note);
                 }
-                ui.label("This recovery already contains artwork. You can refresh it later with Auto artwork.");
+                ui.label("You can open Auto artwork later to add or refresh artwork.");
             }
             return;
         }
         if let Some(note) = &self.recovered {
             ui.label(note);
-            ui.label(
-                "The recovered copy is open. Choose the matching game data below, or continue without artwork and add it later.",
-            );
+            ui.label("The recovered copy is open. You can continue without artwork and add it later.");
+        }
+        if self.step == Step::Artwork {
+            ui.strong("Installed resource packs");
+            ui.label("Studio checks your packs for the artwork used in this recording. Loading can take a while, especially for long sessions.");
+            ui.label("Artwork loads into this session only. It adds 0 bytes to the recording and creates no extra copy.");
+            ui.small("If the packs cannot supply the artwork, you can choose whether to check the original game files.");
+            Self::path(ui, &self.input);
+            return;
+        }
+        if let Some(message) = &self.pack_issue {
+            ui.strong("Artwork unavailable from packs");
+            ui.add(egui::Label::new(message).wrap().selectable(true));
         } else {
-            ui.label(
-                "Build a copy with scenery and sprites from the game files used for this run.",
-            );
+            ui.label("Refresh the artwork in a separate copy using the game files from this recording.");
         }
         Self::path(ui, &self.input);
         ui.separator();
-        ui.strong("1   Game data folder");
-        ui.label(r"Choose CastleCrashers\data. Use the same vanilla or mod files you played with. Studio reads the .pak files here.");
-        ui.add_space(3.);
-        ui.weak("Default Steam location");
-        Self::path(ui, Path::new(STEAM_DATA));
-        ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if self.data.is_some() {
-                    "Change folder…"
-                } else {
-                    "Choose data folder…"
-                })
-                .clicked()
-            {
-                self.select_data();
-            }
-            if self.data.is_some() {
-                ui.strong("Selected folder");
-            }
-        });
+        ui.strong("Game data folder");
+        ui.label(r"Choose CastleCrashers\data from the same game or mod. Studio compares the PAK files with the hashes in this recording before you decide whether to build a copy.");
+        if ui
+            .button(if self.data.is_some() {
+                "Change folder…"
+            } else {
+                "Choose data folder…"
+            })
+            .clicked()
+        {
+            self.select_data();
+        }
         if let Some(p) = &self.data {
             Self::path(ui, p);
+        } else {
+            ui.weak("Default Steam location");
+            Self::path(ui, Path::new(STEAM_DATA));
         }
-        ui.small("For one scene you can also choose its mod level folder. Studio uses matching playback packs automatically to keep the copy small. Everyone opening it needs those packs.");
-        self.output_row(ui, "2   Copy with artwork");
+        if let Some(check) = &self.check {
+            ui.separator();
+            ui.strong("PAK hash results");
+            if check.allowed {
+                ui.label(&check.summary);
+            } else {
+                ui.colored_label(ui.visuals().warn_fg_color, &check.summary);
+                ui.label("Choose another folder or restore the matching files and check again.");
+            }
+        }
+        if self.approved() {
+            self.output_row(ui, "Copy with artwork");
+            ui.small("If Studio links matching resources, anyone opening this copy will need the same packs.");
+        } else {
+            ui.weak("Checking files does not create or change a recording.");
+        }
+        if let Some(check) = &self.check {
+            ui.separator();
+            for detail in &check.details {
+                ui.add(egui::Label::new(detail).wrap().selectable(true));
+            }
+        }
     }
 }
 
@@ -434,6 +521,9 @@ impl App {
                 Step::Recover => "Recover log",
                 Step::Artwork if recovered => "Recording recovered",
                 Step::Artwork => "Auto artwork",
+                Step::Folder if guide.check.is_some() => "Review game files",
+                Step::Folder => "Check game files",
+                Step::Finished if guide.attached => "Artwork loaded from packs",
                 Step::Finished if guide.result.is_some() => "Artwork copy saved",
                 Step::Finished => "Recording recovered",
             };
@@ -443,11 +533,19 @@ impl App {
                     ui.spinner();
                     ui.label(&self.status);
                 });
-                Self::file_guide_destination(ui, &guide.output);
+                match guide.step {
+                    Step::Artwork => {
+                        ui.weak("Loading from installed packs. No copy will be saved.");
+                    }
+                    Step::Folder if !guide.approved() => {
+                        ui.weak("Comparing PAK hashes. No copy will be saved.");
+                    }
+                    _ => Self::file_guide_destination(ui, &guide.output),
+                }
                 return;
             }
             egui::ScrollArea::vertical()
-                .id_salt("guide_scroll")
+                .id_salt(("guide_scroll", title))
                 .max_height((rect.height() - 170.).max(90.))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -474,7 +572,7 @@ impl App {
             let check = guide.validate();
             if let Err(msg) = check {
                 if guide.input.as_os_str().is_empty()
-                    || (guide.step == Step::Artwork && guide.data.is_none())
+                    || (guide.step == Step::Folder && guide.data.is_none())
                 {
                     ui.weak(msg);
                 } else {
@@ -482,10 +580,12 @@ impl App {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                let action = if guide.step == Step::Recover {
-                    "Recover copy"
-                } else {
-                    "Build artwork copy"
+                let action = match guide.step {
+                    Step::Recover => "Recover copy",
+                    Step::Artwork => "Load artwork from packs",
+                    Step::Folder if guide.approved() => "Use this folder and build copy",
+                    Step::Folder => "Check PAK hashes",
+                    Step::Finished => return,
                 };
                 if ui
                     .add_enabled(
@@ -496,7 +596,7 @@ impl App {
                 {
                     submit = true;
                 }
-                let dismiss = if guide.step == Step::Artwork && recovered {
+                let dismiss = if matches!(guide.step, Step::Artwork | Step::Folder) && recovered {
                     "Continue without artwork"
                 } else {
                     "Cancel"
@@ -555,17 +655,128 @@ mod tests {
             path: source,
             ..Default::default()
         });
-        assert!(matches!(g.job(), Some(Work::AutoArt(_, _, _))));
+        assert!(matches!(g.job(), Some(Work::PackArt(_))));
+        assert!(g.data.is_none() && g.output.as_os_str().is_empty());
+        g.offer_folder(Some("No matching pack"));
+        assert!(matches!(g.job(), Some(Work::CheckArt(_, _))));
         let wrong = game.join("resource_packs");
         fs::create_dir(&wrong).unwrap();
-        g.data = Some(wrong);
+        g.choose_folder(wrong);
         assert!(g.job().is_none());
-        g.data = Some(data);
+        g.choose_folder(data);
         g.running = true;
         assert!(g.job().is_none());
         g.fail("Try a different data folder");
         assert!(g.job().is_some());
         assert!(g.error.is_some());
+    }
+
+    fn check(allowed: bool) -> artwork::FolderCheck {
+        artwork::FolderCheck {
+            allowed,
+            summary: String::from(if allowed { "All files match" } else { "Different files" }),
+            details: vec![String::from(if allowed { "level14.pak matches" } else { "level14.pak differs" })],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn packs_load_on_the_original_without_a_game_folder_or_a_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tmp.path().join("shared.cctlog");
+        fs::write(&raw, b"original").unwrap();
+        let mut guide = Guide::artwork(&Info { path: raw.clone(), ..Default::default() });
+        assert!(matches!(guide.job(), Some(Work::PackArt(p)) if p == raw));
+        guide.running = true;
+        assert!(guide.job().is_none());
+        guide.attached(Box::new(artwork::Report {
+            details: vec!["Loaded level14".into()],
+            ..Default::default()
+        }));
+        assert!(guide.step == Step::Finished && guide.attached && !guide.running);
+        assert_eq!(guide.input, raw);
+        assert!(guide.output.as_os_str().is_empty() && guide.job().is_none());
+        assert_eq!(guide.result.unwrap().details[0], "Loaded level14");
+        assert_eq!(fs::read(&raw).unwrap(), b"original");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_a_checked_folder_can_build_a_copy_and_changing_it_revokes_approval() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tmp.path().join("raw.cctlog");
+        fs::write(&raw, b"original").unwrap();
+        let data = tmp.path().join("data");
+        let other = tmp.path().join("another-mod");
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&other).unwrap();
+        let mut app = App::from_context(egui::Context::default(), None);
+        app.info = Some(Arc::new(Info { path: raw.clone(), ..Default::default() }));
+        app.start_artwork();
+        app.guide.as_mut().unwrap().running = true;
+        app.offer_matching_folder("Missing level14");
+        let g = app.guide.as_mut().unwrap();
+        assert_eq!(g.pack_issue.as_deref(), Some("Missing level14"));
+        assert!(matches!(g.job(), Some(Work::CheckArt(i, d)) if i == raw && d == data));
+        g.checked(check(false));
+        assert!(matches!(g.job(), Some(Work::CheckArt(_, _))));
+        g.checked(check(true));
+        let custom = tmp.path().join("custom-art.cctlog");
+        g.output = custom.clone();
+        assert!(matches!(g.job(), Some(Work::AutoArt(i, d, out, c))
+            if i == raw && d == data && out == custom && c == check(true)));
+        g.choose_folder(other.clone());
+        assert!(g.check.is_none());
+        assert!(matches!(g.job(), Some(Work::CheckArt(_, d)) if d == other));
+        g.checked(check(true));
+        g.running = true;
+        g.fail("The folder changed while building");
+        assert!(matches!(g.job(), Some(Work::CheckArt(_, _))));
+        app.offer_matching_folder("Choose a matching folder");
+        assert_eq!(app.guide.as_ref().unwrap().output, custom);
+        app.guide = None;
+        assert!(!custom.exists());
+        assert_eq!(fs::read(&raw).unwrap(), b"original");
+    }
+
+    #[test]
+    fn folder_results_show_the_build_action_only_after_an_allowed_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tmp.path().join("raw.cctlog");
+        fs::write(&raw, b"original").unwrap();
+        fs::create_dir(tmp.path().join("data")).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.info = Some(Arc::new(Info { path: raw, ..Default::default() }));
+        app.offer_matching_folder("Missing level14");
+        let draw = |app: &mut App| {
+            let mut out = egui::FullOutput::default();
+            for _ in 0..3 {
+                out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 900.))),
+                        ..Default::default()
+                    },
+                    |ui| app.file_guide(ui.ctx()),
+                );
+            }
+            out.shapes.into_iter().filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let build = "Use this folder and build copy";
+        for allowed in [false, true] {
+            let report = check(allowed);
+            app.guide.as_mut().unwrap().checked(report.clone());
+            let text = draw(&mut app);
+            assert!(text.contains(&report.summary) && text.contains(&report.details[0]));
+            assert_eq!(text.iter().any(|t| t == build), allowed);
+            assert_eq!(text.iter().any(|t| t == "Check PAK hashes"), !allowed);
+            assert!(text.iter().any(|t| t == "Cancel"));
+            assert!(!app.busy);
+        }
+        assert!(!tmp.path().join("raw-art.cctlog").exists());
     }
 
     fn wait(app: &mut App) {
@@ -618,7 +829,8 @@ mod tests {
         assert!(g.step == Step::Artwork);
         assert_eq!(g.data.as_ref().unwrap(), &data);
         assert!(g.recovered.as_ref().unwrap().contains("tick 6"));
-        assert!(g.output.ends_with("interrupted-recovered-art.cctlog"));
+        assert!(matches!(g.job(), Some(Work::PackArt(_))));
+        assert!(g.output.as_os_str().is_empty());
         let info = app.info.clone().unwrap();
         assert!(!info.incomplete_container);
         assert!(!info.normal_exit);
@@ -628,6 +840,10 @@ mod tests {
         assert!(Guide::after_open(None, &info, None).is_none());
         app.start_artwork();
         assert_eq!(app.guide.as_ref().unwrap().input, info.path);
+        app.offer_matching_folder("No matching packs");
+        let g = app.guide.as_ref().unwrap();
+        assert!(g.output.ends_with("interrupted-recovered-art.cctlog"));
+        assert!(matches!(g.job(), Some(Work::CheckArt(_, _))));
     }
     #[test]
     #[ignore = "requires a local level14.pak in CT_GUIDE_LEVEL14"]
@@ -641,6 +857,9 @@ mod tests {
         )
         .unwrap();
         let mut app = interrupted(tmp.path());
+        app.offer_matching_folder("Check the original level");
+        submit(&mut app);
+        assert!(app.guide.as_ref().unwrap().approved());
         submit(&mut app);
         let result = app.guide.as_ref().unwrap();
         assert!(result.step == Step::Finished);
@@ -773,7 +992,8 @@ impl App {
                     } else {
                         ui.label("This gameplay recording has no artwork copy. You can still inspect the recording and add artwork later.");
                     }
-                    ui.label("Choose Auto artwork… and select the game data used for this recording. For a shared recording, ask the sender for the artwork copy and use the same packs.");
+                    ui.label("Choose Auto artwork… to load the scenery and characters from installed packs. This may take a while and adds 0 bytes to the recording.");
+                    ui.small("If the packs do not match, Studio can check a game data folder you choose. You decide whether to build a separate copy.");
                     ui.small("To enable generation on exit for future recordings, open Settings → Appearance → Artwork on game exit.");
                 }
             });
@@ -822,12 +1042,17 @@ fn artwork_match_checks_stream_and_old_and_new_folders() {
     w.frame(1, b"gameplay").unwrap();
     let src = w.finish().unwrap();
     fs::write(&raw, &src).unwrap();
+    assert_eq!(prepare_open(&raw, |_| {}).unwrap(), None);
+    assert!(!art.exists() && !art.with_extension("txt").exists());
+    fs::write(art.with_extension("working"), b"helper").unwrap();
     let mut copy = container::Writer::with_assets(Vec::new()).unwrap();
     copy.frame(1, b"gameplay").unwrap();
     copy.frame(3, b"art").unwrap();
     let bytes = copy.finish().unwrap();
     fs::write(&art, &bytes[..bytes.len() - 32]).unwrap();
     assert_eq!(find_artwork(&raw), None);
+    assert_eq!(prepare_open(&raw, |_| {}).unwrap(), None);
+    assert_eq!(fs::read(art.with_extension("working")).unwrap(), b"helper");
     for file in [side, old, art] {
         fs::write(&file, &bytes).unwrap();
         assert_eq!(artwork::default_data(&file), Some(data.clone()));
@@ -890,22 +1115,9 @@ pub(super) fn prepare_open(
         );
         return Ok(Some(copy));
     }
-    if artwork::default_data(path).is_none()
-        || !path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with("telemetry-"))
-    {
-        anyhow::bail!("Choose the matching Castle Crashers data folder for this recording.");
-    }
-    let copy = artwork::ready_path(path)?;
-    progress("Preparing artwork for first open…");
-    if let Err(err) = artwork::on_first_open(path, &mut progress) {
-        // A helper that was already running may have completed first.
-        if !same_gameplay(path, &copy).unwrap_or(false) {
-            return Err(err);
-        }
-    }
-    Ok(Some(copy))
+    // The reader can try packs without racing an in-progress helper or
+    // consulting a game folder. A new copy always requires confirmation.
+    Ok(None)
 }
 impl App {
     pub(super) fn offer_matching_folder(&mut self, message: &str) {
@@ -913,8 +1125,12 @@ impl App {
             && info.assets.is_none()
             && !info.incomplete_container
         {
-            let mut guide = Guide::artwork(info);
-            guide.error = Some(message.into());
+            let mut guide = self.guide.take()
+                .filter(|g| g.input == info.path && matches!(g.step, Step::Artwork | Step::Folder))
+                .unwrap_or_else(|| Guide::artwork(info));
+            guide.offer_folder(Some(message));
+            self.playing = false;
+            self.held = None;
             self.artwork_notice = None;
             self.guide = Some(guide);
         }

@@ -30,6 +30,7 @@ OFFSETS = (Path(__file__).resolve().parents[1] / "castle-telemetry-studio"
 EXE_SHA = "c3c9e0aa7a59dc390841c80c63f894719a8618d6ac4cd786ea84c148eac2f75e"
 METRICS = "synjunicode_20.fnt"
 TEXTURE = "synjunicode_20_0.dds"
+CATALOG = b"CTPLAY01"
 
 
 def require(ok, message):
@@ -110,7 +111,7 @@ def inputs(source):
 
 
 def collect(source, base, exe=None):
-    pages, fonts = {}, {}
+    pages, fonts, movies = {}, {}, {}
 
     def add(data):
         digest = hashlib.sha256(data).digest()
@@ -119,8 +120,8 @@ def collect(source, base, exe=None):
             pages[digest] = data
         else:
             require(existing == data, "SHA-256 collision")
+        return digest.hex()
 
-    movies = 0
     for path, data in inputs(source):
         if path.parent.name == "fonts":
             require(fonts.setdefault(path.name, data) == data, "Conflicting screen fonts")
@@ -131,33 +132,47 @@ def collect(source, base, exe=None):
                     and 0 < entries[0].file_size <= 32 * MIB and movie.testzip() is None,
                     f"Invalid movie PAK {path}")
         # The capture fingerprint covers the entire original PAK, including headers.
-        add(data)
-        movies += 1
+        stem = path.stem.lower()
+        require(stem not in ("", ".", "..") and len(stem.encode()) <= 100
+                and stem.isprintable() and not any(c in stem for c in '\\/:"*?<>|'),
+                f"Invalid movie identifier {stem!r}")
+        digest = add(data)
+        require(movies.setdefault(stem, digest) == digest,
+                f"Conflicting PAKs for {stem}. Choose a single edition.")
     require(movies, f"No movie PAKs found in {source}")
+    font = None
     if fonts or exe:
         require(len(fonts) == 2, "Incomplete screen font")
-        add(screen_font(fonts[METRICS], fonts[TEXTURE]))
-    if exe:
-        add(english(exe))
+        font = add(screen_font(fonts[METRICS], fonts[TEXTURE]))
+    labels = add(english(exe)) if exe else None
+    # A mod can refer to an identical base page. Include only the stems
+    # supplied by this edition, never input paths or archive filenames.
+    catalog = CATALOG + encode({"movies": dict(sorted(movies.items())),
+                                "labels": labels, "font": font})
+    pages[hashlib.sha256(catalog).digest()] = catalog
     return pages
 
 
-def write_pack(folder, key, name, version, pages):
+def layout(key, name, version, pages):
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,90}", key), "Invalid pack key")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", version)
             and ".." not in version, "Invalid pack version")
     require(name and name == name.strip() and name.isprintable()
             and len(name.encode()) <= 247, "Invalid pack name")
-    if not pages:
-        print(f"{name} needs no additional playback pages.")
-        return
-    # Keep the same sorted, content-addressed index as vanilla::Pack::open.
-    keys = sorted(pages)
+    # Pack::first_page can read the catalog without scanning any PAKs.
+    catalogs = [k for k, page in pages.items() if page.startswith(CATALOG)]
+    require(len(catalogs) == 1, "Expected one playback catalog")
+    keys = catalogs + sorted(pages.keys() - set(catalogs))
     index = struct.pack("<8sI", b"CCTVAN01", len(keys)) + b"".join(
         struct.pack("<32sI", digest, len(pages[digest])) for digest in keys)
     meta = encode(dict(key="playback-" + key, name=name + " playback",
                        version=version, index=hashlib.sha256(index).hexdigest()))
     trailer = meta + struct.pack("<I8s", len(meta), b"CCTMETA1")
+    return f"castle-playback-{key}-{version}.cctpack", keys, index, trailer
+
+
+def write_pack(folder, key, name, version, pages):
+    filename, keys, index, trailer = layout(key, name, version, pages)
 
     def verify(path):
         with path.open("rb") as f:
@@ -171,7 +186,7 @@ def write_pack(folder, key, name, version, pages):
             return hashlib.file_digest(f, "sha256").hexdigest()
 
     folder.mkdir(parents=True, exist_ok=True)
-    dest = folder / f"castle-playback-{key}-{version}.cctpack"
+    dest = folder / filename
     if dest.exists():
         require(not dest.is_symlink(), f"Unexpected link at {dest}")
         checksum = verify(dest)
