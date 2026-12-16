@@ -87,6 +87,16 @@ jobs:
                       rows.push(format!("{}-{}-{}",offsets[i],item,summary(&source[i.saturating_sub(8)..(i+9).min(source.len())])));
                   }
               }
+              if name=="f_ProjectileHit" && code.len()==5206 {
+                  for (i,item) in source.iter().enumerate() {
+                      if matches!(item.as_str(),"noTargetPlayers"|"friendly_fire"|"damage_all"|"human"|"body_y"|"h"|"_width") && (offsets[i]<750 || (2320..2500).contains(&offsets[i]) || (4200..4650).contains(&offsets[i])) {
+                          let operands=source[i.saturating_sub(8)..(i+12).min(source.len())].iter().map(|s| {
+                              if s.starts_with('@') || s.starts_with('R') || s.parse::<i32>().is_ok() || matches!(s.as_str(), "noTargetPlayers"|"friendly_fire"|"damage_all"|"human"|"body_y"|"h"|"_width"|"x"|"y"|"_x"|"_y"|"body"|"abs"|"owner"|"neutral"|"prey"|"friendly") {s.as_str()} else {"_"}
+                          }).collect::<Vec<_>>();
+                          println!("CHECK VALUES {} {}",offsets[i],operands.join(" "));
+                      }
+                  }
+              }
               println!("SPATIAL {name} {} {} {} {} {}",code.len(),source.len(),summary(&source),summary(&source[..source.len().min(65)]),rows.join(","));
               Ok(())
           }
@@ -96,6 +106,19 @@ jobs:
               let mut pages = crate::playback_pages::Pages::installed();
               let mut seen = std::collections::BTreeSet::new();
               for (name,_,index) in pages.indexes() {
+                  if name.starts_with("Vanilla playback") || name.starts_with("Chaos Unleashed") {
+                      for (stem,sha) in &index.movies {
+                          if !(stem.starts_with("sky") || stem=="s_level4") {continue}
+                          let (_,raw)=pages.find(sha,pak::LIMIT)?;
+                          let body=pak::decode(&raw)?;
+                          let m=super::movie::Movie::parse(&body)?;
+                          let w=m.world(super::movie::View{id:0,frame:0,map:false})?;
+                          let ids=w.stage.get(if stem=="s_level4"{1}else{4}).into_iter().flatten()
+                              .filter(|p| stem!="s_level4" || p.id==14)
+                              .map(|p|(p.id,p.depth,p.name.clone())).take(9).collect::<Vec<_>>();
+                          println!("SKY {name} {stem} {sha} {} {ids:?}",w.stage.len());
+                      }
+                  }
                   let Some(key) = index.movies.get("main") else { continue };
                   let (_, raw) = pages.find(key, pak::LIMIT)?;
                   let swf = pak::decode(&raw)?;

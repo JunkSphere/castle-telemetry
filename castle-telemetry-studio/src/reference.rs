@@ -101,6 +101,7 @@ pub struct Baseline<'a> {
     pub embedded: bool,
     vanilla: Option<&'a Rules>,
     choices: Option<&'a Choices>,
+    automatic: bool,
 }
 impl<'a> Baseline<'a> {
     pub fn label(self) -> &'a str {
@@ -109,6 +110,26 @@ impl<'a> Baseline<'a> {
         } else {
             self.pack.map_or("Recorded only", |p| p.label.as_str())
         }
+    }
+    /// In automatic mode, resolve geometry using the recorded MAIN digest.
+    /// A level match alone does not prove which collision script ran. Keep
+    /// the selected analysis reference and its eligibility verdicts separate.
+    pub fn for_geometry(mut self) -> Self {
+        if !self.automatic || self.embedded {
+            return self;
+        }
+        let Some(c) = self.choices else { return self };
+        let Some(hashes) = c.seen.get("main") else { return self };
+        self.rules = None;
+        if hashes.len() == 1 && let Some(hash) = hashes.first() {
+            let mut matches = c.packs.iter().filter_map(|p| p.profile.mains.get(hash));
+            if let Some(first) = matches.next()
+                && matches.all(|r| r.functions == first.functions)
+            {
+                self.rules = Some(first);
+            }
+        }
+        self
     }
     pub fn vanilla(self) -> bool {
         self.pack.is_some_and(|p| p.id == Edition::Vanilla0614)
@@ -181,6 +202,7 @@ impl Choices {
         };
         Baseline {
             choices: Some(self),
+            automatic: select == Select::Auto,
             pack,
             rules,
             embedded,
@@ -431,6 +453,24 @@ mod tests {
         }
         c.score(&levels);
         c
+    }
+    #[test]
+    fn automatic_geometry_requires_unambiguous_main_and_respects_recorded_only() {
+        let mut x = sample(&[("level3", "c"), ("main", "e")]);
+        assert!(x.guessed.is_none());
+        let mut rules = Rules::default();
+        rules.functions.insert("f_StompCheckHit".into(), "same".into());
+        std::sync::Arc::make_mut(&mut x.packs[0].profile).mains.insert("e".into(), rules);
+        assert!(x.resolve(Select::Auto).rules.is_none());
+        assert!(x.resolve(Select::Auto).for_geometry().known_gate("f_StompCheckHit"));
+        assert!(x.resolve(Select::Recorded).for_geometry().rules.is_none());
+        std::sync::Arc::make_mut(&mut x.packs[1].profile).mains.insert("e".into(), Rules::default());
+        assert!(x.resolve(Select::Auto).for_geometry().rules.is_none());
+        x.packs.pop();
+        x.guessed = Some(Edition::Vanilla0614);
+        x.seen.get_mut("main").unwrap().insert("other".into());
+        assert!(x.resolve(Select::Auto).for_geometry().rules.is_none());
+        assert!(x.resolve(Select::Installed(Edition::Vanilla0614)).for_geometry().rules.is_some());
     }
     #[test]
     fn browser_estimates_do_not_share_evidence() {

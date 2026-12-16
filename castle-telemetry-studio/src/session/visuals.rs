@@ -126,18 +126,46 @@ pub fn visual_type(record: &Value, appearance: &Value) -> String {
     "Unknown type".into()
 }
 
-fn add(list: &mut VisualTypes, group: &str, key: String) {
+type Identity = (u32, u64);
+type Counts = BTreeMap<String, BTreeMap<String, Instances>>;
+
+// Repeated samples and gaps in a run do not create new instances. Allocate
+// a word only for each occupied group of 64 UIDs, even for sparse exports.
+#[derive(Default)]
+struct Instances {
+    blocks: HashMap<(u32, u64), u64>,
+    untracked: bool,
+}
+impl Instances {
+    fn observe(&mut self, (context, uid): Identity) {
+        if uid == 0 {
+            // A partial count would look exact. Keep the type without a count.
+            self.untracked = true;
+            self.blocks = HashMap::new();
+        } else if !self.untracked {
+            *self.blocks.entry((context, uid / 64)).or_default() |= 1u64 << (uid % 64);
+        }
+    }
+
+    fn title(self, key: &str) -> String {
+        let name = key
+            .strip_prefix("FX · ")
+            .or_else(|| key.strip_prefix("Named · "))
+            .unwrap_or(key);
+        if self.untracked {
+            return name.to_owned();
+        }
+        let count: u64 = self.blocks.into_values().map(|bits| u64::from(bits.count_ones())).sum();
+        format!("{name} ({count})")
+    }
+}
+
+fn add(list: &mut Counts, identity: Identity, group: &str, key: String) {
     let kinds = match list.get_mut(group) {
         Some(kinds) => kinds,
         None => list.entry(group.to_owned()).or_default(),
     };
-    if !kinds.contains_key(&key) {
-        let name = key
-            .strip_prefix("FX · ")
-            .or_else(|| key.strip_prefix("Named · "))
-            .unwrap_or(&key);
-        kinds.insert(key.clone(), name.to_owned());
-    }
+    kinds.entry(key).or_default().observe(identity);
 }
 
 // Appearance records can come before or after the entity within one tick.
@@ -156,8 +184,8 @@ struct Look {
 }
 #[derive(Default)]
 pub(super) struct Collector {
-    list: VisualTypes,
-    actors: HashMap<(u32, u64), Life>,
+    list: Counts,
+    actors: HashMap<Identity, Life>,
     untracked: Option<(&'static str, [u64; 6])>,
 }
 
@@ -185,10 +213,10 @@ impl Collector {
                 } else {
                     role
                 };
-                add(&mut self.list, group, actor_type(role, v));
+                add(&mut self.list, (context, 0), group, actor_type(role, v));
                 return;
             }
-            add(&mut self.list, role, "Unknown type".into());
+            add(&mut self.list, (context, 0), role, "Unknown type".into());
         }
         let uid = v["uid"].as_u64().unwrap_or(0);
         if event == "appearance" {
@@ -214,6 +242,7 @@ impl Collector {
             {
                 add(
                     &mut self.list,
+                    (context, uid),
                     visual_group(v, &Value::Null),
                     visual_type(v, &Value::Null),
                 );
@@ -228,7 +257,7 @@ impl Collector {
                 pair[0] = next;
                 self.untracked = Some((role, pair));
             } else {
-                add(&mut self.list, role, "Unknown type".into());
+                add(&mut self.list, (context, 0), role, "Unknown type".into());
             }
             return;
         }
@@ -245,14 +274,14 @@ impl Collector {
 
     pub(super) fn finish(mut self) -> VisualTypes {
         if let Some((role, _)) = self.untracked {
-            add(&mut self.list, role, "Unknown type".into());
+            add(&mut self.list, (0, 0), role, "Unknown type".into());
         }
-        for Life { runs, looks } in self.actors.into_values() {
+        for (identity, Life { runs, looks }) in self.actors {
             for (first, last, role) in runs {
                 let start = if let Some((&tick, _)) = looks.range(..=first).next_back() {
                     tick
                 } else {
-                    add(&mut self.list, role, "Unknown type".into());
+                    add(&mut self.list, identity, role, "Unknown type".into());
                     first
                 };
                 for (_, look) in looks.range(start..=last) {
@@ -266,11 +295,19 @@ impl Collector {
                     } else {
                         &look.player
                     };
-                    add(&mut self.list, group, kind.clone());
+                    add(&mut self.list, identity, group, kind.clone());
                 }
             }
         }
-        self.list
+        // Discard all UID data after indexing. Only the visible title gains
+        // a count, so existing per-recording filter keys keep working.
+        self.list.into_iter().map(|(group, kinds)| {
+            let titles = kinds.into_iter().map(|(key, instances)| {
+                let title = instances.title(&key);
+                (key, title)
+            }).collect();
+            (group, titles)
+        }).collect()
     }
 }
 
@@ -310,6 +347,40 @@ mod tests {
     }
 
     #[test]
+    fn counts_use_distinct_context_and_uid_per_type_without_changing_keys() {
+        let mut index = Collector::default();
+        let jump = |uid: u64, id: u64| json!({
+            "role":"magic_jump", "slot":2, "uid":uid, "fx_label":"generaljump",
+            "properties":{"magic_type":cell(id)}
+        });
+        for uid in 1..=23 {
+            index.observe("entity", 10, uid, &jump(uid, 30));
+            index.observe("entity", 10, uid + 1, &jump(uid, 30));
+        }
+        index.observe("entity", 10, 1024, &jump(1, 30)); // same instance after a gap
+        index.observe("entity", 10, 1025, &jump(1, 18)); // distinct type on this UID
+        index.observe("entity", 11, 1, &jump(1, 18)); // UID reused in another context
+        index.observe("entity", 11, 2, &jump(u64::MAX, 18));
+        let key = visual_type(&jump(1, 30), &Value::Null);
+        assert_eq!(index.list["magic_jump"][&key].blocks.len(), 1);
+        let list = index.finish();
+        assert_eq!(list["magic_jump"][&key], "Magic 30 · generaljump (23)");
+        assert_eq!(list["magic_jump"]["Magic 18 · generaljump"], "Magic 18 · generaljump (3)");
+    }
+
+    #[test]
+    fn a_missing_uid_suppresses_only_the_affected_count() {
+        let mut index = Collector::default();
+        for (uid, label) in [(1, "fire"), (0, "fire"), (2, "fire"), (64, "ice"), (63, "ice")] {
+            let row = json!({"role":"splash", "uid":uid, "fx_label":label});
+            index.observe("entity", 1, 1, &row);
+        }
+        let list = index.finish();
+        assert_eq!(list["splash"]["FX · fire"], "fire");
+        assert_eq!(list["splash"]["FX · ice"], "ice (2)");
+    }
+
+    #[test]
     fn sparse_appearances_only_apply_to_matching_actors_and_observed_ticks() {
         let mut index = Collector::default();
         let enemy = json!({"role":"enemy","uid":7});
@@ -322,9 +393,14 @@ mod tests {
         index.observe("entity", 3, 4, &enemy);
         index.observe("entity", 4, 5, &enemy);
         index.observe("appearance", 4, 5, &look(73, false));
+        index.observe("entity", 4, 7, &enemy);
+        index.observe("entity", 4, 7, &json!({"role":"enemy","uid":8}));
+        index.observe("appearance", 4, 7, &json!({"uid":8,"properties":{"e_type":cell(73)}}));
         let list = index.finish();
         assert_eq!(list["enemy"].len(), 2);
         assert_eq!(list["boss"].len(), 1);
+        assert_eq!(list["enemy"]["Enemy 73"], "Enemy 73 (2)");
+        assert_eq!(list["boss"]["Enemy 72"], "Enemy 72 (1)");
         for (id, is_boss) in [(71, false), (72, true), (73, false)] {
             let a = look(id, is_boss);
             assert!(list[visual_group(&enemy, &a)].contains_key(&visual_type(&enemy, &a)));

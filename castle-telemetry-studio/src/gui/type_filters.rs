@@ -24,6 +24,14 @@ const GROUPS: &[(&str, &str, &str)] = &[
 pub(super) type Exclusions = BTreeMap<String, BTreeSet<String>>;
 type Kinds = BTreeMap<String, String>;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    Artwork,
+    Labels,
+}
+
+pub(super) const COUNT_HELP: &str = "The number in brackets counts distinct recorded instances of this type across the entire recording. An instance seen over many ticks counts once. This is not a cast count. The number is omitted if an instance ID is missing.";
+
 impl Settings {
     pub(super) fn render_actor(&self, actor: Actor<'_>) -> bool {
         if !self.visible(actor) {
@@ -97,9 +105,15 @@ pub(super) fn row(
     hint: &str,
     search: &str,
     default: bool,
+    scope: Scope,
 ) -> bool {
-    let filter = matches(kinds, search) && !attributes::matches_words(search, label);
-    let id = ui.make_persistent_id(("recorded-types", group, filter));
+    let labels = scope == Scope::Labels;
+    let filter = if labels {
+        !search.is_empty() // The label list already removed category words.
+    } else {
+        matches(kinds, search) && !attributes::matches_words(search, label)
+    };
+    let id = ui.make_persistent_id(("recorded-types", labels, group, filter));
     let mut header =
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
     if filter {
@@ -129,14 +143,33 @@ pub(super) fn row(
             ui.strong(label);
             if !hint.is_empty() {ui.label(hint);}
             ui.label("Expand to choose recorded types. The group tickbox switches every type off or on, including those hidden by a search.");
+            ui.label(COUNT_HELP);
         });
     }).body(|ui| {
         for (key, title) in kinds {
-            if filter && !attributes::matches_words(search,title) {continue;}
+            if filter {
+                let found = if labels {
+                    label_options::kind_matches(search, title)
+                } else {
+                    attributes::matches_words(search, title)
+                };
+                if !found { continue; }
+            }
             let mut enabled = *on && !hidden.get(group).is_some_and(|set| set.contains(key));
             if ui.push_id(key,|ui| {
-                defaults::compact_checkbox(ui, &mut enabled, default, title)
-                    .on_hover_text(format!("{label} · {title}\nChanges the display for this recording only."))
+                let caption = labels.then(|| label_options::kind_caption(title));
+                let text = caption.as_deref().unwrap_or(title);
+                defaults::compact_checkbox(ui, &mut enabled, default, text)
+                    .on_hover_ui(|ui| {
+                        ui.strong(format!("{label} · {text}"));
+                        if text != title { ui.label(format!("Recorded as {title}")); }
+                        if labels {
+                            ui.label("Changes only the Studio label for this type in this recording.");
+                        } else {
+                            ui.label("Changes the display for this recording only.");
+                        }
+                        ui.label(COUNT_HELP);
+                    })
                     .changed()
             }).inner {
                 set_child(on,hidden,group,kinds,key,enabled);
@@ -164,7 +197,7 @@ mod tests {
                 ui.set_width(180.);
                 changed |= row(
                     ui, ("splash", &kinds), &mut s.hidden_types, &mut s.splash,
-                    "Splash magic", "", "fire", defaults::settings().splash,
+                    "Splash magic", "", "fire", defaults::settings().splash, Scope::Artwork,
                 );
             });
             out.textures_delta.clear();

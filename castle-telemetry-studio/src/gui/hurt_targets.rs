@@ -3,8 +3,7 @@
 use super::*;
 
 fn origin(check: &Value, records: &[Value]) -> Option<(f64, f64, bool)> {
-    if check["event"] != "call_enter" || check["name"] == "f_ProjectileHit"
-        || (check["name"] != "f_MeleeCheckHit" && check.get("hazard").is_none())
+    if !session::is_attack_check(check) || check["name"] == "f_ProjectileHit"
     { return None; }
     let target = &check["hit_state"]["target"];
     if target.get("x").is_some() || target.get("y").is_some() {

@@ -331,8 +331,8 @@ impl App {
                 });
                 if self.settings.gameplay_only {
                     ui.label("Turn off Gameplay only to see hitboxes.");
-                } else {
-                    ui.checkbox(&mut self.settings.hitboxes, "Show attack hitboxes");
+                } else if !self.settings.hitboxes {
+                    ui.small("Enable Attack hitboxes in Display to see the recorded areas.");
                 }
             }
             ui.small("Ignores range and overlap. Each row follows a recorded check in call order. Eligible means the listed gates pass. Blocking, callbacks and other effects can still change HP.");
@@ -341,7 +341,7 @@ impl App {
             let actors=attributes::actors(d);
             let mut count=0;
             for c in &d.records {
-                if c["event"]!="call_enter" || !(c["name"]=="f_MeleeCheckHit"|| c.get("hazard").is_some()){continue}
+                if !session::is_attack_check(c) { continue; }
                 count+=1;
                 let id=c["call_id"].as_u64().unwrap_or_default();
                 let selected=focus==Some((d.context,d.tick,id));
@@ -430,6 +430,22 @@ mod tests {
     }
     fn attack100() -> Value {
         json!({"event":"call_enter","name":"f_MeleeCheckHit","hit_state":{"attacker":{"punch_group":100,"punch_num":3,"stomping":0,"splashattack":0,"hitnohit":0,"unblockable":0,"invincible_timer":0,"body_y":0},"target":{"health":10,"body_y":-12,"alive":1,"jumping":1,"invincible_timer":0,"nohit":0,"blocking":0,"frozen":0}}})
+    }
+    #[test]
+    fn recorded_splash_flag_controls_the_name_independently_of_damage_gates() {
+        let mut c = attack100();
+        c["hit_state"]["attacker"]["punch_group"] = 400.into();
+        c["hit_state"]["attacker"]["punch_num"] = Value::Null;
+        assert_eq!(label(&c, "Melee", true), "Melee");
+        c["hit_state"]["attacker"]["splashattack"] = 1.into();
+        c["hit_state"]["target"]["toss_clock"] = 2.into();
+        assert_eq!(label(&c, "f_MeleeCheckHit", false), "Splash");
+        assert_eq!(check(&c).unwrap().0, Block);
+        c["hit_state"]["attacker"]["punch_num"] = 3.into();
+        c["hit_state"]["attacker"]["unblockable"] = 1.into();
+        assert_eq!(label(&c, "Melee", true), "Splash · unblockable");
+        c["name"] = "f_ProjectileHit".into();
+        assert!(!splash(&c));
     }
     #[test]
     fn air_uses_jump_and_nohit_not_just_height() {
