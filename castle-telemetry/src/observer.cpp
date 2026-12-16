@@ -28,6 +28,8 @@ struct Wanted {char name[64];uint32_t hash;};
 static Wanted wanted[MaxWanted];static unsigned wanted_count;
 static uint16_t wanted_hash[2048]; // index+1, zero means empty
 static uint16_t text_key,ntext_key,zone_key,geyser_key,range_x_key,range_y_key,height_key,magic_type_key,human_key,friendly_key,main_menu_key;
+static uint16_t pause_toggle_key,pause_select_key,pause_weapon_key,pause_weapon_bg_key;
+static bool pause_keys_ready=false;
 static uint16_t state_keys[4],walking_key,hp_key,attacker_key,owner_key,critical_key;
 enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue,NumericSetter};
 static uint16_t prop_keys[MaxProps],path_keys[8],player_keys[MaxPlayers],enemy_keys[MaxEnemies];
@@ -88,7 +90,7 @@ struct Context {
     RuntimeTables* tables=nullptr;
     uint64_t tick=0,parent_call=0,vm_order=0;
     uint32_t calls_this_tick=0,calls_skipped=0,diag_names=0;
-    bool announced=false,game=false,menu=false;
+    bool announced=false,game=false,menu=false,pause_screen=false;
     uint64_t scene_id=0,scene_serial=0;
     Location location=Location::Unknown;
     SceneReason scene_reason=SceneReason::InvalidContext;
@@ -161,6 +163,11 @@ static void prepare_names() {
     meter_key=add_wanted("healthmeter");meter_target_key=add_wanted("u_boss");boss_key=add_wanted("boss");
     for(unsigned i=0;i<12;++i)appearance_keys[i]=add_wanted(AppearanceNames[i]);
     for(unsigned i=0;i<20;++i){snprintf(b,sizeof(b),"button_%s",InputNames[i]);input_keys[i]=add_wanted(b);}
+    pause_keys_ready=config.screens && MaxWanted-wanted_count>=4;
+    if(pause_keys_ready) {
+        pause_toggle_key=add_wanted("s_Toggle");pause_select_key=add_wanted("s_Select");
+        pause_weapon_key=add_wanted("weaptext");pause_weapon_bg_key=add_wanted("weaptextbg");
+    }
 }
 static Event event(Kind k,Context* c=nullptr) {
     Event e;e.kind=k;e.qpc=qpc();e.thread=GetCurrentThreadId();
@@ -206,7 +213,7 @@ static void refresh_context(Context& c) {
         for(auto& origin:c.tables->origins)origin={};
         c.tables->depth=0;
         for(auto& call:c.tables->dispatch)call={};
-        c.tables->identities.clear();c.tables->writes.begin();memset(c.tables->sent_names,0,sizeof(c.tables->sent_names));c.id=next_context.fetch_add(1);c.tick=0;c.game=false;c.menu=false;c.announced=false;c.diag_names=0;
+        c.tables->identities.clear();c.tables->writes.begin();memset(c.tables->sent_names,0,sizeof(c.tables->sent_names));c.id=next_context.fetch_add(1);c.tick=0;c.game=false;c.menu=false;c.pause_screen=false;c.announced=false;c.diag_names=0;
         c.scene_name[0]=0;c.scene_status=SceneStatus::Unknown;for(auto& value:c.scene_values)value={};
         c.scene_id=0;c.scene_serial=0;c.location=Location::Unknown;c.scene_reason=SceneReason::InvalidContext;c.scene_world=0;
     }
@@ -225,9 +232,20 @@ static void index_names(Context& c) {
             if(!c.names[j] && wanted[j].hash==h && !strcmp(wanted[j].name,s)){c.names[j]=uint16_t(c.names_done);break;}
         }
     }
-    if(!c.game && !c.menu && config.screens && c.names[main_menu_key] && member(memory,c.root,c.names[main_menu_key]).object)c.menu=true;
+    if(!c.game && !c.menu && !c.pause_screen && config.screens && c.names[main_menu_key] && member(memory,c.root,c.names[main_menu_key]).object)c.menu=true;
     if(!c.game && c.names[loader_key]) {
         auto v=member(memory,c.root,c.names[loader_key]);c.game=v.status==ReadStatus::Ok&&v.object;
+    }
+    // Pause runs in a separate VM while gameplay is suspended. Lobby and
+    // selection also bind these two sounds at the root, but only pause has
+    // both weapon text fields in its nested scripts. Stage IDs vary by mod.
+    if(!c.game && !c.menu && !c.pause_screen && config.screens && pause_keys_ready &&
+       c.names[pause_weapon_key] && c.names[pause_weapon_bg_key] &&
+       c.names[pause_toggle_key] && c.names[pause_select_key]) {
+        const auto toggle=member(memory,c.root,c.names[pause_toggle_key]);
+        const auto select=member(memory,c.root,c.names[pause_select_key]);
+        c.pause_screen=toggle.status==ReadStatus::Ok && toggle.type!=Undefined &&
+                       select.status==ReadStatus::Ok && select.type!=Undefined;
     }
 }
 static Identity* identity(Context& c,Addr object,uint32_t cookie) {
@@ -854,11 +872,11 @@ static void __fastcall hook_node(void* self,void*,float delta) {
     original_node(self,delta);
     if(scope.advanced&&c&&enabled.load(std::memory_order_relaxed)) {
         ObserveScope saved;flush_writes(*c);if(c->game){snapshot(*c,scope.start,scope.advances>1);observe_inputs(*c,false);}
-        else if(c->menu||config.paranoid){
+        else if(c->menu||c->pause_screen||config.paranoid){
             uint32_t flags=0;
-            if(c->menu){observe_camera(*c,0);observe_screen(*c,0,flags);}
+            if(c->menu||c->pause_screen){observe_camera(*c,0);observe_screen(*c,0,flags);}
             auto e=event(Kind::TickEnd,c);e.values[2]=capture(*c,member(memory,c->root,c->names[insane_key]));e.parent_call=scope.start;e.flags=flags;
-            if(c->menu){strcpy(e.name,"menu");e.location=Location::Other;}
+            if(c->menu||c->pause_screen){strcpy(e.name,c->pause_screen?"pause":"menu");e.location=Location::Other;}
             publish(e);
         }
         else if(c->tick==1 || c->tick%300==0) {auto e=event(Kind::Diagnostic,c);strcpy(e.name,"context_without_game_world");e.object=c->root;publish(e);}
@@ -879,10 +897,11 @@ static __declspec(noinline) void before_advance(void* self) {
         if(c.game)observe_inputs(c,true);
         if(config.diagnostic_properties&&!(c.diag_names&1)&&c.names_done==c.names_count){dump_properties(c,c.root,"root");c.diag_names|=1;}
         if(!c.announced){auto e=event(Kind::Context,&c);e.object=c.vm;e.cookie=c.root;e.count=c.names_count;publish(e);c.announced=true;}
-        f->boundary=keep_boundary(c.tick,c.game||c.menu,c.names_done<c.names_count,config.auxiliary_ticks);
+        const bool sampled=c.game||c.menu||c.pause_screen;
+        f->boundary=keep_boundary(c.tick,sampled,c.names_done<c.names_count,config.auxiliary_ticks);
         if(config.rng_enabled)rng_tick({c.tick,c.parent_call,c.id,true},true,f->boundary);
         if(f->boundary){
-            auto e=event(Kind::TickBegin,&c);e.qpc=f->start;e.object=c.root;e.flags=(c.game||c.menu||config.paranoid)?1:0;publish(e);
+            auto e=event(Kind::TickBegin,&c);e.qpc=f->start;e.object=c.root;e.flags=(sampled||config.paranoid)?1:0;publish(e);
         }else auxiliary_skipped.fetch_add(1,std::memory_order_relaxed);
     } else unscoped_advances.fetch_add(1);
 }

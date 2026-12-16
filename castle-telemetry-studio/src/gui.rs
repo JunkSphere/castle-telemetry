@@ -429,6 +429,7 @@ enum Work {
     Open(PathBuf, bool),
     Seek(usize),
     Ahead(usize),
+    PauseFrame(usize),
     Reference(Slot, Occupant),
     Global(usize),
     Split(PathBuf, PathBuf, u64),
@@ -451,12 +452,14 @@ enum Work {
 enum Reply {
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
+    Loaded(Arc<Info>, Option<Arc<game_font::Atlas>>, egui::Context),
     ArtworkNeeded(String),
     ArtChecked(artwork::FolderCheck),
-    ArtAttached(Arc<Info>, Box<artwork::Report>),
+    ArtAttached(Arc<Info>, Box<artwork::Report>, Option<Arc<game_font::Atlas>>, egui::Context),
     Interrupted(PathBuf, String),
     Detail(Detail, pages::Textures),
     Ahead(usize, Option<(Detail, pages::Textures)>),
+    PauseFrame(usize, Option<Detail>),
     Reference(Slot, Occupant, Arc<Detail>),
     Global(Vec<Value>),
     Done(String),
@@ -480,12 +483,11 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
             while let Ok(work) = rx.recv() {
                 let result = (|| -> anyhow::Result<Reply> {
                     Ok(match work {
-                        Work::Open(path, generate) => {
+                        Work::Open(path, use_cache) => {
                             let mut progress = |s: &str| {
                                 let _ = otx.send(Reply::Progress(s.to_owned()));
                                 ctx.request_repaint();
                             };
-                            let mut failure = None;
                             let mut next = match Session::open(&path, &mut progress) {
                                 Ok(next) => next,
                                 Err(e)
@@ -500,32 +502,27 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 }
                                 Err(e) => return Err(e),
                             };
-                            if generate && next.info.assets.is_none()
+                            if use_cache && next.info.assets.is_none()
                                 && !next.info.incomplete_container && !next.info.ticks.is_empty()
                             {
-                                // A legacy copy can omit newly supported artwork such as mounts.
-                                // Prefer the original and only fall back to a verified sibling.
-                                if let Err(err) = attach_packs(&mut next, &mut progress) {
-                                    if let Ok(Some(copy)) = file_guide::prepare_open(&path, &mut progress)
-                                        && let Ok(legacy) = Session::open(&copy, &mut progress)
-                                        && legacy.info.assets.is_some()
-                                    {
-                                        next = legacy;
-                                    } else {
-                                        failure = Some(format!("{err:#}"));
-                                    }
+                                progress("Checking for cached artwork…");
+                                if let Some((catalog, report)) = artwork::cache::lookup(
+                                    &mut next.container, &next.info.path,
+                                ) {
+                                    let info = Arc::make_mut(&mut next.info);
+                                    info.assets = Some(Arc::new(catalog));
+                                    info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
                                 }
                             }
-                            let info = game_font::on_open(&ctx, &mut next);
+                            // An inactive reader must never replace the current tab's font.
+                            let font = game_font::prepare(&ctx, &mut next);
+                            let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone());
                             cache = pages::Cache::default();
                             session = Some(next);
-                            if let Some(message) = failure {
-                                let _ = otx.send(Reply::Opened(info, None));
-                                Reply::ArtworkNeeded(message)
-                            } else {
-                                Reply::Opened(info, None)
-                            }
+                            loaded
                         }
+                        Work::PauseFrame(index) => Reply::PauseFrame(index,
+                            session.as_mut().and_then(|s| s.detail(index).ok())),
                         Work::Ahead(index) => {
                             let prepared = session.as_mut().and_then(|reader| {
                                 let detail = reader.detail(index).ok()?;
@@ -667,7 +664,8 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                             }) {
                                 Ok(report) => {
                                     cache = pages::Cache::default();
-                                    Reply::ArtAttached(game_font::on_open(&ctx, reader), Box::new(report))
+                                    let font = game_font::prepare(&ctx, reader);
+                                    Reply::ArtAttached(reader.info.clone(), Box::new(report), font, ctx.clone())
                                 }
                                 Err(e) => Reply::ArtworkNeeded(format!("{e:#}")),
                             }
@@ -788,6 +786,8 @@ pub struct App {
     tx: mpsc::SyncSender<Work>,
     rx: mpsc::Receiver<Reply>,
     busy: bool,
+    caching_art: bool,
+    skip_artwork_prompt: bool,
     status: String,
     error: bool,
     info: Option<Arc<Info>>,
@@ -854,6 +854,8 @@ impl App {
             tx,
             rx,
             busy: false,
+            caching_art: false,
+            skip_artwork_prompt: false,
             status: "Open a .cctlog or .cctpart recording".into(),
             error: false,
             info: None,
@@ -942,6 +944,7 @@ impl App {
         }
     }
     fn open(&mut self, path: PathBuf) {
+        self.skip_artwork_prompt = false;
         self.documents.loading = Some(path.clone());
         self.artwork_notice = None;
         self.log_browser = Default::default();
@@ -1022,7 +1025,7 @@ impl App {
         self.fit_camera = false;
     }
     fn poll(&mut self) {
-        while let Ok(reply) = self.rx.try_recv() {
+        while let Some(reply) = self.documents.pending.take().or_else(|| self.rx.try_recv().ok()) {
             match reply {
                 Reply::Progress(s) => self.status = s,
                 Reply::Interrupted(path, message) => {
@@ -1033,6 +1036,7 @@ impl App {
                     self.guide = Some(file_guide::Guide::recover(path));
                 }
                 Reply::ArtworkNeeded(message) => {
+                    self.caching_art = false;
                     self.busy = false;
                     self.status = "Choose whether to check local game files".into();
                     self.offer_matching_folder(&message);
@@ -1044,7 +1048,9 @@ impl App {
                         guide.checked(check);
                     }
                 }
-                Reply::ArtAttached(info, report) => {
+                Reply::ArtAttached(info, report, font, ctx) => {
+                    self.caching_art = false;
+                    game_font::restore(&ctx, font);
                     self.busy = false;
                     self.info = Some(info);
                     self.textures.clear();
@@ -1052,10 +1058,16 @@ impl App {
                     self.detail = None;
                     self.playback = Default::default();
                     self.artwork_notice = None;
-                    self.status = "Artwork loaded from packs. The recording is unchanged.".into();
+                    self.status = report.details.iter()
+                        .find(|s| s.starts_with("Artwork loaded but could not be cached."))
+                        .cloned().unwrap_or_else(|| "Artwork is cached on this computer. The recording is unchanged.".into());
                     if let Some(guide) = &mut self.guide {
                         guide.attached(report);
                     }
+                }
+                Reply::Loaded(info, font, ctx) => {
+                    game_font::restore(&ctx, font);
+                    self.documents.pending = Some(Reply::Opened(info, None));
                 }
                 Reply::Opened(info, report) => {
                     self.documents.loading = None;
@@ -1078,6 +1090,7 @@ impl App {
                     self.global_page = 0;
                     self.select_context(context);
                 }
+                Reply::PauseFrame(index, frame) => self.playback.accept_pause(index, frame),
                 Reply::Ahead(index, frame) => self.accept_ahead(index, frame),
                 Reply::Detail(d, textures) => {
                     self.busy = false;
@@ -1105,6 +1118,7 @@ impl App {
                     self.status = s;
                 }
                 Reply::Error(e) => {
+                    self.caching_art = false;
                     if let Some(guide) = &mut self.guide {
                         guide.fail(&e);
                     }
@@ -1192,7 +1206,9 @@ impl App {
                     for id in info.gameplay_contexts(){
                         let d=&info.context_details[&id];
                         let levels=d.levels.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-                        let text=if levels.is_empty(){format!("Context {id} · {} snapshots",d.snapshots)}else{format!("Context {id} · {levels}")};
+                        let text=if d.levels.len()==1 && d.levels.contains("pause") {
+                            format!("Pause menu {id} · {} frames", d.snapshots)
+                        } else if levels.is_empty(){format!("Context {id} · {} snapshots",d.snapshots)}else{format!("Context {id} · {levels}")};
                         ui.selectable_value(&mut self.context,id,text).on_hover_text(format!("{} snapshots · {} ticks with entities",d.snapshots,d.entity_ticks));
                     }
                     if aux>0 && playable>0 {
@@ -1457,7 +1473,7 @@ impl App {
             ("Camera and guides",&mut s.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
             ("Camera and guides",&mut s.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
             ("Camera and guides",&mut s.world_grid,"World grid","Draw the coordinate grid behind the scene."),
-            ("Camera and guides",&mut s.position_markers,"Position markers","Mark ground positions in the scene."),
+            ("Camera and guides",&mut s.position_markers,"Position markers","Show ground markers and the white circle around the selected entity."),
             ("Camera and guides",&mut s.offscreen_arrows,"Off-screen arrows","Point towards entities outside the view. Recorded game arrows are unaffected."),
             ("Camera and guides",&mut s.origin,"World origin (0, 0)","Mark world zero. When outside the view an arrow points toward it."),
             ("Camera and guides",&mut s.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
@@ -1486,6 +1502,7 @@ impl App {
                         "Player inputs" => "buttons controls keys",
                         "Apply body height" => "body_y elevation",
                         "Off-screen arrows" => "offscreen entities outside view",
+                        "Position markers" => "circles rings selected entity highlight",
                         _ => "",
                     },
                 ))).peekable();
@@ -1648,6 +1665,9 @@ impl App {
             scene.is_some(),
         );
         let bounds = bounds.or(screen.bounds);
+        let pause = self.playback.pause_detail(detail).map(|menu| {
+            (menu, self.world.screen(ui.ctx(), menu, bundle, &self.settings, bounds, false))
+        });
         let mut layers = rendered.world_paint().peekable();
         let level_bounds = scene.and_then(|s| {
             if let Some(w) = &s.world {
@@ -2238,6 +2258,9 @@ impl App {
             layer.draw(&painter, &transform);
         }
         screen.draw(&painter, &stationary, detail, &self.settings, &mut obstacles);
+        if let Some((menu, overlay)) = &pause {
+            overlay.draw(&painter, &stationary, menu, &self.settings, &mut obstacles);
+        }
         if !clean && let Some(scene) = scene {
             self.world
                 .guides(&painter, &transform, scene, &self.settings);
@@ -2336,8 +2359,10 @@ impl App {
                 // The screen is painted last. Only double-click may cross
                 // tabs so a full-screen tint cannot steal normal level clicks.
                 if (hud || response.double_clicked())
-                    && let Some(node) = screen.clicked(&painter, pos, &stationary)
-                    && self.world.reveal_hud(cat, detail, node, leaf, now)
+                    && let Some((source, node)) = pause.as_ref().and_then(|(menu, overlay)| {
+                        overlay.clicked(&painter, pos, &stationary).map(|index| (*menu, index))
+                    }).or_else(|| screen.clicked(&painter, pos, &stationary).map(|index| (detail, index)))
+                    && self.world.reveal_hud(cat, source, node, leaf, now)
                 {
                     self.playing = false;
                     self.held = None;
@@ -2734,9 +2759,10 @@ impl App {
             if original { self.opening.artwork=false; }
             self.open_tab(ui.ctx(), path);
             self.opening.artwork=automatic;
+            if original && self.documents.loading.is_some() { self.skip_artwork_prompt = true; }
         }
         self.pack_editor(ui.ctx());
-        self.updates.show(ui.ctx(),self.busy||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
+        self.updates.show(ui.ctx(),self.busy||self.background_loading()||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
         self.capture_details(ui.ctx());
         if self.show_help {
             egui::Window::new("Using Telemetry Studio")
@@ -2766,7 +2792,7 @@ impl App {
                     ui.label("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. If some PAKs were missing, share the copy Studio built from your verified data folder. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
                     ui.separator();
                     ui.strong("Art library");
-                    ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
+                    ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, pause menu, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
                     ui.label("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices.");
                     ui.label("In Display → Entity labels, select Show all, Hide all or individual categories. Label choices leave sprites and health bars unchanged. Click a label to change its whole category.");
                     ui.label("In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on.");
@@ -4035,17 +4061,23 @@ mod tests {
         frame(&ctx, &mut app, vec![]);
         let out = frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, label_pos(&out, "Overlays"));
-        for item in ["Show camera bounds", "Show attack hitboxes"] {
+        let melee = app.settings.styles.items[overlays::MELEE];
+        let magic = app.settings.styles.items[overlays::MAGIC];
+        for item in ["Melee", "Dashed", "Magic", "Dotted"] {
             frame(&ctx, &mut app, vec![]);
             let out = frame(&ctx, &mut app, vec![]);
+            assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                if matches!(t.galley.text(), "Show camera bounds" | "Show attack hitboxes"))));
             click(&ctx, &mut app, label_pos(&out, item));
         }
-        assert_eq!((app.settings.camera,app.settings.hitboxes), (!before.0, !before.1));
+        assert_eq!((app.settings.camera,app.settings.hitboxes), before);
+        assert!(app.settings.styles.items[overlays::MELEE] != melee);
+        assert!(app.settings.styles.items[overlays::MAGIC] != magic);
         let out = frame(&ctx, &mut app, vec![]);
-        label_pos(&out, "Show camera bounds");
+        label_pos(&out, "Choose a style");
         click(&ctx, &mut app, Pos2::new(1100., 687.));
         let out = frame(&ctx, &mut app, vec![]);
-        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="Show camera bounds")));
+        assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="Choose a style")));
     }
     #[test]
     fn raw_reminder_can_be_suppressed_without_disabling_recovery() {
@@ -4058,7 +4090,10 @@ mod tests {
         assert!(app.artwork_notice.is_some());
         frame(&ctx,&mut app,vec![]);
         let out=frame(&ctx,&mut app,vec![]);
-        click(&ctx,&mut app,label_pos(&out,"do not show this again"));
+        label_pos(&out, "Cache artwork now?");
+        label_pos(&out, "Cache artwork now");
+        assert!(!app.caching_art);
+        click(&ctx,&mut app,label_pos(&out,"Do not ask again"));
         assert!(!app.settings.show_artwork_notice);
         let out=frame(&ctx,&mut app,vec![]);
         click(&ctx,&mut app,label_pos(&out,"Continue without artwork"));

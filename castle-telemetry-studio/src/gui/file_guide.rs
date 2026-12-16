@@ -502,6 +502,7 @@ impl App {
         recording_folder::remember(&info.path);
         self.guide = Guide::after_open(self.guide.take(), info, result);
         self.artwork_notice = (self.guide.is_none()
+            && !self.skip_artwork_prompt
             && self.settings.show_artwork_notice
             && info.assets.is_none()
             && !info.incomplete_container
@@ -961,30 +962,29 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("recording_without_art")).show(ctx, |ui| {
             ui.set_width((rect.width()-64.).clamp(160.,485.));
             ui.spacing_mut().item_spacing.y = 8.;
-            ui.heading("Recording without artwork");
+            ui.heading("Cache artwork now?");
             egui::ScrollArea::vertical().max_height((rect.height()-190.).max(80.)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                ui.label("Studio can prepare the artwork from your installed packs and keep it on this computer for faster reopening.");
+                ui.label("The first load can take a while. You can switch tabs while it runs. Your .cctlog stays unchanged.");
+                ui.small("You can also do this later in File → Auto artwork. Manage the cache in Settings → Recordings.");
                 if let Some(p) = &state.copy {
-                    ui.strong("Artwork copy found");
+                    ui.strong("Existing artwork copy");
                     Guide::path(ui, p);
-                    ui.label("Open that copy to see the level and character artwork.");
-                } else {
-                    ui.label("Choose Auto artwork… to load scenery and characters from your installed packs, or continue with gameplay data only.");
-                    ui.small("Studio caches artwork locally for faster reopening. Your .cctlog stays unchanged. Manage automatic loading and clear the cache in Settings → Recordings.");
                 }
             });
             ui.separator();
-            if ui.checkbox(&mut hide, "do not show this again").changed() {
+            if ui.checkbox(&mut hide, "Do not ask again").changed() {
                 self.settings.show_artwork_notice = !hide;
                 self.settings.save();
             }
             ui.horizontal_wrapped(|ui| {
-                if state.copy.is_some() {
-                    open = ui.add_enabled(!self.busy, egui::Button::new("Open artwork copy").fill(ui.visuals().selection.bg_fill)).clicked();
-                } else {
-                    build = ui.add_enabled(!self.busy,egui::Button::new("Auto artwork…")).clicked();
-                }
+                build = ui.add_enabled(!self.busy, egui::Button::new("Cache artwork now")
+                    .fill(ui.visuals().selection.bg_fill)).clicked();
                 dismiss = ui.button("Continue without artwork").clicked();
+                if state.copy.is_some() {
+                    open = ui.add_enabled(!self.busy, egui::Button::new("Open artwork copy")).clicked();
+                }
             });
         });
         if open {
@@ -992,7 +992,12 @@ impl App {
                 self.open_tab(ctx,p);
             }
         } else if build {
-            self.start_artwork();
+            self.playing = false;
+            self.held = None;
+            let path = self.info.as_ref().unwrap().path.clone();
+            self.work(Work::PackArt(path));
+            self.caching_art = self.busy;
+            if !self.caching_art { self.artwork_notice = Some(state); }
         } else if !dismiss && !modal.should_close() {
             self.artwork_notice = Some(state);
         }
@@ -1039,6 +1044,7 @@ fn artwork_match_checks_stream_and_old_and_new_folders() {
     assert_eq!(find_artwork(&raw), None);
 }
 
+#[cfg(test)]
 // Cheap edge samples suffice for offering a link. Before automatically
 // substituting a second recording, compare every compressed gameplay byte.
 fn same_gameplay(input: &Path, copy: &Path) -> std::io::Result<bool> {
@@ -1064,6 +1070,7 @@ fn same_gameplay(input: &Path, copy: &Path) -> std::io::Result<bool> {
     }
     Ok(true)
 }
+#[cfg(test)]
 pub(super) fn prepare_open(
     path: &Path,
     mut progress: impl FnMut(&str),

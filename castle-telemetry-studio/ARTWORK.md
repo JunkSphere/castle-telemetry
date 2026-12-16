@@ -4,15 +4,21 @@ Install the recorder DLL and its matching helper EXE in `CastleCrashers\plugins`
 
 Keep the regular Vanilla and mod packs in `resource_packs` beside Studio for audio, mod detection and older recordings. Put the matching Vanilla and mod **playback packs** in `resource_packs/playback`. The public 0.7.7 ZIP contains regular packs only.
 
-Use **Open recording** to choose the gameplay log. On a paired entry, choose **Open original** to skip artwork or **Open artwork copy** to open the older copy directly. You can also use **File Explorer** to open a shared file.
+Use **Open recording** to choose the gameplay log. On a paired entry, **Open original** skips artwork even if it is cached. You can also use **File Explorer** to open a shared file.
 
 ## Loading artwork
 
-Start with the original gameplay log. Studio still opens older `-art.cctlog` files, including copies in `telemetry-logs\with-artwork`. With automatic loading enabled, Studio first checks the local cache and installed playback packs. When the resources match, Studio loads artwork into the current tab and adds **0 bytes** to the log. The first load can take a while. Only if this fails does Studio try a matching older artwork copy.
+Open the original gameplay log. By default, Studio automatically uses valid local artwork when you reopen it. If there is no valid cache entry, Studio asks **Cache artwork now?**
 
-If artwork is missing, try loading it manually.
+- **Cache artwork now** prepares artwork from installed playback packs. It adds **0 bytes** to your log.
+- **Continue without artwork** opens the gameplay data. You can add artwork later.
+- **Open artwork copy** appears only when Studio finds a matching older `-art.cctlog`, including copies in `telemetry-logs\with-artwork`. Studio opens that copy only when you select it.
 
-1. Choose **File → Auto artwork** and select **Load artwork from packs**. If you already see **Check game files**, continue to the next step.
+You can switch tabs while Studio indexes a recording or prepares its artwork.
+
+### Missing artwork
+
+1. Choose **File → Auto artwork** to try your installed packs. If you already see **Check game files**, continue to the next step.
 2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.
 3. Review the SHA-256 results. Studio blocks the copy if hashes disagree or a file with a recorded hash is missing. Older logs may allow a match by name alone. Check that the game and mod versions are right before accepting those matches.
 4. Choose a new filename and select **Use this folder and build copy**. Studio rechecks the files, opens the new copy and leaves the original untouched. Where possible it links resources already in your packs and adds only the missing ones. Check the results for skipped artwork.
@@ -27,11 +33,14 @@ After a crash, wait for the game to close and choose **File → Recover log** be
 
 ## Recording preferences and storage
 
-In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts** and **Load artwork from packs when opening a recording**. Both start on for new profiles. You can also turn the reminder for recordings without artwork on or off.
+In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts**. The two artwork options are independent and both start on by default.
+
+- **Use cached artwork when opening recordings** loads existing local artwork automatically.
+- **Ask to cache artwork when none is available** shows the prompt for an uncached log.
 
 Studio keeps generated artwork in a private local cache with a **512 MiB** limit. Entries expire after **30 days**. Pause playback and wait for file operations to finish before clearing files. Release the button or move away before two seconds to cancel.
 
-- Hold **Clear artwork cache** for two seconds to free space. Open tabs, recordings and installed packs stay intact. Studio can rebuild the artwork next time.
+- Hold **Clear artwork cache** for two seconds to free space. Open tabs, recordings and installed packs stay intact. You can cache the artwork again next time.
 - **Clear telemetry logs…** permanently deletes **every file and subfolder** under the selected `telemetry-logs` folder, including artwork copies and unrelated files. The folder itself stays in place. Back up anything you want to keep, close Castle Crashers, check the displayed path and counts, tick **I confirm Castle Crashers is closed**, then hold **Permanently clear telemetry logs** for two seconds. This cannot be undone.
 
 ## Optional game startup check
@@ -50,7 +59,9 @@ An authored mask clips subsequent siblings through the specified depth. It does 
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 
-**Gameplay only** keeps the view in place. Use **Display → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone.
+**Gameplay only** keeps the view in place. Use **Display → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone. To hide the white selection circle, untick **Display → Camera and guides → Position markers**.
+
+**Art → HUD → Pause menu** lists symbols from a matching pack even for older recordings. To replay the actual in-game menus, make a new recording with **Menus and HUD** enabled (`screens=1`) under **File → Recording settings (INI)**.
 
 Open **Positions → Art library**. The panel docks on the right. Drag its left edge to resize it. The preview stays above the list. Select **Sprites** for movie clips or **Shapes** for individual pieces of vector art. You can search by name or numeric ID, including unnamed objects.
 

@@ -237,121 +237,157 @@ pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
     egui::menu::MenuButton::new("Overlays")
         .config(menu)
         .ui(ui, |ui| {
-            ui.set_min_width(245.);
             let old = s.styles.clone();
-            let switches = (
-                s.camera,
-                s.hitboxes,
-                s.geometry,
-                s.waypoints,
-                s.height_guides,
-                s.origin,
-            );
-            ui.checkbox(&mut s.hitboxes, "Show attack hitboxes");
-            ui.checkbox(&mut s.camera, "Show camera bounds");
-            ui.separator();
-            let style = &mut s.styles;
-            style.selected = style.selected.min(NAMES.len() - 1);
-            egui::ComboBox::from_id_salt("overlay_type")
-                .width(226.)
-                .selected_text(NAMES[style.selected])
-                .show_ui(ui, |ui| {
-                    for (i, label) in NAMES.iter().enumerate() {
-                        ui.selectable_value(&mut style.selected, i, *label);
-                    }
-                });
-            let id = style.selected;
-            if (1..=5).contains(&id) {
-                ui.checkbox(&mut style.enabled[id - 1], "Include this attack type");
-            } else if id >= BSP {
-                let visible = match id {
-                    BSP => &mut s.geometry,
-                    WAYPOINT => &mut s.waypoints,
-                    HEIGHT => &mut s.height_guides,
-                    _ => &mut s.origin,
-                };
-                ui.checkbox(visible, "Show this guide");
-                ui.checkbox(&mut style.custom[id - BSP], "Use custom style");
-            }
-            let st = &mut style.items[id];
-            let prev = *st;
-            let point = matches!(id, WAYPOINT | ORIGIN);
-            if id != BSP && id != HEIGHT {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut st.fill, "Fill");
-                    ui.color_edit_button_srgba_unmultiplied(&mut st.inside);
-                });
-                opacity(ui, "Fill opacity", &mut st.inside[3]);
-            }
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut st.line, "Line");
-                ui.color_edit_button_srgba_unmultiplied(&mut st.stroke);
-            });
-            opacity(ui, "Line opacity", &mut st.stroke[3]);
-            ui.add_enabled_ui(st.line, |ui| {
-                if !point {
-                    ui.horizontal(|ui| {
-                        for (p, label) in [
-                            (Pattern::Solid, "Solid"),
-                            (Pattern::Dashed, "Dashed"),
-                            (Pattern::Dotted, "Dotted"),
-                        ] {
-                            ui.selectable_value(&mut st.pattern, p, label);
-                        }
-                    });
-                }
-                ui.add(egui::Slider::new(&mut st.weight, 0.5..=8.).text("Width"));
-                if !point && st.pattern != Pattern::Solid {
-                    ui.add(egui::Slider::new(&mut st.gap, 1.0..=32.).text("Gap"));
-                    if st.pattern == Pattern::Dashed {
-                        ui.add(egui::Slider::new(&mut st.dash, 1.0..=64.).text("Dash"));
-                    }
-                }
-            });
-            if id < BSP || id == ORIGIN {
-                ui.checkbox(&mut st.label, "Show name");
-            }
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(228., 52.), egui::Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(rect, 4., Color32::from_rgb(14, 25, 36));
-            let r = rect.shrink(9.);
-            if point {
-                st.marker(p, r.center(), 10.);
-            } else if id == BSP || id == HEIGHT {
-                st.segment(p, r.left_center(), r.right_center());
-            } else {
-                st.quad(
-                    p,
-                    [
-                        r.left_top(),
-                        r.right_top(),
-                        r.right_bottom(),
-                        r.left_bottom(),
-                    ],
-                    NAMES[id],
-                );
-            }
-            if *st != prev && id >= BSP {
-                style.custom[id - BSP] = true;
-            }
-            if ui.button("Reset this style").clicked() {
-                style.items[id] = Styles::default().items[id];
-                if id >= BSP {
-                    style.custom[id - BSP] = false;
-                }
-            }
-            if style != &old
-                || switches
-                    != (
-                        s.camera,
-                        s.hitboxes,
-                        s.geometry,
-                        s.waypoints,
-                        s.height_guides,
-                        s.origin,
-                    )
-            {
+            ui.set_min_width(255.);
+            egui::ScrollArea::vertical()
+                .id_salt("overlay_editor")
+                .max_height((ui.ctx().content_rect().height() - 100.).max(100.))
+                .show(ui, |ui| editor(ui, &mut s.styles));
+            if s.styles != old {
                 s.save();
             }
         });
+}
+
+fn editor(ui: &mut egui::Ui, style: &mut Styles) {
+    ui.set_min_width(245.);
+    style.selected = style.selected.min(NAMES.len() - 1);
+    ui.strong("Choose a style");
+    // A nested ComboBox competes with the enclosing menu for popup focus.
+    // Keep all choices directly in the menu so a selection leaves it open.
+    egui::Grid::new("overlay_styles")
+        .num_columns(2)
+        .spacing([8., 2.])
+        .show(ui, |ui| {
+            for (id, name) in NAMES.into_iter().enumerate() {
+                let (section, control) = match id {
+                    MELEE..=FIRE => ("Camera and guides", "Attack hitboxes"),
+                    HEIGHT => ("Animation and height", "Height guides"),
+                    ORIGIN => ("Camera and guides", "World origin (0, 0)"),
+                    _ => ("Camera and guides", name),
+                };
+                ui.selectable_value(&mut style.selected, id, name)
+                    .on_hover_text(format!(
+                        "Edit the {name} style. Change visibility in Display → {section} → {control}."
+                    ));
+                if id % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.small("Show or hide overlays in Display.");
+    ui.separator();
+    let id = style.selected;
+    if (MELEE..=FIRE).contains(&id) {
+        ui.checkbox(&mut style.enabled[id - MELEE], "Include this attack type");
+    } else if id >= BSP {
+        ui.checkbox(&mut style.custom[id - BSP], "Use custom style");
+    }
+    let st = &mut style.items[id];
+    let prev = *st;
+    let point = matches!(id, WAYPOINT | ORIGIN);
+    if id != BSP && id != HEIGHT {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut st.fill, "Fill");
+            ui.color_edit_button_srgba_unmultiplied(&mut st.inside);
+        });
+        opacity(ui, "Fill opacity", &mut st.inside[3]);
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut st.line, "Line");
+        ui.color_edit_button_srgba_unmultiplied(&mut st.stroke);
+    });
+    opacity(ui, "Line opacity", &mut st.stroke[3]);
+    ui.add_enabled_ui(st.line, |ui| {
+        if !point {
+            ui.horizontal(|ui| {
+                for (p, label) in [
+                    (Pattern::Solid, "Solid"),
+                    (Pattern::Dashed, "Dashed"),
+                    (Pattern::Dotted, "Dotted"),
+                ] {
+                    ui.selectable_value(&mut st.pattern, p, label);
+                }
+            });
+        }
+        ui.add(egui::Slider::new(&mut st.weight, 0.5..=8.).text("Width"));
+        if !point && st.pattern != Pattern::Solid {
+            ui.add(egui::Slider::new(&mut st.gap, 1.0..=32.).text("Gap"));
+            if st.pattern == Pattern::Dashed {
+                ui.add(egui::Slider::new(&mut st.dash, 1.0..=64.).text("Dash"));
+            }
+        }
+    });
+    if id < BSP || id == ORIGIN {
+        ui.checkbox(&mut st.label, "Show name");
+    }
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(228., 52.), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 4., Color32::from_rgb(14, 25, 36));
+    let r = rect.shrink(9.);
+    if point {
+        st.marker(p, r.center(), 10.);
+    } else if id == BSP || id == HEIGHT {
+        st.segment(p, r.left_center(), r.right_center());
+    } else {
+        st.quad(
+            p,
+            [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ],
+            NAMES[id],
+        );
+    }
+    if *st != prev && id >= BSP {
+        style.custom[id - BSP] = true;
+    }
+    if ui.button("Reset this style").clicked() {
+        style.items[id] = Styles::default().items[id];
+        if id >= BSP {
+            style.custom[id - BSP] = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_picker_keeps_style_controls_separate_from_display() {
+        let ctx = egui::Context::default();
+        let mut styles = Styles::default();
+        for id in 0..NAMES.len() {
+            styles.selected = id;
+            let before = styles.clone();
+            let mut output = egui::FullOutput::default();
+            for _ in 0..2 {
+                output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 800.))),
+                        ..Default::default()
+                    },
+                    |ui| editor(ui, &mut styles),
+                );
+                output.textures_delta.clear();
+            }
+            let visible = |text: &str| output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text)
+            });
+            assert!(visible("Choose a style") && NAMES.into_iter().all(|name| visible(name)));
+            for label in ["Show attack hitboxes", "Show camera bounds", "Show this guide"] {
+                assert!(!visible(label));
+            }
+            assert!(visible("Line") && visible("Reset this style"));
+            assert_eq!(visible("Fill"), !matches!(id, BSP | HEIGHT));
+            assert_eq!(visible("Include this attack type"), (MELEE..=FIRE).contains(&id));
+            assert_eq!(visible("Use custom style"), id >= BSP);
+            assert_eq!(visible("Dashed"), !matches!(id, WAYPOINT | ORIGIN));
+            assert_eq!(visible("Show name"), id < BSP || id == ORIGIN);
+            assert!(styles == before);
+        }
+    }
 }

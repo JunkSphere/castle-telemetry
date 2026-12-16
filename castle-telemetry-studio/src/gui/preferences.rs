@@ -458,6 +458,7 @@ impl App {
             return;
         }
         let mut open = true;
+        let background_loading = self.background_loading();
         let mut save = false;
         window_size::fit(ctx,"preferences",egui::Window::new("Studio settings").collapsible(false).id(egui::Id::unique("studio_preferences"))
           .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false))
@@ -542,11 +543,11 @@ impl App {
                     ui.separator();
                     ui.heading("Artwork");
                     self.opening.options(ui, false, current);
-                    ui.checkbox(&mut self.settings.show_artwork_notice, "Show a reminder when opening a recording without artwork");
+                    ui.checkbox(&mut self.settings.show_artwork_notice, "Ask to cache artwork when none is available");
                     ui.separator();
                     ui.heading("Storage");
                     ui.label("Studio keeps up to 512 MiB of generated artwork for up to 30 days. Clearing it leaves your recordings, open tabs and installed packs intact.");
-                    self.prefs.cleanup.ui(ui, self.updates.game_plugins(), current, self.busy || self.playing);
+                    self.prefs.cleanup.ui(ui, self.updates.game_plugins(), current, self.busy || self.playing || background_loading);
                 });},
                 _=>{
                     ui.heading("Share a Studio profile");

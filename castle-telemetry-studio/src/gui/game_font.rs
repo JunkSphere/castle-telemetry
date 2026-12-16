@@ -189,24 +189,24 @@ pub(super) fn clear(ctx: &egui::Context) {
     ctx.data_mut(|data| data.remove::<Arc<Atlas>>(id()));
 }
 
-pub(super) fn install(ctx: &egui::Context, metrics: &[u8], dds: &[u8]) -> bool {
-    clear(ctx);
-    let Some(metrics) = Metrics::parse(metrics) else {
-        return false;
-    };
+fn build_atlas(ctx: &egui::Context, metrics: &[u8], dds: &[u8]) -> Option<Arc<Atlas>> {
+    let metrics = Metrics::parse(metrics)?;
     let max = ctx.input(|i| i.max_texture_side);
     if metrics.page.iter().any(|&n| n > max) {
-        return false;
+        return None;
     }
-    let Some(page) = image(dds, metrics.page) else {
-        return false;
-    };
+    let page = image(dds, metrics.page)?;
     let alpha = page.pixels().iter().map(|p| p.a()).collect();
     let texture = ctx.load_texture("screen-font", page, egui::TextureOptions::LINEAR);
-    ctx.data_mut(|data| {
-        data.insert_temp(id(), Arc::new(Atlas { metrics, texture, alpha }));
-    });
-    true
+    Some(Arc::new(Atlas { metrics, texture, alpha }))
+}
+
+#[cfg(test)]
+pub(super) fn install(ctx: &egui::Context, metrics: &[u8], dds: &[u8]) -> bool {
+    let font = build_atlas(ctx, metrics, dds);
+    let valid = font.is_some();
+    restore(ctx, font);
+    valid
 }
 
 fn layout(
@@ -528,23 +528,28 @@ fn restore_map_layout(manifest: &mut super::assets::Manifest) {
 
 /// Prepare a session's atlas once on the reader thread. An older recording
 /// may use the local desktop font and matching level PAKs if available.
-pub(super) fn on_open(ctx: &egui::Context, reader: &mut super::Session) -> Arc<super::Info> {
-    clear(ctx);
+pub(super) fn prepare(ctx: &egui::Context, reader: &mut super::Session) -> Option<Arc<Atlas>> {
     let info = Arc::make_mut(&mut reader.info);
     if let Some(assets) = info.assets.as_mut() {
         let allow_local_font = assets.linked.playback_inputs == 0;
         let manifest = &mut Arc::make_mut(assets).manifest;
         restore_map_layout(manifest);
         if let Some((metrics, dds)) = manifest.screen_font.as_ref().and_then(|s| s.unpack()) {
-            install(ctx, metrics, &dds);
+            return build_atlas(ctx, metrics, &dds);
         } else if allow_local_font
             && let Some(data) = super::file_guide::folder_for(&info.path)
             && let Some(font) = super::artwork::ScreenFont::load(&data)
             && let Some((metrics, dds)) = font.unpack()
-            && install(ctx, metrics, &dds)
+            && let Some(atlas) = build_atlas(ctx, metrics, &dds)
         {
             super::artwork::refresh_text(manifest, &data);
+            return Some(atlas);
         }
     }
+    None
+}
+
+pub(super) fn on_open(ctx: &egui::Context, reader: &mut super::Session) -> Arc<super::Info> {
+    restore(ctx, prepare(ctx, reader));
     reader.info.clone()
 }

@@ -11,6 +11,9 @@ pub(super) struct Tabs {
     slot: usize,
     scroll: bool,
     pub(super) loading: Option<PathBuf>,
+    // Keep the terminal reply in this tab until it becomes active. Applying
+    // it changes the displayed font, opening history and possibly a dialog.
+    pub(super) pending: Option<Reply>,
 }
 fn name(path: &Path) -> String {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -66,6 +69,52 @@ impl App {
             .map(|s| s.path.as_path())
             .or(self.documents.loading.as_deref())
     }
+    fn indexing(&self) -> bool {
+        // Legacy JSONL conversion writes another file. Keep its existing
+        // lock, as well as those for exports, repairs and artwork jobs.
+        self.busy && (self.caching_art || (self.info.is_none()
+            && self.documents.loading.as_deref().is_some_and(|p| {
+                !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
+            })))
+    }
+    fn background_progress(&mut self) {
+        for doc in &mut self.documents.others {
+            if !doc.indexing() || doc.documents.pending.is_some() {
+                continue;
+            }
+            while let Ok(reply) = doc.rx.try_recv() {
+                // A cached-art request can follow an outstanding frame
+                // prefetch. Neither kind of frame completes the artwork job.
+                let reply = match reply {
+                    Reply::Progress(message) => {
+                        doc.status = message;
+                        continue;
+                    }
+                    Reply::Ahead(index, frame) => {
+                        doc.accept_ahead(index, frame);
+                        continue;
+                    }
+                    Reply::PauseFrame(index, frame) => {
+                        doc.playback.accept_pause(index, frame);
+                        continue;
+                    }
+                    reply => reply,
+                };
+                match &reply {
+                    Reply::Error(message) | Reply::Interrupted(_, message) => {
+                        doc.error = true;
+                        doc.status.clone_from(message);
+                    }
+                    _ => doc.status = "Ready to view".into(),
+                }
+                doc.documents.pending = Some(reply);
+                break;
+            }
+        }
+    }
+    pub(super) fn background_loading(&self) -> bool {
+        self.documents.others.iter().any(|doc| doc.indexing() && doc.documents.pending.is_none())
+    }
     fn swap_session(&mut self, ctx: &egui::Context, mut other: App) -> App {
         self.playing = false;
         self.held = None;
@@ -105,6 +154,9 @@ impl App {
         if let Some(info) = &self.info {
             recording_folder::remember(&info.path);
         }
+        if self.indexing() {
+            self.poll();
+        }
     }
     fn close_document(&mut self, ctx: &egui::Context, at: usize) {
         let slot = self.documents.slot;
@@ -130,16 +182,14 @@ impl App {
     }
     pub(super) fn open_tab(&mut self, ctx: &egui::Context, path: PathBuf) {
         if let Some(at) = (0..=self.documents.others.len()).find(|&i| {
-            self.document(i)
-                .info
-                .as_ref()
-                .is_some_and(|f| f.path == path)
+            let doc = self.document(i);
+            (doc.info.is_some() || doc.indexing()) && doc.doc_path() == Some(path.as_path())
         }) {
             self.select_document(ctx, at, false);
             ctx.request_repaint();
             return;
         }
-        if self.info.is_some() {
+        if self.info.is_some() || self.indexing() {
             let slot = self.documents.slot;
             let previous = self.swap_session(ctx, Self::create(ctx.clone(), None, false));
             self.documents.others.insert(slot, previous);
@@ -151,12 +201,13 @@ impl App {
     }
     pub(super) fn document_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        self.background_progress();
         if self.doc_path().is_none() && self.documents.others.is_empty() {
             return;
         }
         let count = self.documents.others.len() + 1;
         let slot = self.documents.slot;
-        let unlocked = !self.busy
+        let unlocked = (!self.busy || self.indexing())
             && !self.updates.working()
             && !self.log_browser.is_open()
             && self.guide.is_none()
@@ -165,7 +216,7 @@ impl App {
         let (mut select, mut close, mut add) = (None, None, false);
         if unlocked && !ui.ctx().egui_wants_keyboard_input() {
             ui.input_mut(|input| {
-                if input.consume_key(egui::Modifiers::CTRL, egui::Key::W) {
+                if !self.busy && input.consume_key(egui::Modifiers::CTRL, egui::Key::W) {
                     close = Some(slot);
                 }
                 if input.consume_key(
@@ -183,7 +234,7 @@ impl App {
             ui.add_enabled_ui(unlocked, |ui| {
                 ui.horizontal(|ui| {
                     add = ui
-                        .button("+")
+                        .add_enabled(!self.busy, egui::Button::new("+"))
                         .on_hover_text("Open another recording in a tab")
                         .clicked();
                     ui.separator();
@@ -197,24 +248,31 @@ impl App {
                                     let path = doc.doc_path();
                                     let title =
                                         path.map(name).unwrap_or_else(|| "Recording".into());
+                                    let loading = doc.indexing() && doc.documents.pending.is_none();
+                                    let closable = !doc.busy || doc.documents.pending.is_some();
                                     ui.push_id(at, |ui| {
+                                        if loading {
+                                            ui.add(egui::Spinner::new().size(12.)).on_hover_text(&doc.status);
+                                        } else if doc.error {
+                                            ui.colored_label(ui.visuals().error_fg_color, "!").on_hover_text(&doc.status);
+                                        }
                                         let label = ui.add(
                                             egui::Button::selectable(at == slot, title).truncate(),
                                         );
                                         if label.clicked() {
                                             select = Some(at);
                                         }
-                                        if label.middle_clicked() {
+                                        if closable && label.middle_clicked() {
                                             close = Some(at);
                                         }
                                         if scroll && at == slot {
                                             label.scroll_to_me(Some(egui::Align::Center));
                                         }
                                         if let Some(p) = path {
-                                            label.on_hover_text(p.to_string_lossy());
+                                            label.on_hover_text(format!("{}\n{}", p.display(), doc.status));
                                         }
                                         if ui
-                                            .small_button("×")
+                                            .add_enabled(closable, egui::Button::new("×").small())
                                             .on_hover_text("Close recording  ·  Ctrl+W")
                                             .clicked()
                                         {
@@ -241,6 +299,96 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn indexing_tab(ctx: &egui::Context) -> (App, mpsc::Sender<Reply>) {
+        let mut app = App::from_context(ctx.clone(), None);
+        let (tx, rx) = mpsc::channel();
+        app.rx = rx;
+        app.busy = true;
+        app.documents.loading = Some("large.cctlog".into());
+        let mut ready = App::create(ctx.clone(), None, false);
+        ready.info = Some(Arc::new(Info { path: "ready.cctlog".into(), ..Default::default() }));
+        ready.cursor = 27;
+        app.documents.others.push(ready);
+        (app, tx)
+    }
+
+    #[test]
+    fn ctrl_tab_during_indexing_keeps_progress_and_defers_completion_until_selected() {
+        let ctx = egui::Context::default();
+        let (mut app, tx) = indexing_tab(&ctx);
+        app.settings.show_artwork_notice = false;
+        let mut output = ctx.run_ui(egui::RawInput {
+            modifiers: egui::Modifiers::CTRL,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        }, |ui| app.document_bar(ui));
+        output.textures_delta.clear();
+        assert_eq!(app.documents.slot, 1);
+        assert!(app.background_loading());
+        app.playing = true;
+        tx.send(Reply::Progress("Indexing tick 400".into())).unwrap();
+        app.background_progress();
+        assert_eq!(app.document(0).status, "Indexing tick 400");
+        let info = Arc::new(Info { path: "large.cctlog".into(), ..Default::default() });
+        tx.send(Reply::Loaded(info, None, ctx.clone())).unwrap();
+        app.background_progress();
+        assert!(!app.background_loading());
+        assert_eq!(app.documents.slot, 1);
+        assert!(app.playing && !app.busy && app.guide.is_none());
+        assert_eq!(app.cursor, 27);
+        assert!(app.document(0).info.is_none());
+        app.open_tab(&ctx, "large.cctlog".into());
+        assert_eq!(app.documents.others.len(), 1);
+        assert_eq!(app.documents.slot, 0);
+        assert_eq!(app.info.as_ref().unwrap().path.as_path(), Path::new("large.cctlog"));
+        assert!(!app.busy && !app.settings.show_artwork_notice);
+        assert!(!app.document(1).playing);
+        assert_eq!(app.document(1).cursor, 27);
+    }
+
+    #[test]
+    fn background_failure_belongs_only_to_its_own_tab() {
+        let ctx = egui::Context::default();
+        let (mut app, tx) = indexing_tab(&ctx);
+        app.select_document(&ctx, 1, false);
+        app.status = "Ready".into();
+        tx.send(Reply::Error("Cannot index this recording".into())).unwrap();
+        app.background_progress();
+        assert_eq!(app.status, "Ready");
+        assert!(!app.busy && !app.error && app.document(0).error);
+        app.select_document(&ctx, 0, false);
+        assert!(app.error && !app.busy && app.documents.pending.is_none());
+        assert_eq!(app.status, "Cannot index this recording");
+        app.select_document(&ctx, 1, false);
+        assert_eq!(app.cursor, 27);
+        assert!(!app.error && app.document(0).error);
+    }
+
+    #[test]
+    fn artwork_caching_can_run_in_an_inactive_recording() {
+        let ctx = egui::Context::default();
+        let (mut app, tx) = indexing_tab(&ctx);
+        app.info = Some(Arc::new(Info { path: "large.cctlog".into(), ..Default::default() }));
+        app.documents.loading = None;
+        assert!(!app.indexing());
+        app.caching_art = true;
+        assert!(app.indexing());
+        app.select_document(&ctx, 1, false);
+        tx.send(Reply::Ahead(0, None)).unwrap();
+        tx.send(Reply::PauseFrame(0, None)).unwrap();
+        tx.send(Reply::Progress("Caching artwork".into())).unwrap();
+        app.background_progress();
+        assert!(app.background_loading());
+        assert_eq!(app.document(0).status, "Caching artwork");
+        assert_eq!(app.cursor, 27);
+    }
+
     #[test]
     fn tab_state_survives_switches_and_closing_neighbours() {
         let ctx = egui::Context::default();

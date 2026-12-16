@@ -19,23 +19,29 @@ This guide covers the development version. For the public 0.7.7 release, follow 
 1. Extract the Windows ZIP to a writable folder. Keep the regular Vanilla and mod packs in `resource_packs` beside Studio. If you have the matching playback packs, put them in `resource_packs/playback`. The regular packs provide audio, mod detection and support for older recordings.
 2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
 3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. No artwork is generated when the game closes.
-4. Open Studio and select **Open recording**. Choose the original `.cctlog`. On a new profile, Studio tries to load artwork automatically. You can inspect gameplay without artwork.
+4. Open Studio and select **Open recording**. Choose the original `.cctlog`. Studio reuses cached artwork or asks if you want to prepare it.
 
 The default Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. The recorder requires the loader. Studio can open an existing session without the game installed.
 
 ## Opening recordings
 
-**Open recording** lists the game’s recordings newest first and groups matching original and artwork files. On a paired entry, choose **Open original** to skip artwork or **Open artwork copy** to open the older copy directly. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
+**Open recording** lists the game’s recordings newest first and groups matching original and artwork files. On a paired entry, **Open original** skips artwork even if it is cached. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
 
 Use **+** to open another recording in a tab. Switching tabs pauses playback. Use **Ctrl+Tab** to switch tabs, **Ctrl+Shift+Tab** to go back and **Ctrl+W** to close the active tab. Close tabs you no longer need to release their memory.
 
 ## Loading artwork
 
-Start with the original gameplay log. Studio still opens older `-art.cctlog` files, including copies in `telemetry-logs\with-artwork`. With automatic loading enabled, Studio first checks the local cache and installed playback packs. When the resources match, Studio loads artwork into the current tab and adds **0 bytes** to the log. The first load can take a while. Only if this fails does Studio try a matching older artwork copy.
+Open the original gameplay log. By default, Studio automatically uses valid local artwork when you reopen it. If there is no valid cache entry, Studio asks **Cache artwork now?**
 
-If artwork is missing, try loading it manually.
+- **Cache artwork now** prepares artwork from installed playback packs. It adds **0 bytes** to your log.
+- **Continue without artwork** opens the gameplay data. You can add artwork later.
+- **Open artwork copy** appears only when Studio finds a matching older `-art.cctlog`, including copies in `telemetry-logs\with-artwork`. Studio opens that copy only when you select it.
 
-1. Choose **File → Auto artwork** and select **Load artwork from packs**. If you already see **Check game files**, continue to the next step.
+You can switch tabs while Studio indexes a recording or prepares its artwork.
+
+### Missing artwork
+
+1. Choose **File → Auto artwork** to try your installed packs. If you already see **Check game files**, continue to the next step.
 2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.
 3. Review the SHA-256 results. Studio blocks the copy if hashes disagree or a file with a recorded hash is missing. Older logs may allow a match by name alone. Check that the game and mod versions are right before accepting those matches.
 4. Choose a new filename and select **Use this folder and build copy**. Studio rechecks the files, opens the new copy and leaves the original untouched. Where possible it links resources already in your packs and adds only the missing ones. Check the results for skipped artwork.
@@ -44,11 +50,14 @@ After a crash, wait for the game to close and choose **File → Recover log** be
 
 ## Recording preferences and storage
 
-In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts** and **Load artwork from packs when opening a recording**. Both start on for new profiles. You can also turn the reminder for recordings without artwork on or off.
+In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts**. The two artwork options are independent and both start on by default.
+
+- **Use cached artwork when opening recordings** loads existing local artwork automatically.
+- **Ask to cache artwork when none is available** shows the prompt for an uncached log.
 
 Studio keeps generated artwork in a private local cache with a **512 MiB** limit. Entries expire after **30 days**. Pause playback and wait for file operations to finish before clearing files. Release the button or move away before two seconds to cancel.
 
-- Hold **Clear artwork cache** for two seconds to free space. Open tabs, recordings and installed packs stay intact. Studio can rebuild the artwork next time.
+- Hold **Clear artwork cache** for two seconds to free space. Open tabs, recordings and installed packs stay intact. You can cache the artwork again next time.
 - **Clear telemetry logs…** permanently deletes **every file and subfolder** under the selected `telemetry-logs` folder, including artwork copies and unrelated files. The folder itself stays in place. Back up anything you want to keep, close Castle Crashers, check the displayed path and counts, tick **I confirm Castle Crashers is closed**, then hold **Permanently clear telemetry logs** for two seconds. This cannot be undone.
 
 ## Recording settings
@@ -76,7 +85,7 @@ Set `enabled=1` to record again on the next launch. This does not change existin
 
 In the **Sounds** panel, select a sound and use **Up** or **Down** to preview neighbouring sounds while paused. Untick a sound to mute it during playback. **All** changes every sound in the filtered list. Clear the search and filters first to change the whole list.
 
-Enable **Sound playback** and **Match speed and pitch** to play music and effects at the timeline speed. Slow playback lowers the pitch and fast playback raises it. This option is off by default. Previews always play at 1×.
+Enable **Sound playback** and **Match speed and pitch** to play music and effects at the timeline speed. Slow playback lowers the pitch and fast playback raises it. This option is off by default. Previews always play at 1×. Sound preferences are saved automatically.
 
 **Fit camera** follows and clips to the recorded camera. Empty margins preserve the aspect ratio. Drag or zoom to return to free movement.
 
@@ -84,7 +93,9 @@ In **Display → Entity labels**, choose **Show all**, **Hide all** or tick indi
 
 Expand **Splash magic** or another display category to show or hide individual recorded types. Turning the category off and back on selects every type.
 
-Select **Hitbox targets** to find the previous or next tick with an attack check. Enable **Show attack hitboxes** and turn off **Gameplay only** to see the bounds. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
+In **Display → Camera and guides**, tick **Camera bounds** or **Attack hitboxes** to show them. Turn off **Gameplay only** to see your selected overlays.
+
+Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
 Use **Maximise window** for long lists. **Restore window size** returns to the previous dimensions and keeps your settings. **Settings → Defaults** shows current and default values. Tick **Changed only** to review your changes. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
 
@@ -111,13 +122,15 @@ Above the Positions view, **Gameplay only** hides Studio annotations while keepi
 
 The item wheel and HUD use the values captured from the game’s text fields on that tick. A missing reading leaves the field blank. You can check inventory and other internal attributes in **Inspect**. The optional **HP telemetry overlay** shows internal health separately.
 
-**Overlays** stays open while you change several options. Click outside to close it. Sound preferences are saved automatically.
+Open **Overlays** and choose a style, such as **Melee**. Adjust its colours, line pattern and fill using the preview. Select another style to keep editing, or click outside the menu to close it.
 
 ## Artwork controls
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 
-**Gameplay only** keeps the view in place. Use **Display → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone.
+**Gameplay only** keeps the view in place. Use **Display → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone. To hide the white selection circle, untick **Display → Camera and guides → Position markers**.
+
+**Art → HUD → Pause menu** lists symbols from a matching pack even for older recordings. To replay the actual in-game menus, make a new recording with **Menus and HUD** enabled (`screens=1`) under **File → Recording settings (INI)**.
 
 ## Sharing
 
