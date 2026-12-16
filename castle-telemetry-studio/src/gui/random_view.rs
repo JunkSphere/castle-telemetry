@@ -190,17 +190,21 @@ impl App {
             .selected
             .filter(|&(c, t, _)| c == d.context && t == d.tick)
             .map(|x| x.2);
-        let current = rows
+        let mut current = rows
             .iter()
             .position(|(v, _)| v["seq"].as_u64() == selected)
             .unwrap_or_default();
         if rows.is_empty() {
             ui.weak("No matching entries on this tick. Try Draws, All or Next roll.");
         }
-        egui::ScrollArea::vertical()
-            .id_salt("roll_rows")
-            .max_height((ui.available_height() * 0.45).max(75.))
-            .show_rows(ui, 22., rows.len(), |ui, range| {
+        const LIST: &str = "roll_rows";
+        let moved = list_focus::moved(ui.ctx(), LIST, Some(current), rows.len());
+        if let Some(i) = moved {
+            current = i;
+            p.selected = Some((d.context, d.tick, rows[i].0["seq"].as_u64().unwrap_or_default()));
+        }
+        let scroll = egui::ScrollArea::vertical().max_height((ui.available_height() * 0.45).max(75.));
+        inspect::arrow_rows(ui, LIST, scroll, 22., rows.len(), moved, |ui, range| {
                 for i in range {
                     let (v, name) = &rows[i];
                     if ui
@@ -214,6 +218,8 @@ impl App {
                         .on_hover_text(name)
                         .clicked()
                     {
+                        list_focus::claim(ui.ctx(), LIST);
+                        current = i;
                         p.selected = Some((d.context, d.tick, v["seq"].as_u64().unwrap_or(0)));
                     }
                 }
@@ -233,6 +239,7 @@ impl App {
                 if v["call_id"].as_u64().is_some_and(|c|c!=0){
                     for item in &d.rng{
                         if item["call_id"]==v["call_id"]&&item["seq"]!=v["seq"]&&matches!(item["event"].as_str(),Some("rng_draw"|"rng_random_n"))&&ui.link(describe(item,d)).clicked(){
+                            list_focus::claim(ui.ctx(), LIST);
                             p.selected=Some((d.context,d.tick,item["seq"].as_u64().unwrap_or(0)));
                             p.mode=if item["event"]=="rng_draw"{1}else{0};self.event_search.clear();
                         }

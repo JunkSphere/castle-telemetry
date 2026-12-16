@@ -170,8 +170,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Camera", "pan_right", "Pan right"),
     ("Camera", "pan_up", "Pan up"),
     ("Camera", "pan_down", "Pan down"),
-    ("Library", "art_up", "Previous symbol or sound"),
-    ("Library", "art_down", "Next symbol or sound"),
+    ("Lists", "art_up", "Previous visible row in the selected list"),
+    ("Lists", "art_down", "Next visible row in the selected list"),
     ("Library", "art_play", "Play or pause artwork, preview a sound"),
     ("Art", "art_back", "Preview previous frame"),
     ("Art", "art_next", "Preview next frame"),
@@ -234,6 +234,8 @@ pub(super) struct Dialog {
     pub notice: String,
     tab: usize,
     pub(super) listen: Option<String>,
+    selected_command: Option<String>,
+    command_window: Option<(f32, f32)>,
     search: String,
     applied: Option<Palette>,
     pub(super) zoom_preview: Option<f32>,
@@ -260,7 +262,7 @@ struct Palette {
 pub(super) fn rgb([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
-fn chord(key: egui::Key, mods: egui::Modifiers) -> String {
+pub(super) fn chord(key: egui::Key, mods: egui::Modifiers) -> String {
     let mut s = String::new();
     if mods.ctrl || mods.mac_cmd {
         s.push_str("Ctrl+");
@@ -700,7 +702,7 @@ impl App {
                 self.prefs.listen = None;
             }
         });
-        ui.weak("Click a shortcut, then press a key combination. Escape cancels. Reassigning a key clears the old binding.");
+        ui.weak("Select a command name to browse the list. Click its shortcut to assign a key combination. Escape cancels. Reassigning a key clears the old binding.");
         let mut rows = commands(&self.reference_fields);
         // A profile can contain a shortcut for a mod field absent from this
         // recording. Keep the binding accessible so it can still be cleared.
@@ -715,15 +717,24 @@ impl App {
             .filter(|(key, name)| (!self.prefs.assigned_only || self.settings.ui.bindings.contains_key(key)) && attributes::matches_words(&self.prefs.search, name))
             .collect();
         let bindings = &reset::settings().ui.bindings;
-        egui::ScrollArea::vertical()
+        let selected = rows.iter().position(|(key, _)| self.prefs.selected_command.as_ref() == Some(key));
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt(("commands", &self.prefs.search, self.prefs.assigned_only))
-            .auto_shrink([false; 2])
+            .auto_shrink([false; 2]);
+        if let Some(next) = list_focus::moved(ui.ctx(), "command-list", selected, rows.len()) {
+            self.prefs.selected_command = Some(rows[next].0.clone());
+            let pitch = 24. + ui.spacing().item_spacing.y;
+            let (offset, height) = self.prefs.command_window.unwrap_or((0., ui.available_height()));
+            scroll = scroll.vertical_scroll_offset(list_focus::reveal(next, pitch, offset, height));
+        }
+        let area = scroll
             .show_rows(ui, 24., rows.len(), |ui, range| {
                 for i in range {
                     let (key, title) = rows[i];
                     ui.push_id(key, |ui| {
                         ui.horizontal(|ui| {
                             let listening = self.prefs.listen.as_ref() == Some(key);
+                            let mut select = false;
                             let value = self
                                 .settings
                                 .ui
@@ -744,12 +755,14 @@ impl App {
                                 .clicked()
                             {
                                 self.prefs.listen = Some(key.clone());
+                                select = true;
                                 self.prefs.notice.clear();
                                 ui.ctx().memory_mut(|m| m.stop_text_input());
                             }
                             if ui.small_button("Clear").clicked() {
                                 self.settings.ui.bindings.remove(key);
                                 self.prefs.listen = None;
+                                select = true;
                             }
                             let original = bindings.get(key);
                             if reset::button(
@@ -757,6 +770,7 @@ impl App {
                                 original != self.settings.ui.bindings.get(key),
                                 original.map_or("Unassigned", String::as_str),
                             ) {
+                                select = true;
                                 if let Some(default) = original {
                                     if let Some(old) = bind(&mut self.settings.ui.bindings, key, default.clone()) {
                                         self.prefs.notice = format!("Restored {default}. Cleared it from {old}.");
@@ -766,12 +780,23 @@ impl App {
                                 }
                                 self.prefs.listen = None;
                             }
-                            ui.add(egui::Label::new(title.as_str()).truncate())
-                                .on_hover_text(title);
+                            let selected = self.prefs.selected_command.as_ref() == Some(key);
+                            if ui.add(egui::Button::selectable(selected, title.as_str()).truncate())
+                                .on_hover_text(title)
+                                .clicked()
+                            {
+                                self.prefs.listen = None;
+                                select = true;
+                            }
+                            if select {
+                                self.prefs.selected_command = Some(key.clone());
+                                list_focus::claim(ui.ctx(), "command-list");
+                            }
                         });
                     });
                 }
             });
+        self.prefs.command_window = Some((area.state.clamped_offset().y, area.inner_rect.height()));
     }
 }
 
@@ -843,10 +868,12 @@ impl App {
                     if let Some((cmd, _)) =
                         self.settings.ui.bindings.iter().find(|(_, v)| **v == code)
                     {
-                        if cmd.starts_with("art_") && (!self.world.open || self.tab != 0) {
+                        if matches!(cmd.as_str(), "art_up" | "art_down")
+                            || cmd.starts_with("art_") && (!self.world.open || self.tab != 0)
+                        {
                             return true;
                         }
-                        if !repeat || matches!(cmd.as_str(), "art_up" | "art_down") {
+                        if !repeat {
                             pressed.push((cmd.clone(), *key, *modifiers));
                         }
                         return false;

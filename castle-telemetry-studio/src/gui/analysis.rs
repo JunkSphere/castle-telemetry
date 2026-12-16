@@ -1,6 +1,13 @@
 use super::*;
+mod combined;
 use castle_telemetry_studio::analysis::{Instance, NAME, Report};
-fn critical_hits(ui: &mut egui::Ui, report: &Report, model: bool, coherent: bool) {
+fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, coherent: bool) {
+    if ui.add_enabled(!report.players.is_empty(), egui::Button::new("Copy table"))
+        .on_hover_text("Copy this session’s critical hits and verification results to the clipboard.")
+        .clicked()
+    {
+        ui.ctx().copy_text(combined::copy_critical(report, ctx, model && coherent));
+    }
     if !model {
         ui.label("Recorded crit indicators only. No recognised damage rule and weapon table for this source.");
     } else if !coherent {
@@ -133,16 +140,18 @@ pub(super) struct Window {
     kind: Kind,
     reference: castle_telemetry_studio::reference::Select,
     open: bool,
-    all: bool,
     confirmed: bool,
     spawned_only: bool,
-    start: u64,
-    end: u64,
-    cache: Option<(u32, u64, u64, Report)>,
+    selected_handoff: Option<usize>,
+    reports: BTreeMap<u32, SessionReport>,
+    drops: DropFilter,
+    coherence: coherence::Check,
+}
+#[derive(Default)]
+struct SessionReport {
+    cache: Option<(u64, u64, Report, bool)>,
     items: DropView,
     gear: equipment::Panel,
-    coherent: bool,
-    coherence: coherence::Check,
 }
 fn display(n: Option<f64>) -> String {
     n.map_or_else(
@@ -156,7 +165,7 @@ fn display(n: Option<f64>) -> String {
         },
     )
 }
-fn combat(ui: &mut egui::Ui, r: &Report, zero: bool, direct: bool) {
+fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
     let mut grid = vec![
         if zero {
             vec!["Player", "At 0 HP", "0 → 0 ticks", "Raw dealt"]
@@ -201,7 +210,7 @@ fn combat(ui: &mut egui::Ui, r: &Report, zero: bool, direct: bool) {
         if ui.button("Copy table").clicked() {
             ui.ctx().copy_text(
                 grid.iter()
-                    .map(|r| r.join("\t"))
+                    .enumerate().map(|(i, r)| format!("{}\t{}", if i == 0 { "Context".into() } else { ctx.to_string() }, r.join("\t")))
                     .collect::<Vec<_>>()
                     .join("\n"),
             )
@@ -270,14 +279,14 @@ struct MatchRow<'a> {
     last: u64,
 }
 impl Window {
-    fn match_row<'a>(&self, event: &'a Instance, context: u32) -> Option<MatchRow<'a>> {
+    fn match_row<'a>(&self, event: &'a Instance, context: u32, scope: scope::Choice) -> Option<MatchRow<'a>> {
         if self.confirmed && !event.verified {
             return None;
         }
-        let (first, last) = if self.all {
+        let (first, last) = if scope.all {
             (event.start, event.end)
         } else {
-            event.active_ticks(context, self.start, self.end, self.spawned_only)?
+            event.active_ticks(context, scope.start, scope.end, self.spawned_only)?
         };
         Some(MatchRow { event, first, last })
     }
@@ -391,20 +400,7 @@ impl App {
         }
     }
     fn activate_analysis(&mut self, kind: Kind) {
-        let info = self.info.as_ref().unwrap();
-        let s = self
-            .scenes
-            .iter()
-            .find(|s| s.start <= self.cursor && self.cursor < s.end);
-        let at = |i: usize| info.ticks[self.indices[i]].tick;
-        self.analysis = Window {
-            kind,
-            open: true,
-            all: matches!(kind, Kind::Carry | Kind::Rng),
-            start: at(s.map_or(0, |s| s.start)),
-            end: at(s.map_or(self.indices.len() - 1, |s| s.end - 1)),
-            ..Default::default()
-        };
+        self.analysis = Window { kind, open: true, ..Default::default() };
     }
     pub(super) fn analysis_menu(&mut self, ui: &mut egui::Ui) {
         super::navigation::toolbar_menu(ui, "Analysis", |ui| {
@@ -437,6 +433,17 @@ impl App {
             }
         });
     }
+    // Report jumps can cross gameplay sessions or enter an auxiliary
+    // timeline. The same report, its filters and full scope stay open.
+    pub(super) fn change_report_context(&mut self, c: u32) {
+        let report = std::mem::take(&mut self.analysis);
+        let graphs = std::mem::take(&mut self.graphs);
+        let choice = self.analysis_scope;
+        self.select_context(c);
+        self.analysis = report;
+        self.graphs = graphs;
+        self.analysis_scope = choice;
+    }
     pub(super) fn analysis_window(&mut self, ui: &mut egui::Ui) {
         if !self.analysis.open || self.indices.is_empty() {
             return;
@@ -449,186 +456,153 @@ impl App {
         let s = &mut self.analysis;
         let mut open = true;
         if self.mod_choice != s.reference {
-            s.cache = None;
-            s.items.at = None;
-            s.gear.range = None;
+            s.reports.clear();
             s.reference = self.mod_choice;
         }
         let baseline = info.references.resolve(self.mod_choice);
         let a = &info.analysis;
-        let scene = self
-            .scenes
-            .iter()
-            .find(|v| v.start <= self.cursor && self.cursor < v.end);
+        let choice = &mut self.analysis_scope;
         let title = s.kind.title();
         let mut show_code = false;
         let mut rng_jump = None;
         let body = |ui: &mut egui::Ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(baseline.label());
-                ui.weak(if baseline.embedded {
-                    "Script supplied by recording"
-                } else if baseline.pack.is_none() {
-                    "Recorded fields and events only"
-                } else {
-                    "Assumed mod rules · recorded state can be incomplete"
-                });
-            });
-            if matches!(s.kind, Kind::Carry | Kind::Rng) {
+            if matches!(s.kind, Kind::Gear | Kind::Crit | Kind::Items) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut s.all, true, "Entire recording");
-                    ui.selectable_value(&mut s.all, false, "Tick range");
-                    if ui.button("Current scene").clicked()
-                        && let Some(v) = scene
-                    {
-                        s.all = false;
-                        (s.start, s.end) = (at(v.start), at(v.end - 1));
-                    }
-                    if !s.all {
-                        ui.weak(format!("Context {ctx}"));
-                    }
+                    ui.strong(baseline.label());
+                    ui.weak(if baseline.embedded {
+                        "Script supplied by recording"
+                    } else if baseline.pack.is_none() {
+                        "Recorded fields and events only"
+                    } else {
+                        "Assumed mod rules · recorded state can be incomplete"
+                    });
                 });
             }
-            if !s.all {
+            if choice.show(ui, info, &self.indices, &self.scenes, ctx, self.cursor) {
+                s.selected_handoff = None;
+            }
+            if !choice.all && choice.start > choice.end { return; }
+            if !choice.all && s.kind == Kind::Carry {
                 ui.horizontal_wrapped(|ui| {
-                    let current = self
-                        .scenes
-                        .iter()
-                        .find(|v| at(v.start) == s.start && at(v.end - 1) == s.end);
-                    egui::ComboBox::from_id_salt("analysis-visit")
-                        .selected_text(current.map_or("Custom range", |v| v.name.as_str()))
-                        .show_ui(ui, |ui| {
-                            for v in &self.scenes {
-                                let span = (at(v.start), at(v.end - 1));
-                                if ui
-                                    .selectable_label(
-                                        (s.start, s.end) == span,
-                                        format!("{}   {} – {}", v.name, span.0, span.1),
-                                    )
-                                    .clicked()
-                                {
-                                    (s.start, s.end) = span;
-                                }
-                            }
-                        });
-                    if !matches!(s.kind, Kind::Carry | Kind::Rng)
-                        && ui.button("Current scene").clicked()
-                        && let Some(v) = scene
-                    {
-                        (s.start, s.end) = (at(v.start), at(v.end - 1));
-                    }
-                    if ui.button("Whole context").clicked() {
-                        (s.start, s.end) = (at(0), at(self.indices.len() - 1));
-                    }
+                    ui.radio_value(&mut s.spawned_only, false, "Active in range")
+                        .on_hover_text("Include a strafer already affected on the first selected tick.");
+                    ui.radio_value(&mut s.spawned_only, true, "Spawned in range")
+                        .on_hover_text("Only count a replacement if it first spawned inside the selected ticks.");
                 });
-                ui.horizontal_wrapped(|ui| {
-                    let range = at(0)..=at(self.indices.len() - 1);
-                    ui.label("From");
-                    ui.add(egui::DragValue::new(&mut s.start).range(range.clone()));
-                    if ui.small_button("Start here").clicked() {
-                        s.start = at(self.cursor);
-                    }
-                    ui.label("To");
-                    ui.add(egui::DragValue::new(&mut s.end).range(range));
-                    if ui.small_button("End here").clicked() {
-                        s.end = at(self.cursor);
-                    }
-                    ui.weak("Inclusive");
-                });
-                if s.start > s.end {
-                    ui.label("The start must be at or before the end.");
-                    return;
-                }
-                if s.kind == Kind::Carry {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.radio_value(&mut s.spawned_only, false, "Active in range")
-                            .on_hover_text("Include a strafer already affected on the first selected tick.");
-                        ui.radio_value(&mut s.spawned_only, true, "Spawned in range")
-                            .on_hover_text("Only count a replacement if it first spawned inside the selected ticks.");
-                    });
-                }
             }
             ui.separator();
-            if s.kind == Kind::Gear {
-                super::mods::weapon_notice(ui, &info.references);
-                let range = if s.all {
-                    (ctx, at(0), at(self.indices.len() - 1))
-                } else {
-                    (ctx, s.start, s.end)
-                };
-                if a.limited {
-                    ui.weak("Some samples are incomplete and have been excluded.");
-                }
-                if let Some((role, tick, slot, uid)) =
-                    s.gear
-                        .show(ui, range, at(self.cursor), &a.equipment, baseline)
-                {
-                    gear_role = Some(role);
-                    jump = Some((ctx, tick, slot, uid));
-                }
-                return;
-            }
             if s.kind == Kind::Rng {
-                let scope = (!s.all).then_some((ctx, s.start, s.end));
-                rng_jump = s.coherence.show(ui, &info.coherence, scope);
+                let range = (!choice.all).then_some((ctx, choice.start, choice.end));
+                rng_jump = s.coherence.show(ui, &info.coherence, range);
                 return;
             }
-            if ui.small_button("Show / edit code").on_hover_text("Run an editable copy of this preset in the current context. The original stays unchanged.").clicked(){show_code=true;}
+            if s.kind != Kind::Gear && ui.small_button("Show / edit code")
+                .on_hover_text("Open an editable example for the same selection. Examples use recorded fields and may omit built-in reference checks.")
+                .clicked() { show_code = true; }
             if a.limited {
-                ui.colored_label(
-                    Color32::YELLOW,
-                    "Coverage limit reached. Results may be incomplete.",
-                );
-            }
-            if s.kind == Kind::Items {
-                s.items.show(
-                    ui,
-                    &a.drops,
-                    ctx,
-                    s.start,
-                    s.end,
-                    &mut jump,
-                    baseline.vanilla(),
-                );
-                return;
+                ui.colored_label(Color32::YELLOW, "Coverage limit reached. Results may be incomplete.");
             }
             if s.kind != Kind::Carry {
-                if s.cache
-                    .as_ref()
-                    .is_none_or(|(c, l, h, _)| (*c, *l, *h) != (ctx, s.start, s.end))
-                {
-                    let rules = baseline.critical();
-                    let rng = rules.is_some()
-                        && info.coherence.report(Some((ctx, s.start, s.end))).status == "Coherent";
-                    s.coherent = rng;
-                    s.cache = Some((
-                        ctx,
-                        s.start,
-                        s.end,
-                        a.checked_report(ctx, s.start, s.end, rules.filter(|_| rng)),
-                    ));
-                }
-                if s.kind == Kind::Crit {
-                    critical_hits(
-                        ui,
-                        &s.cache.as_ref().unwrap().3,
-                        baseline.critical().is_some(),
-                        s.coherent,
-                    );
+                let kind = s.kind;
+                let mut ranges = choice.ranges(info, ctx);
+                // Exclude empty contexts without assuming that every game
+                // sample lives in the recording's preferred context.
+                if kind == Kind::Gear { super::mods::weapon_notice(ui, &info.references); }
+                if kind == Kind::Items { s.drops.controls(ui); }
+                let mut gear = equipment::Totals::default();
+                let (mut count, mut total, mut fresh) = (0, 0, 0);
+                let rules = baseline.critical();
+                ranges.retain(|&(c, lo, hi)| {
+                    let result = s.reports.entry(c).or_default();
+                    match kind {
+                        Kind::Gear => {
+                            if let Some(t) = result.gear.prepare((c,lo,hi), &a.equipment, baseline) {
+                                gear += t;
+                                true
+                            } else { false }
+                        }
+                        Kind::Items => {
+                            let d = &mut result.items;
+                            d.prepare(&a.drops, c, lo, hi, baseline.vanilla(), &s.drops);
+                            total += d.report.rows.len();
+                            count += d.shown.len();
+                            fresh += d.shown.iter().filter(|&&i| d.report.rows[i].first >= lo).count();
+                            !d.report.rows.is_empty() || d.report.incomplete != 0 || d.report.hud_copies != 0
+                        }
+                        _ => {
+                            if result.cache.as_ref().is_none_or(|(l,h,_,_)| (*l,*h) != (lo,hi)) {
+                                let coherent = kind == Kind::Crit && rules.is_some()
+                                    && info.coherence.report(Some((c,lo,hi))).status == "Coherent";
+                                let report = a.checked_report(c,lo,hi,rules.filter(|_| coherent));
+                                result.cache = Some((lo,hi,report,coherent));
+                            }
+                            let report = &result.cache.as_ref().unwrap().2;
+                            !report.players.is_empty() || report.gaps != 0
+                        }
+                    }
+                });
+                if ranges.is_empty() {
+                    ui.label(match kind {
+                        Kind::Items => "No matching item observations.",
+                        Kind::Gear => "No recorded weapon intervals in this selection.",
+                        _ => "No player samples in this selection.",
+                    });
                     return;
                 }
-                combat(
-                    ui,
-                    &s.cache.as_ref().unwrap().3,
-                    s.kind == Kind::Zero,
-                    a.combat,
-                );
+                if ranges.len() > 1 {
+                    ui.strong(format!("Combined totals · {} sessions", ranges.len()));
+                    match kind {
+                        Kind::Items => {
+                            ui.label(format!("{count} of {total} drops   ·   {fresh} first seen   ·   {} already present",count-fresh));
+                        }
+                        Kind::Gear => {
+                            ui.label(format!("{} actors   ·   {} of {} intervals   ·   {} matches   ·   {} stat differences   ·   {} incomplete   ·   {} conflicts   ·   {} with different IDs",
+                                gear.actors,gear.intervals,gear.total,gear.matched,gear.different,gear.incomplete,gear.id_conflicts,gear.display_differences));
+                        }
+                        _ => {
+                            let reports: Vec<_> = ranges.iter().filter_map(|(c,_,_)| {
+                                let (_,_,r,ok) = s.reports[c].cache.as_ref()?;
+                                Some((r,*ok))
+                            }).collect();
+                            combined::combat_totals(ui, &reports, kind == Kind::Zero, kind == Kind::Crit);
+                        }
+                    }
+                }
+                for &(c,lo,hi) in &ranges {
+                    let result = s.reports.get_mut(&c).unwrap();
+                    ui.push_id(("analysis-session", c), |ui| {
+                        if ranges.len() > 1 || c != ctx {
+                            ui.separator();
+                            ui.strong(format!("Gameplay {c}   ·   ticks {lo}–{hi}"));
+                        }
+                        match kind {
+                            Kind::Gear => {
+                                let cursor = if ctx == c { at(self.cursor) } else { lo };
+                                if let Some((role, tick, slot, uid)) =
+                                    result.gear.show(ui, (c,lo,hi), cursor, &a.equipment, baseline)
+                                {
+                                    gear_role = Some(role);
+                                    jump = Some((c,tick,slot,uid));
+                                }
+                            }
+                            Kind::Items => result.items.show(ui, c, lo, &mut jump),
+                            _ => {
+                                let (_,_,r,verified) = result.cache.as_ref().unwrap();
+                                if kind == Kind::Crit {
+                                    critical_hits(ui, c, r, rules.is_some(), *verified);
+                                } else {
+                                    combat(ui, c, r, kind == Kind::Zero, a.combat);
+                                }
+                            }
+                        }
+                    });
+                }
                 return;
             }
             let rows: Vec<_> = a
                 .instances
                 .iter()
-                .filter_map(|e| s.match_row(e, ctx))
+                .filter_map(|e| s.match_row(e, ctx, *choice))
                 .collect();
             let seen = rows.iter().filter(|r| r.event.verified).count();
             ui.horizontal_wrapped(|ui| {
@@ -637,7 +611,7 @@ impl App {
                     rows.len() - seen
                 ));
                 if a.role_evidence {
-                    ui.checkbox(&mut s.confirmed, "Observed only");
+                    if ui.checkbox(&mut s.confirmed, "Observed only").changed() { s.selected_handoff = None; }
                 }
                 if ui
                     .add_enabled(!rows.is_empty(), egui::Button::new("Copy table"))
@@ -646,11 +620,24 @@ impl App {
                     ui.ctx().copy_text(table(&rows));
                 }
             });
+            if choice.all {
+                let mut counts = BTreeMap::<u32, (usize,usize)>::new();
+                for r in &rows {
+                    let pair = counts.entry(r.event.context).or_default();
+                    pair.0 += usize::from(r.event.verified);
+                    pair.1 += usize::from(!r.event.verified);
+                }
+                if counts.len() > 1 {
+                    for (c,(seen, other)) in counts {
+                        ui.label(format!("Gameplay {c}   ·   {seen} observed   ·   {other} candidates"));
+                    }
+                }
+            }
             if !a.role_evidence {
                 ui.weak("Earlier recording. Movement and slot state match, but an unseen reset between occupants is possible.");
             }
             if rows.is_empty() {
-                ui.label(if !s.all && !a.has_roles(ctx) {
+                ui.label(if !choice.all && !a.has_roles(ctx) {
                     "No usable role fields in this context."
                 } else {
                     "No matching handoffs in the selection."
@@ -660,13 +647,29 @@ impl App {
                 ui.label("A chaser or assist must move in that role, then die with wander active. A new strafer must inherit the direction on the same pooled object. The event continues until wander clears. Each qualifying successor has a separate row.");
                 ui.weak("Walk goes to the original movement. Spawn selects the strafer. Last shows the final matching tick. In range jumps to the first selected tick of a partial match. Evidence buttons can jump outside the range. A scene change or recording gap can end observation.");
             });
-            egui::ScrollArea::both()
-                .id_salt("carry-results")
+            let mut area = egui::ScrollArea::both();
+            let focus = "carry-results";
+            if let Some(i) = list_focus::moved(ui.ctx(), focus, s.selected_handoff, rows.len()) {
+                s.selected_handoff = Some(i);
+                area = area.vertical_scroll_offset((i as f32 * (80. + ui.spacing().item_spacing.y) - 110.).max(0.));
+                let e = rows[i];
+                jump = Some((e.event.context, e.first, e.event.slot, e.event.uid));
+            }
+            area.id_salt("carry-results")
                 .auto_shrink([false, false])
                 .max_height(400.)
                 .show_rows(ui, 80., rows.len(), |ui, range| {
                     for i in range {
-                        ui.push_id(i, |ui| row(ui, rows[i], &mut jump));
+                        let current = rows[i];
+                        let response = ui.push_id(i, |ui| row(ui, current, &mut jump)).response;
+                        if response.contains_pointer() && ui.input(|i| i.pointer.primary_clicked()) {
+                            s.selected_handoff = Some(i);
+                            list_focus::claim(ui.ctx(), focus);
+                            jump.get_or_insert((current.event.context, current.first, current.event.slot, current.event.uid));
+                        }
+                        if s.selected_handoff == Some(i) {
+                            ui.painter().rect_stroke(response.rect, 3., ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+                        }
                     }
                 });
         };
@@ -674,7 +677,7 @@ impl App {
         let window = if title == Kind::Gear.title() {
             window.default_size([740., 745.]).vscroll(true)
         } else {
-            window.default_width(650.)
+            window.default_width(650.).vscroll(true)
         };
         window.min_width(350.).collapsible(false).resizable(true).show(ui.ctx(), body);
         if show_code {
@@ -687,18 +690,13 @@ impl App {
                 Kind::Rng | Kind::Gear => return,
                 Kind::Carry => script::CARRY,
             };
-            let (lo, hi) = if s.all {
-                (at(0), at(self.indices.len() - 1))
-            } else {
-                (s.start, s.end)
-            };
-            self.graphs.set(src, true, lo, hi, info, ctx);
+            self.graphs.set(src, true, *choice, info, ctx);
             open = false;
         }
         self.analysis.open = open;
         if let Some((context, t, seq)) = rng_jump {
             if context != self.context {
-                self.select_context(context)
+                self.change_report_context(context);
             }
             if let Some(info) = &self.info
                 && let Ok(i) = self
@@ -716,15 +714,7 @@ impl App {
         }
         if let Some((context, t, slot, uid)) = jump {
             if context != self.context {
-                self.select_context(context);
-                self.analysis = Window {
-                    kind: Kind::Carry,
-                    open: true,
-                    all: true,
-                    start: self.info.as_ref().unwrap().ticks[self.indices[0]].tick,
-                    end: self.info.as_ref().unwrap().ticks[*self.indices.last().unwrap()].tick,
-                    ..Default::default()
-                };
+                self.change_report_context(context);
             }
             if let Some(info) = &self.info
                 && let Ok(i) = self
@@ -758,23 +748,12 @@ impl App {
 
 use castle_telemetry_studio::analysis::items;
 #[derive(Default)]
-struct DropView {
+struct DropFilter {
     first_only: bool,
     query: String,
-    at: Option<(u32, u64, u64, bool)>,
-    report: items::Report,
 }
-impl DropView {
-    fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        index: &items::Drops,
-        ctx: u32,
-        lo: u64,
-        hi: u64,
-        jump: &mut Option<(u32, u64, u64, u64)>,
-        vanilla: bool,
-    ) {
+impl DropFilter {
+    fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut self.first_only, false, "Present in range");
             ui.radio_value(&mut self.first_only, true, "First seen in range");
@@ -787,40 +766,52 @@ impl DropView {
                 self.query.clear()
             }
         });
-        let at = (ctx, lo, hi, self.first_only);
+    }
+}
+#[derive(Default)]
+struct DropView {
+    at: Option<(u32,u64,u64)>,
+    filter: Option<(bool, String)>,
+    report: items::Report,
+    shown: Vec<usize>,
+    selection: Option<usize>,
+}
+impl DropView {
+    fn prepare(&mut self, index: &items::Drops, ctx: u32, lo: u64, hi: u64,
+               vanilla: bool, filter: &DropFilter) {
+        let at = (ctx, lo, hi);
         if self.at != Some(at) {
-            self.report = index.with_reference(ctx, lo, hi, self.first_only, vanilla);
+            self.report = index.with_reference(ctx, lo, hi, false, vanilla);
             self.at = Some(at);
+            self.filter = None;
         }
+        let key = (filter.first_only, filter.query.trim().to_lowercase());
+        if self.filter.as_ref() == Some(&key) { return; }
+        self.shown = self.report.rows.iter().enumerate().filter_map(|(i,row)| {
+            if key.0 && row.first < lo { return None; }
+            if !key.1.is_empty() && !format!("{} {} {} {} {} {}", row.name, row.scene,
+                row.uid, row.origin, row.selection, row.evidence.callers.join(" "))
+                .to_lowercase().contains(&key.1) { return None; }
+            Some(i)
+        }).collect();
+        self.selection = None;
+        self.filter = Some(key);
+    }
+    fn show(&mut self, ui: &mut egui::Ui, ctx: u32, lo: u64, jump: &mut Option<Jump>) {
         let r = &self.report;
-        let query = self.query.trim().to_lowercase();
         let mut items = BTreeMap::new();
         let mut sources = BTreeMap::new();
         let mut found = Vec::new();
         let mut new = 0;
-        for row in &r.rows {
-            if !query.is_empty()
-                && !format!(
-                    "{} {} {} {} {} {}",
-                    row.name,
-                    row.scene,
-                    row.uid,
-                    row.origin,
-                    row.selection,
-                    row.evidence.callers.join(" ")
-                )
-                .to_lowercase()
-                .contains(&query)
-            {
-                continue;
-            }
+        for &i in &self.shown {
+            let row = &r.rows[i];
             new += usize::from(row.first >= lo);
             *items.entry(&row.name).or_insert(0usize) += 1;
             *sources.entry(row.origin).or_insert(0usize) += 1;
             found.push(row);
         }
         ui.horizontal_wrapped(|ui|{
-            ui.strong(format!("{} drops   ·   {new} first seen   ·   {} already present",found.len(),found.len()-new));
+            ui.strong(format!("{} of {} drops   ·   {new} first seen   ·   {} already present",found.len(),r.rows.len(),found.len()-new));
             if ui.add_enabled(!found.is_empty(),egui::Button::new("Copy table")).clicked(){
                 use std::fmt::Write;
                 let mut table=String::from("Context\tScene\tFirst seen\tLast seen\tIn range from\tIn range to\tUID\tSlot\tItem\tSource\tSelection\tActor UID\tFirst X\tFirst Y\tCalls (nearest first)\n");
@@ -862,14 +853,21 @@ impl DropView {
         });
         ui.weak("Select a tick to inspect the drop. Source comes from the checkout call chain. Unknown means the log lacks that evidence.");
         ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("drop-results")
+        let focus = ("drop-results", ctx);
+        let mut area = egui::ScrollArea::vertical();
+        if let Some(i) = list_focus::moved(ui.ctx(), focus, self.selection, found.len()) {
+            self.selection = Some(i);
+            area = area.vertical_scroll_offset((i as f32 * (64. + ui.spacing().item_spacing.y) - 100.).max(0.));
+            let d = found[i];
+            *jump = Some((ctx, d.from, d.slot, d.uid));
+        }
+        area.id_salt("drop-results")
             .max_height(360.)
             .auto_shrink([false, false])
             .show_rows(ui, 64., found.len(), |ui, range| {
                 for i in range {
                     let d = found[i];
-                    ui.push_id(i, |ui| {
+                    let response = ui.push_id(i, |ui| {
                         ui.horizontal(|ui| {
                             if ui.small_button(d.from.to_string()).clicked() {
                                 *jump = Some((ctx, d.from, d.slot, d.uid))
@@ -916,7 +914,15 @@ impl DropView {
                                 }
                             ));
                         ui.separator();
-                    });
+                    }).response;
+                    if response.contains_pointer() && ui.input(|i| i.pointer.primary_clicked()) {
+                        self.selection = Some(i);
+                        list_focus::claim(ui.ctx(), focus);
+                        jump.get_or_insert((ctx, d.from, d.slot, d.uid));
+                    }
+                    if self.selection == Some(i) {
+                        ui.painter().rect_stroke(response.rect, 3., ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+                    }
                 }
             });
     }

@@ -116,12 +116,18 @@ struct Product {
     lines: Vec<Series>,
     summaries: Vec<String>,
     marks: Vec<(u64, String)>,
+    selected_mark: Option<usize>,
+    reclaim_markers: bool,
     unknown: Vec<String>,
     samples: usize,
     lo: u64,
     hi: u64,
     context: u32,
-    source: String,
+}
+impl Product {
+    fn has_output(&self) -> bool {
+        !(self.lines.is_empty() && self.summaries.is_empty() && self.marks.is_empty())
+    }
 }
 struct Group {
     state: script::State,
@@ -129,8 +135,8 @@ struct Group {
     series: Vec<(usize, Series)>,
     accepted: usize,
 }
-struct Compute {
-    p: Program,
+struct Compute<'a> {
+    p: &'a Program,
     groups: BTreeMap<String, Group>,
     observed: BTreeSet<String>,
     data: Product,
@@ -143,7 +149,20 @@ struct Event<'a> {
     group: &'a str,
     note: &'a str,
 }
-impl Compute {
+impl<'a> Compute<'a> {
+    fn new(p: &'a Program, (context, lo, hi): GraphRange) -> Self {
+        Self {
+            p,
+            groups: BTreeMap::new(),
+            observed: BTreeSet::new(),
+            data: Product {
+                lo,
+                hi,
+                context,
+                ..Default::default()
+            },
+        }
+    }
     fn row(&mut self, e: Event<'_>, get: impl Fn(&str) -> Option<f64>) {
         let Self {
             p,
@@ -290,29 +309,20 @@ impl Progress {
         Ok(())
     }
 }
-fn run(
-    info: Arc<Info>,
-    context: u32,
-    lo: u64,
-    hi: u64,
-    src: String,
-    progress: Progress,
+type GraphRange = (u32, u64, u64);
+
+fn run_range(
+    info: &Arc<Info>,
+    (context, lo, hi): GraphRange,
+    p: &Program,
+    reader: &mut Option<Session>,
+    progress: &Progress,
 ) -> Result<Product> {
     ensure!(lo <= hi, "Start must be at or before end");
-    let p = Program::compile(&src)?;
-    let source = p.source.clone();
-    let mut calc = Compute {
-        p,
-        groups: BTreeMap::new(),
-        observed: BTreeSet::new(),
-        data: Product {
-            lo,
-            hi,
-            context,
-            source: src,
-            ..Default::default()
-        },
-    };
+    let prior = progress.done.load(Ordering::Relaxed);
+    progress.check(prior)?;
+    let source = &p.source;
+    let mut calc = Compute::new(p, (context, lo, hi));
     let ticks = &info.ticks;
     let first = ticks.partition_point(|t| (t.context, t.tick) < (context, lo));
     let last = ticks.partition_point(|t| (t.context, t.tick) <= (context, hi));
@@ -322,41 +332,40 @@ fn run(
             "tick" | "slot" | "uid" | "duration" | "seconds" | "context"
         )
     };
-    if matches!(
+    let indexed = matches!(
         source.as_str(),
         "players" | "hits" | "rolls" | "drops" | "transfers"
-    ) {
-        let expand = source == "players"
-            && calc.p.inputs().any(|k| {
-                !universal(k)
-                    && !matches!(
-                        k,
-                        "health"
-                            | "dealt"
-                            | "effective"
-                            | "damage_tick"
-                            | "hp_change"
-                            | "received"
-                            | "healed"
-                            | "bracket"
-                            | "zero_damage"
-                            | "measured"
-                            | "number_hits"
-                            | "unmeasured"
-                            | "shown"
-                    )
-            });
-        let mut reader = if expand {
-            Some(Session {
-                info: info.clone(),
-                container: container::Container::open(&info.path)?,
-            })
-        } else {
-            None
-        };
+    );
+    let expand = source == "players"
+        && calc.p.inputs().any(|k| {
+            !universal(k)
+                && !matches!(
+                    k,
+                    "health"
+                        | "dealt"
+                        | "effective"
+                        | "damage_tick"
+                        | "hp_change"
+                        | "received"
+                        | "healed"
+                        | "bracket"
+                        | "zero_damage"
+                        | "measured"
+                        | "number_hits"
+                        | "unmeasured"
+                        | "shown"
+                )
+        });
+    if (!indexed || expand) && reader.is_none() {
+        *reader = Some(Session {
+            info: info.clone(),
+            container: container::Container::open(&info.path)?,
+        });
+    }
+    if indexed {
         info.analysis
-            .visit_inputs(&source, context, lo, hi, |row| {
-                progress.check(calc.data.samples)?;
+            .visit_inputs(source, context, lo, hi, |row| {
+                progress.check(prior + calc.data.samples)?;
                 let label = if source == "drops" || source == "transfers" {
                     String::new()
                 } else {
@@ -370,7 +379,9 @@ fn run(
                     group: &label,
                     note: row.note,
                 };
-                if let Some(session) = reader.as_mut() {
+                if expand
+                    && let Some(session) = reader.as_mut()
+                {
                     let index = ticks[first..last]
                         .binary_search_by_key(&row.tick, |t| t.tick)
                         .map_err(|_| anyhow::anyhow!("Tick missing from index"))?
@@ -391,15 +402,12 @@ fn run(
                 Ok(())
             })?;
     } else {
-        let mut session = Session {
-            info: info.clone(),
-            container: container::Container::open(&info.path)?,
-        };
+        let session = reader.as_mut().context("Missing recording reader")?;
         let event = source.strip_prefix("event ");
         let kind = event.unwrap_or(if source == "rng" { "rng" } else { "input" });
         let mut last_scene = None;
         for (i, t) in ticks[first..last].iter().enumerate() {
-            progress.check(i)?;
+            progress.check(prior + calc.data.samples)?;
             let d = session
                 .chart_detail(first + i, kind)
                 .with_context(|| format!("Reading tick {}", t.tick))?;
@@ -491,11 +499,156 @@ fn run(
             }
         }
     }
-    progress.check(calc.data.samples)?;
+    progress.check(prior + calc.data.samples)?;
     Ok(calc.finish())
 }
 
-type Answer = std::result::Result<Product, String>;
+struct Results {
+    choice: scope::Choice,
+    src: String,
+    products: Vec<Product>,
+    selected: usize,
+    reveal: bool,
+    gameplay: Totals,
+}
+
+fn gameplay(info: &Info, context: u32) -> bool {
+    info.context_details
+        .get(&context)
+        .is_some_and(session::ContextDetail::gameplay)
+}
+
+#[derive(Default)]
+struct Totals {
+    contexts: usize,
+    samples: usize,
+    series: usize,
+    markers: usize,
+}
+impl Totals {
+    // Counts can be added. Custom script outputs (means, rates, tests, etc.)
+    // always belong to the individual context where they were calculated.
+    fn include(&mut self, info: &Info, out: &Product) {
+        if gameplay(info, out.context) {
+            self.contexts += 1;
+            self.samples += out.samples;
+            self.series += out.lines.len();
+            self.markers += out.marks.len();
+        }
+    }
+}
+
+fn run(
+    info: Arc<Info>,
+    choice: scope::Choice,
+    active: u32,
+    src: String,
+    progress: Progress,
+) -> Result<Results> {
+    let ranges = choice.ranges(&info, active);
+    ensure!(!ranges.is_empty(), "Choose a range with recorded ticks.");
+    let program = Program::compile(&src)?;
+    let mut reader = None;
+    let mut products = Vec::new();
+    let mut gameplay = Totals::default();
+    // One worker and reader for the whole recording, fresh history for each timeline.
+    for &range in &ranges {
+        let out = run_range(&info, range, &program, &mut reader, &progress)
+            .with_context(|| format!("Context {}", range.0))?;
+        gameplay.include(&info, &out);
+        if ranges.len() == 1 || out.has_output() {
+            products.push(out);
+        }
+    }
+    let selected = products
+        .iter()
+        .position(|p| p.context == active)
+        .unwrap_or(0);
+    Ok(Results {
+        choice,
+        src,
+        products,
+        selected,
+        reveal: true,
+        gameplay,
+    })
+}
+
+fn copy_values(products: &[Product]) -> String {
+    let mut data = String::from("context\tseries\ttick\tvalue\n");
+    for out in products {
+        for line in out.lines.iter().filter(|l| !l.hidden) {
+            for &(t, y) in &line.points {
+                if y.is_finite() {
+                    let _ = writeln!(data, "{}\t{}\t{t}\t{y}", out.context, line.name);
+                }
+            }
+        }
+    }
+    data
+}
+
+fn context_picker(ui: &mut egui::Ui, info: &Info, results: &mut Results) {
+    let total = &results.gameplay;
+    if results.choice.all && total.contexts > 1 {
+        ui.strong(format!(
+            "Combined gameplay   ·   {} sessions   ·   {} samples   ·   {} series   ·   {} markers",
+            total.contexts, total.samples, total.series, total.markers
+        ))
+        .on_hover_text(
+            "Auxiliary contexts are excluded. Each script runs independently for each session.",
+        );
+    }
+    if results.products.len() <= 1 {
+        return;
+    }
+    const ID: &str = "graph-results-contexts";
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(format!("{} contexts with results", results.products.len()));
+        if results.products.iter().any(|p| !p.lines.is_empty())
+            && ui.small_button("Copy all contexts").on_hover_text(
+                "Copy visible series in every context, including context IDs."
+            ).clicked()
+        {
+            ui.ctx().copy_text(copy_values(&results.products));
+        }
+    });
+    if let Some(index) = list_focus::moved(
+        ui.ctx(), ID, Some(results.selected), results.products.len(),
+    ) {
+        results.selected = index;
+        results.reveal = true;
+    }
+    let row = ui.spacing().interact_size.y;
+    let pitch = row + ui.spacing().item_spacing.y;
+    let mut scroll = egui::ScrollArea::vertical().id_salt(ID).max_height(4. * pitch);
+    if std::mem::take(&mut results.reveal) {
+        scroll = scroll.vertical_scroll_offset((results.selected as f32 - 1.5).max(0.) * pitch);
+    }
+    scroll.show_rows(ui, row, results.products.len(), |ui, rows| {
+        for i in rows {
+            let p = &results.products[i];
+            let kind = if gameplay(info, p.context) {
+                "Gameplay"
+            } else {
+                "Auxiliary"
+            };
+            let title = format!(
+                "{kind} {}   ·   ticks {} – {}   ·   {} samples   ·   {} series   ·   {} markers",
+                p.context, p.lo, p.hi, p.samples, p.lines.len(), p.marks.len()
+            );
+            if ui
+                .add(egui::Button::selectable(results.selected == i, title).truncate())
+                .clicked()
+            {
+                results.selected = i;
+                list_focus::claim(ui.ctx(), ID);
+            }
+        }
+    });
+}
+
+type Answer = std::result::Result<Results, String>;
 struct Job {
     progress: Progress,
     rx: mpsc::Receiver<Answer>,
@@ -509,33 +662,71 @@ impl Drop for Job {
 pub(super) struct Panel {
     open: bool,
     editor: bool,
-    lo: u64,
-    hi: u64,
     src: String,
+    draft: Option<String>,
+    review: bool,
+    choice: scope::Choice,
+    refresh: Option<Instant>,
     query: String,
     job: Option<Job>,
-    result: Option<Product>,
+    result: Option<Results>,
     notice: String,
     zero: bool,
 }
 impl Panel {
+    fn edited(&mut self) {
+        self.review = true;
+        self.job = None;
+        self.refresh = None;
+        self.result = None;
+        self.draft = Some(self.src.clone());
+        self.notice = "Code changed. Press Run to refresh.".into();
+    }
+    fn restore_draft(&mut self) {
+        if let Some(draft) = &self.draft
+            && *draft != self.src
+        {
+            self.src = draft.clone();
+            self.editor = true;
+            self.edited();
+        }
+    }
+    fn load_draft(&mut self, src: String) {
+        self.src = src;
+        self.editor = true;
+        self.edited();
+        self.notice = "Review the file, then press Run.".into();
+    }
+    fn refresh_due(&mut self, choice: scope::Choice, now: Instant) -> bool {
+        // Another report may have changed the shared range since the previous frame.
+        if choice != self.choice {
+            self.choice = choice;
+            self.job = None;
+            self.result = None;
+            if !self.review {
+                self.notice.clear();
+                self.refresh = Some(now + Duration::from_millis(250));
+            }
+        }
+        self.refresh.is_some_and(|deadline| now >= deadline)
+    }
     pub(super) fn set(
         &mut self,
         src: &str,
         editor: bool,
-        lo: u64,
-        hi: u64,
+        choice: scope::Choice,
         info: &Arc<Info>,
         context: u32,
     ) {
         self.open = true;
         self.editor = editor;
-        self.lo = lo;
-        self.hi = hi;
         self.src = src.into();
-        self.start(info, context);
+        self.start(info, context, choice);
     }
-    fn start(&mut self, info: &Arc<Info>, ctx: u32) {
+    fn start(&mut self, info: &Arc<Info>, ctx: u32, choice: scope::Choice) {
+        self.choice = choice;
+        self.review = false;
+        self.refresh = None;
         self.job = None;
         self.notice.clear();
         self.result = None;
@@ -545,11 +736,11 @@ impl Panel {
             progress: progress.clone(),
             rx,
         });
-        let (info, src, lo, hi) = (info.clone(), self.src.clone(), self.lo, self.hi);
+        let (info, src) = (info.clone(), self.src.clone());
         let handle = std::thread::Builder::new()
             .name("analysis".into())
             .spawn(move || {
-                let answer = run(info, ctx, lo, hi, src, progress).map_err(|e| format!("{e:#}"));
+                let answer = run(info, choice, ctx, src, progress).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(answer);
             });
         if let Err(e) = handle {
@@ -591,11 +782,7 @@ impl Panel {
                 let raw = assets::read_limited(&path, 65536)?;
                 Ok(String::from_utf8(raw)?)
             })() {
-                Ok(txt) => {
-                    self.src = txt;
-                    self.editor = true;
-                    self.notice = "Review the file, then press Run.".into();
-                }
+                Ok(txt) => self.load_draft(txt),
                 Err(e) => self.notice = e.to_string(),
             }
         }
@@ -611,7 +798,7 @@ fn palette(i: usize) -> Color32 {
         C[i % 9] as u8,
     ])
 }
-fn plot(ui: &mut egui::Ui, out: &mut Product, cur: u64, zero: &mut bool) -> Option<u64> {
+fn plot(ui: &mut egui::Ui, out: &mut Product, cur: Option<u64>, zero: &mut bool) -> Option<u64> {
     let mut jump = None;
     let count = out.lines.len();
     if count == 0 {
@@ -632,7 +819,7 @@ fn plot(ui: &mut egui::Ui, out: &mut Product, cur: u64, zero: &mut bool) -> Opti
         ui.weak("Hover for values  ·  Click to seek");
     });
     egui::ScrollArea::vertical()
-        .id_salt("lines")
+        .id_salt(("graph-lines", out.context))
         .max_height(76.)
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -790,7 +977,7 @@ fn plot(ui: &mut egui::Ui, out: &mut Product, cur: u64, zero: &mut bool) -> Opti
             }
         }
     }
-    for (t, c) in [(Some(cur), Color32::GRAY), (pointed, Color32::WHITE)] {
+    for (t, c) in [(cur, Color32::GRAY), (pointed, Color32::WHITE)] {
         if let Some(t) = t.filter(|t| (out.lo..=out.hi).contains(t)) {
             p.vline(x(t), axis.y_range(), Stroke::new(1., c));
         }
@@ -872,15 +1059,10 @@ impl App {
             return;
         }
         let Some(info) = &self.info else { return };
-        let scene = self
-            .scenes
-            .iter()
-            .find(|s| s.start <= self.cursor && self.cursor < s.end);
-        let lo = info.ticks[self.indices[scene.map_or(0, |s| s.start)]].tick;
-        let hi = info.ticks[self.indices[scene.map_or(self.indices.len() - 1, |s| s.end - 1)]].tick;
-        if custom && !self.graphs.src.is_empty() {
+        if custom && (!self.graphs.src.is_empty() || self.graphs.draft.is_some()) {
             self.graphs.open = true;
             self.graphs.editor = true;
+            self.graphs.restore_draft();
             return;
         }
         self.graphs.set(
@@ -890,36 +1072,30 @@ impl App {
                 script::HEALTH
             },
             custom,
-            lo,
-            hi,
+            self.analysis_scope,
             info,
             self.context,
         );
     }
     pub(super) fn graph_field(&mut self, src: &str) {
-        self.open_graph(false);
-        if let Some(info) = &self.info {
-            self.graphs.src = src.into();
-            self.graphs.start(info, self.context);
+        if let Some(info) = &self.info
+            && !self.indices.is_empty()
+        {
+            self.graphs
+                .set(src, false, self.analysis_scope, info, self.context);
         }
     }
     pub(super) fn graph_window(&mut self, ctx: &egui::Context) {
         if !self.graphs.open || self.indices.is_empty() {
             return;
         }
-        let Some(info) = &self.info else { return };
+        let Some(info) = self.info.clone() else { return };
         let context = self.context;
         let g = &mut self.graphs;
         g.poll(ctx);
-        let at = |i: usize| info.ticks[self.indices[i]].tick;
-        let bounds = at(0)..=at(self.indices.len() - 1);
-        let cur = at(self.cursor);
+        let cur = info.ticks[self.indices[self.cursor]].tick;
         let mut jump = None;
         let mut open = true;
-        let scene = self
-            .scenes
-            .iter()
-            .find(|s| s.start <= self.cursor && self.cursor < s.end);
         let mut launch = false;
         egui::Window::new("Graphs and custom analysis")
             .id(egui::Id::unique("custom-calcs"))
@@ -930,6 +1106,10 @@ impl App {
             .min_width(380.)
             .vscroll(true)
             .show(ctx, |ui| {
+                self.analysis_scope.show(
+                    ui, &info, &self.indices, &self.scenes, context, self.cursor,
+                );
+                let choice = self.analysis_scope;
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("examples")
                         .selected_text(
@@ -948,6 +1128,11 @@ impl App {
                             }
                         });
                     ui.checkbox(&mut g.editor, "Show / edit code");
+                    if g.draft.as_ref().is_some_and(|draft| *draft != g.src)
+                        && ui.button("Restore draft").clicked()
+                    {
+                        g.restore_draft();
+                    }
                     if ui.button("Open code…").clicked() {
                         g.load()
                     }
@@ -956,30 +1141,6 @@ impl App {
                     }
                     if ui.button("Copy code").clicked() {
                         ui.ctx().copy_text(g.src.clone());
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Ticks");
-                    ui.add(egui::DragValue::new(&mut g.lo).range(bounds.clone()));
-                    ui.label("to");
-                    ui.add(egui::DragValue::new(&mut g.hi).range(bounds.clone()));
-                    if ui.small_button("Start here").clicked() {
-                        g.lo = cur
-                    }
-                    if ui.small_button("End here").clicked() {
-                        g.hi = cur
-                    }
-                    if ui.small_button("Current scene").clicked()
-                        && let Some(s) = scene
-                    {
-                        g.lo = at(s.start);
-                        g.hi = at(s.end - 1);
-                        launch = true
-                    }
-                    if ui.small_button("Whole context").clicked() {
-                        g.lo = *bounds.start();
-                        g.hi = *bounds.end();
-                        launch = true
                     }
                     if ui.button("Run").clicked() {
                         launch = true
@@ -1034,18 +1195,24 @@ impl App {
                         .id_salt("analysis-code")
                         .max_height(196.)
                         .show(ui, |ui| {
-                            ui.add(
+                            if ui.add(
                                 egui::TextEdit::multiline(&mut g.src)
                                     .code_editor()
                                     .desired_rows(6)
                                     .desired_width(f32::INFINITY),
-                            );
+                            ).changed() {
+                                g.edited();
+                            }
                         });
                     help(ui, &g.src);
                 }
-                if launch {
-                    g.start(info, context);
+                if launch || g.refresh_due(choice, Instant::now()) {
+                    g.start(&info, context, choice);
                     ui.ctx().request_repaint()
+                }
+                if let Some(deadline) = g.refresh {
+                    ui.weak("Selection changed. Updating…");
+                    ui.ctx().request_repaint_after(deadline.saturating_duration_since(Instant::now()));
                 }
                 if !g.notice.is_empty() {
                     ui.label(&g.notice);
@@ -1060,13 +1227,20 @@ impl App {
                         }
                     });
                 }
-                let Some(out) = &mut g.result else { return };
-                if (out.lo, out.hi, out.context) != (g.lo, g.hi, context) || g.src != out.source {
+                let Some(results) = &mut g.result else { return };
+                if choice != results.choice || g.src != results.src {
                     ui.weak("Selection or code changed. Press Run to refresh.");
                     return;
                 }
                 ui.separator();
+                context_picker(ui, &info, results);
+                if results.products.is_empty() {
+                    ui.label("No defined results. Check the source, field, condition and range.");
+                    return;
+                }
+                let out = &mut results.products[results.selected];
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Context {}   ·   ticks {} – {}", out.context, out.lo, out.hi));
                     ui.strong(format!(
                         "{} samples   ·   {} series   ·   {} markers",
                         out.samples,
@@ -1077,19 +1251,11 @@ impl App {
                         && ui
                             .small_button("Copy values")
                             .on_hover_text(
-                                "Tab-separated series, tick and value. Gaps have no sample.",
+                                "Tab-separated context, series, tick and value. Gaps have no sample.",
                             )
                             .clicked()
                     {
-                        let mut data = String::from("series\ttick\tvalue\n");
-                        for line in out.lines.iter().filter(|l| !l.hidden) {
-                            for &(t, y) in &line.points {
-                                if y.is_finite() {
-                                    let _ = writeln!(data, "{}\t{t}\t{y}", line.name);
-                                }
-                            }
-                        }
-                        ui.ctx().copy_text(data);
+                        ui.ctx().copy_text(copy_values(std::slice::from_ref(out)));
                     }
                 });
                 if !out.unknown.is_empty() {
@@ -1098,12 +1264,12 @@ impl App {
                         out.unknown.join(", ")
                     ));
                 }
-                if out.lines.is_empty() && out.summaries.is_empty() && out.marks.is_empty() {
+                if !out.has_output() {
                     ui.label("No defined results. Check the source, field, condition and range.");
                 }
                 if !out.summaries.is_empty() {
                     egui::ScrollArea::both()
-                        .id_salt("script-results")
+                        .id_salt(("script-results", out.context))
                         .max_height(96.)
                         .show_rows(ui, 17., out.summaries.len(), |ui, rows| {
                             for i in rows {
@@ -1111,31 +1277,55 @@ impl App {
                             }
                         });
                 }
-                jump = plot(ui, out, cur, &mut g.zero);
+                let playhead = (out.context == context).then_some(cur);
+                jump = plot(ui, out, playhead, &mut g.zero).map(|tick| (out.context, tick));
                 if !out.marks.is_empty() {
-                    egui::ScrollArea::vertical()
-                        .id_salt("custom-hits")
-                        .max_height(142.)
-                        .show_rows(ui, 23., out.marks.len(), |ui, rows| {
-                            for i in rows {
-                                let (t, name) = &out.marks[i];
-                                ui.push_id(i, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button(format!("Tick {t}")).clicked() {
-                                            jump = Some(*t)
-                                        }
-                                        ui.label(name);
-                                    })
-                                });
+                    let id = ("graph-markers", out.context);
+                    // The focus dispatcher clears ownership on context changes.
+                    // Reclaim only for a user-initiated jump from this marker list.
+                    if std::mem::take(&mut out.reclaim_markers) && out.context == context {
+                        list_focus::claim(ui.ctx(), id);
+                    }
+                    let row = ui.spacing().interact_size.y;
+                    let pitch = row + ui.spacing().item_spacing.y;
+                    let mut scroll = egui::ScrollArea::vertical().id_salt(id).max_height(6. * pitch);
+                    if let Some(i) =
+                        list_focus::moved(ui.ctx(), id, out.selected_mark, out.marks.len())
+                    {
+                        out.selected_mark = Some(i);
+                        jump = Some((out.context, out.marks[i].0));
+                        scroll = scroll.vertical_scroll_offset((i as f32 - 2.5).max(0.) * pitch);
+                    }
+                    scroll.show_rows(ui, row, out.marks.len(), |ui, rows| {
+                        for i in rows {
+                            let (t, name) = &out.marks[i];
+                            let title = format!("Tick {t}   ·   {name}");
+                            let marker = egui::Button::selectable(out.selected_mark == Some(i), title);
+                            if ui
+                                .add(marker.truncate())
+                                .on_hover_text(name.as_str())
+                                .clicked()
+                            {
+                                out.selected_mark = Some(i);
+                                list_focus::claim(ui.ctx(), id);
+                                out.reclaim_markers = context != out.context;
+                                jump = Some((out.context, *t));
                             }
-                        });
+                        }
+                    });
                 }
             });
         g.open = open;
         if !open {
             g.job = None
         }
-        if let Some(t) = jump {
+        if let Some((target, t)) = jump {
+            if target != self.context {
+                self.change_report_context(target);
+                if self.indices.is_empty() {
+                    return;
+                }
+            }
             let idx = self.indices.partition_point(|i| info.ticks[*i].tick < t);
             self.cursor = idx.min(self.indices.len() - 1);
             self.playing = false;
@@ -1185,6 +1375,100 @@ mod tests {
         assert!(s.points[1].1.is_nan() && s.points[3].1.is_nan());
     }
     #[test]
+    fn whole_recording_keeps_history_and_copies_separate() {
+        let program = Program::compile("on ticks\nplot total = running(context)").unwrap();
+        let products = [2, 10].map(|context| {
+            let mut calc = Compute::new(&program, (context, 7, 8));
+            for tick in 7..=8 {
+                calc.row(Event {
+                    tick, slot: 0, uid: 0, reset: false, group: "", note: "",
+                }, |_| None);
+            }
+            calc.finish()
+        });
+        assert_eq!(products[0].lines[0].points, [(7, 2.), (8, 4.)]);
+        assert_eq!(products[1].lines[0].points, [(7, 10.), (8, 20.)]);
+        assert_eq!(
+            copy_values(&products),
+            "context\tseries\ttick\tvalue\n2\ttotal\t7\t2\n2\ttotal\t8\t4\n10\ttotal\t7\t10\n10\ttotal\t8\t20\n"
+        );
+    }
+    #[test]
+    fn gameplay_totals_exclude_auxiliary_contexts() {
+        let mut info = Info::default();
+        for context in [2, 10] {
+            info.context_details.entry(context).or_default().snapshots = 1;
+        }
+        let mut totals = Totals::default();
+        for context in [2, 9, 10] {
+            totals.include(&info, &Product {
+                context,
+                samples: context as usize,
+                lines: vec![Series::default()],
+                marks: vec![(1, "marker".into())],
+                ..Default::default()
+            });
+        }
+        assert_eq!((totals.contexts, totals.samples, totals.series, totals.markers), (2, 12, 2, 2));
+    }
+    #[test]
+    fn empty_contexts_are_skipped_and_cancellation_is_observed() {
+        let mut info = Info::default();
+        for context in [1, 2] {
+            info.ticks.push(session::Tick { context, tick: 7, ..Default::default() });
+        }
+        let info = Arc::new(info);
+        let progress = Progress::default();
+        let execute = || {
+            run(
+                info.clone(),
+                scope::Choice::default(),
+                1,
+                script::HEALTH.into(),
+                progress.clone(),
+            )
+        };
+        assert!(execute().unwrap().products.is_empty());
+        progress.stop.store(true, Ordering::Relaxed);
+        assert!(execute().is_err());
+    }
+    #[test]
+    fn file_draft_survives_repeated_graph_launches() {
+        let info = Arc::new(Info::default());
+        let mut panel = Panel::default();
+        let original = "on ticks\nplot custom_field = tick";
+        panel.load_draft(original.into());
+        assert!(panel.review && panel.job.is_none());
+        for preset in [script::HEALTH, script::DPS] {
+            panel.set(preset, false, scope::Choice::default(), &info, 1);
+            assert_eq!(panel.src, preset);
+        }
+        panel.restore_draft();
+        assert_eq!(panel.src, original);
+        assert!(panel.review && panel.editor && panel.job.is_none());
+    }
+    #[test]
+    fn range_refresh_settles_and_does_not_launch_user_edits() {
+        let mut panel = Panel::default();
+        let mut choice = scope::Choice::default();
+        let now = Instant::now();
+        choice.all = false;
+        assert!(!panel.refresh_due(choice, now));
+        choice.start = 2;
+        assert!(!panel.refresh_due(choice, now + Duration::from_millis(200)));
+        assert!(!panel.refresh_due(choice, now + Duration::from_millis(449)));
+        assert!(panel.refresh_due(choice, now + Duration::from_millis(450)));
+        panel.src = "on ticks\nplot test_value = tick".into();
+        panel.edited();
+        choice.all = true;
+        assert!(!panel.refresh_due(choice, now + Duration::from_secs(1)));
+        assert!(!panel.refresh_due(choice, now + Duration::from_secs(2)));
+        panel.src = script::HEALTH.into();
+        panel.restore_draft();
+        assert_eq!(panel.src, "on ticks\nplot test_value = tick");
+        assert!(panel.editor && panel.review && panel.refresh.is_none());
+    }
+    #[test]
     #[ignore = "Pass a local telemetry file"]
     fn local_graph() {
         let file = PathBuf::from(std::env::var_os("CT_CHART").unwrap());
@@ -1193,7 +1477,10 @@ mod tests {
         let ctx = info.preferred_context();
         let mut tests = 0;
         for (_, src) in script::PRESETS {
-            let out = run(info.clone(), ctx, 1, 30000, src.into(), Progress::default()).unwrap();
+            let out = run_range(
+                &info, (ctx, 1, 30000), &Program::compile(src).unwrap(),
+                &mut None, &Progress::default(),
+            ).unwrap();
             eprintln!(
                 "{}   samples {}   plots {}   marks {}   {:?}",
                 src.lines().next().unwrap(),
@@ -1208,13 +1495,12 @@ mod tests {
             tests += out.lines.len();
         }
         assert!(tests > 0);
-        let out = run(
-            info,
-            ctx,
-            25160,
-            25190,
-            "on ticks\nplot hp = p1.health\nplot count = entities".into(),
-            Progress::default(),
+        let out = run_range(
+            &info,
+            (ctx, 25160, 25190),
+            &Program::compile("on ticks\nplot hp = p1.health\nplot count = entities").unwrap(),
+            &mut None,
+            &Progress::default(),
         )
         .unwrap();
         assert_eq!(out.lines.len(), 2);

@@ -51,9 +51,8 @@ impl App {
                     ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(42., 100.);
                     // Consume the same customisable shortcuts as the Art list.
                     // Never carry a sound-list navigation event into Art.
-                    let step = std::mem::take(&mut self.world.library.nav_step);
                     let command = std::mem::take(&mut self.world.library.command);
-                    self.sound_library(ui, step, &command);
+                    self.sound_library(ui, &command);
                     return;
                 }
                 let Some((info, d))=self.info.as_deref().zip(self.detail.as_ref()) else {
@@ -175,7 +174,6 @@ impl Row {
 #[derive(Default)]
 pub(super) struct Library {
     command: String,
-    nav_step: isize,
     reveal: bool,
     placements: bool,
     kind: u8,
@@ -596,7 +594,18 @@ impl Browser {
         }
     }
 
+    pub(in super::super) fn art_list(&self) -> &'static str {
+        if self.hud_tab {
+            if self.pause_selected { "pause-art" } else { "hud-art" }
+        } else if self.sky_selected {
+            "sky-art"
+        } else {
+            "level-art"
+        }
+    }
+
     fn objects(&mut self, ui: &mut egui::Ui, w: &World, sample: &Sample) {
+        let list_id = self.art_list();
         let (title, slot) = if self.hud_tab && self.pause_selected {
             ("Pause menu", self.pause.slot)
         } else if self.hud_tab {
@@ -739,7 +748,7 @@ impl Browser {
         // Navigate in visible order. A search or tab change can leave the
         // old preview selected outside this list. Do not jump to another item.
         let nav = std::mem::take(&mut lib.command);
-        let step = std::mem::take(&mut lib.nav_step);
+        let step = list_focus::step(ui.ctx(), list_id);
         if let Some(selected) = lib.selected
             && let Some(current) = rows.iter().position(|r| r.selection == selected)
         {
@@ -768,10 +777,8 @@ impl Browser {
             if next != current || std::mem::take(&mut lib.reveal) {
                 picked = Some(rows[next].selection);
                 let pitch = 21. + ui.spacing().item_spacing.y;
-                let top = next as f32 * pitch;
                 let (offset, height) = lib.list_window.unwrap_or((0., ui.available_height()));
-                let offset = offset.min(top).max(top + pitch - height.max(pitch));
-                scroll = scroll.vertical_scroll_offset(offset);
+                scroll = scroll.vertical_scroll_offset(list_focus::reveal(next, pitch, offset, height));
             }
         }
         let visible = scroll
@@ -810,6 +817,7 @@ impl Browser {
                             };
                             let line = ui.add(egui::Button::selectable(selected, color).truncate());
                             if line.clicked() {
+                                list_focus::claim(ui.ctx(), list_id);
                                 picked = Some(sel);
                             }
                             if let Some(i) = r.index {
@@ -891,12 +899,7 @@ fn set_allowed(
 
 impl Browser {
     pub(in super::super) fn art_shortcut(&mut self, s: &str) {
-        let lib = self.active_library();
-        match s {
-            "art_up" => lib.nav_step = lib.nav_step.saturating_sub(1),
-            "art_down" => lib.nav_step = lib.nav_step.saturating_add(1),
-            _ => lib.command = s.into(),
-        }
+        self.active_library().command = s.into();
     }
     fn preview(&mut self, ui: &mut egui::Ui, w: &World, height: f32) {
         let now = ui.input(|i| i.time);

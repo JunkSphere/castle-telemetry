@@ -1,4 +1,5 @@
 use super::*;
+mod preload;
 use anyhow::{Result, ensure};
 use castle_telemetry_studio::audio::{Bank, Clip, Cue};
 
@@ -85,13 +86,25 @@ impl Output {
     }
 }
 
+// Resume directly from the immutable audio index instead of retaining or
+// forwarding a queue of events that could outlive a stop, seek or tab switch.
+#[derive(Clone, Copy)]
+struct Pending {
+    context: u32,
+    target: u64,
+    restart: bool,
+    consumed: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Player {
-    bank: Option<Bank>,
+    bank: Option<Bank>, // manual previews only
+    cache: preload::Cache,
+    pending: Option<Pending>,
     output: Option<Output>,
     // A token identifies a cached clip throughout this device's lifetime.
     // Never truncate the SHA-256 or derive it from the game object handle.
-    cache: BTreeMap<String, (u64, Clip)>,
+    tokens: BTreeMap<String, u64>,
     silenced: BTreeSet<String>,
     rate: Option<f32>,
     last: Option<(u32, u64)>,
@@ -142,13 +155,17 @@ fn music_loop_request(info: &Info, context: u32, tick: u64) -> Option<(u64, &Cue
 
 impl Player {
     pub(super) fn active(&self) -> bool {
-        self.last.is_some()
+        self.last.is_some() || self.waiting()
+    }
+    pub(super) fn waiting(&self) -> bool {
+        self.pending.is_some()
     }
     pub(super) fn stop(&mut self) {
         if let Some(d) = &self.output {
             d.control(0, 0, 0.)
         }
-        self.last = None
+        self.pending = None;
+        self.last = None;
     }
     fn apply(&mut self, c: &Cue, gain: f32, playback: Option<&BTreeSet<String>>) -> Result<()> {
         let key = id(c);
@@ -182,15 +199,11 @@ impl Player {
             return Ok(());
         }
         ensure!(c.linked, "Sound object had no confirmed attachment");
-        ensure!(c.id.len() == 64, "No recorded asset hash for {}", c.asset);
-        if self.bank.is_none() {
-            self.bank = Some(Bank::installed()?);
+        ensure!(identified(c), "No recorded asset hash for {}", c.asset);
+        if playback.is_none() {
+            self.cache.preview(&c.id, &mut self.bank)?;
         }
-        if !self.cache.contains_key(&c.id) {
-            let clip = self.bank.as_ref().unwrap().load(&c.id)?;
-            let asset = self.cache.len() as u64 + 1;
-            self.cache.insert(c.id.clone(), (asset, clip));
-        }
+        let clip = self.cache.get(&c.id)?;
         if self.output.is_none() {
             match Output::open() {
                 Ok(d) => self.output = Some(d),
@@ -202,14 +215,14 @@ impl Player {
         }
         let out = self.output.as_ref().unwrap();
         out.pump(gain, self.rate.unwrap_or(1.));
-        let (asset, clip) = &self.cache[&c.id];
-        out.start(
-            key,
-            c,
-            clip,
-            playback.is_some() && c.repeat,
-            if playback.is_some() { *asset } else { 0 },
-        )
+        // Live voices retain their token even when the prepared clip is evicted.
+        let asset = if playback.is_some() {
+            let next = self.tokens.len() as u64 + 1;
+            *self.tokens.entry(c.id.clone()).or_insert(next)
+        } else {
+            0
+        };
+        out.start(key, c, clip, playback.is_some() && c.repeat, asset)
     }
     fn silence_new_mutes(&mut self, muted: &BTreeSet<String>) {
         if self.silenced == *muted {
@@ -217,53 +230,83 @@ impl Player {
         }
         if let Some(out) = &self.output {
             for name in muted.difference(&self.silenced) {
-                if let Some(&(token, _)) = self.cache.get(name) {
+                if let Some(&token) = self.tokens.get(name) {
                     out.control(token, 4, 0.);
                 }
             }
         }
         self.silenced.clone_from(muted);
     }
-    pub(super) fn play(
-        &mut self,
-        info: &Info,
-        ctx: u32,
-        tick: u64,
-        settings: &Settings,
-    ) {
+    fn warm(&mut self, info: &Info, ctx: u32, tick: u64, settings: &Settings) {
+        if self.disabled || self.waiting() {
+            return;
+        }
+        // Inspect a short range in this context only. Loading a digest
+        // never schedules a voice or infers a song from a level name.
+        let ids = info.audio.range((ctx, tick)..=(ctx, tick.saturating_add(180)))
+            .flat_map(|(_, cues)| cues)
+            .take(256)
+            .filter(|cue| identified(cue) && !settings.muted_sounds.contains(&cue.id))
+            .map(|cue| cue.id.as_str());
+        self.cache.warm(ids);
+    }
+    fn dispatch(&mut self, cue: &Cue, settings: &Settings) -> bool {
+        // Output setup can fail halfway through a batch. Never park the
+        // clock on a later clip if the device is already unavailable.
+        if self.disabled {
+            return true;
+        }
+        let muted = &settings.muted_sounds;
+        // Do not stop or replace an existing voice until we can dispatch
+        // this cue. Failures are reported once at its recorded position.
+        if identified(cue) && !muted.contains(&cue.id) && !self.cache.ready(&cue.id) {
+            return false;
+        }
+        if let Err(err) = self.apply(cue, settings.audio_gain, Some(muted)) {
+            self.notice = err.to_string();
+        }
+        true
+    }
+    pub(super) fn play(&mut self, info: &Info, ctx: u32, tick: u64, settings: &Settings) {
         if self.disabled {
             return;
         }
-        let gain = settings.audio_gain;
-        let muted = &settings.muted_sounds;
-        if let Some((last, t)) = self.last
-            && (ctx != last || tick < t)
+        if self.last.is_some_and(|(last, t)| ctx != last || tick < t)
+            || self.pending.is_some_and(|p| ctx != p.context || tick < p.target)
         {
             self.stop();
         }
+        self.cache.poll();
         if let Some(d) = &self.output {
-            d.pump(gain, self.rate.unwrap_or(1.))
+            d.pump(settings.audio_gain, self.rate.unwrap_or(1.))
         }
-        let previous = self.last.map(|(_, t)| t);
-        if previous != Some(tick) {
-            // A restart needs a history scan and can synchronously load a
-            // large track. Skip both by default. The recorded start on this
-            // tick (or crossed during a dropped visual frame) still plays.
-            if previous.is_none()
-                && settings.restart_music_mid_level
-                && let Some((start, cue)) = music_loop_request(info, ctx, tick)
-                && start < tick
-                && let Err(err) = self.apply(cue, gain, Some(muted))
+        while self.last != Some((ctx, tick)) {
+            let previous = self.last.map(|(_, t)| t);
+            let mut batch = self.pending.take().unwrap_or(Pending {
+                context: ctx,
+                target: tick,
+                restart: previous.is_none() && settings.restart_music_mid_level,
+                consumed: 0,
+            });
+            if batch.restart && settings.restart_music_mid_level
+                && let Some((start, cue)) = music_loop_request(info, ctx, batch.target)
+                && start < batch.target
+                && !self.dispatch(cue, settings)
             {
-                self.notice = err.to_string();
+                self.pending = Some(batch);
+                return;
             }
-            for cue in cues_between(info, ctx, previous, tick) {
-                if let Err(err) = self.apply(cue, gain, Some(muted)) {
-                    self.notice = err.to_string();
+            batch.restart = false;
+            for cue in cues_between(info, ctx, previous, batch.target).skip(batch.consumed) {
+                if !self.dispatch(cue, settings) {
+                    self.pending = Some(batch);
+                    return;
                 }
+                batch.consumed += 1;
             }
-            self.last = Some((ctx, tick));
+            self.last = Some((ctx, batch.target));
         }
+        self.warm(info, ctx, tick.saturating_add(1), settings);
     }
 }
 // A preference belongs to the exact audio asset. Two versions can share
@@ -352,6 +395,15 @@ impl App {
             // Explicit previews have no playback cursor and stay independent.
             self.audio.stop();
         }
+        if !self.playing && self.settings.play_sounds
+            && (self.speed <= 1. || self.settings.match_sound_speed)
+            && let Some(info) = self.info.as_ref()
+            && let Some(t) = self.indices.get(self.cursor).and_then(|&i| info.ticks.get(i))
+        {
+            // Prepare the selected tick and nearby requests while paused.
+            self.audio.cache.poll();
+            self.audio.warm(info, self.context, t.tick, &self.settings);
+        }
         audible
     }
 
@@ -373,6 +425,7 @@ impl App {
             {
                 self.audio.stop();
                 self.audio.bank = None;
+                self.audio.cache.reset_source();
                 self.audio.disabled = false;
                 self.audio.notice.clear();
             }
@@ -429,7 +482,7 @@ impl App {
             &mut self.settings.restart_music_mid_level,
             d.restart_music_mid_level,
             "Restart music mid-level",
-        ).on_hover_text("When starting or resuming playback after a loop began, play it from the beginning. Loading a track can briefly slow playback. Leave this off to hear music only when playback reaches a recorded start.");
+        ).on_hover_text("When starting or resuming playback after a loop began, play it from the beginning. Studio waits for the track if it is still loading. Leave this off to hear music only when playback reaches a recorded start.");
         if self.settings.play_sounds && self.settings.match_sound_speed {
             ui.weak(format!("Music and effects play at {}× with pitch changes.", self.speed));
         } else if self.settings.play_sounds && self.speed > 1. {
@@ -955,7 +1008,7 @@ impl SoundList {
     }
 }
 impl App {
-    pub(super) fn sound_library(&mut self, ui: &mut egui::Ui, step: isize, command: &str) {
+    pub(super) fn sound_library(&mut self, ui: &mut egui::Ui, command: &str) {
         if self.info.is_none() || self.indices.get(self.cursor).is_none() {
             ui.weak("Open a recording and choose a tick.");
             return;
@@ -1023,6 +1076,10 @@ impl App {
         let mut preview = None;
         let mut stop_preview = false;
         let mut jump = None;
+        let step = list_focus::step(ui.ctx(), "sound-library");
+        if step != 0 {
+            list.focused = true;
+        }
         let next_row = list.navigate(&visible, step);
         if defaults::checkbox(
             ui,
@@ -1030,9 +1087,10 @@ impl App {
             defaults::settings().sound_key_preview,
             "Preview on ↑ / ↓",
         )
-        .on_hover_text("While paused, select a row and use Up or Down to hear the next sound. The Art list navigation keys also apply here.")
+        .on_hover_text("While paused, select a row and use the list navigation shortcuts to hear the next sound.")
         .changed() && list.selected.is_some() {
             list.focused = true;
+            list_focus::claim(ui.ctx(), "sound-library");
         }
         if let Some(i) = list.selected
             && let Some(r) = list.rows.get(i)
@@ -1071,6 +1129,7 @@ impl App {
                 {
                     preview = Some(r.cue.clone());
                     list.focused = true;
+                    list_focus::claim(ui.ctx(), "sound-library");
                 }
                 for (name, to) in [("Previous", prev), ("Next", next)] {
                     if ui
@@ -1105,10 +1164,9 @@ impl App {
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(next) = next_row {
             let pitch = height + ui.spacing().item_spacing.y;
-            let top = next as f32 * pitch;
             let (offset, window) = list.list_window.unwrap_or((0., ui.available_height()));
             scroll =
-                scroll.vertical_scroll_offset(offset.min(top).max(top + pitch - window.max(pitch)));
+                scroll.vertical_scroll_offset(list_focus::reveal(next, pitch, offset, window));
         } else if reset_scroll {
             scroll = scroll.vertical_scroll_offset(0.);
         }
@@ -1138,6 +1196,7 @@ impl App {
                                 {
                                     list.selected = Some(idx);
                                     list.focused = true;
+                                    list_focus::claim(ui.ctx(), "sound-library");
                                 }
                             })
                         });
