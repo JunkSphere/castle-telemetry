@@ -853,9 +853,7 @@ impl App {
                     }
                 }
                 s if s.starts_with("label.") => {
-                    if !self.settings.hidden_labels.remove(&s[6..]) {
-                        self.settings.hidden_labels.insert(s[6..].into());
-                    }
+                    self.settings.toggle_label_type(&s[6..]);
                 }
                 "mute_audio" => {self.settings.play_sounds ^= true; self.audio.stop();},
                 s if s.starts_with("tab") => {
@@ -928,6 +926,7 @@ const TOGGLES: &[&str] = &[
     "origin",
     "world_grid",
     "position_markers",
+    "offscreen_arrows",
     "view_legend",
     "artwork",
     "sky",
@@ -961,7 +960,7 @@ impl Settings {
         self.reset_type_filter(action);
         match action {
             "gameplay_only" => self.gameplay_only ^= true,
-            "hide_labels" => self.hide_labels ^= true,
+            "hide_labels" => self.toggle_all_labels(),
             "players" => self.players ^= true,
             "enemies" => self.enemies ^= true,
             "allies" => self.allies ^= true,
@@ -982,6 +981,7 @@ impl Settings {
             "origin" => self.origin ^= true,
             "world_grid" => self.world_grid ^= true,
             "position_markers" => self.position_markers ^= true,
+            "offscreen_arrows" => self.offscreen_arrows ^= true,
             "view_legend" => self.view_legend ^= true,
             "artwork" => self.artwork ^= true,
             "sky" => self.sky ^= true,

@@ -15,6 +15,8 @@ use std::{
 pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art_pack: Option<crate::vanilla::Edition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<crate::artwork::Playback>,
     pub version: u32,
     // Only localization IDs actually observed in live text fields.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -315,6 +317,7 @@ pub struct Linked {
     pub packs: std::collections::BTreeSet<crate::vanilla::Edition>,
     pub count: usize,
     pub bytes: usize,
+    pub playback_inputs: usize,
 }
 /// The viewer retains only verified logical byte locations. These work for
 /// a single recording and for a reader spanning many split files.
@@ -323,6 +326,7 @@ pub struct Catalog {
     pub manifest: Manifest,
     pub sources: BTreeMap<String, (u64, usize)>,
     shared: Option<crate::vanilla::Pack>,
+    generated: Option<Arc<std::sync::Mutex<tempfile::SpooledTempFile>>>,
     pub linked: Linked,
     by_id: BTreeMap<String, usize>,
     by_role: BTreeMap<String, Vec<usize>>,
@@ -365,8 +369,29 @@ impl Catalog {
     pub fn image(&self, id: &str) -> Option<&Image> {
         self.manifest.images.get(*self.by_id.get(id)?)
     }
+    pub(crate) fn generated(manifest: Manifest, blobs: Blobs, linked: Linked) -> Result<Self> {
+        manifest.validate()?;
+        let mut catalog = Self::new(manifest);
+        for image in &catalog.manifest.images {
+            ensure!(
+                image.length > 0 && image.offset.checked_add(image.length).is_some_and(|end| end <= blobs.length),
+                "Invalid generated image range"
+            );
+            catalog.sources.insert(image.sha256.clone(), (image.offset, usize::try_from(image.length)?));
+        }
+        catalog.linked = linked;
+        catalog.generated = Some(Arc::new(std::sync::Mutex::new(blobs.file)));
+        Ok(catalog)
+    }
     pub fn load(&self, c: &mut Container, hash: &str) -> Result<Vec<u8>> {
         let &(offset, length) = self.sources.get(hash).context("Missing artwork source")?;
+        if let Some(file) = &self.generated {
+            let mut file = file.lock().map_err(|_| anyhow::anyhow!("Generated artwork unavailable"))?;
+            file.seek(SeekFrom::Start(offset))?;
+            let mut bytes = vec![0; length];
+            file.read_exact(&mut bytes)?;
+            return verify_image(bytes, hash);
+        }
         if offset == crate::vanilla::SHARED {
             return self
                 .shared
@@ -378,7 +403,9 @@ impl Catalog {
     }
 }
 fn checked_image(c: &mut Container, hash: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
-    let data = read_asset(c, offset, length)?;
+    verify_image(read_asset(c, offset, length)?, hash)
+}
+fn verify_image(data: Vec<u8>, hash: &str) -> Result<Vec<u8>> {
     ensure!(
         (data.starts_with(b"\x89PNG\r\n\x1a\n") || data.starts_with(SHEET))
             && hex(&Sha256::digest(&data)) == hash,
@@ -435,6 +462,14 @@ pub fn catalog(c: &mut Container) -> Result<Option<Catalog>> {
             remaining: n,
         },
     ))?;
+    if let Some(playback) = manifest.playback.take() {
+        ensure!(manifest.version == 1 && start == len && n <= 1024 * 1024
+            && manifest.images.is_empty() && manifest.movies.is_empty() && manifest.scenes.is_empty()
+            && manifest.art_pack.is_none() && manifest.animations.is_empty()
+            && manifest.scripts.is_empty() && manifest.sprites.is_empty(),
+            "Invalid pack-backed artwork manifest");
+        return playback.open(c).map(Some);
+    }
     let counters = crate::vanilla::resolve(&mut manifest)?;
     manifest.validate()?;
     let mut catalog = Catalog::new(manifest);

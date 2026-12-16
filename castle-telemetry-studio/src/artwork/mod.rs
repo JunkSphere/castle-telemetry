@@ -2,7 +2,9 @@
 mod actors;
 mod aliases;
 mod auto;
-mod locale;
+pub(crate) mod locale;
+mod playback;
+pub use playback::Playback;
 mod screen_font;
 pub use screen_font::{ScreenFont, refresh_text};
 mod locate;

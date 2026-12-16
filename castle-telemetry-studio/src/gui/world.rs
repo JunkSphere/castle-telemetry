@@ -163,6 +163,20 @@ struct Resident {
     tile: Option<Tile>,
     reused: bool,
 }
+
+// MAIN and a loaded sky can reuse the same numeric IDs as the level.
+// Keep their controls independent while sharing the renderer's tile budget.
+#[derive(Default)]
+struct MovieLibrary {
+    stem: String,
+    slot: usize,
+    base: usize,
+    sample: Option<Arc<Sample>>,
+    library: library::Library,
+    hidden: BTreeSet<u64>,
+    blocked: BTreeSet<u16>,
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     legacy_player_matrices: bool,
@@ -174,6 +188,11 @@ pub(super) struct Browser {
     pub(super) map_preview: bool,
     pub(super) open: bool,
     pub(super) sound_tab: bool,
+    pub(super) hud_tab: bool,
+    sky_selected: bool,
+    hud: MovieLibrary,
+    screen_sample: Option<((u32, u64), Option<Arc<Tree>>)>,
+    sky: MovieLibrary,
     library: library::Library,
     sample: Option<Arc<Sample>>,
     hidden: BTreeSet<u64>,
@@ -325,6 +344,8 @@ impl Browser {
                 audit: self.audit.take(),
                 open: self.open,
                 sound_tab: self.sound_tab,
+                hud_tab: self.hud_tab,
+                hud: std::mem::take(&mut self.hud),
                 map_preview: self.map_preview,
                 ..Self::default()
             };
@@ -910,6 +931,11 @@ impl Browser {
                     };
                 }
                 strata[i] = layer;
+                // The loader's symbol number belongs to the outer movie.
+                // Apply the sky movie's own filters inside movie_layers.
+                if layer == 1 && strata[pi] != 1 && plan.info.get(i).is_some_and(|p| p.external) {
+                    enabled[i] = node.visible;
+                }
                 enabled[i] &= enabled[pi]
                     && match layer {
                         1 => settings.sky,
@@ -1081,19 +1107,21 @@ impl Browser {
                 missing += 1;
             }
         }
-        if !settings.gameplay_only {
-            ui.horizontal(|ui| {
-                ui.weak(format!("{} placements", tree.nodes.len()-plan.external)).on_hover_text(
+        ui.horizontal(|ui| {
+            if settings.gameplay_only {
+                // Reserve the status row so toggling overlays never moves the camera.
+                ui.set_invisible();
+            }
+            ui.weak(format!("{} placements", tree.nodes.len()-plan.external)).on_hover_text(
                 format!("{} nodes belong to other movies or have an incompatible timeline. Their IDs cannot select level artwork.",plan.external));
-                if !sample.status.is_empty() {
-                    ui.colored_label(Color32::from_rgb(245, 193, 108), sample.status);
-                }
-                if missing > 0 {
-                    ui.weak(format!("{missing} unavailable"))
-                        .on_hover_text("Missing shapes or unrecorded nested frames. Raster errors are counted only for artwork prepared for this view.");
-                }
-            });
-        }
+            if !sample.status.is_empty() {
+                ui.colored_label(Color32::from_rgb(245, 193, 108), sample.status);
+            }
+            if missing > 0 {
+                ui.weak(format!("{missing} unavailable"))
+                    .on_hover_text("Missing shapes or unrecorded nested frames. Raster errors are counted only for artwork prepared for this view.");
+            }
+        });
         layers.sort_by_key(|l| l.depth);
         rendered.captions.sort_by_key(|c| (c.owner, c.order, c.placement));
         rendered

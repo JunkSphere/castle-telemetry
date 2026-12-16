@@ -2,7 +2,7 @@ use super::{
     actors::Index,
     locate::{self, Target},
     movie::Movie,
-    pak, render,
+    pak, playback::{Inputs, Playback}, render,
 };
 use crate::{
     assets::{self, Image, Manifest, Sprite},
@@ -70,7 +70,7 @@ pub fn ready_path(input: &Path) -> Result<PathBuf> {
 #[derive(Default)]
 pub(super) struct Builder {
     pub(super) manifest: Manifest,
-    blobs: assets::Blobs,
+    pub(super) blobs: assets::Blobs,
     hashes: BTreeMap<String, String>,
     pub(super) report: Report,
     // Source mapping is independent of identical thumbnail pixels.
@@ -374,11 +374,33 @@ fn embed_impl(
         !output.exists(),
         "An artwork copy with this name already exists"
     );
-    let clock = std::time::Instant::now();
-    progress("Finding recorded scene visits…");
     let mut c = Container::open(input)?;
+    let mut builder = prepare(&mut c, Inputs::Folder(root), automatic, first_open, &mut progress)?;
+    progress(if builder.manifest.playback.is_some() {
+        "Saving recording with pack references…"
+    } else {
+        "Saving recording and retained artwork…"
+    });
+    let saving = std::time::Instant::now();
+    assets::write_embedded(&mut c, &builder.manifest, &mut builder.blobs, output)?;
+    builder.report.details.push(format!("Save {:.2} s", saving.elapsed().as_secs_f32()));
+    Ok(builder.report)
+}
+
+// Both capture and playback use the same selectors, animation renderer and
+// recorded events. Rebuilding from verified pack pages never enters catalog().
+pub(super) fn prepare(
+    c: &mut Container,
+    inputs: Inputs<'_>,
+    automatic: bool,
+    first_open: bool,
+    mut progress: impl FnMut(&str),
+) -> Result<Builder> {
+    let clock = std::time::Instant::now();
+    let rebuilding = matches!(&inputs, Inputs::Packed { .. });
+    progress("Finding recorded scene visits…");
     let mut actors = Index::default();
-    let mut targets = locate::scan_with_actors(&mut c, automatic, &mut actors)?;
+    let mut targets = locate::scan_with_actors(c, automatic && !rebuilding, &mut actors)?;
     let scan = clock.elapsed();
     // Retain the scene set before the artwork path prunes reused scenes.
     let mut candidates = targets.clone();
@@ -406,7 +428,16 @@ fn embed_impl(
                 .or_insert_with(|| "SWF argument".into());
         }
     }
-    let data = locate::Library::open(root, &candidates)?;
+    let (data, strings, font) = match inputs {
+        Inputs::Folder(root) => (
+            locate::Library::open(root, &candidates)?,
+            super::locale::english(root).unwrap_or_default(),
+            super::ScreenFont::load(root),
+        ),
+        Inputs::Packed { movies, strings, font } => (
+            locate::Library::from_pack(movies), strings, font,
+        ),
+    };
     if first_open {
         progress("Checking recorded game and mod fingerprints…");
         // A mod estimate alone is insufficient for automatic reconstruction.
@@ -427,14 +458,13 @@ fn embed_impl(
     }
     let mut builder = Builder::default();
     builder.manifest.version = 1;
-    let strings = super::locale::english(root).unwrap_or_default();
     builder.report.details.push(if strings.is_empty() {
         "English ntext table unavailable for this folder or executable".into()
     } else {
         "English ntext labels from the matching local executable".into()
     });
     let mut refreshed = 0;
-    if let Some(mut bundle) = assets::catalog(&mut c)? {
+    if !rebuilding && let Some(mut bundle) = assets::catalog(c)? {
         // Existing embedded worlds may contain only the inner game list or a
         // single raster. Upgrade only a verified match, retaining prior data
         // when the mod, version or source of a custom layer is uncertain.
@@ -489,7 +519,7 @@ fn embed_impl(
                     .push(format!("{stem}   Kept existing scene ({e})")),
             }
         }
-        builder.restore(bundle, &mut c)?;
+        builder.restore(bundle, c)?;
         targets.retain(|_, t| {
             t.names
                 .retain(|n| !builder.manifest.scenes.iter().any(|s| s.name == *n));
@@ -497,7 +527,7 @@ fn embed_impl(
         });
     }
     if builder.manifest.screen_font.is_none()
-        && let Some(font) = super::ScreenFont::load(root)
+        && let Some(font) = font
     {
         builder.manifest.screen_font = Some(font);
         builder
@@ -666,16 +696,17 @@ fn embed_impl(
         builder.report.skipped.join(" | ")
     );
     builder.report.images = builder.manifest.images.len();
-    progress("Writing the shareable copy…");
-    assets::write_embedded(&mut c, &builder.manifest, &mut builder.blobs, output)?;
     builder.report.details.push(format!(
-        "Scan {:.2} s, prepare {:.2} s, render {:.2} s, save {:.2} s",
+        "Scan {:.2} s, prepare {:.2} s, render {:.2} s",
         scan.as_secs_f32(),
         (prepared - scan).as_secs_f32(),
         (animated - prepared).as_secs_f32(),
-        (clock.elapsed() - animated).as_secs_f32()
     ));
-    Ok(builder.report)
+    if !rebuilding && c.lengths[2] == 0 {
+        progress("Checking installed resource packs…");
+        Playback::compact(&mut builder, &data, &strings, automatic)?;
+    }
+    Ok(builder)
 }
 
 /// Run only for the recording named by the plugin. No directory polling,

@@ -68,7 +68,9 @@ If the game crashed, use **File → Recover log**. Studio saves a separate copy 
 
 **Fit camera** follows and clips to the recorded camera. Empty margins preserve the aspect ratio. Drag or zoom to return to free movement.
 
-Click an entity label and untick **Show labels for all** for its category. Re-enable the category in **Display → Entity labels**. Expand **Splash magic** or another display category to show or hide individual recorded types. Turning the category off and back on selects every type.
+In **Display → Entity labels**, choose **Show all**, **Hide all** or tick individual categories. To see only player labels, choose **Hide all** and tick **Players**. You can also click a label and untick **Show labels for all** for its category. These choices leave sprites and health bars unchanged.
+
+Expand **Splash magic** or another display category to show or hide individual recorded types. Turning the category off and back on selects every type.
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. Enable **Show attack hitboxes** and turn off **Gameplay only** to see the bounds. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
@@ -80,7 +82,7 @@ If the recorder reports a capture flag, select **Inspect details** on the timeli
 
 When you seek past a music request, use **Sounds > Go to music start** and press Space. Sound playback must be on. With **Match speed and pitch** off, music and effects are muted above 1×.
 
-Above the Positions view, **Gameplay only** hides Studio annotations and keeps the game's HUD. **Hide labels** hides just the information boxes and their lines. Turn either button off to restore the previous view. Both are available in **Settings → Shortcuts**.
+Above the Positions view, **Gameplay only** hides Studio annotations while keeping the game's HUD and the same camera framing. Turn it off to see your chosen annotations again. In **Settings → Shortcuts**, you can assign keys for gameplay only, all labels or individual label categories.
 
 | Action | Default control |
 | --- | --- |

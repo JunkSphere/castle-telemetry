@@ -73,6 +73,7 @@ impl Edition {
     pub fn display_name(self) -> String {
         crate::pack_info::installed()
             .into_iter()
+            .chain(crate::playback_pages::supplemental())
             .find(|x| x.id == self)
             .map(|x| x.label)
             .unwrap_or_else(|| crate::pack_info::fallback(self))
@@ -102,17 +103,20 @@ impl Pack {
         } else {
             id.location()?
         };
-        let index = match id {
-            Edition::Mod(k) => hex(&k),
-            _ => id.index().to_owned(),
-        };
-        Self::open(&path, &index).with_context(|| {
+        Self::open_edition(&path, id).with_context(|| {
             format!(
                 "Extract {} into resource_packs next to the Studio EXE or ask for a self-contained copy. Cannot use {}",
                 id.name(),
                 path.display()
             )
         })
+    }
+    pub(crate) fn open_edition(path: &Path, id: Edition) -> Result<Self> {
+        let index = match id {
+            Edition::Mod(k) => hex(&k),
+            _ => id.index().to_owned(),
+        };
+        Self::open(path, &index)
     }
     pub(crate) fn first_page(&self, prefix: &[u8]) -> Result<Option<Vec<u8>>> {
         let Some((id, &(offset, len))) = self.offsets.iter().min_by_key(|(_, x)| x.0) else {
@@ -216,6 +220,43 @@ fn worlds(m: &mut assets::Manifest) -> impl Iterator<Item = &mut crate::artwork:
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ShapeRef(Edition, String, usize, bool);
+
+fn shape_body(id: u16, raw: &[u8]) -> Option<(&[u8], bool)> {
+    let prefix = raw.starts_with(&id.to_le_bytes());
+    let body = if prefix { &raw[2..] } else { raw };
+    (body.len() >= 96 && raw.len() <= 16 * 1024 * 1024).then_some((body, prefix))
+}
+
+/// Older packs contain shape bodies but no complete movie. Link the exact
+/// matches and keep every missing, damaged or different page in the recording.
+pub(crate) fn link_available_shapes(
+    m: &mut assets::Manifest,
+    pages: &mut crate::playback_pages::Pages,
+) -> assets::Linked {
+    let mut linked = assets::Linked::default();
+    if pages.is_empty() {
+        return linked;
+    }
+    for world in worlds(m) {
+        for (&id, shape) in &mut world.shapes {
+            let Some((data, prefix)) = shape_body(id, &shape.data) else {
+                continue;
+            };
+            let key = hex(&Sha256::digest(data));
+            if let Some((edition, bytes)) = pages.lookup(&key, data.len())
+                && bytes == data
+            {
+                world.shared_shapes.insert(id, ShapeRef(edition, key, data.len(), prefix));
+                linked.packs.insert(edition);
+                linked.count += 1;
+                linked.bytes += data.len();
+                shape.data = Default::default();
+            }
+        }
+    }
+    linked
+}
+
 pub(crate) fn resolve(m: &mut assets::Manifest) -> Result<assets::Linked> {
     let mut counts = assets::Linked::default();
     let mut packs = BTreeMap::new();
@@ -285,11 +326,9 @@ pub fn copy(
     if !restore {
         for w in worlds(&mut m) {
             for (&id, shape) in &mut w.shapes {
-                let prefix = shape.data.starts_with(&id.to_le_bytes());
-                let data = &shape.data[if prefix { 2 } else { 0 }..];
-                if data.len() < 96 {
+                let Some((data, prefix)) = shape_body(id, &shape.data) else {
                     continue;
-                }
+                };
                 let key = hex(&Sha256::digest(data));
                 if let Some((which, pack)) =
                     packs.iter().find(|(_, p)| p.offsets.contains_key(&key))
@@ -337,7 +376,7 @@ pub fn copy(
     }
     if restore {
         ensure!(
-            tables + pages != 0,
+            tables + pages + catalog.linked.playback_inputs != 0,
             "This copy already contains all its artwork"
         );
     } else {
@@ -371,6 +410,45 @@ pub fn copy(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn automatic_linking_preserves_prefixes_and_keeps_unmatched_shapes() {
+        let body = vec![0x34u8; 96];
+        let hash = Sha256::digest(&body);
+        let mut data = b"CCTVAN01".to_vec();
+        data.extend(1u32.to_le_bytes());
+        data.extend(hash);
+        data.extend((body.len() as u32).to_le_bytes());
+        let edition = Edition::Mod(Sha256::digest(&data).into());
+        data.extend(&body);
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&data).unwrap();
+        let pack = Pack::open_edition(f.path(), edition).unwrap();
+        let mut pages = crate::playback_pages::Pages::from_pack(edition, pack);
+        let mut m = assets::Manifest::default();
+        let world = m.movies.entry("main".to_owned()).or_default();
+        for (id, bytes) in [
+            (7, [&7u16.to_le_bytes()[..], &body].concat()),
+            (8, body.clone()),
+            (9, vec![0x35; 96]),
+            (10, vec![0x34; 95]),
+        ] {
+            world.shapes.insert(id, serde_json::from_value(serde_json::json!({
+                "tag": 2, "bounds": [0., 0., 1., 1.], "data": bytes,
+            })).unwrap());
+        }
+        let counts = link_available_shapes(&mut m, &mut pages);
+        assert_eq!((counts.count, counts.bytes), (2, 192));
+        let world = &m.movies["main"];
+        for id in [7, 8] {
+            let ShapeRef(pack, key, len, prefixed) = &world.shared_shapes[&id];
+            assert_eq!((*pack, key, *len, *prefixed), (edition, &hex(&hash), 96, id == 7));
+            assert!(world.shapes[&id].data.is_empty());
+        }
+        assert_eq!(*world.shapes[&9].data, vec![0x35; 96]);
+        assert_eq!(*world.shapes[&10].data, vec![0x34; 95]);
+    }
+
     #[test]
     fn portable_paths_use_each_pack_independently() {
         let root = tempfile::tempdir().unwrap();

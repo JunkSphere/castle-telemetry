@@ -207,27 +207,22 @@ pub(super) fn install(ctx: &egui::Context, metrics: &[u8], dds: &[u8]) -> bool {
     true
 }
 
-pub(super) fn draw(
+fn layout(
     p: &egui::Painter,
     pos: Pos2,
     align: Align2,
     text: &str,
     em: Vec2,
-    colour: Color32,
-) -> bool {
-    let Some(atlas) = p.ctx().data(|data| data.get_temp::<Arc<Atlas>>(id())) else {
-        return false;
-    };
+) -> Option<(Arc<Atlas>, Pos2, Vec2)> {
+    let atlas = current(p.ctx())?;
     let metrics = &atlas.metrics;
     // Apply both the field's and viewport's measured scales to glyph
     // bearings, alignment and advances, not just the final texture quad.
     let scale = em / metrics.line;
     if !pos.is_finite() || !scale.is_finite() || scale.x <= 0. || scale.y <= 0. {
-        return false;
+        return None;
     }
-    let Some(mut size) = metrics.layout(text, |_, _| {}) else {
-        return false;
-    };
+    let mut size = metrics.layout(text, |_, _| {})?;
     // ScreenFont measures a half-scale line plus one pixel before centring,
     // then uses the atlas's line height between successive lines.
     size.y += 2. * (size.y / metrics.line);
@@ -237,9 +232,37 @@ pub(super) fn draw(
     )
     .floor();
     let origin = pos + offset * scale;
-    if !origin.is_finite() {
+    origin.is_finite().then_some((atlas, origin, scale))
+}
+
+pub(super) fn hit(
+    p: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    em: Vec2,
+    point: Pos2,
+) -> Option<bool> {
+    let (atlas, origin, scale) = layout(p, pos, align, text, em)?;
+    let mut found = false;
+    atlas.metrics.layout(text, |at, glyph| {
+        found |= Rect::from_min_size(origin + at * scale, glyph.size * scale).contains(point);
+    })?;
+    Some(found)
+}
+
+pub(super) fn draw(
+    p: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    em: Vec2,
+    colour: Color32,
+) -> bool {
+    let Some((atlas, origin, scale)) = layout(p, pos, align, text, em) else {
         return false;
-    }
+    };
+    let metrics = &atlas.metrics;
     let clip = p.clip_rect();
     let mut mesh = Mesh::with_texture(atlas.texture.id());
     let _ = metrics.layout(text, |at, glyph| {

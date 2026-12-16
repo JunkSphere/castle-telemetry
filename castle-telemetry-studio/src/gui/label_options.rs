@@ -31,22 +31,51 @@ impl Settings {
     }
 
     pub(super) fn label_enabled(&self, actor: Actor<'_>) -> bool {
-        !self.hidden_labels.contains(Self::label_type(actor).0)
+        self.label_type_enabled(Self::label_type(actor).0)
+    }
+
+    fn label_type_enabled(&self, key: &str) -> bool {
+        !self.hide_labels && !self.hidden_labels.contains(key)
+    }
+
+    fn show_all_labels(&mut self) {
+        self.hide_labels = false;
+        self.hidden_labels.clear();
+    }
+
+    pub(super) fn toggle_all_labels(&mut self) {
+        // Restore the previous selection, unless every category was individually hidden.
+        if TYPES.iter().all(|&(key, _)| self.hidden_labels.contains(key)) {
+            self.show_all_labels();
+        } else {
+            self.hide_labels = !self.hide_labels;
+        }
+    }
+
+    pub(super) fn toggle_label_type(&mut self, key: &str) {
+        if !TYPES.iter().any(|&(k, _)| k == key) {
+            return;
+        }
+        // A fresh profile or the global shortcut may have hidden every label.
+        // Enabling one type should leave the other unchecked types hidden.
+        if self.hide_labels {
+            self.hidden_labels.extend(TYPES.map(|(k, _)| k.to_owned()));
+            self.hide_labels = false;
+        }
+        if !self.hidden_labels.remove(key) {
+            self.hidden_labels.insert(key.into());
+        }
     }
 
     fn label_checkbox(&mut self, ui: &mut egui::Ui, key: &str, caption: &str) -> bool {
-        let mut show = !self.hidden_labels.contains(key);
+        let mut show = self.label_type_enabled(key);
         if !ui.checkbox(&mut show, caption)
             .on_hover_text("Applies to every label of this type. Sprites, shadows and health bars are unchanged.")
             .changed()
         {
             return false;
         }
-        if show {
-            self.hidden_labels.remove(key);
-        } else {
-            self.hidden_labels.insert(key.into());
-        }
+        self.toggle_label_type(key);
         ui.ctx().request_repaint();
         true
     }
@@ -61,8 +90,6 @@ impl Settings {
         let changed = self.label_checkbox(ui, key, &format!("Show labels for all {name}"));
         if self.gameplay_only {
             ui.weak("Gameplay only hides all labels.");
-        } else if self.hide_labels {
-            ui.weak("Hide labels is on for every type.");
         }
         changed
     }
@@ -83,15 +110,18 @@ impl Settings {
             header = header.open(Some(true));
         }
         header.show(ui, |ui| {
-            ui.weak("Hide text without hiding sprites or changing Inspect.");
+            if self.gameplay_only {
+                ui.weak("Turn off Gameplay only to see entity labels.");
+            } else {
+                ui.weak("Hide text without hiding sprites or changing Inspect.");
+            }
             ui.horizontal(|ui| {
                 if ui.small_button("Show all").clicked() {
-                    self.hidden_labels.clear();
+                    self.show_all_labels();
                     changed = true;
                 }
                 if ui.small_button("Hide all").clicked() {
-                    self.hidden_labels
-                        .extend(TYPES.iter().map(|(k, _)| (*k).to_owned()));
+                    self.hide_labels = true;
                     changed = true;
                 }
             });
