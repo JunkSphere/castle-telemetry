@@ -88,6 +88,36 @@ jobs:
           python3 build-dependencies/release_notes.py "$VERSION" > release-assets/RELEASE_NOTES.md
           cd release-assets
           sha256sum castle-telemetry-windows.zip castle-telemetry-update.json RELEASE_NOTES.md | tee SHA256SUMS
+      - name: Check the player item selector and five-frame sky against published packs
+        run: |
+          set -euo pipefail
+          cat >> castle-telemetry-studio/src/artwork/mod.rs <<'RS'
+
+          #[test]
+          fn check_published_movie_controls() -> anyhow::Result<()> {
+              crate::mod_pack::use_helper_installation(std::path::PathBuf::from(std::env::var_os("GITHUB_WORKSPACE").unwrap()))?;
+              let mut pages = crate::playback_pages::Pages::installed();
+              let (_,_,index)=pages.indexes().into_iter().find(|(name,_,_)| name.starts_with("Chaos Unleashed playback")).unwrap();
+              let mut world = |stem: &str| -> anyhow::Result<World> {
+                  let (_,raw)=pages.find(&index.movies[stem],pak::LIMIT)?;
+                  let body=pak::decode(&raw)?;
+                  let m=movie::Movie::for_actors(&body)?;
+                  m.world(movie::View{id:0,frame:0,map:false})
+              };
+              let w=world("player")?;
+              let overlay=w.stage[14].iter().find(|p| p.id==435 && p.depth==98).unwrap();
+              let item=w.clips[&435][2].iter().find(|p| p.id==434 && p.depth==1).unwrap();
+              println!("Wheel path {:?} / {:?}", overlay.name,item.name);
+              assert_eq!(overlay.name,"overlay");
+              assert_eq!(item.name,"itemselect");
+              assert_eq!(w.clips[&434].len(),60);
+              let sky=world("sky3")?;
+              assert_eq!(sky.stage.len(),5);
+              assert_eq!(sky.stage[4].iter().map(|p|p.id).collect::<Vec<_>>(),[2,2,2,2]);
+              Ok(())
+          }
+          RS
+          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib check_published_movie_controls -- --nocapture
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-build
@@ -123,7 +153,7 @@ jobs:
             gh api "$base/releases/$previous" | jq -e '
               .draft and (.prerelease|not) and .tag_name=="v0.7.9" and
               .author.login=="github-actions[bot]" and .name=="Castle Telemetry 0.7.9" and
-              (.target_commitish=="16f4684a885eedea303e1c2fe153653d64370cb6") and
+              (.target_commitish=="16f4684a885eedea303e1c2fe153653d64370cb6" or .target_commitish=="498fb933508d2b9de7f472febfcd86321c8b6de3") and
               (.assets | length == 2) and
               all(.assets[]; .state=="uploaded" and (.name=="castle-telemetry-windows.zip" or .name=="castle-telemetry-update.json"))'
             gh release upload "v$VERSION" castle-telemetry-windows.zip castle-telemetry-update.json --clobber -R "$GITHUB_REPOSITORY"

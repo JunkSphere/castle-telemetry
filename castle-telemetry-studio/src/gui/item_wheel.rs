@@ -70,7 +70,7 @@ impl Wheels {
         if current {
             for wheel in &self.current {
                 ui.push_id(wheel.key, |ui| {
-                    ui.horizontal(|ui| {
+                    let row = ui.horizontal(|ui| {
                         let mut visible = !self.hidden.contains(&wheel.key);
                         if ui.checkbox(&mut visible, "").on_hover_text("Show this item wheel").changed() {
                             if visible { self.hidden.remove(&wheel.key); }
@@ -78,11 +78,13 @@ impl Wheels {
                         }
                         let title = format!("P{} · Item wheel #{} · {}/{}",
                             wheel.slot, wheel.symbol, wheel.frame, wheel.total);
-                        let response = ui.selectable_label(self.selected == Some(wheel.key), title);
+                        let response = ui.add(egui::Button::selectable(self.selected == Some(wheel.key), title).truncate());
                         if response.clicked() { self.selected = Some(wheel.key); }
-                        response.context_menu(|ui| {
-                            ui.checkbox(&mut self.disabled, "Disable all of this type");
-                        });
+                    });
+                    row.response.container_context_menu(|ui| {
+                        if ui.checkbox(&mut self.disabled, "Disable all of this type").changed() {
+                            ui.close();
+                        }
                     });
                 });
             }
