@@ -339,12 +339,14 @@ impl App {
             let reference=info.references.resolve(self.mod_choice);
             ui.small(format!("{} · Conditional on the recorded target state. Only supported checks have a verdict.",reference.label()));
             let actors=attributes::actors(d);
-            let mut count=0;
-            for c in &d.records {
-                if !session::is_attack_check(c) { continue; }
-                count+=1;
+            const LIST: &str = "hitbox-targets";
+            let checks: Vec<_> = d.records.iter().filter(|v| session::is_attack_check(v)).collect();
+            let key = |c: &&Value| egui::Id::unique((d.context, d.tick, c["call_id"].as_u64()));
+            let (previous, moved) = inspect::row_selection(ctx, LIST, &checks, key);
+            for (i, &c) in checks.iter().enumerate() {
                 let id=c["call_id"].as_u64().unwrap_or_default();
-                let selected=focus==Some((d.context,d.tick,id));
+                let reveal = focus == Some((d.context, d.tick, id));
+                let selected = reveal || moved.or(previous) == Some(i);
                 let vanilla=reference.known_gate(c["name"].as_str().unwrap_or(""));
                 let base = if hitboxes::magic_jump(c, d) {
                     "Magic jump"
@@ -356,20 +358,33 @@ impl App {
                 let (badge,colour)=verdict.badge();
                 ui.separator();
                 ui.push_id(id,|ui|{
+                    let mut actor = None;
                     let r=ui.horizontal_wrapped(|ui|{
                         ui.colored_label(colour,badge);
-                        ui.strong(&title);
-                        who(ui,&actors,&c["args"][0],&mut chosen);
-                        if c["name"]!="f_ProjectileHit"{ui.label("→");who(ui,&actors,&c["args"][1],&mut chosen);}
+                        if ui.selectable_label(selected, egui::RichText::new(&title).strong()).clicked() {
+                            inspect::pick(ctx, LIST, key(&c));
+                        }
+                        who(ui,&actors,&c["args"][0],&mut actor);
+                        if c["name"]!="f_ProjectileHit"{ui.label("→");who(ui,&actors,&c["args"][1],&mut actor);}
                     });
-                    if selected{r.response.scroll_to_me(Some(egui::Align::TOP));focus=None;}
+                    if actor.is_some() {
+                        chosen = actor;
+                        inspect::pick(ctx, LIST, key(&c));
+                    }
+                    if reveal || moved == Some(i) {
+                        r.response.scroll_to_me(Some(egui::Align::TOP));
+                        if reveal {
+                            inspect::pick(ctx, LIST, key(&c));
+                            focus = None;
+                        }
+                    }
                     ui.small(hitboxes::depth_note(c, reference));
                     ui.label(reason);
                     if c["name"]=="f_ProjectileHit" && vanilla{
                         ui.small("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch.");
                     }
                     ui.small(measured(c,d));
-                    ui.collapsing(format!("Call {id}   ·   Inspect recorded conditions"),|ui|{
+                    let details = ui.collapsing(format!("Call {id}   ·   Inspect recorded conditions"),|ui|{
                         if let Some(h)=c.get("hit_state"){
                             egui::Grid::new(("gates",id)).striped(true).show(ui,|ui|{
                                 for k in ["attacker","target"] {
@@ -381,9 +396,12 @@ impl App {
                         }
                         render_record(ui,c,&BTreeSet::new());
                     });
+                    if details.header_response.clicked() {
+                        inspect::pick(ctx, LIST, key(&c));
+                    }
                 });
             }
-            if count == 0 {
+            if checks.is_empty() {
                 if info.metadata.iter().any(|m| m["event"] == "session" && m["hitboxes"] == false) {
                     ui.label("Hitbox recording was off. Enable hitboxes in Recording settings for your next session.");
                 } else if ticks.is_empty() {

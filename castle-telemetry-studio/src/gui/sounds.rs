@@ -111,6 +111,8 @@ pub(super) struct Player {
     notice: String,
     disabled: bool,
     library: SoundList,
+    requests: visibility_filter::Filter<String>,
+    selected_request: Option<(u64, usize)>,
 }
 fn id(c: &Cue) -> u64 {
     if c.music() {
@@ -324,19 +326,24 @@ fn set_audible(muted: &mut BTreeSet<String>, c: &Cue, enabled: bool) {
         muted.insert(c.id.clone());
     }
 }
-fn sound_switch(ui: &mut egui::Ui, muted: &mut BTreeSet<String>, c: &Cue) {
+fn matches_visibility(filter: &visibility_filter::Filter<String>, c: &Cue) -> bool {
+    !filter.active() || (identified(c) && filter.includes(&c.id))
+}
+fn sound_switch(ui: &mut egui::Ui, muted: &mut BTreeSet<String>, c: &Cue) -> bool {
     let available = identified(c);
     let mut enabled = available && !muted.contains(&c.id);
-    if ui.add_enabled(available, egui::Checkbox::new(&mut enabled, ""))
+    let changed = ui.add_enabled(available, egui::Checkbox::new(&mut enabled, ""))
         .on_hover_text("Include this sound in playback for every recording. Preview once works even when muted.")
         .on_disabled_hover_text("No matching audio reference was recorded.")
-        .changed()
-    {
+        .changed();
+    if changed {
         set_audible(muted, c, enabled);
     }
     if defaults::compact(ui, available && !enabled, "Unmute this sound in every recording.") {
         set_audible(muted, c, true);
+        return true;
     }
+    changed
 }
 fn all_switch<'a>(
     ui: &mut egui::Ui,
@@ -560,20 +567,41 @@ impl App {
             });
         }
         ui.separator();
+        let reset = self.audio.requests.show(ui, self.settings.muted_sounds.iter().cloned());
         let Some(cues) = info.audio.get(&(ctx, tick)) else {
             ui.weak("No audio requests on this tick.");
             return;
         };
-        if cues.iter().any(Cue::start) {
-            all_switch(ui, &mut self.settings.muted_sounds, cues.iter());
+        let visible: Vec<_> = cues.iter().enumerate()
+            .filter(|(_, cue)| matches_visibility(&self.audio.requests, cue))
+            .collect();
+        if visible.is_empty() {
+            ui.weak("No matching sound starts. Show all includes unavailable sounds and control events.");
+            return;
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for cue in cues {
-                ui.horizontal_wrapped(|ui| {
-                    if cue.start() {
-                        sound_switch(ui, &mut self.settings.muted_sounds, cue);
+        if visible.iter().any(|(_, cue)| cue.start()) {
+            all_switch(ui, &mut self.settings.muted_sounds, visible.iter().map(|&(_, cue)| cue));
+        }
+        let selected = visible.iter().position(|&(i, _)| self.audio.selected_request == Some((tick, i)));
+        let moved = list_focus::moved(ui.ctx(), "sound-requests", selected, visible.len());
+        if let Some(next) = moved {
+            self.audio.selected_request = Some((tick, visible[next].0));
+        }
+        let mut scroll = egui::ScrollArea::vertical();
+        if reset {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| {
+            for (pos, (i, cue)) in visible.into_iter().enumerate() {
+                let row = ui.horizontal_wrapped(|ui| {
+                    let changed = cue.start()
+                        && sound_switch(ui, &mut self.settings.muted_sounds, cue);
+                    let selected = self.audio.selected_request == Some((tick, i));
+                    let seq = egui::RichText::new(format!("#{}", cue.seq)).monospace();
+                    if ui.selectable_label(selected, seq).clicked() || changed {
+                        self.audio.selected_request = Some((tick, i));
+                        list_focus::claim(ui.ctx(), "sound-requests");
                     }
-                    ui.monospace(format!("#{}", cue.seq));
                     ui.strong(&cue.action);
                     if let Some(n) = cue.track {
                         ui.label(format!("Track {n}"));
@@ -609,6 +637,9 @@ impl App {
                         ui.label(format!("{arg}"));
                     }
                 });
+                if moved == Some(pos) {
+                    row.response.scroll_to_me(None);
+                }
             }
         });
     }
@@ -929,6 +960,7 @@ struct SoundList {
     context: Option<u32>,
     selected: Option<usize>,
     filter: String,
+    visibility: visibility_filter::Filter<String>,
     scope: u8,
     kind: u8,
     focused: bool,
@@ -941,7 +973,8 @@ impl SoundList {
             .iter()
             .enumerate()
             .filter_map(|(i, r)| {
-                if self.kind == 1 && !r.cue.music()
+                if !matches_visibility(&self.visibility, &r.cue)
+                    || self.kind == 1 && !r.cue.music()
                     || self.kind == 2 && r.cue.music()
                     || !query.split_whitespace().all(|part| r.search.contains(part))
                 {
@@ -1002,6 +1035,7 @@ impl SoundList {
         }
         self.rows = rows.into_values().collect();
         self.context = Some(ctx);
+        self.visibility.clear();
         self.selected = None;
         self.focused = false;
         self.list_window = None;
@@ -1072,6 +1106,7 @@ impl App {
                 reset_scroll = true;
             }
         });
+        reset_scroll |= list.visibility.show(ui, self.settings.muted_sounds.iter().cloned());
         let visible = list.visible(lo, hi, tick);
         let mut preview = None;
         let mut stop_preview = false;
@@ -1184,7 +1219,7 @@ impl App {
                         };
                         ui.push_id(idx, |ui| {
                             ui.horizontal(|ui| {
-                                sound_switch(ui, &mut self.settings.muted_sounds, &row.cue);
+                                let changed = sound_switch(ui, &mut self.settings.muted_sounds, &row.cue);
                                 if ui
                                     .add_sized(
                                         [ui.available_width(), height],
@@ -1192,7 +1227,7 @@ impl App {
                                             .truncate(),
                                     )
                                     .on_hover_text(format!("{}\n{}", row.title, row.cue.id))
-                                    .clicked()
+                                    .clicked() || changed
                                 {
                                     list.selected = Some(idx);
                                     list.focused = true;
@@ -1322,6 +1357,114 @@ mod mute_tests {
         p.play(&info, 3, 45, &restored);
         assert_eq!(p.last, Some((3, 45)));
         assert!(p.bank.is_none() && p.notice.is_empty());
+    }
+
+    #[test]
+    fn muting_a_checkbox_focuses_the_sound_without_playing_it() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        let mut info = Info::default();
+        info.ticks.push(session::Tick {
+            tick: 10,
+            context: 3,
+            ..Default::default()
+        });
+        let a = cue('a', "start");
+        let mut b = cue('b', "start");
+        b.asset = "second".into();
+        info.audio.insert((3, 10), vec![a.clone(), b]);
+        app.context = 3;
+        app.indices = vec![0];
+        app.audio.library.index(&info, 3);
+        app.audio.library.visibility.capture(true, []);
+        app.info = Some(Arc::new(info));
+        app.settings.muted_sounds.clear();
+        app.settings.sound_key_preview = true;
+        let frame = |app: &mut App, events| {
+            let mut x = 0.;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720., 900.))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    x = ui.max_rect().left() + ui.spacing().interact_size.y * 0.5;
+                    app.sound_library(ui, "");
+                },
+            );
+            out.textures_delta.clear();
+            (x, out)
+        };
+        let (x, out) = frame(&mut app, vec![]);
+        let pos = out.shapes.iter().find_map(|s| {
+            let egui::Shape::Text(t) = &s.shape else { return None };
+            t.galley.text().contains("same-name").then(|| {
+                Pos2::new(x, t.visual_bounding_rect().center().y)
+            })
+        }).unwrap();
+        for pressed in [true, false] {
+            frame(&mut app, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert!(app.settings.muted_sounds.contains(&a.id));
+        assert_eq!(app.audio.library.selected, Some(0));
+        assert!(app.audio.notice.is_empty() && app.audio.bank.is_none() && app.audio.output.is_none());
+        app.settings.sound_key_preview = false;
+        frame(&mut app, vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(app.audio.library.selected, Some(1));
+    }
+
+    #[test]
+    fn sound_snapshot_follows_assets_across_search_and_tick_filters() {
+        let a = cue('a', "start");
+        let b = cue('b', "music_start");
+        let mut info = Info::default();
+        info.audio.insert((3, 10), vec![a.clone(), cue('z', "start")]);
+        info.audio.insert((3, 11), vec![b.clone()]);
+        info.audio.insert((4, 11), vec![a.clone()]);
+        let mut list = SoundList::default();
+        list.index(&info, 3);
+        let mut muted = BTreeSet::from([a.id.clone()]);
+        list.kind = 1;
+        list.visibility.capture(false, muted.iter().cloned());
+        assert!(list.visible(10, 11, 10).is_empty());
+        list.kind = 2;
+        let visible = list.visible(10, 11, 10);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(list.rows[visible[0].0].cue.id, a.id);
+        set_audible(&mut muted, &a, true);
+        set_audible(&mut muted, &b, false);
+        list.filter = "same".into();
+        assert_eq!(list.visible(10, 11, 10), visible);
+        assert!(list.visible(11, 11, 11).is_empty());
+        list.visibility.capture(false, muted.iter().cloned());
+        list.kind = 0;
+        let visible = list.visible(10, 11, 10);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(list.rows[visible[0].0].cue.id, b.id);
+        list.visibility.capture(true, muted.iter().cloned());
+        assert_eq!(list.visible(10, 11, 10).len(), 1);
+        list.visibility.clear();
+        assert_eq!(list.visible(10, 11, 10).len(), 3);
+        list.visibility.capture(false, muted);
+        list.index(&info, 4);
+        assert!(!list.visibility.active());
+        assert_eq!(list.visible(11, 11, 11).len(), 1);
     }
 
     #[test]

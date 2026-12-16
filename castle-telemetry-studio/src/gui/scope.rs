@@ -2,6 +2,12 @@
 //! A scene is a visit, so returning to a level selects a different interval.
 use super::*;
 
+// A pause-only root can have snapshots but it does not advance gameplay.
+pub(super) fn pause_only(info: &Info, context: u32) -> bool {
+    info.context_details.get(&context)
+        .is_some_and(|d| d.levels.len() == 1 && d.levels.contains("pause"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Choice {
     pub(super) all: bool,

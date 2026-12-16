@@ -83,17 +83,14 @@ impl App {
                                 .on_hover_text("Browse pause menu symbols. Placements require a recorded in-game pause.");
                         });
                     }
-                    if !self.world.pause_selected {
-                        self.world.wheels.controls(ui, d);
-                        if self.world.wheels.selected.is_some() {
-                            self.world.hud.library.selected = None;
-                        }
-                    }
                     let selected = if self.world.pause_selected {
                         self.world.pause_sample(movies, pause_detail)
                     } else {
                         self.world.hud_sample(movies, d)
                     };
+                    if !self.world.pause_selected {
+                        self.world.screen_controls(ui, (d.context, d.tick));
+                    }
                     let Some((w, sample)) = selected else {
                         ui.weak("No matching screen artwork at this tick.");
                         return;
@@ -149,10 +146,26 @@ impl App {
     }
 }
 
+// A placement has its own checkbox even if the symbol or parent is hidden.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum Check {
+    Symbol(u16),
+    Placement(u64),
+    ItemWheels,
+    Wheel(u64),
+    NameTags,
+    NameTag(u64),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Selection {
     id: u16,
     key: Option<u64>,
+}
+impl Selection {
+    fn check(self) -> Check {
+        self.key.map_or(Check::Symbol(self.id), Check::Placement)
+    }
 }
 struct Row {
     selection: Selection,
@@ -178,6 +191,8 @@ pub(super) struct Library {
     placements: bool,
     kind: u8,
     query: String,
+    visibility: visibility_filter::Filter<Check>,
+    reset_scroll: bool,
     symbols: Vec<Row>,
     instances: Vec<Row>,
     updated: Option<(u32, u64)>,
@@ -546,6 +561,7 @@ impl Browser {
         }
         self.hud_tab = true;
         self.wheels.selected = None;
+        self.name_tags.selected = None;
         self.open = true;
         self.sound_tab = false;
         true
@@ -604,6 +620,25 @@ impl Browser {
         }
     }
 
+    fn screen_controls(&mut self, ui: &mut egui::Ui, at: (u32, u64)) {
+        let lib = &mut self.hud.library;
+        let disabled = self.hud.blocked.iter().copied().map(Check::Symbol)
+            .chain(self.hud.hidden.iter().copied().map(Check::Placement))
+            .chain(self.wheels.disabled_keys())
+            .chain(self.name_tags.disabled_keys());
+        lib.reset_scroll |= lib.visibility.show(ui, disabled);
+        self.wheels.controls(ui, at, &lib.visibility);
+        if self.wheels.selected.is_some() {
+            self.name_tags.selected = None;
+            lib.selected = None;
+        }
+        self.name_tags.controls(ui, at, &lib.visibility);
+        if self.name_tags.selected.is_some() {
+            self.wheels.selected = None;
+            lib.selected = None;
+        }
+    }
+
     fn objects(&mut self, ui: &mut egui::Ui, w: &World, sample: &Sample) {
         let list_id = self.art_list();
         let (title, slot) = if self.hud_tab && self.pause_selected {
@@ -627,7 +662,7 @@ impl Browser {
             )
             .truncate(),
         );
-        let reserve = if ui.available_width() < 280. { 374. } else { 300. };
+        let reserve = if ui.available_width() < 280. { 418. } else { 324. };
         let h = (ui.available_height() * 0.35)
             .min(ui.available_height() - reserve)
             .clamp(62., 310.);
@@ -648,11 +683,14 @@ impl Browser {
             ui.selectable_value(&mut lib.placements, false, "Symbols")
                 .on_hover_text("A checkbox controls every copy of the symbol.");
             ui.selectable_value(&mut lib.placements, true, "Placements")
-                .on_hover_text("Tick a box for one placement and its children. Right-click a row to hide or restore every copy of that sprite or shape.");
+                .on_hover_text("Filter by each placement’s own checkbox. A disabled symbol or parent may still hide it. Switch to Symbols to filter all copies at once.");
             if ui.small_button("Reset visibility").clicked() {
                 hidden.clear();
                 blocked.clear();
-                if self.hud_tab && !self.pause_selected { self.wheels.reset(); }
+                if self.hud_tab && !self.pause_selected {
+                    self.wheels.reset();
+                    self.name_tags.reset();
+                }
             }
         });
         lib.rows(w, sample);
@@ -661,14 +699,19 @@ impl Browser {
             ui.selectable_value(&mut lib.kind, 1, "Sprites");
             ui.selectable_value(&mut lib.kind, 2, "Shapes");
         });
-        let mut reset_scroll = false;
+        let mut reset_scroll = std::mem::take(&mut lib.reset_scroll);
+        if !self.hud_tab || self.pause_selected {
+            let disabled = blocked.iter().copied().map(Check::Symbol)
+                .chain(hidden.iter().copied().map(Check::Placement));
+            reset_scroll |= lib.visibility.show(ui, disabled);
+        }
         ui.horizontal(|ui| {
             let text = if lib.placements {
                 "Name, ID or depth"
             } else {
                 "Search sprites and shapes"
             };
-            reset_scroll = ui
+            reset_scroll |= ui
                 .add(
                     egui::TextEdit::singleline(&mut lib.query)
                         .hint_text(text)
@@ -688,6 +731,7 @@ impl Browser {
         let query = lib.query.trim().to_lowercase();
         let rows: Vec<_> = list
             .iter()
+            .filter(|row| lib.visibility.includes(&row.selection.check()))
             .filter(|row| match lib.kind {
                 1 => row.index.map_or_else(
                     || w.clips.contains_key(&row.selection.id),
@@ -725,6 +769,9 @@ impl Browser {
                 bulk = Some(false);
             }
         });
+        if lib.reveal && lib.selected.is_some_and(|sel| !lib.visibility.includes(&sel.check())) {
+            ui.weak("Selected artwork is filtered out. Press Show all to reveal it.");
+        }
         if lib.placements && !sample.status.is_empty() {
             ui.weak(sample.status);
         }
@@ -807,6 +854,8 @@ impl Browser {
                             };
                             if ui.checkbox(&mut show, "").on_hover_text(hint).changed() {
                                 set_allowed(blocked, hidden, sel, show);
+                                list_focus::claim(ui.ctx(), list_id);
+                                picked = Some(sel);
                             }
                             let selected = lib.selected == Some(sel);
                             let rich = egui::RichText::new(&r.title);
@@ -872,6 +921,7 @@ impl Browser {
             lib.select(w, sel, ui.input(|i| i.time));
             if self.hud_tab && !self.pause_selected {
                 self.wheels.selected = None;
+                self.name_tags.selected = None;
             }
             ui.ctx().request_repaint();
         }
@@ -1198,6 +1248,89 @@ mod tests {
         let (w, sample) = browser.pause_sample(&cat.manifest.movies, &paused).unwrap();
         browser.pause.library.rows(w, &sample);
         assert_eq!(browser.pause.library.instances.len(), 2);
+    }
+
+    #[test]
+    fn art_filter_is_scoped_to_the_movie_and_each_rows_own_checkbox() {
+        let mut browser = Browser::default();
+        browser.enter_scene("level4");
+        let checked = Selection { id: 7, key: Some(8) };
+        let unchecked = Selection { id: 8, key: Some(7) };
+        let filter = &mut browser.library.visibility;
+        filter.capture(false, [Check::Symbol(7), Check::Placement(7)]);
+        assert!(!filter.includes(&checked.check()));
+        assert!(filter.includes(&unchecked.check()));
+        assert!(filter.includes(&Selection { id: 7, key: None }.check()));
+        assert!(!filter.includes(&Selection { id: 8, key: None }.check()));
+        assert!(!browser.sky.library.visibility.active());
+        assert!(!browser.pause.library.visibility.active());
+        assert!(!browser.hud.library.visibility.active());
+        browser.enter_scene("level5");
+        assert!(!browser.library.visibility.active());
+    }
+
+    #[test]
+    fn hiding_a_symbol_keeps_the_row_and_arrow_navigation_in_the_filtered_list() {
+        let mut w = World::default();
+        for id in 17..=19 {
+            w.clips.insert(id, vec![vec![]; 2]);
+        }
+        let sample = Sample {
+            at: (1, 1),
+            tree: Tree::default(),
+            legacy: false,
+            plan: Plan::default(),
+            status: "",
+        };
+        let mut browser = Browser::default();
+        browser.blocked.insert(18);
+        browser.library.visibility.capture(true, [Check::Symbol(18)]);
+        let ctx = egui::Context::default();
+        let frame = |browser: &mut Browser, events| {
+            let mut x = 0.;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(520., 800.))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    x = ui.max_rect().left() + ui.spacing().interact_size.y * 0.5;
+                    browser.objects(ui, &w, &sample);
+                },
+            );
+            out.textures_delta.clear();
+            (x, out)
+        };
+        let (x, out) = frame(&mut browser, vec![]);
+        let pos = out.shapes.iter().find_map(|s| {
+            let egui::Shape::Text(t) = &s.shape else { return None };
+            t.galley.text().starts_with("Sprite #17").then(|| {
+                Pos2::new(x, t.visual_bounding_rect().center().y)
+            })
+        }).unwrap();
+        for pressed in [true, false] {
+            frame(&mut browser, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert!(browser.blocked.contains(&17));
+        assert_eq!(browser.library.selected.unwrap().id, 17);
+        frame(&mut browser, vec![egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(browser.library.selected.unwrap().id, 19);
     }
 
     #[test]

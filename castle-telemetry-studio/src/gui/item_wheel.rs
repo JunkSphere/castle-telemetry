@@ -1,6 +1,7 @@
 //! The game's item selector belongs to a player movie. Keep its transform
 //! and draw order with the player, but expose its controls in the HUD tab.
 use super::*;
+use library::Check;
 
 struct Wheel {
     slot: u64,
@@ -56,45 +57,67 @@ impl Wheels {
         self.disabled = false;
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, d: &Detail) {
-        let current = self.at == Some((d.context, d.tick));
+    pub(super) fn disabled_keys(&self) -> impl Iterator<Item = Check> + '_ {
+        self.disabled.then_some(Check::ItemWheels).into_iter()
+            .chain(self.hidden.iter().copied().map(Check::Wheel))
+    }
+
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        at: (u32, u64),
+        filter: &visibility_filter::Filter<Check>,
+    ) {
+        let current = self.at == Some(at);
         if (!current || self.current.is_empty()) && self.hidden.is_empty() && !self.disabled {
             return;
         }
-        let mut show = !self.disabled;
-        if ui.checkbox(&mut show, "Item wheels").on_hover_text(
-            "Show all recorded item wheels, keeping individual visibility choices."
-        ).changed() {
-            self.disabled = !show;
+        let wheels: Vec<_> = self.current.iter()
+            .filter(|wheel| current && filter.includes(&Check::Wheel(wheel.key)))
+            .collect();
+        if current && self.selected.is_some_and(|k| !filter.includes(&Check::Wheel(k))) {
+            ui.weak("Selected wheel is filtered out. Press Show all to reveal it.");
         }
-        if current {
-            let selected = self.current.iter().position(|wheel| self.selected == Some(wheel.key));
-            if let Some(next) = list_focus::moved(ui.ctx(), "item-wheels", selected, self.current.len()) {
-                self.selected = Some(self.current[next].key);
+        if filter.includes(&Check::ItemWheels) {
+            let mut show = !self.disabled;
+            if ui.checkbox(&mut show, "Item wheels").on_hover_text(
+                "Control all recorded item wheels. Each wheel keeps its own checkbox and filter state."
+            ).changed() {
+                self.disabled = !show;
+                list_focus::claim(ui.ctx(), "item-wheels");
             }
-            for wheel in &self.current {
-                ui.push_id(wheel.key, |ui| {
-                    let row = ui.horizontal(|ui| {
-                        let mut visible = !self.hidden.contains(&wheel.key);
-                        if ui.checkbox(&mut visible, "").on_hover_text("Show this item wheel").changed() {
-                            if visible { self.hidden.remove(&wheel.key); }
-                            else { self.hidden.insert(wheel.key); }
-                        }
-                        let title = format!("P{} · Item wheel #{} · {}/{}",
-                            wheel.slot, wheel.symbol, wheel.frame, wheel.total);
-                        let response = ui.add(egui::Button::selectable(self.selected == Some(wheel.key), title).truncate());
-                        if response.clicked() {
-                            self.selected = Some(wheel.key);
-                            list_focus::claim(ui.ctx(), "item-wheels");
-                        }
-                    });
-                    row.response.container_context_menu(|ui| {
-                        if ui.checkbox(&mut self.disabled, "Disable all of this type").changed() {
-                            ui.close();
-                        }
-                    });
+        } else if wheels.is_empty() {
+            return;
+        }
+        let selected = wheels.iter().position(|wheel| self.selected == Some(wheel.key));
+        if let Some(next) = list_focus::moved(ui.ctx(), "item-wheels", selected, wheels.len()) {
+            self.selected = Some(wheels[next].key);
+        }
+        for wheel in wheels {
+            ui.push_id(wheel.key, |ui| {
+                let row = ui.horizontal(|ui| {
+                    let mut visible = !self.hidden.contains(&wheel.key);
+                    let changed = ui.checkbox(&mut visible, "")
+                        .on_hover_text("Show this item wheel when Item wheels is enabled.")
+                        .changed();
+                    if changed {
+                        if visible { self.hidden.remove(&wheel.key); }
+                        else { self.hidden.insert(wheel.key); }
+                    }
+                    let title = format!("P{} · Item wheel #{} · {}/{}",
+                        wheel.slot, wheel.symbol, wheel.frame, wheel.total);
+                    let response = ui.add(egui::Button::selectable(self.selected == Some(wheel.key), title).truncate());
+                    if response.clicked() || changed {
+                        self.selected = Some(wheel.key);
+                        list_focus::claim(ui.ctx(), "item-wheels");
+                    }
                 });
-            }
+                row.response.container_context_menu(|ui| {
+                    if ui.checkbox(&mut self.disabled, "Disable all of this type").changed() {
+                        ui.close();
+                    }
+                });
+            });
         }
         ui.separator();
     }
@@ -103,23 +126,31 @@ impl Wheels {
 impl Browser {
     // Called in actual paint order only on clicks. A later opaque pixel
     // replaces the candidate, including when it belongs to other artwork.
-    pub(in crate::gui) fn wheel_hit(
-        &self, hit: &mut Option<u64>, item: &Paint<'_>, player: bool,
+    pub(in crate::gui) fn player_overlay_hit(
+        &self, hit: &mut Option<(bool, u64)>, item: &Paint<'_>, player: bool,
         p: &egui::Painter, pos: Pos2, view: &impl Fn(f64, f64) -> Pos2,
     ) {
-        if self.wheels.current.is_empty() || (!player && hit.is_none()) { return; }
+        if (self.wheels.current.is_empty() && self.name_tags.is_empty()) || (!player && hit.is_none()) {
+            return;
+        }
         let i = match item {
             Paint::Art(layer) if layer.hit(pos, view) => layer.placement,
             Paint::Text(line) if line.hit(p, pos, view) => line.placement,
             _ => return,
         };
-        *hit = self.wheels.current.iter()
-            .find(|wheel| player && wheel.nodes.contains(&i))
-            .map(|wheel| wheel.key);
+        *hit = if player {
+            self.wheels.current.iter()
+                .find(|wheel| wheel.nodes.contains(&i))
+                .map(|wheel| (true, wheel.key))
+                .or_else(|| self.name_tags.pick(i).map(|key| (false, key)))
+        } else {
+            None
+        };
     }
 
     pub(in crate::gui) fn reveal_wheel(&mut self, key: u64) {
         self.wheels.selected = Some(key);
+        self.name_tags.selected = None;
         self.open = true;
         self.sound_tab = false;
         self.hud_tab = true;
@@ -181,14 +212,14 @@ mod tests {
             let mut hit = None;
             let pixels = layer.tile.alpha.len();
             layer.tile.alpha = vec![0; pixels].into();
-            browser.wheel_hit(&mut hit, &Paint::Art(layer), true, ui.painter(), pos, &view);
+            browser.player_overlay_hit(&mut hit, &Paint::Art(layer), true, ui.painter(), pos, &view);
             assert_eq!(hit, None);
             layer.tile.alpha = vec![255; pixels].into();
-            browser.wheel_hit(&mut hit, &Paint::Art(layer), true, ui.painter(), pos, &view);
-            assert_eq!(hit, Some(3));
-            browser.reveal_wheel(hit.unwrap());
+            browser.player_overlay_hit(&mut hit, &Paint::Art(layer), true, ui.painter(), pos, &view);
+            assert_eq!(hit, Some((true, 3)));
+            browser.reveal_wheel(hit.unwrap().1);
             assert!(browser.open && browser.hud_tab && !browser.pause_selected);
-            browser.wheel_hit(&mut hit, &Paint::Art(layer), false, ui.painter(), pos, &view);
+            browser.player_overlay_hit(&mut hit, &Paint::Art(layer), false, ui.painter(), pos, &view);
             assert_eq!(hit, None);
         });
         out.textures_delta.clear();

@@ -13,6 +13,8 @@ mod ownership;
 mod screens;
 #[path = "item_wheel.rs"]
 mod item_wheel;
+#[path = "name_tags.rs"]
+mod name_tags;
 pub(super) use ownership::prominent;
 use ownership::{ActorKey, Plan, name};
 type Key = (u16, u16, usize);
@@ -194,6 +196,7 @@ pub(super) struct Browser {
     sky_selected: bool,
     hud: MovieLibrary,
     wheels: item_wheel::Wheels,
+    name_tags: name_tags::NameTags,
     pause: MovieLibrary,
     pause_selected: bool,
     screen_sample: Option<((u32, u64), Option<Arc<Tree>>)>,
@@ -355,6 +358,7 @@ impl Browser {
                 hud_tab: self.hud_tab,
                 hud: std::mem::take(&mut self.hud),
                 wheels: std::mem::take(&mut self.wheels),
+                name_tags: std::mem::take(&mut self.name_tags),
                 pause: std::mem::take(&mut self.pause),
                 pause_selected: self.pause_selected,
                 map_preview: self.map_preview,
@@ -861,6 +865,7 @@ impl Browser {
         hidden: &HiddenActors,
     ) -> Rendered {
         self.wheels.begin(d);
+        self.name_tags.begin(d);
         let mut rendered = Rendered::with_hidden(hidden);
         let Some(w) = &scene.world else {
             return rendered;

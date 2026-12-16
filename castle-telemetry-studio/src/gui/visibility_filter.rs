@@ -31,7 +31,7 @@ impl<K: Ord> Filter<K> {
             .is_none_or(|enabled| self.disabled.contains(key) != enabled)
     }
 
-    fn capture(&mut self, enabled: bool, disabled: impl IntoIterator<Item = K>) {
+    pub(super) fn capture(&mut self, enabled: bool, disabled: impl IntoIterator<Item = K>) {
         self.enabled = Some(enabled);
         self.disabled = disabled.into_iter().collect();
     }
