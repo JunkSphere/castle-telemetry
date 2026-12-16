@@ -324,9 +324,18 @@ fn display_pins(
     changed
 }
 
-fn height_readout(actor: Actor<'_>) -> Option<String> {
+// The inspector header must not gain a line as the actor moves. Only
+// shorten the on-screen numbers. The hover retains the original precision.
+fn height_readout(actor: Actor<'_>, compact: bool) -> Option<String> {
+    let number = |n: f64| {
+        if n == 0. { return "0".to_owned(); }
+        if !compact { return n.to_string(); }
+        let rounded = format!("{n:.3}");
+        let short = rounded.trim_end_matches('0').trim_end_matches('.');
+        if matches!(short, "0" | "-0") { format!("{n:.2e}") } else { short.to_owned() }
+    };
     if actor.role() == "projectile" {
-        return actor.height().map(|h| format!("Flight height {h}"));
+        return actor.height().map(|h| format!("Flight height {}", number(h)));
     }
     if actor.world_object() {
         return None;
@@ -334,10 +343,15 @@ fn height_readout(actor: Actor<'_>) -> Option<String> {
     let v = actor.record;
     let raw = v["properties"].get("body_y")
         .filter(|cell| !cell.is_null())
-        .map_or_else(|| "—".to_owned(), value_text);
+        .map_or_else(|| "—".to_owned(), |cell| {
+            if compact && cell["status"] == "ok" && let Some(y) = cell["value"].as_f64() {
+                number(y)
+            } else {
+                value_text(cell)
+            }
+        });
     let height = if actor.height().is_some() || v["body_offset_y"].as_f64().is_some() {
-        let dy = super::lift(v, true)[1];
-        if dy == 0. { "0".into() } else { (-dy).to_string() }
+        number(-super::lift(v, true)[1])
     } else {
         "—".into()
     };
@@ -532,16 +546,22 @@ impl App {
             restore(ui, &mut self.settings);
             let pose = a.motion();
             if !pose.is_empty() {
-                ui.monospace(pose);
+                ui.add(egui::Label::new(RichText::new(pose).monospace()).truncate());
             }
-            if let Some(text) = height_readout(a) {
-                ui.colored_label(ui.visuals().hyperlink_color, text)
-                    .on_hover_text("Visual height uses the sprite offset and scale with body height enabled. body_y is the signed physics value from the recording. A dash means unavailable.");
-                if let Some(y) = a.record["body_offset_y"].as_f64()
-                    && Some(y) != super::session::property(a.record, "body_y")
-                {
-                    ui.weak(format!("Body clip offset {y:.3}"));
-                }
+            if let Some(text) = height_readout(a, true) {
+                let ink = ui.visuals().hyperlink_color;
+                ui.add(egui::Label::new(RichText::new(text).color(ink)).truncate())
+                    .on_hover_ui(|ui| {
+                        if let Some(full) = height_readout(a, false) {
+                            ui.monospace(full);
+                        }
+                        if let Some(y) = a.record["body_offset_y"].as_f64() {
+                            ui.monospace(format!("Body clip offset {y}"));
+                        }
+                        if a.role() != "projectile" {
+                            ui.label("Visual height uses the sprite offset and scale. body_y is the signed physics value from the recording. A dash means unavailable.");
+                        }
+                    });
             }
             if a.needs_live_bar() && !detail.records.iter().any(|r| r["event"] == "visual_tree" && r["uid"] == a.record["uid"]) {
                 ui.weak("This bar’s fill was not recorded. Enable Health bars in Display to see recorded HP separately.");
@@ -793,8 +813,9 @@ impl App {
                         {
                             chart = super::graphs::for_actor(a, field, self.settings.by_slot);
                         }
-                        ui.add(egui::Label::new(value).wrap().selectable(true))
+                        ui.add(egui::Label::new(value).truncate().selectable(true))
                             .on_hover_ui(|ui| {
+                                ui.monospace(&text);
                                 if let Some(v) = prior {
                                     ui.strong("Previous");
                                     ui.monospace(
@@ -809,22 +830,20 @@ impl App {
                                 }
                             });
                     };
-                    // Keep space for the reset even before a pin changes, so
-                    // toggling it can't shift the value onto another line.
-                    let text_width = (name.chars().count() + text.chars().count()) as f32 * 9.;
-                    if text_width + 45. + reset_space > ui.available_width() {
+                    // Base the layout on the field and the panel width only.
+                    // Growing coordinates should never push Graph onto another line.
+                    let budget = if comparison.is_some() { 150. } else { 86. };
+                    let inline = name.chars().count() as f32 * 9. + 45. + reset_space + budget
+                        <= ui.available_width();
+                    if !inline {
                         changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
-                        render_value(ui);
-                    } else {
-                        ui.horizontal(|ui| {
-                            changed |=
-                                pin_field(ui, field, &mut self.settings.attributes, &mut nav);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                render_value,
-                            );
-                        });
                     }
+                    ui.horizontal(|ui| {
+                        if inline {
+                            changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), render_value);
+                    });
                 }
                 if nav.0.is_empty() {
                     ui.weak("No matching fields for this actor.");
@@ -1084,7 +1103,7 @@ mod tests {
             records: vec![json!({"event":"entity","role":"enemy","child_frames":53,
                 "properties":{"body_y":{"status":"ok","value":-196.5}}})],
         };
-        let read = |d: &Detail| height_readout(actors(d)[0]).unwrap();
+        let read = |d: &Detail| height_readout(actors(d)[0], false).unwrap();
         assert_eq!(read(&d), "Visual height 0   body_y -196.5");
         d.records[0]["properties"] = json!({});
         assert_eq!(read(&d), "Visual height 0   body_y —");
