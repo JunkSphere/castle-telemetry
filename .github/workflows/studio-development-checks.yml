@@ -29,8 +29,3 @@ jobs:
           python3 build-dependencies/make_examples.py castle-telemetry-studio/target/debug/castle-telemetry-studio
       - name: Check Studio tests
         run: cargo test --locked --manifest-path "$MANIFEST"
-      - name: Check keyboard focus and scroll support on failure
-        if: failure()
-        run: |
-          find "$HOME/.cargo/registry/src" -path '*/egui-0.38.0/src/*rs' -print0 | xargs -0 grep -nE 'set_focus_lock_filter|struct EventFilter|fn scroll_to_me|fn is_enabled\(' || true
-          sed -n '245,390p' castle-telemetry-studio/src/gui/preferences.rs | head -10

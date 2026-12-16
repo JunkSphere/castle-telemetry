@@ -1,4 +1,4 @@
-# Castle Telemetry 0.8.1 for Windows
+# Castle Telemetry 0.8.2 for Windows
 
 [Full feature list](FEATURES.md) · [Changelog](CHANGELOG.md)
 

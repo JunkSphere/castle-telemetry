@@ -1,4 +1,4 @@
-# Castle Telemetry 0.8.1 features
+# Castle Telemetry 0.8.2 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,6 +16,10 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
+## What changed in 0.8.2
+
+- Browse **Settings → Appearance → Presets** with **Up** and **Down**. The highlight stays visible as the list scrolls. Press **Enter** to apply a palette or **Escape** to close the list.
+
 ## What changed in 0.8.1
 
 - Start Studio with OpenGL and retry automatically with Direct3D 12 if graphics initialisation fails on Windows.
@@ -23,7 +27,7 @@ You can inspect a single simulation tick or compare several recordings without i
 - Restore colours from the selected preset, update the taskbar icon and open Overlays on Camera bounds.
 - Use the optional cc-plugins loader for first-time recording installations.
 
-See the [0.8.1 changelog](CHANGELOG.md#081-unreleased) for fixes and earlier versions.
+See the [0.8.2 changelog](CHANGELOG.md#082-unreleased) for fixes and earlier versions.
 
 ## Recordings and tabs
 

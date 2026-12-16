@@ -3886,7 +3886,18 @@ mod tests {
             let out = frame(&ctx, &mut app, vec![]);
             label_pos(&out, "Plum");
             click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
-            for _ in 0..2 { frame(&ctx, &mut app, vec![]); }
+            // Opening the list now reveals Plum. Navigate back to the top,
+            // then use the mouse to select the base colour as before.
+            for _ in 0..20 { frame(&ctx, &mut app, vec![]); }
+            let up = |pressed, repeat| Event::Key {
+                key: egui::Key::ArrowUp, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE,
+            };
+            let mut keys = vec![up(true, false)];
+            keys.extend(vec![up(true, true); 40]);
+            keys.push(up(false, false));
+            frame(&ctx, &mut app, keys);
+            for _ in 0..20 { frame(&ctx, &mut app, vec![]); }
+            assert_eq!(app.settings.ui.accent, [0xff, 0xad, 0xcb]);
             let out = frame(&ctx, &mut app, vec![]);
             click(&ctx, &mut app, label_pos(&out, if light { "Light" } else { "Dark" }));
             frame(&ctx, &mut app, vec![]);
