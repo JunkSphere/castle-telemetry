@@ -369,7 +369,7 @@ impl Browser {
             ui.selectable_value(&mut self.library.placements, false, "Symbols")
                 .on_hover_text("A checkbox controls every copy of the symbol.");
             ui.selectable_value(&mut self.library.placements, true, "Placements")
-                .on_hover_text("Each checkbox controls one instance and its descendants.");
+                .on_hover_text("Tick a box for one placement and its children. Right-click a row to hide or restore every copy of that sprite or shape.");
             if ui.small_button("Reset visibility").clicked() {
                 self.hidden.clear();
                 self.blocked.clear();
@@ -514,8 +514,15 @@ impl Browser {
                         || !self.blocked.contains(&sel.id),
                         |k| !self.hidden.contains(&k),
                     );
-                    ui.push_id((sel.id, sel.key), |ui| {
-                        ui.horizontal(|ui| {
+                    let kind = if w.shapes.contains_key(&sel.id) {
+                        Some("Shape")
+                    } else if w.clips.contains_key(&sel.id) {
+                        Some("Sprite")
+                    } else {
+                        None
+                    };
+                    ui.push_id((&self.scene, sel.id, sel.key), |ui| {
+                        let row = ui.horizontal(|ui| {
                             let hint = if lib.placements {
                                 "Allow this recorded placement and its children"
                             } else {
@@ -538,24 +545,44 @@ impl Browser {
                             if let Some(i) = r.index {
                                 let n = &sample.tree.nodes[i];
                                 line.on_hover_text(format!(
-                                    "{}\nInstance {}   ·   parent {}\nWorld x {:.3}   y {:.3}\n{}",
+                                    "{}\nInstance {}   ·   parent {}\nWorld x {:.3}   y {:.3}\n{}{}",
                                     r.title.trim(),
                                     i + 1,
                                     n.parent.map_or(0, |p| p + 1),
                                     n.matrix[4],
                                     n.matrix[5],
                                     if self.blocked.contains(&sel.id) {
-                                        "Disabled in Symbols"
+                                        "All copies disabled"
                                     } else if !n.visible {
                                         "Hidden in the recording"
                                     } else {
                                         "Recorded as visible"
-                                    }
+                                    },
+                                    if kind.is_some() { "\nRight-click to hide or restore all copies." } else { "" }
                                 ));
                             } else {
                                 line.on_hover_text(&r.title);
                             }
                         });
+                        if let Some(kind) = kind {
+                            row.response.container_context_menu(|ui| {
+                                ui.strong(format!("{kind} #{}", sel.id));
+                                let mut disabled = self.blocked.contains(&sel.id);
+                                if ui
+                                    .checkbox(&mut disabled, "Disable all of this type")
+                                    .changed()
+                                {
+                                    // The Symbols tab owns this switch. Keep placement overrides intact.
+                                    set_allowed(
+                                        &mut self.blocked,
+                                        &mut self.hidden,
+                                        Selection { key: None, ..sel },
+                                        !disabled,
+                                    );
+                                    ui.close();
+                                }
+                            });
+                        }
                     });
                 }
             });
@@ -749,6 +776,70 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn row_menu_changes_the_symbol_and_keeps_individual_placements() {
+        use egui::{Event, PointerButton};
+        let mut w = World::default();
+        w.clips.insert(69, vec![vec![]; 28]);
+        let tree = Tree::read(&[serde_json::json!({
+            "event":"display_tree", "flags":1, "first":0,
+            "nodes":include_str!("nodes.txt").lines().next().unwrap()
+        })])
+        .unwrap()
+        .unwrap();
+        let sample = Sample {
+            at: (1, 1),
+            tree,
+            legacy: false,
+            plan: Plan::default(),
+            status: "",
+        };
+        let mut browser = Browser::default();
+        browser.library.placements = true;
+        browser.library.query = "#69".into();
+        // Two instances of the same sprite, one already hidden.
+        let key = sample.tree.nodes[4].key;
+        browser.hidden.insert(key);
+        let ctx = egui::Context::default();
+        let frame = |browser: &mut Browser, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(520., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| browser.objects(ui, &w, &sample),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |browser: &mut Browser, label: &str, button| {
+            let out = frame(browser, vec![]);
+            let pos = out.shapes.iter().find_map(|s| {
+                let egui::Shape::Text(t) = &s.shape else { return None };
+                (t.galley.text().trim().starts_with(label))
+                    .then(|| t.visual_bounding_rect().center())
+            }).unwrap_or_else(|| panic!("Missing {label}"));
+            let event = |pressed| Event::PointerButton {
+                pos, button, pressed, modifiers: egui::Modifiers::NONE,
+            };
+            frame(browser, vec![Event::PointerMoved(pos), event(true)]);
+            frame(browser, vec![event(false)]);
+        };
+        for disable in [true, false] {
+            click(&mut browser, "Sprite #69", PointerButton::Secondary);
+            frame(&mut browser, vec![]);
+            click(&mut browser, "Disable all of this type", PointerButton::Primary);
+            let visible = allowed(&sample.tree, &browser.hidden, &browser.blocked);
+            assert!(visible[3] && !visible[4] && !visible[5]);
+            assert_eq!(visible[8], !disable);
+            assert_eq!(browser.hidden, BTreeSet::from([key]));
+            assert!(browser.library.selected.is_none());
+            // The other tab must see the same check state.
+            browser.library.placements = false;
+        }
+    }
+
     #[test]
     fn independent_preview_clamps_loops_and_steps() {
         let mut p = Player::default();
