@@ -1,125 +1,61 @@
-name: Verify and draft Castle Telemetry 0.8.0
+name: Publish the verified Castle Telemetry 0.8.0 draft
 on:
   push:
     branches: [development/0.8.0]
 permissions:
-  contents: read
+  contents: write
 jobs:
-  test:
+  publish:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.event.before == '506bde5ed1187a243e10066b7c70a929d942ebe4'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      MANIFEST: castle-telemetry-studio/Cargo.toml
-      RUSTUP_TOOLCHAIN: 1.100.1
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Prepare tools
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev pkg-config
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Build Studio CLI with synthetic recordings
-        run: |
-          cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
-          python3 build-dependencies/make_examples.py castle-telemetry-studio/target/debug/castle-telemetry-studio
-      - name: Check Studio tests
-        run: cargo test --locked --manifest-path "$MANIFEST"
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      MANIFEST: castle-telemetry-studio/Cargo.toml
-      RUSTUP_TOOLCHAIN: 1.100.1
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Restore pinned packs from 0.7.9
+      - name: Check the approved release source and both download digests
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/packs"
-          gh release download v0.7.9 --pattern castle-telemetry-windows.zip --dir "$RUNNER_TEMP/packs"
-          python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/packs/"*.zip
-      - name: Prepare Rust and LLVM-MinGW
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnullvm
-          python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check pefile==2024.8.26
-          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-          file=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
-          curl --fail --location --retry 3 --proto '=https' "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$file" -o "$RUNNER_TEMP/llvm.tar.xz"
-          echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/llvm"
-          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
-          echo "LLVM_MINGW=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
-      - name: Build Windows software and verify the finished ZIP
-        run: |
-          set -euo pipefail
-          export PATH="$LLVM_MINGW/bin:$PATH"
-          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
-          export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
-          export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
-          bash castle-telemetry/build.sh
-          (cd castle-telemetry && g++ -std=c++17 -Wall -Wextra -Werror tests/hit_state_test.cpp -o "$RUNNER_TEMP/hit-state" && "$RUNNER_TEMP/hit-state")
-          (cd castle-telemetry && g++ -std=c++17 -Wall -Wextra -Werror -Ibuild -Itests/artwork_mock tests/artwork_test.cpp src/artwork.cpp -o "$RUNNER_TEMP/artwork-test" && "$RUNNER_TEMP/artwork-test")
-          cargo build --locked --release --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"
-          export VERSION=0.8.0
-          python3 build-dependencies/package_release.py --max-compression --essentials-only
-          export CT_RELEASE_DIR="$PWD/releases/$VERSION"
-          export CT_PACK_DIR="$PWD/resource_packs"
-          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_zip_ranges --nocapture
-          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_repair_and_install_existing_pair --nocapture
-          mkdir release-assets
-          cp "$CT_RELEASE_DIR"/castle-telemetry-{windows.zip,update.json} release-assets/
-          python3 build-dependencies/release_notes.py "$VERSION" > release-assets/RELEASE_NOTES.md
-          cd release-assets
-          sha256sum castle-telemetry-windows.zip castle-telemetry-update.json RELEASE_NOTES.md | tee SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-build
-          path: release-assets/
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
-
-  draft:
-    if: github.repository == 'JunkSphere/castle-telemetry' && github.event.before == 'ba41aa79d33c4735d571818882bf2f693db7d2ce'
-    needs: [test, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: windows-build
-          path: release-assets
-      - name: Stage this verified build in the unpublished 0.8.0 draft
-        working-directory: release-assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: 0.8.0
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          sha256sum -c SHA256SUMS
           base="repos/$GITHUB_REPOSITORY"
-          previous=$(gh api "$base/releases?per_page=20" --jq '.[] | select(.tag_name=="v0.8.0") | .id')
-          test -z "$previous"
-          gh release create "v$VERSION" castle-telemetry-windows.zip castle-telemetry-update.json \
-              -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-              --title "Castle Telemetry $VERSION" --notes-file RELEASE_NOTES.md
+          for i in {1..60}; do
+            target=$(gh api "$base/git/ref/heads/development/0.8.0" --jq '.object.sha')
+            if [[ "$target" != "$GITHUB_SHA" ]]; then break; fi
+            sleep 4
+          done
+          test "$target" != "$GITHUB_SHA"
+          gh api "$base/git/commits/$target" | jq -e --arg parent "$GITHUB_SHA" '.tree.sha == "c229cd8508bba36779db96f88ae26bec05d893c4" and (.parents | length == 1) and .parents[0].sha == $parent'
+          test "$(gh api "$base/git/ref/heads/main" --jq '.object.sha')" = "d5374664381110c0b95a9c6ffbe88500a8160337"
+          test "$(gh api "$base/releases/latest" --jq '.tag_name')" = v0.7.9
+          test -z "$(gh api "$base/git/matching-refs/tags/v0.8.0" --jq '.[] | select(.ref=="refs/tags/v0.8.0") | .ref')"
+          gh api "$base/releases/485106053" | jq -e '
+            .draft and (.prerelease|not) and .tag_name == "v0.8.0" and .name == "Castle Telemetry 0.8.0" and
+            .target_commitish == "506bde5ed1187a243e10066b7c70a929d942ebe4" and
+            (.body|contains("Full feature list") and contains("Castle Telemetry 0.7.7")) and
+            (.assets|length == 2) and
+            any(.assets[]; .name=="castle-telemetry-windows.zip" and .state=="uploaded" and .digest=="sha256:dd6fb4cfd858a3467edc250169bc654f16d47ab6eff853a3eb34540019b41be9") and
+            any(.assets[]; .name=="castle-telemetry-update.json" and .state=="uploaded" and .digest=="sha256:ccc6ba07a363e70d2b23b74733abff21d6cfb7ecc29d7f5c3fb754e219c6b829")'
+          python3 build-dependencies/release_notes.py 0.8.0 > "$RUNNER_TEMP/notes.md"
+          echo "f754355c501f04aa770ddddd1e2c233e025ef189bd83738a4a118eaf31d98343  $RUNNER_TEMP/notes.md" | sha256sum -c -
+          jq -n --arg sha "$target" --rawfile notes "$RUNNER_TEMP/notes.md" '{tag_name:"v0.8.0",name:"Castle Telemetry 0.8.0",target_commitish:$sha,body:$notes,draft:false,prerelease:false,make_latest:"true"}' |
+            gh api --method PATCH "$base/releases/485106053" --input - --jq '.html_url'
+          gh api "$base/releases/tags/v0.8.0" --jq '.assets[] | [.name, .size, .digest] | @tsv'
+      - name: Verify public downloads and updater without credentials
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.8.0"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --max-time 50 --proto '=https' "$url/castle-telemetry-update.json" -o update.json
+          echo "ccc6ba07a363e70d2b23b74733abff21d6cfb7ecc29d7f5c3fb754e219c6b829  update.json" | sha256sum -c -
+          python3 - <<'PY'
+          import json, os, pathlib
+          rel=json.loads(pathlib.Path('update.json').read_text())
+          assert rel['version']=='0.8.0' and rel['zip_sha256']=='dd6fb4cfd858a3467edc250169bc654f16d47ab6eff853a3eb34540019b41be9' and rel['zip_size']==1459523347
+          packs=json.loads((pathlib.Path(os.environ['GITHUB_WORKSPACE'])/'build-dependencies/packs.json').read_text())
+          assert {f['name']:f['sha256'] for f in rel['files'] if f['kind']=='pack'}==packs
+          assert {f['kind'] for f in rel['files']}=={'pack','studio','helper','dll','notices'}
+          print('Public updater manifest verified with',len(packs),'resource packs.')
+          PY
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 160 --proto '=https' "$url/castle-telemetry-windows.zip" -o windows.zip
+          echo "dd6fb4cfd858a3467edc250169bc654f16d47ab6eff853a3eb34540019b41be9  windows.zip" | sha256sum -c -
