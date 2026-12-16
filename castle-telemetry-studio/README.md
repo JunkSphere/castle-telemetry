@@ -68,7 +68,7 @@ Click a marker, a label or a row in **Entities → Values**. In **E1  #40**, E1 
 
 When the playback packs supply all the artwork, send the original `.cctlog` to anyone with matching packs. The local artwork cache stays on your computer. If Studio used extra game files, share the copy it created after you checked the PAK hashes. See [loading artwork](../START_HERE.md#loading-artwork) for the available choices.
 
-Open a complete `.cctlog`, set the part limit, and click **Split for sharing…**. Choose the parent folder. The tool creates a new `telemetry-parts-…` child folder. Each part is at most **19,000,000 bytes by default**, including its 128-byte header, strictly below 20 MB. The limit is configurable and saved with display settings.
+Open a complete `.cctlog` and choose **Export → Split for sharing…**. Type or paste the maximum MB per part, such as `19` or `25.5`. Studio shows the number of parts before you choose a folder. Each part includes its header within the limit. The default is **19 MB**. Studio remembers the limit and saves the parts in a new `telemetry-parts-…` folder. The command-line `--limit` still takes bytes.
 
 Send **all** `.cctpart` files. The recipient puts them together in one folder and opens any part. The viewer validates each payload and the reconstructed file hash, then reads across the parts without making a second full-size copy. Names must retain the `.cctpart` extension. Missing, duplicate, conflicting or damaged parts produce an error. Parts are not independently playable.
 

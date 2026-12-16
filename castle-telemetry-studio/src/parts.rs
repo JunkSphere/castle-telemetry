@@ -8,6 +8,7 @@ use std::{
 };
 pub const DEFAULT_LIMIT: u64 = 19_000_000;
 const HEADER: u64 = 128;
+pub const MIN_LIMIT: u64 = HEADER + 1;
 #[derive(Clone, Debug)]
 struct Part {
     path: PathBuf,
@@ -78,19 +79,24 @@ fn read_header(path: &Path) -> Result<Part> {
     );
     Ok(p)
 }
-pub fn split(input: &Path, directory: &Path, limit: u64) -> Result<Vec<PathBuf>> {
+/// Preview the same part boundaries the writer uses, including the header on every part.
+pub fn part_count(size: u64, limit: u64) -> Result<u64> {
     ensure!(
-        limit > HEADER,
+        limit >= MIN_LIMIT,
         "Part limit must be larger than 128 bytes (headers count toward the limit)"
     );
-    crate::container::require_cct(input)?;
-    let size = fs::metadata(input)?.len();
-    let capacity = limit - HEADER;
-    let total = size.div_ceil(capacity);
+    let total = size.div_ceil(limit - HEADER);
     ensure!(
         total > 0 && total <= u64::from(u32::MAX),
         "Part count does not fit the 32-bit CCTPART1 header. Increase the part size."
     );
+    Ok(total)
+}
+pub fn split(input: &Path, directory: &Path, limit: u64) -> Result<Vec<PathBuf>> {
+    crate::container::require_cct(input)?;
+    let size = fs::metadata(input)?.len();
+    let total = part_count(size, limit)?;
+    let capacity = limit - HEADER;
     // A fresh directory is the transaction boundary: errors cannot delete existing user files.
     fs::create_dir(directory)
         .context("Choose a new, non-existing output folder for split files")?;

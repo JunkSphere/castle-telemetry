@@ -292,6 +292,7 @@ impl App {
         let unlocked = (!self.busy || self.indexing())
             && !self.updates.working()
             && !self.log_browser.is_open()
+            && self.split.is_none()
             && self.guide.is_none()
             && self.artwork_notice.is_none()
             && !self.recorder.open;
