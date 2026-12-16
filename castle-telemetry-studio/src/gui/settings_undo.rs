@@ -44,8 +44,16 @@ impl App {
         if !h.stack.is_empty() && !self.updates.working() && self.prefs.listen.is_none()
             && !self.recorder.open && !ctx.text_edit_focused() && !self.log_browser.is_open()
             && (self.prefs.open || !self.settings.ui.bindings.values().any(|v| v == "Ctrl+Z"))
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)
-                || i.consume_key(egui::Modifiers::CTRL, egui::Key::Z))
+            // egui's consume_key also accepts extra Shift/Alt. Those chords
+            // can have their own assignments and must reach the dispatcher.
+            && ctx.input_mut(|i| {
+                let count = i.events.len();
+                i.events.retain(|e| !matches!(e,
+                    egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. }
+                    if (modifiers.command || modifiers.ctrl) && !modifiers.alt && !modifiers.shift
+                ));
+                count != i.events.len()
+            })
         {
             h.requested = true;
         }
@@ -174,11 +182,15 @@ mod tests {
             a.opening.reopen = false;
         });
         assert_eq!(app.prefs.history.stack.len(), 2);
-        let ctrl_z = || egui::Event::Key {
-            key: egui::Key::Z, physical_key: None, pressed: true, repeat: false,
-            modifiers: egui::Modifiers::CTRL,
+        let z = |modifiers| egui::Event::Key {
+            key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers,
         };
-        frame(&mut app, vec![ctrl_z()], |_| {});
+        for extra in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+            frame(&mut app, vec![z(egui::Modifiers::CTRL | extra)], |_| {});
+            assert_eq!(app.prefs.history.stack.len(), 2);
+            assert!(app.settings.ui.bindings.is_empty());
+        }
+        frame(&mut app, vec![z(egui::Modifiers::CTRL)], |_| {});
         assert_eq!(app.settings.ui, original.ui);
         assert!(app.settings.hidden_label_types.is_empty());
         assert!(app.settings.hidden_placements.is_empty());

@@ -237,6 +237,27 @@ pub(super) fn commands(fields: &[Field]) -> Vec<(String, String)> {
     }
     rows
 }
+enum PendingProfile {
+    Import(Box<Settings>),
+    Defaults,
+}
+
+impl PendingProfile {
+    fn apply(self, current: &mut Settings) {
+        match self {
+            Self::Import(mut profile) => {
+                // These filters belong to the open recording and aren't
+                // exported. Keep the live choices made up to confirmation.
+                profile.hidden_types = std::mem::take(&mut current.hidden_types);
+                profile.hidden_placements = std::mem::take(&mut current.hidden_placements);
+                profile.hidden_label_types = std::mem::take(&mut current.hidden_label_types);
+                *current = *profile;
+            }
+            Self::Defaults => *current = Settings::default(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Dialog {
     pub open: bool,
@@ -250,7 +271,7 @@ pub(super) struct Dialog {
     pub(super) zoom_preview: Option<f32>,
     assigned_only: bool,
     pub call: String,
-    pending: Option<Settings>,
+    pending: Option<PendingProfile>,
     cleanup: super::cleanup::Cleanup,
     pub(super) cache_location: super::cache_location::Location,
     pub(super) history: super::settings_undo::History,
@@ -521,6 +542,8 @@ impl App {
         if !self.prefs.open {
             #[cfg(windows)]
             self.prefs.shortcut.clear();
+            self.prefs.pending = None;
+            self.prefs.listen = None;
             self.prefs.cleanup.reset();
             self.prefs.cache_location = Default::default();
             return;
@@ -537,6 +560,7 @@ impl App {
                         self.prefs.cleanup.reset();
                         self.prefs.cache_location = Default::default();
                         self.prefs.listen = None;
+                        self.prefs.pending = None;
                         self.prefs.notice.clear();
                     }
                 }
@@ -574,18 +598,41 @@ impl App {
                             self.prefs.notice=match self.settings.encode_profile().and_then(|v|write_json(&p,&v)){Ok(())=>"Profile exported.".into(),Err(e)=>format!("Export failed · {e}")};
                         }
                         if ui.button("Import settings…").clicked() && let Some(p)=rfd::FileDialog::new().add_filter("Studio profile",&["json"]).pick_file(){
-                            self.prefs.pending=None;
-                            match Settings::import(&p){Ok(s)=>{self.prefs.pending=Some(s);self.prefs.notice.clear()},Err(e)=>self.prefs.notice=format!("Import failed · {e}")};
+                            self.prefs.pending = None;
+                            match Settings::import(&p) {
+                                Ok(s) => {
+                                    self.prefs.pending = Some(PendingProfile::Import(Box::new(s)));
+                                    self.prefs.notice.clear();
+                                }
+                                Err(e) => self.prefs.notice = format!("Import failed · {e}"),
+                            }
                         }
-                        if ui.button("Restore defaults…").clicked(){self.prefs.pending=Some(Settings::default());}
+                        if ui.button("Restore defaults…").clicked() {
+                            self.prefs.pending = Some(PendingProfile::Defaults);
+                            self.prefs.notice.clear();
+                        }
                     });
-                    if let Some(pending)=&self.prefs.pending{
-                        ui.group(|ui|{
-                             ui.label(format!("Replace your current settings with {} shortcuts and {} pinned fields?", pending.ui.bindings.len(),pending.attributes.len()));
-                        });
-                        ui.horizontal(|ui|{
-                            if ui.button("Apply profile").clicked(){self.settings=self.prefs.pending.take().unwrap();self.restore_layout();self.prefs.notice="Profile applied.".into();save=true;}
-                            if ui.button("Cancel").clicked(){self.prefs.pending=None;}
+                    if let Some(pending) = &self.prefs.pending {
+                        let (question, action) = match pending {
+                            PendingProfile::Import(profile) => (
+                                format!("Replace your current settings with {} shortcuts and {} pinned fields?",
+                                    profile.ui.bindings.len(), profile.attributes.len()),
+                                "Apply profile",
+                            ),
+                            PendingProfile::Defaults => (
+                                "Restore the default Studio profile and clear this recording’s visibility filters?".into(),
+                                "Restore defaults",
+                            ),
+                        };
+                        ui.group(|ui| { ui.label(question); });
+                        ui.horizontal(|ui| {
+                            if ui.button(action).clicked() && let Some(pending) = self.prefs.pending.take() {
+                                pending.apply(&mut self.settings);
+                                self.restore_layout();
+                                self.prefs.notice = "Profile applied.".into();
+                                save = true;
+                            }
+                            if ui.button("Cancel").clicked() { self.prefs.pending = None; }
                         });
                     }
                 }
@@ -603,6 +650,9 @@ impl App {
                 if !self.prefs.notice.is_empty(){ui.label(&self.prefs.notice);}else{ui.weak("Changes apply immediately and persist when Studio closes.");}
             });
         });
+        if !open || save || !self.prefs.open {
+            self.prefs.pending = None;
+        }
         if !open || save {
             self.prefs.cleanup.reset();
             self.sync_layout();
@@ -804,10 +854,16 @@ impl App {
         self.prefs.call.clear();
         if !ctx.input(|i| i.focused) {
             self.held = None;
+            self.prefs.listen = None;
             return;
         }
         if self.prefs.open {
             self.held = None;
+            // Assignment starts on button release. A later click elsewhere,
+            // including in Search, mustn't turn typing into a new shortcut.
+            if ctx.input(|i| i.pointer.any_pressed()) || ctx.text_edit_focused() {
+                self.prefs.listen = None;
+            }
             if let Some(action) = self.prefs.listen.clone() {
                 let mut found = None;
                 ctx.input_mut(|i| {
@@ -1200,6 +1256,75 @@ mod tests {
         assert!(Settings::decode_profile(&s.encode_profile().unwrap()).is_err());
         assert!(Settings::decode_profile(b"{}").is_err());
     }
+    #[test]
+    fn sharing_a_profile_keeps_the_open_recordings_private_filters() {
+        let mut current = Settings::default();
+        current.hidden_placements.insert((2, 17));
+        current.hidden_types.insert("impact".into(), BTreeSet::from(["impact1".into()]));
+        current.hidden_label_types.insert("enemy".into(), BTreeSet::from(["target".into()]));
+        let mut other = Settings::default();
+        other.ui.zoom = 1.5;
+        other.hidden_placements.insert((1, 99));
+        let imported = Settings::decode_profile(&other.encode_profile().unwrap()).unwrap();
+        let mut expected = current.clone();
+        expected.ui.zoom = other.ui.zoom;
+        PendingProfile::Import(Box::new(imported)).apply(&mut current);
+        assert!(current == expected);
+        PendingProfile::Defaults.apply(&mut current);
+        assert!(current == Settings::default());
+    }
+
+    #[test]
+    fn leaving_settings_abandons_a_pending_reset() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.settings.ui.zoom = 1.25;
+        app.prefs.tab = 2;
+        app.prefs.open = true;
+        app.prefs.pending = Some(PendingProfile::Defaults);
+        let _ = ctx.run_ui(egui::RawInput {
+            focused: true,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape, pressed: true, physical_key: None, repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        }, |ui| {
+            app.shortcuts(ui.ctx());
+            app.preferences(ui.ctx());
+        });
+        assert!(!app.prefs.open);
+        assert!(app.prefs.pending.is_none());
+        assert_eq!(app.settings.ui.zoom, 1.25);
+    }
+
+    #[test]
+    fn clicking_elsewhere_disarms_shortcut_assignment_before_typing() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.prefs.open = true;
+        app.prefs.tab = 1;
+        app.prefs.listen = Some("play".into());
+        let previous = app.settings.ui.bindings.clone();
+        let events = vec![
+            egui::Event::PointerButton {
+                pos: Pos2::new(10., 10.), button: egui::PointerButton::Primary,
+                pressed: true, modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: egui::Key::S, pressed: true, repeat: false,
+                physical_key: None, modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("s".into()),
+        ];
+        let _ = ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| {
+            app.shortcuts(ui.ctx());
+            assert!(ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(text) if text == "s"))));
+        });
+        assert!(app.prefs.listen.is_none());
+        assert_eq!(app.settings.ui.bindings, previous);
+    }
+
     #[test]
     fn all_default_bindings_readable() {
         for c in defaults().values() {

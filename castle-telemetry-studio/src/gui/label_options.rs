@@ -118,15 +118,22 @@ impl Settings {
         let default = defaults::settings().label_type_enabled(key);
         let changed = ui.horizontal_wrapped(|ui| {
             let partial = show && self.hidden_label_types.contains_key(key);
-            let toggle = ui.add(egui::Checkbox::new(&mut show, caption).indeterminate(partial))
+            let mut toggle = ui.add(egui::Checkbox::new(&mut show, caption).indeterminate(partial))
                 .on_hover_text("Applies to every label of this type. Sprites, shadows and health bars are unchanged.");
+            if defaults::compact(ui, show != default || partial, "Restore this label type") {
+                show = default;
+                toggle.mark_changed();
+            }
             nav.add(("label", key), &toggle);
-            toggle.changed() || defaults::compact(ui, show != default, "Restore this label type")
+            toggle.changed()
         }).inner;
         if !changed {
             return false;
         }
-        self.toggle_label_type(key);
+        self.hidden_label_types.remove(key);
+        if self.label_type_enabled(key) != show {
+            self.flip_category(key);
+        }
         ui.ctx().request_repaint();
         true
     }
@@ -194,7 +201,7 @@ impl Settings {
         if groups.is_empty() && filtered.peek().is_none() { return false; }
         let mut changed = false;
         let mut header = egui::CollapsingHeader::new(egui::RichText::new("Guides").strong())
-            .id_salt("display-guides").default_open(true);
+            .id_salt(("display-guides", !query.is_empty())).default_open(true);
         if !query.is_empty() { header = header.open(Some(true)); }
         header.show(ui, |ui| {
             for (value, default, name, _, hint) in filtered {
@@ -203,7 +210,8 @@ impl Settings {
                 changed |= r.changed();
             }
             if groups.is_empty() { return; }
-            let mut labels = egui::CollapsingHeader::new("Entity labels").id_salt("entity-labels");
+            let mut labels = egui::CollapsingHeader::new("Entity labels")
+                .id_salt(("entity-labels", !guide_query.is_empty()));
             if !guide_query.is_empty() { labels = labels.open(Some(true)); }
             labels.show(ui, |ui| {
                 if self.gameplay_only {

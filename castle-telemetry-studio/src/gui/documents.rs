@@ -297,9 +297,20 @@ impl App {
             && self.artwork_notice.is_none()
             && !self.recorder.open;
         let (mut select, mut close, mut add) = (None, None, false);
-        if unlocked && !ui.ctx().egui_wants_keyboard_input() {
+        // These shortcuts bypass the normal command dispatcher. Respect the
+        // same dialog and keyboard focus guards before touching another log.
+        if unlocked && !self.prefs.open && !self.show_help && !self.updates.visible()
+            && self.pack_form.is_none()
+            && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx)
+        {
             ui.input_mut(|input| {
-                if !self.busy && input.consume_key(egui::Modifiers::CTRL, egui::Key::W) {
+                if !input.focused { return; }
+                // A held W must not keep closing the neighbouring recordings.
+                let fresh_close = input.events.iter().any(|e| matches!(e,
+                    egui::Event::Key { key: egui::Key::W, pressed: true, repeat: false,
+                        modifiers, .. } if modifiers.ctrl
+                ));
+                if !self.busy && fresh_close && input.consume_key(egui::Modifiers::CTRL, egui::Key::W) {
                     close = Some(slot);
                 }
                 if input.consume_key(
@@ -404,6 +415,35 @@ mod tests {
         ready.cursor = 27;
         app.documents.others.push(ready);
         (app, tx)
+    }
+
+    #[test]
+    fn tab_shortcuts_respect_dialogs_and_close_once_per_press() {
+        let ctx = egui::Context::default();
+        let (mut app, _tx) = indexing_tab(&ctx);
+        app.busy = false;
+        let press = |app: &mut App, key, repeat, release| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                events: [true, false].into_iter().take(if release { 2 } else { 1 }).map(|pressed| egui::Event::Key {
+                    key, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::CTRL,
+                }).collect(),
+                ..Default::default()
+            }, |ui| app.document_bar(ui));
+            output.textures_delta.clear();
+        };
+        app.prefs.open = true;
+        press(&mut app, egui::Key::Tab, false, true);
+        assert_eq!(app.documents.slot, 0);
+        app.prefs.open = false;
+        app.show_help = true;
+        press(&mut app, egui::Key::W, false, false);
+        assert_eq!(app.documents.others.len(), 1);
+        app.show_help = false;
+        press(&mut app, egui::Key::W, true, true);
+        assert_eq!(app.documents.others.len(), 1);
+        press(&mut app, egui::Key::W, false, true);
+        assert!(app.documents.others.is_empty());
+        assert_eq!(app.cursor, 27);
     }
 
     #[test]

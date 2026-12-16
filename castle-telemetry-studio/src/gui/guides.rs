@@ -61,10 +61,7 @@ pub(super) fn paint(
                 rect.center() + d * k
             };
             if custom && visible {
-                for axis in [Vec2::X, Vec2::Y] {
-                    style.segment(painter, at - axis * 16., at + axis * 16.)
-                }
-                style.marker(painter, at, 6.);
+                style.origin_marker(painter, at);
             } else if visible {
                 for axis in [Vec2::X, Vec2::Y] {
                     let line = [at - axis * 16., at + axis * 16.];

@@ -136,7 +136,7 @@ pub(super) fn matches(kinds: &Kinds, query: &str) -> bool {
     !query.trim().is_empty()
         && kinds
             .values()
-            .any(|text| attributes::matches_words(query, text))
+            .any(|text| label_options::kind_matches(query, text))
 }
 
 fn set_child(
@@ -193,7 +193,7 @@ pub(super) fn row(
     let partial = *on && hidden.contains_key(group);
     header.show_header(ui, |ui| {
         let edited = *on != default || partial;
-        let result = ui.scope(|ui| {
+        let mut result = ui.scope(|ui| {
             if edited {
                 let reserve = defaults::compact_space(ui);
                 ui.set_max_width((ui.available_width() - reserve).max(20.));
@@ -201,12 +201,12 @@ pub(super) fn row(
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             ui.add(egui::Checkbox::new(on, label).indeterminate(partial))
         }).inner;
-        let reset = defaults::compact(ui, edited, "Restore this group and all its types");
+        if defaults::compact(ui, edited, "Restore this group and all its types") {
+            *on = default;
+            result.mark_changed();
+        }
         nav.add(("type-group", labels, group), &result);
-        if result.changed() || reset {
-            if reset {
-                *on = default;
-            }
+        if result.changed() {
             hidden.remove(group);
             changed = true;
         }
@@ -218,17 +218,15 @@ pub(super) fn row(
         });
     }).body(|ui| {
         for (key, title) in kinds {
-            if filter {
-                let found = if labels {
-                    label_options::kind_matches(search, title)
-                } else {
-                    attributes::matches_words(search, title)
-                };
-                if !found { continue; }
+            if filter && !label_options::kind_matches(search, title) {
+                continue;
             }
             let mut enabled = *on && !hidden.get(group).is_some_and(|set| set.contains(key));
             if ui.push_id(key,|ui| {
-                let caption = labels.then(|| label_options::kind_caption(title));
+                // Keep the raw artwork name unless the search matched its
+                // friendly label. Both names stay available in the tooltip.
+                let caption = (labels || (filter && !attributes::matches_words(search, title)))
+                    .then(|| label_options::kind_caption(title));
                 let text = caption.as_deref().unwrap_or(title);
                 let r = defaults::compact_checkbox(ui, &mut enabled, default, text);
                 nav.add(("type-child", labels, group, key), &r);
@@ -256,6 +254,36 @@ pub(super) fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artwork_search_accepts_the_same_effect_names_as_entity_labels() {
+        let kinds = Kinds::from([
+            ("penguin".into(), "penguin_explode (4)".into()),
+            ("grass".into(), "grass1 (3)".into()),
+        ]);
+        for (query, caption) in [
+            ("Penguin explosion", "Penguin explosion (4)"),
+            ("penguin_explode", "penguin_explode (4)"),
+        ] {
+            assert!(matches(&kinds, query));
+            let ctx = egui::Context::default();
+            let mut s = Settings::default();
+            let mut draw = |time| ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+                ui.set_width(230.);
+                row(
+                    ui, ("fx", &kinds), &mut s.hidden_types, &mut s.other_fx, "Other FX",
+                    "", query, true, Scope::Artwork, &mut inspect::CheckRows::default(),
+                );
+            });
+            let _ = draw(0.);
+            let out = draw(0.5);
+            let visible = |label: &str| out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label)
+            });
+            assert!(visible(caption));
+            assert!(!visible("grass1 (3)"));
+        }
+    }
 
     #[test]
     fn inspect_placement_and_type_switches_are_independent_and_reversible() {
@@ -329,11 +357,13 @@ mod tests {
             let mut changed = false;
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 ui.set_width(180.);
+                let mut nav = inspect::CheckRows::default();
                 changed |= row(
                     ui, ("splash", &kinds), &mut s.hidden_types, &mut s.splash,
                     "Splash magic", "", "fire", defaults::settings().splash, Scope::Artwork,
-                    &mut inspect::CheckRows::default(),
+                    &mut nav,
                 );
+                nav.finish(ui, "display-checklist");
             });
             out.textures_delta.clear();
             (out, changed)
@@ -351,6 +381,8 @@ mod tests {
         assert!(frame(&mut s, vec![event(false)]).1);
         assert!(s.splash && !s.hidden_types.contains_key("splash"));
         assert!(s.hidden_types["enemy"].contains("other"));
+        let group = egui::Id::unique(("type-group", false, "splash"));
+        assert_eq!(inspect::row_selection(&ctx, "display-checklist", &[group], |id| *id).0, Some(0));
     }
 
     #[test]

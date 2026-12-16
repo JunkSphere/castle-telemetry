@@ -85,6 +85,12 @@ impl App {
                         self.settings.by_slot = default;
                     }
                     if toggle.changed() || reset {
+                        // Follow the actor currently shown, even with Inspect
+                        // closed. Its slot or occupant can change between ticks.
+                        if let Some(actor) = current {
+                            self.selected = Some(actor.id);
+                            self.selected_slot = Slot::from_record(d.context, actor.record);
+                        }
                         self.settings.save();
                     }
                 });
@@ -136,5 +142,49 @@ impl App {
                     self.select_actor(Some(id))
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_follow_mode_keeps_the_displayed_actor_without_inspect() {
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx.clone(), None, false);
+        app.info = Some(Arc::new(Info::default()));
+        app.live.mode = Some(true);
+        app.context = 10;
+        app.settings.ui.sidebar = false;
+        app.settings.by_slot = true;
+        app.selected = Some(Identity::Tracked { context: 10, uid: 2 });
+        app.detail = Some(Detail {
+            context: 10, tick: 21,
+            records: vec![serde_json::json!({"event":"entity","role":"enemy","slot":3,"uid":8})],
+            rng: vec![], state: None, state_phase: String::new(),
+        });
+        app.selected_slot = Slot::from_record(10, &app.detail.as_ref().unwrap().records[0]);
+        let draw = |app: &mut App, events| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.))),
+                events, ..Default::default()
+            }, |ui| app.live_panel(ui));
+            output.textures_delta.clear();
+            output
+        };
+        draw(&mut app, vec![]);
+        let out = draw(&mut app, vec![]);
+        let pos = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "By slot" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).unwrap();
+        for pressed in [true, false] {
+            draw(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert!(!app.settings.by_slot);
+        assert_eq!(app.selected, Some(Identity::Tracked { context: 10, uid: 8 }));
     }
 }
