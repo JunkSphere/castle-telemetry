@@ -16,15 +16,17 @@ Castle Telemetry 0.7.8 preview for an existing cc-plugins installation
    No artwork is generated on exit. File fingerprints are recorded even
    without the helper.
 
-4. In Studio, choose Open recording and select the gameplay log. On a new
-   profile Studio first tries the local cache and installed playback packs.
-   Only if this fails does it try a matching older -art.cctlog. On a paired
-   entry, choose Open original to skip artwork or Open artwork copy to open
-   the older copy directly.
+4. In Studio, choose Open recording and select the gameplay log. Studio
+   automatically uses valid local artwork when you reopen a log. Otherwise
+   it asks "Cache artwork now?" Choose Cache artwork now to prepare artwork
+   from installed playback packs, or Continue without artwork. Open artwork copy
+   appears only for a matching older -art.cctlog. Studio opens that copy only
+   when you choose it. Open original skips artwork, even when cached.
+   You can switch tabs during indexing and artwork preparation.
 
 Loading and sharing artwork
 
-File > Auto artwork > Load artwork from packs adds 0 bytes to your log.
+Use File > Auto artwork to try later. Caching adds 0 bytes to your log.
 If all resources match, share the original log with people who have the same
 packs. Studio keeps generated artwork in a private local cache of up to
 512 MiB for up to 30 days.
@@ -45,7 +47,9 @@ Recording settings and storage
 
 Use File > Recording settings (INI) for the 47 recording rules. Changes apply
 on the next game launch. Settings > Recordings controls reopening the previous
-recording, loading artwork from packs and the missing artwork reminder.
+recording. Both artwork options are on by default.
+- Use cached artwork when opening recordings
+- Ask to cache artwork when none is available
 
 Pause playback and wait for Studio to finish any file operations.
 Hold Clear artwork cache for two seconds to free space. Open tabs,
@@ -56,6 +60,13 @@ the chosen telemetry-logs folder, including artwork copies and unrelated
 files. The folder itself remains. Back up anything you want to keep, close
 the game, check the path and counts, confirm the game is closed and hold
 Permanently clear telemetry logs for two seconds. This cannot be undone.
+
+Display controls
+
+Untick Display > Camera and guides > Position markers to hide the white selection
+circle. Art > HUD > Pause menu lists symbols with a matching pack, even for
+older recordings. To replay the actual in-game menus, make a new recording with
+Menus and HUD enabled (screens=1).
 
 Optional game startup update check
 

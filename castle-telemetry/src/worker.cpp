@@ -328,7 +328,8 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
         cache[key]=e;
     }
     if(!line(f,encode(e,++sequence)))return false;
-    if(e.kind==Kind::Context||e.kind==Kind::Appearance||
+    const bool pause_screen=e.kind==Kind::TickEnd&&!strcmp(e.name,"pause");
+    if(pause_screen||e.kind==Kind::Context||e.kind==Kind::Appearance||
        (e.kind==Kind::Entity&&(e.flags&(AnimalBit|DropBit|ProjectileBit|EffectBits)))) {
         // Writer thread only. Use the same bounded, read-only file index as
         // the level path. No script text is used as a filesystem path.
@@ -342,6 +343,7 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
         };
         // Even a menu-only recording can be matched against MAIN. The checked
         // set also covers later contexts and the first appearance below.
+        if(pause_screen)return record("pause");
         if(e.kind==Kind::Context)return record("main");
         if(e.kind==Kind::Entity)return record(e.flags&AnimalBit?"animals":"fx");
         if(!record("player")||!record("player_new")||!record("main"))return false;

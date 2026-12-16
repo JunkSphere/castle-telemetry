@@ -164,30 +164,44 @@ fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report) -> Result<()
     Ok(())
 }
 
+// Looking up a cache entry must never generate artwork or modify the log.
+pub fn lookup(c: &mut Container, original: &Path) -> Option<(Catalog, Report)> {
+    let (path, id) = entry(c, original)?;
+    read(&path, &id).ok()
+}
+
+fn entry(c: &mut Container, original: &Path) -> Option<(PathBuf, String)> {
+    let dir = folder().ok()?;
+    if original.starts_with(&dir) { return None; }
+    prune(&dir, BUDGET).ok()?;
+    let id = key(c).ok()?;
+    Some((dir.join(format!("{PREFIX}{id}{EXT}")), id))
+}
+
 pub fn load(
     c: &mut Container,
     original: &Path,
     mut progress: impl FnMut(&str),
 ) -> Result<(Catalog, Report)> {
-    let entry = (|| -> Result<_> {
-        let dir = folder()?;
-        ensure!(!original.starts_with(&dir), "Cache entries cannot be recordings");
-        prune(&dir, BUDGET)?;
-        progress("Checking for cached artwork…");
-        let id = key(c)?;
-        Ok((dir.join(format!("{PREFIX}{id}{EXT}")), id))
-    })().ok();
+    progress("Checking for cached artwork…");
+    let entry = entry(c, original);
     if let Some((path, id)) = &entry
         && let Ok(result) = read(path, id)
     {
         progress("Loaded cached artwork");
         return Ok(result);
     }
-    let result = super::from_packs(c, &mut progress)?;
+    let mut result = super::from_packs(c, &mut progress)?;
     if let Some((path, id)) = entry {
         progress("Caching artwork for next time…");
         // Cache unavailability must never prevent a session from opening.
-        let _ = save(&path, &id, &result.0, &result.1);
+        if let Err(e) = save(&path, &id, &result.0, &result.1) {
+            result.1.details.push(format!("Artwork loaded but could not be cached. {e:#}"));
+        } else {
+            result.1.details.push("Saved the artwork to the local cache.".into());
+        }
+    } else {
+        result.1.details.push("Artwork loaded but could not be cached. Cache folder unavailable.".into());
     }
     Ok(result)
 }

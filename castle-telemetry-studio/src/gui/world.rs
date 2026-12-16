@@ -191,6 +191,8 @@ pub(super) struct Browser {
     pub(super) hud_tab: bool,
     sky_selected: bool,
     hud: MovieLibrary,
+    pause: MovieLibrary,
+    pause_selected: bool,
     screen_sample: Option<((u32, u64), Option<Arc<Tree>>)>,
     sky: MovieLibrary,
     library: library::Library,
@@ -346,6 +348,8 @@ impl Browser {
                 sound_tab: self.sound_tab,
                 hud_tab: self.hud_tab,
                 hud: std::mem::take(&mut self.hud),
+                pause: std::mem::take(&mut self.pause),
+                pause_selected: self.pause_selected,
                 map_preview: self.map_preview,
                 ..Self::default()
             };

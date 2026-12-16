@@ -50,14 +50,38 @@ impl App {
                     ui.selectable_value(&mut self.world.hud_tab, false, "Level")
                         .on_hover_text("Select level artwork and sky. Double-click to pick the frontmost artwork in either tab.");
                     ui.selectable_value(&mut self.world.hud_tab, true, "HUD")
-                        .on_hover_text("Select the game HUD, screen filters and pointing hand. Double-click to pick across tabs.");
+                        .on_hover_text("Select the game HUD, screen filters, pointing hand and pause menu. Double-click to pick across tabs.");
                 });
                 if self.world.hud_tab {
-                    let Some((w, sample)) = info.assets.as_deref()
-                        .and_then(|b| self.world.hud_sample(&b.manifest.movies, d)) else {
-                        ui.weak("No matching MAIN screen artwork at this tick.");
+                    let Some(movies) = info.assets.as_deref().map(|b| &b.manifest.movies) else {
+                        ui.weak("No screen artwork available.");
                         return;
                     };
+                    let pause_detail = self.playback.pause_detail(d).unwrap_or(d);
+                    let pause_only = d.records.iter().any(|r| r["event"] == "tick_end" && r["scene"] == "pause");
+                    if !movies.contains_key("pause") {
+                        self.world.pause_selected = false;
+                    } else if pause_only {
+                        self.world.pause_selected = true;
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.world.pause_selected, false, "Screen");
+                            ui.selectable_value(&mut self.world.pause_selected, true, "Pause menu")
+                                .on_hover_text("Browse pause menu symbols. Placements require a recorded in-game pause.");
+                        });
+                    }
+                    let selected = if self.world.pause_selected {
+                        self.world.pause_sample(movies, pause_detail)
+                    } else {
+                        self.world.hud_sample(movies, d)
+                    };
+                    let Some((w, sample)) = selected else {
+                        ui.weak("No matching screen artwork at this tick.");
+                        return;
+                    };
+                    if self.world.pause_selected && sample.tree.nodes.is_empty() {
+                        ui.weak("No pause menu placements recorded at this tick. Browse Symbols to preview the artwork.");
+                    }
                     if !self.settings.hud {
                         ui.weak("HUD is off in Display.");
                     }
@@ -438,6 +462,32 @@ impl Browser {
         Some((movie.2, self.hud.prepare(movie, &tree, 0, (d.context, d.tick))))
     }
 
+    fn pause_sample<'a>(
+        &mut self,
+        movies: &'a BTreeMap<String, World>,
+        d: &Detail,
+    ) -> Option<(&'a World, Arc<Sample>)> {
+        let at = (d.context, d.tick);
+        if let Some(tree) = self.screen_tree(d)
+            && let Some((base, movie)) = screens::pause_stage(movies, &tree)
+        {
+            return Some((movie.2, self.pause.prepare(movie, &tree, base, at)));
+        }
+        // Old recordings have the pause dictionary but no placement data.
+        // Allow symbol previews without inventing an active frame.
+        let (slot, (_, w)) = movies.iter().enumerate().find(|(_, (k, _))| *k == "pause")?;
+        if self.pause.stem != "pause" {
+            self.pause = MovieLibrary {
+                stem: "pause".into(), slot: slot + 1,
+                library: Library { submovie: true, ..Default::default() },
+                ..Default::default()
+            };
+        }
+        Some((w, Arc::new(Sample {
+            at, tree: Tree::default(), legacy: false, plan: Plan::default(), status: "",
+        })))
+    }
+
     fn sky_sample<'a>(
         &mut self,
         movies: &'a BTreeMap<String, World>,
@@ -463,10 +513,17 @@ impl Browser {
         leaf: bool,
         now: f64,
     ) -> bool {
-        let Some((w, sample)) = self.hud_sample(&cat.manifest.movies, d) else {
-            return false;
-        };
-        if !self.hud.library.reveal(w, &sample, index, leaf, now) {
+        if let Some((w, sample)) = self.pause_sample(&cat.manifest.movies, d)
+            && let Some(local) = index.checked_sub(self.pause.base)
+            && local > 0 && local < sample.tree.nodes.len()
+            && self.pause.library.reveal(w, &sample, local, leaf, now)
+        {
+            self.pause_selected = true;
+        } else if let Some((w, sample)) = self.hud_sample(&cat.manifest.movies, d)
+            && self.hud.library.reveal(w, &sample, index, leaf, now)
+        {
+            self.pause_selected = false;
+        } else {
             return false;
         }
         self.hud_tab = true;
@@ -507,6 +564,8 @@ impl Browser {
     fn active_library(&mut self) -> &mut Library {
         if self.sound_tab {
             &mut self.library
+        } else if self.hud_tab && self.pause_selected {
+            &mut self.pause.library
         } else if self.hud_tab {
             &mut self.hud.library
         } else if self.sky_selected {
@@ -517,7 +576,9 @@ impl Browser {
     }
 
     fn objects(&mut self, ui: &mut egui::Ui, w: &World, sample: &Sample) {
-        let (title, slot) = if self.hud_tab {
+        let (title, slot) = if self.hud_tab && self.pause_selected {
+            ("Pause menu", self.pause.slot)
+        } else if self.hud_tab {
             ("MAIN · HUD", self.hud.slot)
         } else if self.sky_selected {
             (self.sky.stem.as_str(), self.sky.slot)
@@ -543,7 +604,9 @@ impl Browser {
         let saved = std::mem::replace(&mut self.dictionary, slot);
         self.preview(ui, w, h);
         self.dictionary = saved;
-        let (lib, hidden, blocked) = if self.hud_tab {
+        let (lib, hidden, blocked) = if self.hud_tab && self.pause_selected {
+            (&mut self.pause.library, &mut self.pause.hidden, &mut self.pause.blocked)
+        } else if self.hud_tab {
             (&mut self.hud.library, &mut self.hud.hidden, &mut self.hud.blocked)
         } else if self.sky_selected {
             (&mut self.sky.library, &mut self.sky.hidden, &mut self.sky.blocked)
@@ -1001,6 +1064,11 @@ mod tests {
         sky.stage.push(vec![placement(15, 1, "cloud")]);
         sky.clips.insert(15, vec![vec![]]);
         let mut m = assets::Manifest::default();
+        let mut pause = World::default();
+        pause.stage.push(vec![placement(15, 4, "body")]);
+        pause.clips.insert(15, vec![vec![placement(14, 1, "option")]]);
+        pause.shapes.insert(14, main.shapes[&14].clone());
+        m.movies.insert("pause".into(), pause);
         m.movies.insert("main".into(), main);
         m.movies.insert("sky1".into(), sky);
         let cat = assets::Catalog::new(m);
@@ -1058,6 +1126,25 @@ mod tests {
         assert_eq!(browser.sky.library.selected.unwrap().key, Some(2));
         assert!(browser.sky.blocked.is_empty());
         assert!(browser.blocked.contains(&15) && browser.hud.blocked.contains(&15));
+
+        let (w, empty) = browser.pause_sample(&cat.manifest.movies, &d).unwrap();
+        browser.pause.library.rows(w, &empty);
+        assert!(empty.tree.nodes.is_empty());
+        assert!(browser.pause.library.symbols.iter().any(|r| r.search.contains("option")));
+        let paused = Detail { context: 4, tick: 8, ..d.clone() };
+        let mut tree = Tree::default();
+        tree.nodes = vec![
+            node(0, None, 0, 0, true, 0),
+            node(15, Some(0), 1, 4, true, 1),
+            node(14, Some(1), 2, 1, false, 2),
+        ];
+        browser.screen_sample = Some(((4, 8), Some(Arc::new(tree))));
+        assert!(browser.reveal_hud(&cat, &paused, 2, true, 0.));
+        assert!(browser.hud_tab && browser.pause_selected && browser.pause.blocked.is_empty());
+        assert_eq!(browser.pause.library.selected.unwrap().id, 14);
+        let (w, sample) = browser.pause_sample(&cat.manifest.movies, &paused).unwrap();
+        browser.pause.library.rows(w, &sample);
+        assert_eq!(browser.pause.library.instances.len(), 2);
     }
 
     #[test]

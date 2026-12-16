@@ -168,6 +168,7 @@ mod tests {
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub(super) struct Opening {
+    #[serde(rename = "use_art_cache")]
     pub(super) artwork: bool,
     pub(super) reopen: bool,
 }
@@ -214,8 +215,8 @@ impl Opening {
         if prompt {
             ui.strong("For future recordings");
         }
-        ui.checkbox(&mut self.artwork, "Load artwork from packs when opening a recording");
-        ui.small("Studio uses your local cache or verified packs first. If those cannot supply the artwork, it checks for a matching artwork copy. Open original skips artwork for that recording.");
+        ui.checkbox(&mut self.artwork, "Use cached artwork when opening recordings");
+        ui.small("Reopen cached recordings without a prompt. Open original skips artwork for that recording.");
         if !prompt && ui
             .add_enabled(
                 self.artwork != Self::default().artwork,
@@ -275,7 +276,7 @@ fn local_defaults_and_history_migration() {
     assert!(h.opening.reopen && h.opening.artwork && h.last_file.is_none());
     let h: History = serde_json::from_str(r#"{"opening":{"reopen":false}}"#).unwrap();
     assert!(!h.opening.reopen && h.opening.artwork);
-    let h: History = serde_json::from_str(r#"{"opening":{"artwork":false}}"#).unwrap();
+    let h: History = serde_json::from_str(r#"{"opening":{"use_art_cache":false}}"#).unwrap();
     assert!(h.opening.reopen && !h.opening.artwork);
     let o = Opening {
         artwork: true,

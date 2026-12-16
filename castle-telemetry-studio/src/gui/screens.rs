@@ -140,6 +140,11 @@ pub(super) fn dictionary<'a>(
         }
         let stage = w.stage.get(usize::from(node.frame) - 1)?;
         let score = stage_score(tree, base, stage);
+        // MAIN and PAUSE both have five frames. A partial match in an
+        // ordinary HUD widget is not enough to identify a pause menu.
+        if stem == "pause" && score != stage.len() {
+            continue;
+        }
         if score > high {
             high = score;
             ambiguous = false;
@@ -149,6 +154,24 @@ pub(super) fn dictionary<'a>(
         }
     }
     if ambiguous { None } else { best }
+}
+
+// Locate a recorded pause movie in its own context or below a loaded
+// screen. There is no relationship to the Studio playback controls.
+pub(super) fn pause_stage<'a>(
+    movies: &'a BTreeMap<String, World>,
+    tree: &Tree,
+) -> Option<(usize, (usize, &'a str, &'a World))> {
+    let total = movies.get("pause")?.stage.len();
+    let mut stages = tree.nodes.iter().enumerate().filter_map(|(base, n)| {
+        if !n.clip || !n.visible || usize::from(n.total) != total {
+            return None;
+        }
+        let movie = dictionary(movies, tree, base, false, None)?;
+        (movie.1 == "pause").then_some((base, movie))
+    });
+    let one = stages.next()?;
+    stages.next().is_none().then_some(one)
 }
 
 // MAIN sets both colour and opacity on fader.block. Without that clip's
@@ -314,8 +337,9 @@ impl Browser {
             actor_matrices::normalise(w, &mut tree.nodes);
         }
         let plan = Plan::build(w, &tree, &[]);
-        let main = depth == 0 && base == 0 && stem == "main"
-            && matches!(text.as_deref(), Some(MovieText::Screen { .. }));
+        let screen = matches!(text.as_deref(), Some(MovieText::Screen { .. }));
+        let main = screen && depth == 0 && base == 0 && stem == "main";
+        let pause = screen && stem == "pause";
         let mut shown = vec![true; tree.nodes.len()];
         let mut caption_masks = CaptionMasks::default();
         let mut complete = true;
@@ -327,6 +351,8 @@ impl Browser {
             let ink = &plan.info[i];
             let filters = if main {
                 Some(&self.hud)
+            } else if pause {
+                Some(&self.pause)
             } else if sky && self.sky.stem == stem {
                 Some(&self.sky)
             } else {
@@ -436,7 +462,13 @@ impl Browser {
             {
                 layers.push(Layer {
                     rgb: modulation(n),
-                    pick: (main || sky).then_some(base + i),
+                    // Screen preorder stays global through any number of
+                    // nested loaders. The level's sky uses its subtree base.
+                    pick: if main || pause {
+                        usize::try_from(n.order).ok()
+                    } else {
+                        sky.then_some(base + i)
+                    },
                     placement: base + i,
                     reserve: ink.reserve,
                     depth: n.order,
@@ -479,7 +511,7 @@ impl Browser {
                     .any(|v| v["event"] == "entity" && v["role"] == "player"),
             ..Default::default()
         };
-        if !(if screen.gameplay { s.hud } else { s.menus }) {
+        if !s.hud && (screen.gameplay || !s.menus) {
             return screen;
         }
         let Some(bundle) = bundle.filter(|c| !c.manifest.movies.is_empty()) else {
@@ -490,6 +522,15 @@ impl Browser {
         };
         let movies = &bundle.manifest.movies;
         let root_movie = dictionary(movies, &tree, 0, false, None);
+        let pause = matches!(root_movie, Some((_, "pause", _)));
+        if !(if screen.gameplay || pause { s.hud } else { s.menus }) {
+            return screen;
+        }
+        if !pause && d.records.iter().any(|v| v["event"] == "tick_end" && v["scene"] == "pause") {
+            // Never substitute a different movie when this recording's
+            // pause stage cannot be verified against the available pack.
+            return screen;
+        }
         let mut lines = captions(
             &d.records,
             &tree,
@@ -508,7 +549,15 @@ impl Browser {
                 .and_then(|v| session::property(v, key))
                 .filter(|&n| n > 0.)
         };
-        if let Some((w, h)) = get("GAME_WIDTH").zip(get("GAME_HEIGHT")) {
+        let dimensions = get("GAME_WIDTH").zip(get("GAME_HEIGHT"));
+        if pause {
+            // The separate pause context may not publish the game's camera.
+            // Its oversized backdrop extends beyond the logical 848×480
+            // stage. Keep the caller's world-space camera when compositing.
+            let (w, h) = dimensions.unwrap_or((848., 480.));
+            screen.size = [w, h];
+            screen.bounds.get_or_insert([0., w, 0., h]);
+        } else if let Some((w, h)) = dimensions {
             screen.size = [w, h];
             // A loading fade may be much larger than the viewport.
             if !screen.gameplay
@@ -1383,6 +1432,101 @@ mod capture_tests {
         movies.insert("@mount-other".into(), w);
         assert!(mount_movie(&movies, &tree, 1).is_none());
         assert!(mount_movie(&BTreeMap::new(), &tree, 1).is_none());
+    }
+
+    #[test]
+    fn pause_movie_uses_recorded_screen_order_and_independent_visibility() {
+        let place = |id, depth| -> artwork::Placement {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "depth":depth, "name":"", "mask":0,
+                "transform":[1,0,0,1,0,0],
+                "tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}
+            })).unwrap()
+        };
+        let mut main = World::default();
+        main.stage.push(vec![place(54, 1), place(13, 2), place(54, 3)]);
+        main.clips.insert(13, vec![vec![]]);
+        let mut pause = World::default();
+        pause.stage = vec![vec![]; 5];
+        pause.stage[1] = vec![place(54, 1), place(626, 4)];
+        pause.clips.insert(626, vec![vec![place(54, 1)]]);
+        for w in [&mut main, &mut pause] {
+            w.shapes.insert(54, serde_json::from_value(serde_json::json!({
+                "tag":2, "bounds":[0,0,400,200], "data":"r0100000000001015400001e064384c8e09c3873800"
+            })).unwrap());
+        }
+        let movies = BTreeMap::from([("main".to_owned(), main), ("pause".to_owned(), pause)]);
+        let node = |parent, symbol, depth, frame, total, level, order| Node {
+            parent, symbol, depth: depth - 16384, frame, total, level, order,
+            key: order as u64, clip: total > 0, ..sample_node()
+        };
+        let mut tree = Tree {
+            nodes: vec![
+                node(None, 0, 0, 1, 1, 0, 0),
+                node(Some(0), 54, 1, 0, 0, 1, 1),
+                node(Some(0), 13, 2, 2, 5, 1, 2),
+                node(Some(2), 54, 1, 0, 0, 2, 3),
+                node(Some(2), 626, 4, 1, 1, 2, 4),
+                node(Some(4), 54, 1, 0, 0, 3, 5),
+                node(Some(0), 54, 3, 0, 0, 1, 6),
+            ],
+            ..Default::default()
+        };
+        let mut browser = Browser::default();
+        let ctx = egui::Context::default();
+        let render = |browser: &mut Browser, tree: &Tree| {
+            let mut layers = Vec::new();
+            let mut lines = BTreeMap::new();
+            let mut text = MovieText::Screen { scenes: &[], lines: &mut lines };
+            browser.movie_layers(
+                &ctx, tree, 0, &movies, &Settings::default(), &mut layers, 0,
+                false, None, Some(&mut text),
+            );
+            layers.iter().map(|layer| layer.pick.unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(pause_stage(&movies, &tree).unwrap().0, 2);
+        assert_eq!(render(&mut browser, &tree), [1, 3, 5, 6]);
+        browser.pause.hidden.insert(4);
+        assert_eq!(render(&mut browser, &tree), [1, 3, 6]);
+        browser.pause.blocked.insert(54);
+        assert_eq!(render(&mut browser, &tree), [1, 6]);
+        let mut root = movie_tree(&tree, 2);
+        assert_eq!(pause_stage(&movies, &root).unwrap().0, 0);
+        tree.nodes[2].visible = false;
+        assert!(pause_stage(&movies, &tree).is_none());
+        tree.nodes[2].visible = true;
+        tree.nodes[4].depth += 1;
+        assert!(pause_stage(&movies, &tree).is_none());
+
+        // A separately recorded pause stage has its own screen indices
+        // and may have no camera fields. It fits over the frozen game.
+        for (i, n) in root.nodes.iter_mut().enumerate() {
+            n.order = i as i64;
+        }
+        let mut manifest = assets::Manifest::default();
+        manifest.movies = movies;
+        let cat = assets::Catalog::new(manifest);
+        let d = Detail {
+            context: 4, tick: 1, records: vec![serde_json::json!({
+                "event":"tick_end", "scene":"pause"
+            })],
+            rng: vec![], state: None, state_phase: String::new(),
+        };
+        let mut browser = Browser::default();
+        browser.screen_sample = Some(((d.context, d.tick), Some(Arc::new(root))));
+        let mut settings = Settings::default();
+        settings.menus = false;
+        settings.hud = true;
+        let screen = browser.screen(&ctx, &d, Some(&cat), &settings, None, false);
+        assert_eq!(screen.bounds, Some([0., 848., 0., 480.]));
+        assert_eq!(screen.layers.iter().map(|l| l.pick).collect::<Vec<_>>(), [Some(1), Some(3)]);
+        let camera = Some([80., 928., -630., -150.]);
+        let screen = browser.screen(&ctx, &d, Some(&cat), &settings, camera, false);
+        assert_eq!(screen.bounds, camera);
+        assert_eq!(screen.size, [848., 480.]);
+        settings.hud = false;
+        settings.menus = true;
+        assert!(browser.screen(&ctx, &d, Some(&cat), &settings, camera, false).layers.is_empty());
     }
 
     #[test]
