@@ -229,12 +229,13 @@ impl Player {
         info: &Info,
         ctx: u32,
         tick: u64,
-        gain: f32,
-        muted: &BTreeSet<String>,
+        settings: &Settings,
     ) {
         if self.disabled {
             return;
         }
+        let gain = settings.audio_gain;
+        let muted = &settings.muted_sounds;
         if let Some((last, t)) = self.last
             && (ctx != last || tick < t)
         {
@@ -245,9 +246,11 @@ impl Player {
         }
         let previous = self.last.map(|(_, t)| t);
         if previous != Some(tick) {
-            // On a seek or resume restore a previous loop once, without
-            // replaying old effects or duplicating a start on this tick.
+            // A restart needs a history scan and can synchronously load a
+            // large track. Skip both by default. The recorded start on this
+            // tick (or crossed during a dropped visual frame) still plays.
             if previous.is_none()
+                && settings.restart_music_mid_level
                 && let Some((start, cue)) = music_loop_request(info, ctx, tick)
                 && start < tick
                 && let Err(err) = self.apply(cue, gain, Some(muted))
@@ -345,7 +348,7 @@ impl App {
         self.audio.rate = rate;
         if !audible && self.audio.active() {
             // Destroy all queued voices and forget the last audible tick.
-            // On resuming, only cues on the current tick are eligible.
+            // A later resume can restart a loop only when opted in.
             // Explicit previews have no playback cursor and stay independent.
             self.audio.stop();
         }
@@ -421,6 +424,12 @@ impl App {
             d.match_sound_speed,
             "Match speed and pitch",
         ).on_hover_text("Music and effects slow down and sound lower, or speed up and sound higher. Previews stay at 1×.");
+        checkbox(
+            ui,
+            &mut self.settings.restart_music_mid_level,
+            d.restart_music_mid_level,
+            "Restart music mid-level",
+        ).on_hover_text("When starting or resuming playback after a loop began, play it from the beginning. Loading a track can briefly slow playback. Leave this off to hear music only when playback reaches a recorded start.");
         if self.settings.play_sounds && self.settings.match_sound_speed {
             ui.weak(format!("Music and effects play at {}× with pitch changes.", self.speed));
         } else if self.settings.play_sounds && self.speed > 1. {
@@ -487,7 +496,7 @@ impl App {
                 )).on_hover_text(&cue.id);
                 if let Ok(i) = self.indices.binary_search_by_key(&start, |&i| info.ticks[i].tick)
                     && ui.button("Go to music start")
-                        .on_hover_text("Jump to the original request. Starting playback later restarts the active loop from the beginning.")
+                        .on_hover_text("Jump to the recorded request and press Play to hear the track from the start.")
                         .clicked()
                 {
                     self.audio.stop();
@@ -573,7 +582,45 @@ mod tests {
     }
 
     #[test]
-    fn starting_on_the_map_restores_only_the_active_loop_once() {
+    fn restart_music_is_opt_in_for_new_and_existing_profiles() {
+        let mut settings: Settings = serde_json::from_str(r#"{"play_sounds":true}"#).unwrap();
+        assert!(!settings.restart_music_mid_level && !Settings::default().restart_music_mid_level);
+        let info = music_session();
+        let mut player = Player::default();
+        player.play(&info, 10, 203, &settings);
+        assert!(player.notice.is_empty() && player.bank.is_none() && player.cache.is_empty());
+        player.stop();
+        settings.restart_music_mid_level = true;
+        let saved = serde_json::to_vec(&settings).unwrap();
+        let restored: Settings = serde_json::from_slice(&saved).unwrap();
+        player.play(&info, 10, 203, &restored);
+        assert!(player.notice.contains("selected"));
+    }
+
+    #[test]
+    fn default_playback_keeps_music_and_effects_crossed_during_loading() {
+        let mut info = music_session();
+        info.audio.insert((10, 205), vec![Cue::parse(&serde_json::json!({
+            "action":"start", "asset":"effect", "attached":true
+        }))]);
+        let settings = Settings { play_sounds: true, ..Settings::default() };
+        let mut player = Player::default();
+        player.play(&info, 10, 201, &settings);
+        player.play(&info, 10, 204, &settings);
+        assert!(player.notice.contains("selected"));
+        player.notice.clear();
+        player.play(&info, 10, 204, &settings);
+        assert!(player.notice.is_empty());
+        player.play(&info, 10, 206, &settings);
+        assert!(player.notice.contains("effect"));
+        player.stop();
+        player.notice.clear();
+        player.play(&info, 10, 205, &settings);
+        assert!(player.notice.contains("effect"));
+    }
+
+    #[test]
+    fn opting_in_on_the_map_restores_only_the_active_loop_once() {
         let mut info = Info::default();
         info.audio.insert((11, 16), vec![Cue::parse(&serde_json::json!({
             "action":"music_start", "asset":"FLUTEY.wav", "track":10,
@@ -583,26 +630,26 @@ mod tests {
             "action":"start", "asset":"old effect", "attached":true
         }))]);
         let mut player = Player::default();
-        let muted = BTreeSet::new();
-        player.play(&info, 11, 168, 1., &muted);
+        let mut settings = Settings { restart_music_mid_level: true, ..Settings::default() };
+        player.play(&info, 11, 168, &settings);
         assert!(player.notice.contains("FLUTEY.wav"));
         player.notice.clear();
-        player.play(&info, 11, 169, 1., &muted);
+        player.play(&info, 11, 169, &settings);
         assert!(player.notice.is_empty());
         player.stop();
         info.audio.insert((11, 170), vec![Cue::parse(&serde_json::json!({
             "action":"music_stop"
         }))]);
-        player.play(&info, 11, 171, 1., &muted);
+        player.play(&info, 11, 171, &settings);
         assert!(player.notice.is_empty());
-        player.play(&info, 11, 168, 1., &muted);
+        player.play(&info, 11, 168, &settings);
         assert!(player.notice.contains("FLUTEY.wav"));
         player.notice.clear();
         player.stop();
         let cue = &mut info.audio.get_mut(&(11, 16)).unwrap()[0];
         cue.id = "ab".repeat(32);
-        let muted = BTreeSet::from([cue.id.clone()]);
-        player.play(&info, 11, 168, 1., &muted);
+        settings.muted_sounds.insert(cue.id.clone());
+        player.play(&info, 11, 168, &settings);
         assert!(player.notice.is_empty() && player.bank.is_none());
     }
 
@@ -1213,7 +1260,7 @@ mod mute_tests {
         let mut info = Info::default();
         info.audio
             .insert((3, 45), vec![a, cue('a', "stop"), cue('a', "music_start")]);
-        p.play(&info, 3, 45, 1., &restored.muted_sounds);
+        p.play(&info, 3, 45, &restored);
         assert_eq!(p.last, Some((3, 45)));
         assert!(p.bank.is_none() && p.notice.is_empty());
     }

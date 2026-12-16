@@ -1,6 +1,6 @@
 # Castle Telemetry 0.7.9 features
 
-Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. If you jump into the middle of a song, music can restart from the beginning of the loop.
+Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
 You can inspect a single simulation tick or compare several recordings without installing the game.
 
@@ -114,6 +114,8 @@ Open **Positions → Art library → Art**. The active tab determines what a sin
 
 For actual pause-menu playback, install the updated recorder and enable **Menus and HUD** before recording. Studio cannot recover a menu selection that the previous recorder skipped.
 
+In **Art → HUD → Screen**, click the visible item wheel in the scene to select it. Untick its row to hide that wheel or untick **Item wheels** to hide them all. For pause menus, use **Art → HUD → Pause menu**. If an older recording contains no pause frames, you’ll need a new recording with the updated plugin.
+
 ## Display and hitboxes
 
 Use the **Display** search field to find an option or attribute. New profiles start with camera bounds and health bars as the visible annotations.
@@ -161,7 +163,7 @@ Turn on **Sound playback** in **Sounds**. The main view lists the current tick�
 - Select a sound and use **Up** or **Down** while paused to preview nearby sounds. **Preview once** works even when the sound is muted.
 - Untick a sound to mute that exact asset across recordings. **All** applies to the filtered list. Clear the filters first to change the entire list.
 - Enable **Match speed and pitch** to hear slower playback at a lower pitch and faster playback at a higher pitch. With it off, sound mutes above 1×. Previews stay at 1×.
-- **Go to music start** jumps to the original cue. If you start halfway through a loop, Studio restarts the track from the beginning because the recording has no exact audio position.
+- **Go to music start** jumps to the original cue. **Restart music mid-level** is off by default. If enabled, starting or resuming mid-song replays the active loop from its beginning. The recording contains no exact audio position.
 
 ## Recording rules
 

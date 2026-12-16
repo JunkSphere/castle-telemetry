@@ -84,6 +84,9 @@ impl App {
                                 .on_hover_text("Browse pause menu symbols. Placements require a recorded in-game pause.");
                         });
                     }
+                    if !self.world.pause_selected {
+                        self.world.wheels.controls(ui, d);
+                    }
                     let selected = if self.world.pause_selected {
                         self.world.pause_sample(movies, pause_detail)
                     } else {
@@ -541,6 +544,7 @@ impl Browser {
             return false;
         }
         self.hud_tab = true;
+        self.wheels.selected = None;
         self.open = true;
         self.sound_tab = false;
         true
@@ -636,6 +640,7 @@ impl Browser {
             if ui.small_button("Reset visibility").clicked() {
                 hidden.clear();
                 blocked.clear();
+                if self.hud_tab && !self.pause_selected { self.wheels.reset(); }
             }
         });
         lib.rows(w, sample);

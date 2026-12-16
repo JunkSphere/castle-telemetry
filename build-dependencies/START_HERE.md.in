@@ -1,6 +1,6 @@
 # Castle Telemetry @VERSION@ for Windows
 
-Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. If you jump into the middle of a song, music can restart from the beginning of the loop.
+Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
 ## Features
 
@@ -106,6 +106,8 @@ Expand **Guides → Entity labels** or **Combat and effects** to choose individu
 
 **Attack hitboxes** (**H**) includes a depth range when Studio can verify it. A separate **Hurtbox targets** cross marks a defender’s ground position. New recordings can show the position at the check. In older logs a uniquely matched sample from the same tick is marked **Target · tick sample**. A cross has no implied size.
 
+In **Art → HUD → Screen**, click the visible item wheel in the scene to select it. Untick its row to hide that wheel or untick **Item wheels** to hide them all. For pause menus, use **Art → HUD → Pause menu**. If an older recording contains no pause frames, you’ll need a new recording with the updated plugin.
+
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
 In **Settings → Shortcuts**, tick **Show Studio in Windows Search**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
@@ -124,7 +126,7 @@ New profiles show only camera bounds and health bars over gameplay. Existing pro
 
 If the recorder reports a capture flag, select **Inspect details** on the timeline. This pauses playback and explains the selected tick. A missing gameplay world is normal during loading and on menu screens. Dropped frames measure playback separately.
 
-With **Sound playback** on, starting or resuming mid-song restarts the active loop from the beginning. The recording has no exact audio position. Use **Sounds → Go to music start** to play from the original cue. With **Match speed and pitch** off, music and effects are muted above 1×.
+Starting or resuming mid-song waits for the next recorded music cue by default. To replay the active loop from its beginning instead, enable **Restart music mid-level** in **Sounds**. The recording has no exact audio position. Use **Sounds → Go to music start** to play from the original cue. With **Match speed and pitch** off, music and effects are muted above 1×.
 
 Above the Positions view, **Gameplay only** hides Studio annotations while keeping the game's HUD and the same camera framing. Turn it off to see your chosen annotations again. In **Settings → Shortcuts**, you can assign keys for gameplay only, all labels or individual label categories.
 

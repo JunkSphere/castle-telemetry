@@ -83,7 +83,7 @@ Set `enabled=1` to record again on the next launch. This does not change existin
 
 In the **Sounds** panel, select a sound and use **Up** or **Down** to preview neighbouring sounds while paused. Untick a sound to mute it during playback. **All** changes every sound in the filtered list. Clear the search and filters first to change the whole list.
 
-Enable **Sound playback** and **Match speed and pitch** to play music and effects at the timeline speed. Slow playback lowers the pitch and fast playback raises it. This option is off by default. Previews always play at 1×.
+Enable **Sound playback** and **Match speed and pitch** to play music and effects at the timeline speed. Slow playback lowers the pitch and fast playback raises it. This option is off by default. Previews always play at 1×. To replay an earlier loop when resuming partway through a level, enable **Restart music mid-level** in **Sounds**.
 
 **Fit camera** follows and clips to the recorded camera. Empty margins preserve the aspect ratio. Drag or zoom to return to free movement.
 
@@ -95,15 +95,17 @@ Expand **Guides → Entity labels** or **Combat and effects** to choose individu
 
 **Attack hitboxes** (**H**) includes a depth range when Studio can verify it. A separate **Hurtbox targets** cross marks a defender’s ground position. New recordings can show the position at the check. In older logs a uniquely matched sample from the same tick is marked **Target · tick sample**. A cross has no implied size.
 
+In **Art → HUD → Screen**, click the visible item wheel in the scene to select it. Untick its row to hide that wheel or untick **Item wheels** to hide them all. For pause menus, use **Art → HUD → Pause menu**. If an older recording contains no pause frames, you’ll need a new recording with the updated plugin.
+
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
-Drag the edge or corner of the settings window to resize it. Use **Default** beside a setting or **↺** in compact lists to restore a single value. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
+Drag the edge or corner of the settings window to resize it. Use **Default** beside a setting or **↺** in compact lists to restore a single value. **Undo** or **Ctrl+Z** reverses up to 48 recent Studio settings changes. **Settings → Appearance → Randomise colours** creates a palette. **Intelligent randomise** checks text contrast by default. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
 
 New profiles show only camera bounds and health bars over gameplay. Existing profiles retain their display settings.
 
 If the recorder reports a capture flag, select **Inspect details** on the timeline. This pauses playback and explains the selected tick. A missing gameplay world is normal during loading and on menu screens. Dropped frames measure playback separately.
 
-With **Sound playback** on, starting or resuming mid-song restarts the active loop from the beginning. The recording has no exact audio position. Use **Sounds → Go to music start** to play from the original cue. With **Match speed and pitch** off, music and effects are muted above 1×.
+Starting or resuming mid-song waits for the next recorded music cue by default. To replay the active loop from its beginning instead, enable **Restart music mid-level** in **Sounds**. The recording has no exact audio position. Use **Sounds → Go to music start** to play from the original cue. With **Match speed and pitch** off, music and effects are muted above 1×.
 
 | Action | Default control |
 | --- | --- |
