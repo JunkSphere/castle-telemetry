@@ -921,15 +921,16 @@ impl App {
             .iter()
             .find(|s| s.start <= self.cursor && self.cursor < s.end);
         let mut launch = false;
-        super::window_size::fit(ctx,"graphs",egui::Window::new("Graphs and custom analysis")
+        egui::Window::new("Graphs and custom analysis")
             .id(egui::Id::unique("custom-calcs"))
+            .collapsible(false)
+            .resizable(true)
             .open(&mut open)
             .default_size(Vec2::new(780., 570.))
             .min_width(380.)
-            .vscroll(true))
+            .vscroll(true)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    super::window_size::button(ui,"graphs");
                     egui::ComboBox::from_id_salt("examples")
                         .selected_text(
                             script::PRESETS

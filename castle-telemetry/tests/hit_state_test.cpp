@@ -36,6 +36,9 @@ int main(){
     hit_field(h,26,{0,Int,19,ReadStatus::Ok},0);
     hit_field(h,27,{0,Bool,1,ReadStatus::Ok},0);
     assert(hit_json(h).find("\"geyser_z\":19,\"geyser_proof\":1")!=std::string::npos);
+    hit_field(h,28,{0,Int,101,ReadStatus::Ok},0);
+    hit_field(h,29,{0,Float,bits,ReadStatus::Ok},0);
+    assert(hit_json(h).find("\"x\":101,\"y\":-17.25")!=std::string::npos);
     HitState unknown;
     hit_field(unknown,26,{0,Undefined,0,ReadStatus::Fault},0);
     assert(unknown.known==0&&unknown.absent==0);

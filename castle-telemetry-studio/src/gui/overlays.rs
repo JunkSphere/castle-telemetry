@@ -289,7 +289,7 @@ impl Styles {
 pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
     let menu = egui::menu::MenuConfig::default()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    egui::menu::MenuButton::new("Overlays")
+    let (button, popup) = egui::menu::MenuButton::new("Overlays")
         .config(menu)
         .ui(ui, |ui| {
             let old = s.styles.clone();
@@ -302,6 +302,7 @@ pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
                 s.save();
             }
         });
+    super::navigation::dismiss_on_leave(&button, popup.map(|inner| inner.response.rect));
 }
 
 fn editor(ui: &mut egui::Ui, style: &mut Styles) {

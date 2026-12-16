@@ -457,12 +457,10 @@ impl Browser {
         let mut change = false;
         let rect = ctx.content_rect();
         let modal=egui::Modal::new(egui::Id::unique("recording_browser")).show(ctx,|ui|{
-            let large = super::window_size::large(ctx,"browser");
-            ui.set_width((rect.width()-54.).clamp(230.,if large {f32::INFINITY} else {780.}));
+            ui.set_width((rect.width()-54.).clamp(230.,780.));
             ui.spacing_mut().item_spacing.y=6.;
             ui.horizontal_wrapped(|ui|{
                 ui.heading("Open recording");
-                super::window_size::button(ui,"browser");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     browse=ui.button("File Explorer…").on_hover_text("Choose a recording anywhere on this computer").clicked();
                 });
@@ -490,7 +488,7 @@ impl Browser {
             });
             if changed{ self.filter_rows(); }
             ui.separator();
-            let height=(rect.height()-292.).clamp(65.,if large{f32::INFINITY}else{370.});
+            let height=(rect.height()-292.).clamp(65.,370.);
             if self.loading{
                 ui.horizontal(|ui|{ui.spinner();ui.label("Finding recordings…");});
                 ctx.request_repaint_after(Duration::from_millis(50));

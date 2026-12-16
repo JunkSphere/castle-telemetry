@@ -26,15 +26,78 @@ fn open_directory(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+// Only touched preferences belong in this snapshot. The inner None represents
+// Studio's default folder, so undo can remove a custom path rather than pin it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Change {
+    folder: Option<Option<PathBuf>>,
+    on_exit: Option<bool>,
+}
+
+fn destination(selected: Option<&Path>, default: &Path) -> PathBuf {
+    match selected {
+        Some(path) if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("artwork-cache")) => {
+            path.to_owned()
+        }
+        Some(path) => path.join("artwork-cache"),
+        None => default.to_owned(),
+    }
+}
+
+impl Change {
+    // The picker and undo use the same validated preference APIs. Never move
+    // or delete any cached artwork, even if the folder selection is reverted.
+    fn apply(self) -> anyhow::Result<Self> {
+        let mut before = Self::default();
+        if let Some(enabled) = self.on_exit {
+            let active = cache::on_exit_enabled()?;
+            before.on_exit = (active != enabled).then_some(active);
+        }
+        if let Some(selected) = self.folder {
+            let default = cache::default_folder()?;
+            let current = cache::folder().ok();
+            let next = destination(selected.as_deref(), &default);
+            if current.as_ref() != Some(&next) {
+                // It is still possible to repair an unreadable location. An
+                // invalid path must never be restored by a later undo.
+                cache::set_folder(selected.as_deref())?;
+                before.folder = current.map(|p| (p != default).then_some(p));
+            }
+        }
+        if let Some(active) = before.on_exit
+            && let Err(e) = cache::set_on_exit(!active)
+        {
+            if let Some(old) = before.folder
+                && let Err(rollback) = cache::set_folder(old.as_deref())
+            {
+                anyhow::bail!("{e:#}. Could not restore the previous folder. {rollback:#}");
+            }
+            return Err(e);
+        }
+        Ok(before)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Location {
     // None means the suggested default. Some means the selected parent.
     pending: Option<Option<PathBuf>>,
     enabling: bool,
     notice: String,
+    before: Option<Change>,
 }
 
 impl Location {
+    pub(super) fn take_undo(&mut self) -> Option<Change> {
+        self.before.take()
+    }
+
+    pub(super) fn undo(&mut self, change: Change) -> Result<(), String> {
+        change.apply().map_err(|e| format!("Could not restore cache settings. {e:#}"))?;
+        *self = Self::default();
+        Ok(())
+    }
+
     fn pick(&mut self) {
         if let Some(parent) = rfd::FileDialog::new()
             .set_title("Choose where to keep the artwork-cache folder")
@@ -45,10 +108,10 @@ impl Location {
         }
     }
 
-    fn apply(&mut self, selected: Option<&Path>) -> anyhow::Result<()> {
-        cache::set_folder(selected)?;
-        if self.enabling {
-            cache::set_on_exit(true)?;
+    fn apply(&mut self, change: Change) -> anyhow::Result<()> {
+        let before = change.apply()?;
+        if before != Change::default() {
+            self.before = Some(before);
         }
         self.notice.clear();
         self.pending = None;
@@ -58,11 +121,7 @@ impl Location {
 
     fn review(&mut self, ui: &mut egui::Ui, default: &Path, current: Option<&Path>) {
         let Some(selected) = self.pending.clone() else { return };
-        let destination = match &selected {
-            Some(path) if path.ends_with("artwork-cache") => path.clone(),
-            Some(path) => path.join("artwork-cache"),
-            None => default.to_owned(),
-        };
+        let destination = destination(selected.as_deref(), default);
         ui.group(|ui| {
             ui.strong(if selected.is_some() { "Selected cache folder" } else { "Suggested cache folder" });
             display(ui, &destination);
@@ -73,7 +132,11 @@ impl Location {
             ui.horizontal_wrapped(|ui| {
                 let accept = if self.enabling { "Use this folder and enable" } else { "Use this folder" };
                 if ui.button(accept).clicked() {
-                    if let Err(e) = self.apply(selected.as_deref()) {
+                    let change = Change {
+                        folder: Some(selected.clone()),
+                        on_exit: self.enabling.then_some(true),
+                    };
+                    if let Err(e) = self.apply(change) {
                         self.notice = format!("Could not save the cache setting. {e:#}");
                     }
                 } else if ui.button("Choose folder…").clicked() {
@@ -96,16 +159,17 @@ impl Location {
         #[cfg(windows)]
         match cache::on_exit_enabled() {
             Ok(mut active) => {
+                let was_active = active;
                 if self.enabling { active = true; }
                 if defaults::checkbox(ui, &mut active, false, "Cache artwork when the game closes").changed() {
                     if active {
                         self.pending = Some(current.as_ref().ok().filter(|p| **p != default).cloned());
                         self.enabling = true;
-                    } else {
+                    } else if !was_active {
+                        // Cancelling the folder review did not change a setting.
                         *self = Self::default();
-                        if let Err(e) = cache::set_on_exit(false) {
-                            self.notice = format!("Could not turn off caching on exit. {e:#}");
-                        }
+                    } else if let Err(e) = self.apply(Change { on_exit: Some(false), folder: None }) {
+                        self.notice = format!("Could not turn off caching on exit. {e:#}");
                     }
                 }
                 ui.small("Requires both game plugins from 0.7.9 or later. After a normal exit the helper uses matching packs, even with Studio closed. Your recording stays unchanged.");

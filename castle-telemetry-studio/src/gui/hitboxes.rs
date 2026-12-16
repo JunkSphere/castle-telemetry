@@ -162,6 +162,50 @@ fn geyser_radius(call: &Value) -> Option<f64> {
     let n = z.as_f64().filter(|n| n.is_finite())?;
     Some(if n == 0. { 10. } else { n })
 }
+// Only the ground checks have a verified depth radius. The melee edges
+// and the projectile's display_y, body offset and h do not establish one.
+fn depth_radius(call: &Value, distances: Distances) -> Option<f64> {
+    match (call["name"].as_str()?, distances) {
+        ("f_ExplosionCheckHit", _) => scalar(&call["hazard"]["range_y"]),
+        ("f_MagicExplosionCheckHit", Distances::Fixed) => Some(30.),
+        ("f_StompCheckHit", Distances::Fixed) => Some(20.),
+        ("f_FireBurnHit", Distances::Fixed) => Some(10.),
+        ("f_FireBurnHit", Distances::TargetRadius) => geyser_radius(call),
+        _ => None,
+    }
+}
+
+fn depth_caption(call: &Value, distances: Distances) -> String {
+    match depth_radius(call, distances) {
+        Some(r) if r >= 0. => format!("Depth ±{r}"),
+        Some(_) => "No valid depth range".into(),
+        None if distances == Distances::TargetRadius => "Depth varies by target".into(),
+        None => "Depth unknown".into(),
+    }
+}
+
+pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
+    let name = call["name"].as_str().unwrap_or_default();
+    let digest = baseline
+        .rules
+        .and_then(|r| r.functions.get(name))
+        .map(String::as_str);
+    let distances = Distances::for_check(name, digest, baseline.known_gate(name));
+    let mut note = depth_caption(call, distances);
+    if let Some(y) = scalar(&call["hazard"]["y"]) {
+        note.push_str(&format!(" · Ground Y {y}"));
+    }
+    match (name, distances) {
+        ("f_MeleeCheckHit", _) => note.push_str(" · The rectangle gives no ground range."),
+        ("f_ProjectileHit", _) => note.push_str(" · The band shows projectile height."),
+        ("f_FireBurnHit", Distances::TargetRadius) => note.push_str(" · Target geyser_z"),
+        ("f_ExplosionCheckHit", _) => note.push_str(" · Explosion range_y"),
+        (_, Distances::Fixed) => note.push_str(" · Script range"),
+        _ => {}
+    }
+    note
+}
+
 pub(super) fn geometry_note(call: &Value, baseline: Baseline<'_>) -> Option<&'static str> {
     let name = call.get("name")?.as_str()?;
     let digest = baseline.rules?.functions.get(name).map(String::as_str);
@@ -213,13 +257,13 @@ fn areas(
             EXPLOSION,
             "Blast",
             scalar(&h["range_x"])?,
-            scalar(&h["range_y"])?,
+            depth_radius(call, distances)?,
         )],
         "f_MagicExplosionCheckHit" if distances == Distances::Fixed => {
-            vec![ground(MAGIC, "Magic", 60., 30.)]
+            vec![ground(MAGIC, "Magic", 60., depth_radius(call, distances)?)]
         }
         "f_StompCheckHit" if distances == Distances::Fixed => {
-            vec![ground(MELEE, "Stomp", 60., 20.)]
+            vec![ground(MELEE, "Stomp", 60., depth_radius(call, distances)?)]
         }
         "f_FireBurnHit" if distances != Distances::Unverified => {
             let w = scene?.world.as_ref()?;
@@ -234,12 +278,7 @@ fn areas(
             } else {
                 "Fire"
             };
-            let radius = match distances {
-                Distances::TargetRadius => geyser_radius(call),
-                Distances::Fixed => Some(10.),
-                Distances::Unverified => return None,
-            };
-            match radius {
+            match depth_radius(call, distances) {
                 Some(r) if r > 0. => vec![ground(FIRE, label, wide / 2., r)],
                 Some(_) => vec![],
                 None => vec![ground(
@@ -409,7 +448,8 @@ pub(super) fn draw(
             let caption = if a.label.is_empty() {
                 String::new()
             } else {
-                eligibility::label(call, a.label, vanilla)
+                let name = eligibility::label(call, a.label, vanilla);
+                format!("{name} · {}", depth_caption(call, distances))
             };
             style.quad(p, quad, &caption);
         }
@@ -861,9 +901,42 @@ mod tests {
         assert!(melee(&call).is_none());
     }
     #[test]
+    fn depth_uses_only_the_ground_check_and_verified_rules() {
+        let mut c = json!({"name":"f_ExplosionCheckHit","hazard":{
+            "range_y":{"status":"ok","value":12.5},"y":{"status":"ok","value":-45},
+            "h":{"status":"ok","value":40},"display_y":-91,"body_offset_y":-20
+        }});
+        assert_eq!(
+            depth_note(&c, Baseline::default()),
+            "Depth ±12.5 · Ground Y -45 · Explosion range_y"
+        );
+        c["hazard"]["range_y"]["status"] = "missing".into();
+        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth unknown");
+        c["name"] = "f_StompCheckHit".into();
+        assert_eq!(depth_caption(&c, Distances::Unverified), "Depth unknown");
+        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth ±20");
+        c["name"] = "f_MagicExplosionCheckHit".into();
+        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth ±30");
+        c["name"] = "f_FireBurnHit".into();
+        assert_eq!(
+            depth_caption(&c, Distances::TargetRadius),
+            "Depth varies by target"
+        );
+        c["hit_state"] = json!({"target":{"geyser_z":14}});
+        assert_eq!(depth_caption(&c, Distances::TargetRadius), "Depth ±14");
+        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth ±10");
+        c["name"] = "f_ProjectileHit".into();
+        assert_eq!(
+            depth_note(&c, Baseline::default()),
+            "Depth unknown · Ground Y -45 · The band shows projectile height."
+        );
+    }
+
+    #[test]
     fn dispatch_arguments_are_the_melee_rectangle() {
         let mut r = serde_json::json!({"name":"f_MeleeCheckHit","args":[{}, {}, {}, {}, {}, {},{"status":"ok","value":-40},{"status":"ok","value":12},{"status":"ok","value":45},{"status":"ok","value":87}]});
         assert_eq!(melee(&r).unwrap().rect, [45., 87., -40., 12.]);
+        assert_eq!(depth_caption(&r, Distances::Fixed), "Depth unknown");
         r["args"][7]["status"] = "missing".into();
         assert!(melee(&r).is_none());
     }

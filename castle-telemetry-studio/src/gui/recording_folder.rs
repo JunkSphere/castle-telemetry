@@ -223,25 +223,20 @@ impl Opening {
         ui: &mut super::egui::Ui,
         current: Option<&Path>,
     ) {
-        if *self != old
-            && let Some(file) = history_file()
-        {
-            let mut history = History::load();
-            history.opening = *self;
-            if !self.reopen {
-                history.last_file = None;
-            } else if let Some(path) = current {
-                history.last_file = std::path::absolute(path).ok();
-            }
-            if let Ok(bytes) = serde_json::to_vec(&history)
-                && preferences::write_json(&file, &bytes).is_err()
-            {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    "Could not save the opening preferences.",
-                );
-            }
+        if *self != old && self.persist(current).is_err() {
+            ui.colored_label(ui.visuals().error_fg_color, "Could not save the opening preferences.");
         }
+    }
+    pub(super) fn persist(&self, current: Option<&Path>) -> anyhow::Result<()> {
+        let Some(file) = history_file() else { return Ok(()) };
+        let mut history = History::load();
+        history.opening = *self;
+        if !self.reopen {
+            history.last_file = None;
+        } else if let Some(path) = current {
+            history.last_file = std::path::absolute(path).ok();
+        }
+        preferences::write_json(&file, &serde_json::to_vec(&history)?)
     }
 }
 pub(super) fn resume() -> Option<PathBuf> {

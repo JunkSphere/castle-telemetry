@@ -194,7 +194,7 @@ Use **Default** beside a setting to restore just that value. In compact lists, *
 - **Shortcuts** lets you reassign controls and bind individual display options.
 - **Sharing** exports and imports Studio settings as a JSON profile. Profiles can include pinned fields, filters, overlays, colours and shortcuts. Recordings, artwork and the recorder INI stay separate.
 - **Recordings** controls reopening the previous log, caching artwork on game exit, reusing the cache and prompting for missing artwork. The cache holds up to **512 MiB** for up to **30 days**.
-- **Maximise window** gives long lists more space. **Restore window size** returns to the previous dimensions without resetting your choices.
+- Drag the edge or corner of the settings window to resize it.
 
 **Clear artwork cache** frees space while preserving recordings, installed packs and open tabs. **Clear telemetry logs** permanently deletes every file and subfolder inside the selected `telemetry-logs` folder, including unrelated files. Check the path, back up what you need and close the game first. Both controls require a two-second hold.
 

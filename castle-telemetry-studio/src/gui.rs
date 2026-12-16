@@ -18,6 +18,7 @@ mod graphs;
 mod game_font;
 mod guides;
 mod hitboxes;
+mod hurt_targets;
 mod inspect;
 mod label_options;
 mod labels;
@@ -34,7 +35,7 @@ mod recorder;
 mod recording_folder;
 mod documents;
 mod defaults;
-mod window_size;
+mod settings_undo;
 mod log_browser;
 mod mod_estimate;
 mod selection;
@@ -59,7 +60,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 pub(crate) use world::audit::run as audit;
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default = "Settings::profile_defaults")]
 struct Settings {
     play_sounds:bool,
@@ -121,6 +122,7 @@ struct Settings {
     compare_slot: bool,
     camera: bool,
     hitboxes: bool,
+    hurt_targets: bool,
     styles: overlays::Styles,
     #[serde(rename = "elevated_sprites")]
     body_height: bool,
@@ -189,6 +191,7 @@ impl Default for Settings {
             compare_slot: true,
             camera: true,
             hitboxes: false,
+            hurt_targets: false,
             styles: Default::default(),
             body_height: true,
             height_guides: false,
@@ -1541,6 +1544,7 @@ impl App {
             ("Camera and guides",&mut s.waypoints,d.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
             ("Camera and guides",&mut s.frame2_other,d.frame2_other,"Other frame 2 guides","Show other shapes added or changed on the second game frame."),
             ("Camera and guides",&mut s.hitboxes,d.hitboxes,"Attack hitboxes","Recorded melee, projectile, spell, blast and fire checks. Adjust colours and lines under Overlays."),
+            ("Camera and guides",&mut s.hurt_targets,d.hurt_targets,"Hurtbox targets","Mark each defender’s recorded ground position during a check. Older recordings use labelled tick samples. The cross marks a point, not a damage radius. Click it to inspect the check."),
             ("Readouts",&mut s.view_legend,d.view_legend,"View legend","Show the actor key and view width at the bottom of the scene."),
             ("Readouts",&mut s.health,d.health,"Health bars",""),
             ("Readouts",&mut s.labels,d.labels,"Entity IDs",""),
@@ -2400,6 +2404,9 @@ impl App {
                 painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
             }
         }
+        let hit_check = if !clean && self.settings.hurt_targets {
+            hurt_targets::draw(&painter, &transform, &detail.records, point).or(hit_check)
+        } else { hit_check };
         if click.is_some() {
             if card.is_none()
                 && let Some(id) = hit_check
@@ -2740,6 +2747,7 @@ fn render_record(ui: &mut egui::Ui, v: &Value, hidden: &BTreeSet<String>) {
 }
 impl App {
     fn render(&mut self, ui: &mut egui::Ui) {
+        self.start_settings_frame(ui.ctx());
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
         if !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
@@ -2873,6 +2881,7 @@ impl App {
                     ui.label("Recordings stay local. The default sharing limit of 19,000,000 bytes includes each part’s header.");
                 });
         }
+        self.finish_settings_frame(ui.ctx());
     }
 }
 impl eframe::App for App {
@@ -3532,7 +3541,7 @@ mod tests {
         output
     }
     #[test]
-    fn settings_colour_dropdown_and_maximise_are_clickable() {
+    fn settings_colour_dropdown_and_manual_resize_keep_the_selection() {
         let ctx = egui::Context::default();
         let mut app = App::from_context(ctx.clone(), None);
         app.prefs.open=true;
@@ -3550,19 +3559,25 @@ mod tests {
         click(&ctx,&mut app,label_pos(&out,"Shortcuts"));
         let out=draw(&mut app);
         let footer=label_pos(&out,"Save and close");
-        click(&ctx,&mut app,label_pos(&out,"Maximise window"));
-        let out=draw(&mut app);
-        let after=label_pos(&out,"Save and close");
-        assert!(after.y>footer.y+50. && after.y<860.,"{footer:?} {after:?}");
-        let restore = label_pos(&out, "Restore window size");
-        assert!(restore.x > label_pos(&out, "Recordings").x + 160.);
+        let id = egui::Id::unique("studio_preferences");
+        let bounds = || ctx.memory(|m| m.area_rect(id)).expect("settings window");
+        let before = bounds();
+        let start = before.center_bottom() - Vec2::Y;
+        let end = start - Vec2::Y * 72.;
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start)]);
+        frame(&ctx, &mut app, vec![pointer(start, true)]);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)]);
+        frame(&ctx, &mut app, vec![pointer(end, false)]);
+        let out = draw(&mut app);
+        assert!(bounds().height() < before.height() - 40.);
+        assert!(label_pos(&out, "Save and close").y < footer.y - 40.);
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape,
             egui::Shape::Text(t) if t.galley.text() == "Defaults"
         )));
-        click(&ctx, &mut app, restore);
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
-        let out=draw(&mut app);
-        assert!((label_pos(&out,"Save and close").y-footer.y).abs()<5.);
     }
     #[test]
     fn plum_to_base_buttons_restore_all_eight_appearance_swatches() {
@@ -4022,6 +4037,30 @@ mod tests {
             }],
         );
     }
+    #[test]
+    fn mod_menu_closes_on_pointer_exit_but_allows_travel_and_reentry() {
+        let (ctx, mut app) = fixture();
+        let draw = |app: &mut App| frame(&ctx, app, vec![]);
+        draw(&mut app);
+        let toolbar = draw(&mut app);
+        click(&ctx, &mut app, label_pos(&toolbar, "Mod"));
+        draw(&mut app);
+        let menu = draw(&mut app);
+        let inside = label_pos(&menu, "Auto-detect mod");
+        let outside = Pos2::new(1250., 730.);
+        let hover = |app: &mut App, p| { frame(&ctx, app, vec![Event::PointerMoved(p)]); };
+        hover(&mut app, inside);
+        for _ in 0..16 { draw(&mut app); }
+        assert!(egui::Popup::is_any_open(&ctx));
+        hover(&mut app, outside);
+        hover(&mut app, inside);
+        for _ in 0..16 { draw(&mut app); }
+        assert!(egui::Popup::is_any_open(&ctx));
+        hover(&mut app, outside);
+        for _ in 0..16 { draw(&mut app); }
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+
     #[test]
     fn first_run_has_camera_and_health_bars_without_annotation_boxes() {
         let (ctx, mut app) = fixture();

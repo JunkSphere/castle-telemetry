@@ -95,7 +95,7 @@ Select **Hitbox targets** to find the previous or next tick with an attack check
 
 At startup, choose **Create shortcut** or tick **Don’t ask again** to skip future prompts. You can also tick **Show Studio in Windows Search** under **Settings → Shortcuts**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
 
-Use **Maximise window** for long lists. **Restore window size** returns to the previous dimensions and keeps your settings.
+Drag the edge or corner of the settings window to resize it.
 
 Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
 

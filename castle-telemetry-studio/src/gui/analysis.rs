@@ -407,7 +407,7 @@ impl App {
         };
     }
     pub(super) fn analysis_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Analysis", |ui| {
+        super::navigation::toolbar_menu(ui, "Analysis", |ui| {
             for (title, code) in [("Graphs…", false), ("Custom analysis…", true)] {
                 if ui
                     .add_enabled(!self.indices.is_empty(), egui::Button::new(title))
@@ -463,7 +463,7 @@ impl App {
         let title = s.kind.title();
         let mut show_code = false;
         let mut rng_jump = None;
-        let mut body = |ui: &mut egui::Ui| {
+        let body = |ui: &mut egui::Ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(baseline.label());
                 ui.weak(if baseline.embedded {
@@ -676,10 +676,7 @@ impl App {
         } else {
             window.default_width(650.)
         };
-        super::window_size::fit(ui.ctx(),"analysis", window.min_width(350.).resizable(true)).show(ui.ctx(), |ui| {
-            super::window_size::button(ui,"analysis");
-            body(ui)
-        });
+        window.min_width(350.).collapsible(false).resizable(true).show(ui.ctx(), body);
         if show_code {
             use castle_telemetry_studio::analysis::script;
             let src = match s.kind {

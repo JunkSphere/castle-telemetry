@@ -353,6 +353,7 @@ impl App {
                         if c["name"]!="f_ProjectileHit"{ui.label("→");who(ui,&actors,&c["args"][1],&mut chosen);}
                     });
                     if selected{r.response.scroll_to_me(Some(egui::Align::TOP));focus=None;}
+                    ui.small(hitboxes::depth_note(c, reference));
                     ui.label(reason);
                     if c["name"]=="f_ProjectileHit" && vanilla{
                         ui.small("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch.");
