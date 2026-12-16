@@ -167,17 +167,20 @@ impl App {
         self.selection = Some(s);
         self.playing = false;
     }
-    pub(super) fn selection_button(&mut self, ui: &mut egui::Ui, in_menu: bool) {
+    pub(super) fn selection_button(&mut self, ui: &mut egui::Ui, nav: Option<&mut dropdown::Cursor>) {
         let active = self.selection.is_some();
-        if ui
-            .add_enabled(
-                !self.busy && !self.indices.is_empty(),
-                egui::Button::new("Export selection").selected(active),
-            )
-            .on_hover_text("Save an inclusive range. The copy keeps recorded events and available verified artwork.")
-            .clicked()
-        {
-            if in_menu{ui.close()}
+        let button = ui.add_enabled(
+            !self.busy && !self.indices.is_empty(),
+            egui::Button::new("Export selection").selected(active),
+        ).on_hover_text("Save an inclusive range. The copy keeps recorded events and available verified artwork.");
+        let clicked = if let Some(nav) = nav {
+            let chosen = nav.activate(ui, &button, false);
+            if chosen { ui.close(); }
+            chosen
+        } else {
+            button.clicked()
+        };
+        if clicked {
             self.playing = false;
             self.held = None;
             self.selection = (!active).then(|| self.current_scene_range());

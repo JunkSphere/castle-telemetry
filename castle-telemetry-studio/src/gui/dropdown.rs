@@ -22,6 +22,16 @@ impl Cursor {
     // Construct inside the popup so different windows, nested lists and
     // different ComboBoxes in the same window each have their own cursor.
     pub(super) fn new(ui: &egui::Ui) -> Self {
+        Self::begin(ui, true)
+    }
+
+    // Menus with native controls (checkboxes, submenu buttons, etc.) use
+    // egui's own Enter handling on the row we focus.
+    pub(super) fn controls(ui: &egui::Ui) -> Self {
+        Self::begin(ui, false)
+    }
+
+    fn begin(ui: &egui::Ui, handle_enter: bool) -> Self {
         let ctx = ui.ctx();
         let id = ui.make_persistent_id("dropdown-cursor");
         let pass = ctx.cumulative_pass_nr();
@@ -48,7 +58,7 @@ impl Cursor {
                     match key {
                         egui::Key::ArrowUp if !enter => index = index.saturating_sub(1),
                         egui::Key::ArrowDown if !enter => index = (index + 1).min(old.count - 1),
-                        egui::Key::Enter => enter |= !repeat,
+                        egui::Key::Enter if handle_enter => enter |= !repeat,
                         egui::Key::ArrowUp | egui::Key::ArrowDown => {}
                         _ => return true,
                     }
@@ -90,6 +100,10 @@ impl Cursor {
         clicked || self.enter
     }
 
+    pub(super) fn control(&mut self, ui: &egui::Ui, r: &egui::Response) {
+        self.activate(ui, r, false);
+    }
+
     pub(super) fn select_value<T: PartialEq>(
         &mut self, ui: &mut egui::Ui, value: &mut T, option: T, text: impl Into<egui::WidgetText>,
     ) -> bool {
@@ -122,5 +136,41 @@ impl Drop for Cursor {
         // Live actor lists and filtered fields can shrink between frames.
         self.pos.index = self.pos.index.min(self.pos.count.saturating_sub(1));
         self.ctx.data_mut(|d| d.insert_temp(self.id, self.pos));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Key::{ArrowDown, ArrowUp, Enter};
+
+    #[test]
+    fn skips_disabled_commands_and_clamps_at_both_ends() {
+        let ctx = egui::Context::default();
+        let run = |keys: &[egui::Key]| {
+            let mut chosen = Vec::new();
+            let events = keys.iter().flat_map(|&key| {
+                [true, false].map(|pressed| egui::Event::Key {
+                    key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+                })
+            }).collect();
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let mut nav = Cursor::new(ui);
+                for i in 0..5 {
+                    let r = ui.add_enabled(i % 2 == 1, egui::Button::new(format!("Command {i}")));
+                    if nav.activate(ui, &r, false) {
+                        chosen.push(i);
+                    }
+                }
+            });
+            out.textures_delta.clear();
+            chosen
+        };
+        assert!(run(&[]).is_empty());
+        assert_eq!(run(&[ArrowUp, Enter]), [1]);
+        assert!(run(&[ArrowDown]).is_empty());
+        assert_eq!(run(&[Enter]), [3]);
+        assert_eq!(run(&[ArrowDown, Enter]), [3]);
+        assert_eq!(run(&[ArrowUp, Enter]), [1]);
     }
 }

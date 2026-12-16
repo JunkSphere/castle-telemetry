@@ -3916,6 +3916,47 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_arrows_move_without_toggling_and_enter_activates_the_focused_control() {
+        use egui::Key::{ArrowDown, Enter, Escape};
+        let (ctx, mut app) = fixture();
+        let draw = |app: &mut App| frame(&ctx, app, vec![]);
+        let press = |app: &mut App, key| {
+            let events = [true, false].map(|pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+            });
+            frame(&ctx, app, events.into());
+            draw(app)
+        };
+        let open = |app: &mut App, name| {
+            draw(app);
+            let out = draw(app);
+            click(&ctx, app, label_pos(&out, name));
+            draw(app);
+            draw(app);
+            assert!(egui::Popup::is_any_open(&ctx));
+        };
+        app.settings.ui.sidebar = true;
+        app.settings.ui.timeline = true;
+        open(&mut app, "View");
+        press(&mut app, ArrowDown);
+        assert!(app.settings.ui.sidebar && app.settings.ui.timeline);
+        press(&mut app, Enter);
+        assert!(app.settings.ui.sidebar && !app.settings.ui.timeline);
+        if egui::Popup::is_any_open(&ctx) {
+            press(&mut app, Escape);
+        }
+        open(&mut app, "Overlays");
+        frame(&ctx, &mut app, vec![Event::PointerMoved(Pos2::new(1250., 730.))]);
+        press(&mut app, ArrowDown);
+        for _ in 0..20 { draw(&mut app); }
+        assert!(egui::Popup::is_any_open(&ctx));
+        let out = press(&mut app, Enter);
+        label_pos(&out, "Include this attack type");
+        press(&mut app, Escape);
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+
+    #[test]
     fn plum_to_base_presets_restore_all_eight_appearance_swatches() {
         for light in [false, true] {
             let ctx = egui::Context::default();

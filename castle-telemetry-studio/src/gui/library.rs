@@ -908,8 +908,8 @@ impl Browser {
                             row.response.container_context_menu(|ui| {
                                 ui.strong(format!("{kind} #{}", sel.id));
                                 let mut disabled = blocked.contains(&sel.id);
-                                if ui
-                                    .checkbox(&mut disabled, "Disable all of this type")
+                                if dropdown::Cursor::new(ui)
+                                    .checkbox(ui, &mut disabled, "Disable all of this type")
                                     .changed()
                                 {
                                     // The Symbols tab owns this switch. Keep placement overrides intact.

@@ -415,11 +415,10 @@ impl App {
     }
     pub(super) fn analysis_menu(&mut self, ui: &mut egui::Ui) {
         super::navigation::toolbar_menu(ui, "Analysis", |ui| {
+            let mut nav = dropdown::Cursor::new(ui);
             for (title, code) in [("Graphs…", false), ("Custom analysis…", true)] {
-                if ui
-                    .add_enabled(!self.indices.is_empty(), egui::Button::new(title))
-                    .clicked()
-                {
+                let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(title));
+                if nav.activate(ui, &row, false) {
                     self.open_graph(code);
                     ui.close();
                 }
@@ -434,10 +433,8 @@ impl App {
                 Kind::Items,
                 Kind::Carry,
             ] {
-                if ui
-                    .add_enabled(!self.indices.is_empty(), egui::Button::new(kind.title()))
-                    .clicked()
-                {
+                let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(kind.title()));
+                if nav.activate(ui, &row, false) {
                     self.activate_analysis(kind);
                     ui.close();
                 }
