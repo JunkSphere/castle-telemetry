@@ -2,7 +2,7 @@
 
 **[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [Changelog](CHANGELOG.md) · [Full feature list](FEATURES.md) · [Installation and controls](START_HERE.md) · [Build from source](BUILDING.md)
 
-Analyse a Castle Crashers play session tick by tick.
+Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded game states and events. It doesn’t fill gaps in the recording with assumptions or predictions.
 
 **[What’s new in 0.7.8](CHANGELOG.md#078)** · Artwork caching, selectable HUD elements, tab switching during loading and ten new colour schemes.
 
