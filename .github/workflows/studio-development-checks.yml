@@ -101,7 +101,7 @@ jobs:
               let mut world = |stem: &str| -> anyhow::Result<World> {
                   let (_,raw)=pages.find(&index.movies[stem],pak::LIMIT)?;
                   let body=pak::decode(&raw)?;
-                  let m=movie::Movie::for_actors(&body)?;
+                  let m=if stem=="player" {movie::Movie::for_actors(&body)?} else {movie::Movie::parse(&body)?};
                   m.world(movie::View{id:0,frame:0,map:false})
               };
               let w=world("player")?;
@@ -114,7 +114,8 @@ jobs:
               let tag = w.clips[&435].iter().flatten().find(|p| p.id==369 && p.depth==1).unwrap();
               let paired = w.clips[&369].iter().any(|frame| frame.iter().filter(|p| w.captions.get(&p.id).is_some_and(|f|f.align==2)).count()>=2);
               println!("Start tag {:?}, shadow and text fields {}", tag.name,paired);
-              assert!(tag.name=="nameoverlay" || paired);
+              assert_eq!(tag.name,"nameoverlay");
+              assert!(paired);
               let sky=world("sky3")?;
               assert_eq!(sky.stage.len(),5);
               assert_eq!(sky.stage[4].iter().map(|p|p.id).collect::<Vec<_>>(),[2,2,2,2]);
