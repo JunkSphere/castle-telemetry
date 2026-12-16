@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[0.8.1 development notes](CHANGELOG.md#081-unreleased)** · Studio can retry with Direct3D 12 when OpenGL fails, preview artwork after PAK edits and restore the colours of the preset you chose. The download above points to the latest stable release.
+**[0.8.2 development notes](CHANGELOG.md#082-unreleased)** · Browse colour presets with the arrow keys and press Enter to apply one. The download above points to the latest stable release.
 
 ## Features
 
@@ -131,7 +131,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 
-## Resource packs in 0.8.1
+## Resource packs in 0.8.2
 
 Keep both Vanilla packs installed alongside the packs for your mod.
 
@@ -147,7 +147,7 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 | Troll Mod 5.1.2 | Additional artwork, 62 sound effects, 33 music tracks, 145 level fingerprints and MAIN reference data |
 | Vanilla+ 2.6.6.2 | Additional artwork, audio and mod reference data |
 
-## Sharing recordings in 0.8.1
+## Sharing recordings in 0.8.2
 
 - If Studio loaded all the artwork from packs, share the original gameplay log with anyone who has those same packs.
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
@@ -159,7 +159,7 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 
 Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
 
-## Artwork controls in 0.8.1
+## Artwork controls in 0.8.2
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 
