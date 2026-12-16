@@ -22,7 +22,7 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 1. Extract the Windows ZIP to a writable folder. Keep the included `resource_packs` folder beside Studio. It contains regular and playback packs for Vanilla and all eight supported mods.
 2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
-3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. No artwork is generated when the game closes.
+3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. Caching artwork on exit is off by default.
 4. Open Studio and select **Open recording**. Choose the original `.cctlog`. Studio reuses cached artwork or asks if you want to prepare it.
 
 The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You can review recordings without installing the game if you have the necessary artwork and packs.
@@ -64,12 +64,15 @@ After a crash, wait for the game to close and choose **File → Recover log** be
 
 ## Recording preferences and storage
 
-In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts**. The two artwork options are independent and both start on by default.
+In **Settings → Recordings**, choose whether to **Reopen the previous recording when Studio starts**. You can also choose when to prepare and load artwork.
 
-- **Use cached artwork when opening recordings** loads existing local artwork automatically.
-- **Ask to cache artwork when none is available** shows the prompt for an uncached log.
+- **Use cached artwork when opening recordings** is on by default. Studio loads valid local artwork automatically.
+- **Ask to cache artwork when none is available** is on by default. Studio prompts you when you open an uncached log.
+- **Cache artwork when the game closes** is off by default. Update both game plugins to 0.7.9 or later before enabling it.
 
-Studio keeps generated artwork in a private local cache with a **512 MiB** limit. Entries expire after **30 days**. Pause playback and wait for file operations to finish before clearing files. Release the button or move away before two seconds to cancel.
+With caching on exit enabled, the helper prepares artwork even when Studio is closed. It runs only if the game exits normally and the recording finishes successfully. It uses the packs in Studio’s `resource_packs` folder. It leaves the original log unchanged and creates no separate artwork copy. If the packs can’t supply the artwork, open the log in Studio and follow the usual prompt.
+
+Studio and the helper share a **512 MiB** cache. When enabling caching on exit, accept the suggested location or select **Choose folder…**, then **Use this folder and enable**. Studio keeps old cache files in their original location. You can see the path and open the active folder in **Settings → Recordings**. The default is `%LOCALAPPDATA%\CastleTelemetryStudio\artwork-cache`. Entries expire after **30 days**. Pause playback and wait for file operations to finish before clearing files. Release the button or move away before two seconds to cancel.
 
 - Hold **Clear artwork cache** for two seconds to free space. Open tabs, recordings and installed packs stay intact. You can cache the artwork again next time.
 - **Clear telemetry logs…** permanently deletes **every file and subfolder** under the selected `telemetry-logs` folder, including artwork copies and unrelated files. The folder itself stays in place. Back up anything you want to keep, close Castle Crashers, check the displayed path and counts, tick **I confirm Castle Crashers is closed**, then hold **Permanently clear telemetry logs** for two seconds. This cannot be undone.

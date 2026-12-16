@@ -8,6 +8,8 @@ namespace ct {
 // Called by the single startup worker. The optional check runs in a
 // separate process with no recording path or other game arguments.
 void check_updates_at_start(const std::wstring& plugins,const std::wstring& host);
+// Writer only, after a successful normal close. The helper owns all cache work.
+void cache_art_on_exit(const std::wstring& plugins,const std::wstring& host,const std::wstring& log);
 
 // The worker owns this for one recording. No file lookup in game callbacks.
 class Artwork {

@@ -155,3 +155,39 @@ pub(super) fn offer(release: &update::Release, notice: &str) {
         message(&format!("{why}\n\n{MANUAL}"), MB_OK);
     }
 }
+
+// Reject UNC, device and remote mapped drives before touching a recording.
+pub(super) fn local_drive(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    let Prefix::Disk(letter) = prefix.kind() else { return false };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
+    // DRIVE_REMOVABLE, DRIVE_FIXED and DRIVE_RAMDISK.
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
+}
+
+pub(super) fn single_file(file: &std::fs::File) -> bool {
+    // Win32 BY_HANDLE_FILE_INFORMATION. Query the already-open file, not its name.
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileInfo {
+        attributes: u32,
+        times: [FILETIME; 3],
+        serial: u32,
+        size: [u32; 2],
+        links: u32,
+        index: [u32; 2],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(handle: HANDLE, info: *mut FileInfo) -> i32;
+    }
+    let mut info = FileInfo::default();
+    // FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT.
+    (unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) != 0 })
+        && info.attributes & 0x410 == 0 && info.links == 1
+}

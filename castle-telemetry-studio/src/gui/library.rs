@@ -1049,7 +1049,7 @@ mod tests {
             for swap in [false, true] {
                 app.settings.ui.swap = swap;
                 for _ in 0..2 {
-                    let _ = ctx.run_ui(egui::RawInput {
+                    let mut out = ctx.run_ui(egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 720.))),
                         ..Default::default()
                     }, |ui| {
@@ -1058,6 +1058,7 @@ mod tests {
                         let used = before - ui.available_width();
                         assert!((used - width).abs() < 1., "Panel used {used} instead of {width}");
                     });
+                    out.textures_delta.clear();
                 }
             }
         }

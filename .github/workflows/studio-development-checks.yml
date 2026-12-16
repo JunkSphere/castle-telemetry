@@ -74,6 +74,7 @@ jobs:
           export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
           export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
           bash castle-telemetry/build.sh
+          (cd castle-telemetry && g++ -std=c++17 -Wall -Wextra -Werror -Ibuild -Itests/artwork_mock tests/artwork_test.cpp src/artwork.cpp -o "$RUNNER_TEMP/artwork-test" && "$RUNNER_TEMP/artwork-test")
           cargo build --locked --release --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"
           export VERSION=0.7.9
           python3 build-dependencies/package_release.py --max-compression --essentials-only

@@ -25,6 +25,10 @@ inline unsigned launched_count=0;
 inline DWORD helper_attr=FILE_ATTRIBUTE_NORMAL;
 inline std::wstring local_app_data,update_marker;
 inline DWORD marker_attr=INVALID_FILE_ATTRIBUTES;
+inline std::wstring cache_marker,closed_log;
+inline DWORD cache_attr=INVALID_FILE_ATTRIBUTES,log_attr=FILE_ATTRIBUTE_NORMAL;
+inline bool launch_ok=true;
+inline unsigned handles_closed=0;
 inline DWORD GetEnvironmentVariableW(const wchar_t* name,wchar_t* buf,DWORD size){
     assert(std::wcscmp(name,L"LOCALAPPDATA")==0);
     if(local_app_data.empty())return 0;
@@ -35,6 +39,8 @@ inline DWORD GetEnvironmentVariableW(const wchar_t* name,wchar_t* buf,DWORD size
 inline DWORD GetFileAttributesW(const wchar_t* path){
     if(path==helper)return helper_attr;
     if(path==update_marker)return marker_attr;
+    if(path==cache_marker)return cache_attr;
+    if(path==closed_log)return log_attr;
     return tree.count(path)?FILE_ATTRIBUTE_DIRECTORY:INVALID_FILE_ATTRIBUTES;
 }
 struct Directory {std::vector<Node> files;size_t cursor=0;};
@@ -60,8 +66,10 @@ inline int CompareFileTime(const FILETIME* a,const FILETIME* b){return a->tick!=
 inline bool CreateProcessW(const wchar_t* file,const wchar_t* line,void*,void*,int inherit,DWORD flags,
                     void*,void*,STARTUPINFOW*,PROCESS_INFORMATION*) {
     assert(helper==file&&inherit==0&&flags==(CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS));
-    assert(line==L"\""+helper+L"\" --check-updates");
+    assert(line==L"\""+helper+L"\" --check-updates" ||
+           line==L"\""+helper+L"\" --cache-on-exit \""+closed_log+L"\"");
+    if(!launch_ok)return false;
     launched=line;++launched_count;return true;
 }
-inline void CloseHandle(HANDLE){}
+inline void CloseHandle(HANDLE){++handles_closed;}
 

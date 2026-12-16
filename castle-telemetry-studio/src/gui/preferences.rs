@@ -239,6 +239,7 @@ pub(super) struct Dialog {
     pub call: String,
     pending: Option<Settings>,
     cleanup: super::cleanup::Cleanup,
+    cache_location: super::cache_location::Location,
     #[cfg(windows)]
     pub(super) shortcut: super::shortcut::Shortcut,
 }
@@ -503,6 +504,7 @@ impl App {
             #[cfg(windows)]
             self.prefs.shortcut.clear();
             self.prefs.cleanup.reset();
+            self.prefs.cache_location = Default::default();
             return;
         }
         let mut open = true;
@@ -515,6 +517,7 @@ impl App {
                 for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Recordings"].iter().enumerate() {
                     if ui.selectable_value(&mut self.prefs.tab, i, *title).changed() {
                         self.prefs.cleanup.reset();
+                        self.prefs.cache_location = Default::default();
                         self.prefs.listen = None;
                         self.prefs.notice.clear();
                     }
@@ -547,7 +550,8 @@ impl App {
                         reset::settings().show_artwork_notice, "Ask to cache artwork when none is available",
                     );
                     ui.separator();
-                    ui.heading("Storage");
+                    ui.heading("Artwork cache");
+                    self.prefs.cache_location.settings(ui, self.busy || self.playing || background_loading);
                     ui.label("Studio keeps up to 512 MiB of generated artwork for up to 30 days. Clearing it leaves your recordings, open tabs and installed packs intact.");
                     self.prefs.cleanup.ui(ui, self.updates.game_plugins(), current, self.busy || self.playing || background_loading);
                 });},
@@ -1443,12 +1447,14 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
     let mut app = App::from_context(ctx.clone(), None);
     app.prefs.open = true;
     let frame = |app: &mut App, events| {
-        ctx.run_ui(egui::RawInput {
+        let mut out = ctx.run_ui(egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360., 860.))),
             events,
             focused: true,
             ..Default::default()
-        }, |ui| app.render(ui))
+        }, |ui| app.render(ui));
+        out.textures_delta.clear();
+        out
     };
     let click = |app: &mut App, label: &str, offset: f32| {
         for _ in 0..2 {
@@ -1494,11 +1500,15 @@ fn inline_panel_default_preserves_other_swatches_and_profile() {
         let mut expected = u.clone();
         expected.panel = base_colours(light)[0];
         let ctx = egui::Context::default();
-        let mut frame = |events| ctx.run_ui(egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 540.))),
-            events,
-            ..Default::default()
-        }, |ui| u.edit_swatches(ui));
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 540.))),
+                events,
+                ..Default::default()
+            }, |ui| u.edit_swatches(ui));
+            out.textures_delta.clear();
+            out
+        };
         for _ in 0..3 {
             let _ = frame(Vec::new());
         }

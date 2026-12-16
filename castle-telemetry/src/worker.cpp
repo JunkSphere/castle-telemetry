@@ -452,7 +452,8 @@ DWORD WINAPI worker(void*) {
     if(exe_slash==std::wstring::npos){OutputDebugStringW(L"CastleTelemetry: executable path has no directory\n");return 1;}
     // start_worker admits one worker per plugin. The startup update check is
     // independent of capture and available log space.
-    check_updates_at_start(dir,exe_path.substr(exe_slash+1));
+    const auto host=exe_path.substr(exe_slash+1);
+    check_updates_at_start(dir,host);
     std::wstring ini=dir+L"castle-telemetry.ini";read_config(ini.c_str());
     if(!GetPrivateProfileIntW(L"telemetry",L"enabled",1,ini.c_str()))return 0;
     audio_data=exe_path.substr(0,exe_slash+1)+L"data/";
@@ -547,13 +548,19 @@ DWORD WINAPI worker(void*) {
         stop_requested=true;
     }
     uint64_t sequence=0,last_flush=qpc(),last_stats=last_flush;
+    bool recorded_tick=false;
+    auto record=[&](const Event& event){
+        if(!write_event(f,event,sequence,artwork))return false;
+        if(event.kind==Kind::TickEnd&&!(event.flags&128))recorded_tick=true;
+        return true;
+    };
     while(!stop_requested && !file_errors.load()) {
         if(space.due(qpc(),qpc_frequency,f->written())&&!disk_ok(f->written())){
             OutputDebugStringW(L"CastleTelemetry: stopping on low or unavailable disk space\n");
             break;
         }
         unsigned rng_batch=rng_drain();Event e;unsigned batch=0;
-        while(batch++<1024&&queue->pop(e))if(!write_event(f,e,sequence,artwork))break;
+        while(batch++<1024&&queue->pop(e))if(!record(e))break;
         auto now=qpc();
         if(now-last_flush>=qpc_frequency*config.flush_ms/1000){if(!f->flush())++file_errors;rng_flush();last_flush=now;}
         if(now-last_stats>=qpc_frequency){line(f,stats(++sequence,"stats"));last_stats=now;}
@@ -563,14 +570,18 @@ DWORD WINAPI worker(void*) {
     // Never unpatch or unload under a callback. Keep the ring and pinned module alive.
     // A stalled game callback can prevent full draining; this is reported, not waited on forever.
     uint64_t deadline=qpc()+qpc_frequency*2;
-    while(qpc()<deadline){Event e;while(queue->pop(e))write_event(f,e,sequence,artwork);rng_drain();if(!active_hooks.load())break;Sleep(5);}
-    Event e;while(queue->pop(e))write_event(f,e,sequence,artwork);
-    rng_finish(!active_hooks.load());
+    while(qpc()<deadline){Event e;while(queue->pop(e))record(e);rng_drain();if(!active_hooks.load())break;Sleep(5);}
+    Event e;while(queue->pop(e))record(e);
     const bool drained=!active_hooks.load();
-    disk_ok(f->written());
+    rng_finish(drained);
+    const bool space_ok=disk_ok(f->written());
+    const bool clean_exit=normal_exit_seen.load(std::memory_order_acquire)&&normal_exit_code.load()==0;
     line(f,stats(++sequence,drained?"stopped":"stopped_callbacks_pending",space.stopped));
     // LogSink::close flushes the final records and seals the container.
     if(!f->close())++file_errors;
+    else if(recorded_tick&&clean_exit&&drained&&space_ok&&!space.stopped&&
+            !file_errors.load()&&!rng_counters.file_errors.load())
+        cache_art_on_exit(dir,host,logpath);
     return 0;
 }
 }

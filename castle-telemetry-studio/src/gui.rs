@@ -28,6 +28,7 @@ mod pages;
 mod playback;
 mod preferences;
 mod cleanup;
+mod cache_location;
 mod random_view;
 mod recorder;
 mod recording_folder;

@@ -15,11 +15,23 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+// Only the one-shot game-exit helper needs to look outside its own directory.
+// Its worker threads must see exactly the same installation as Studio.
+static HELPER_INSTALLATION: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn use_helper_installation(dir: PathBuf) -> Result<()> {
+    HELPER_INSTALLATION.set(dir).map_err(|_| anyhow::anyhow!("Pack location already set"))
+}
+
+pub(crate) fn studio_dir() -> Result<PathBuf> {
+    if let Some(dir) = HELPER_INSTALLATION.get() {
+        return Ok(dir.clone());
+    }
+    Ok(std::env::current_exe()?.parent().context("No Studio directory")?.to_owned())
+}
+
 pub fn folder() -> Result<PathBuf> {
-    Ok(std::env::current_exe()?
-        .parent()
-        .context("No Studio directory")?
-        .join("resource_packs"))
+    Ok(studio_dir()?.join("resource_packs"))
 }
 // The two distributed add-ons have readable names. Pin each to its full
 // index digest. Locally built packs carry the digest in the filename.

@@ -102,36 +102,52 @@ std::string Artwork::observe(const char* scene,const char* level_path,bool (*dig
     return report(old.hash);
 }
 
-// Studio controls this per-user preference. Read only the file attributes.
-// Its contents and location never select the helper or its arguments.
-static bool startup_preference() {
+static bool local_path(const std::wstring& path) {
+    const size_t i=path.compare(0,4,L"\\\\?\\")==0?4:0;
+    if(path.size()<i+3)return false;
+    const wchar_t drive=path[i];
+    return ((drive>=L'A'&&drive<=L'Z')||(drive>=L'a'&&drive<=L'z'))&&
+           path[i+1]==L':'&&(path[i+2]==L'\\'||path[i+2]==L'/')&&
+           path.find(L':',i+2)==std::wstring::npos&&path.find(L'"')==std::wstring::npos;
+}
+// Each feature has its own opt-in. The DLL only checks for a regular file.
+// No preference contents become part of the command or select the helper.
+static bool studio_preference(const wchar_t* name) {
     const DWORD size=GetEnvironmentVariableW(L"LOCALAPPDATA",nullptr,0);
     if(!size)return false;
     std::wstring path(size,L'\0');
     const DWORD used=GetEnvironmentVariableW(L"LOCALAPPDATA",path.data(),size);
     if(used<3||used>=size)return false;
     path.resize(used);
-    const wchar_t drive=path.front();
-    if(!((drive>=L'A'&&drive<=L'Z')||(drive>=L'a'&&drive<=L'z'))||
-       path[1]!=L':'||(path[2]!=L'\\'&&path[2]!=L'/')||
-       path.find(L':',2)!=std::wstring::npos)return false;
+    if(!local_path(path))return false;
     while(path.back()==L'\\'||path.back()==L'/')path.pop_back();
-    path+=L"\\CastleTelemetryStudio\\game-update-check.enabled";
+    path+=L"\\CastleTelemetryStudio\\";
+    path+=name;
     const DWORD attr=GetFileAttributesW(path.c_str());
     return attr!=INVALID_FILE_ATTRIBUTES&&!(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
 }
-void check_updates_at_start(const std::wstring& plugins,const std::wstring& host) {
-    if(folded(host)!=L"castle.exe")return;
-    if(!startup_preference())return;
+static void launch_helper(const std::wstring& plugins,const std::wstring& args) {
+    if(!local_path(plugins))return;
     const auto exe=matching_helper(plugins);
     if(exe.empty())return;
-    auto command=L"\""+exe+L"\" --check-updates";
-    // No recording path, shell expansion, handle inheritance or wait.
+    auto command=L"\""+exe+L"\" "+args;
+    // No shell expansion, handle inheritance or wait for the helper.
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
     PROCESS_INFORMATION proc{};
     if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,
                        CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,
                        nullptr,nullptr,&startup,&proc))return;
     CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
+}
+void check_updates_at_start(const std::wstring& plugins,const std::wstring& host) {
+    if(folded(host)==L"castle.exe"&&studio_preference(L"game-update-check.enabled"))
+        launch_helper(plugins,L"--check-updates");
+}
+void cache_art_on_exit(const std::wstring& plugins,const std::wstring& host,const std::wstring& log) {
+    if(folded(host)!=L"castle.exe"||!studio_preference(L"cache-art-on-exit.json"))return;
+    if(!local_path(log)||log.size()<7||log.compare(log.size()-7,7,L".cctlog")!=0)return;
+    const DWORD attr=GetFileAttributesW(log.c_str());
+    if(attr==INVALID_FILE_ATTRIBUTES||(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return;
+    launch_helper(plugins,L"--cache-on-exit \""+log+L"\"");
 }
 }
