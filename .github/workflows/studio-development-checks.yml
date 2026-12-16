@@ -1,166 +1,43 @@
-name: Verify and draft Castle Telemetry 0.7.9
+name: Publish the verified Castle Telemetry 0.7.9 draft
 on:
   push:
     branches: [development/0.7.9]
 permissions:
-  contents: read
+  contents: write
 jobs:
-  test:
+  publish:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.event.before == 'c7e7eab14a8a78bf441ebeb447bf8ba8602ebee0'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      MANIFEST: castle-telemetry-studio/Cargo.toml
-      RUSTUP_TOOLCHAIN: 1.100.1
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Prepare tools
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev pkg-config
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Build Studio CLI with synthetic recordings
-        run: |
-          cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
-          python3 build-dependencies/make_examples.py castle-telemetry-studio/target/debug/castle-telemetry-studio
-      - name: Check Studio tests
-        run: cargo test --locked --manifest-path "$MANIFEST"
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      MANIFEST: castle-telemetry-studio/Cargo.toml
-      RUSTUP_TOOLCHAIN: 1.100.1
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Restore pinned packs from 0.7.8
+      - name: Check the approved release source and both download digests
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/packs"
-          gh release download v0.7.8 --pattern castle-telemetry-windows.zip --dir "$RUNNER_TEMP/packs"
-          python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/packs/"*.zip
-      - name: Prepare Rust and LLVM-MinGW
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnullvm
-          python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check pefile==2024.8.26
-          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-          file=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
-          curl --fail --location --retry 3 --proto '=https' "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$file" -o "$RUNNER_TEMP/llvm.tar.xz"
-          echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/llvm"
-          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
-          echo "LLVM_MINGW=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
-      - name: Build Windows software and verify the finished ZIP
-        run: |
-          set -euo pipefail
-          export PATH="$LLVM_MINGW/bin:$PATH"
-          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
-          export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
-          export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
-          bash castle-telemetry/build.sh
-          (cd castle-telemetry && g++ -std=c++17 -Wall -Wextra -Werror tests/hit_state_test.cpp -o "$RUNNER_TEMP/hit-state" && "$RUNNER_TEMP/hit-state")
-          (cd castle-telemetry && g++ -std=c++17 -Wall -Wextra -Werror -Ibuild -Itests/artwork_mock tests/artwork_test.cpp src/artwork.cpp -o "$RUNNER_TEMP/artwork-test" && "$RUNNER_TEMP/artwork-test")
-          cargo build --locked --release --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"
-          export VERSION=0.7.9
-          python3 build-dependencies/package_release.py --max-compression --essentials-only
-          export CT_RELEASE_DIR="$PWD/releases/$VERSION"
-          export CT_PACK_DIR="$PWD/resource_packs"
-          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_zip_ranges --nocapture
-          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_repair_and_install_existing_pair --nocapture
-          mkdir release-assets
-          cp "$CT_RELEASE_DIR"/castle-telemetry-{windows.zip,update.json} release-assets/
-          python3 build-dependencies/release_notes.py "$VERSION" > release-assets/RELEASE_NOTES.md
-          cd release-assets
-          sha256sum castle-telemetry-windows.zip castle-telemetry-update.json RELEASE_NOTES.md | tee SHA256SUMS
-      - name: Check the player item selector and five-frame sky against published packs
-        run: |
-          set -euo pipefail
-          cat >> castle-telemetry-studio/src/artwork/mod.rs <<'RS'
-
-          #[test]
-          fn check_published_movie_controls() -> anyhow::Result<()> {
-              crate::mod_pack::use_helper_installation(std::path::PathBuf::from(std::env::var_os("GITHUB_WORKSPACE").unwrap()))?;
-              let mut pages = crate::playback_pages::Pages::installed();
-              let (_,_,index)=pages.indexes().into_iter().find(|(name,_,_)| name.starts_with("Chaos Unleashed playback")).unwrap();
-              let mut world = |stem: &str| -> anyhow::Result<World> {
-                  let (_,raw)=pages.find(&index.movies[stem],pak::LIMIT)?;
-                  let body=pak::decode(&raw)?;
-                  let m=if stem=="player" {movie::Movie::for_actors(&body)?} else {movie::Movie::parse(&body)?};
-                  m.world(movie::View{id:0,frame:0,map:false})
-              };
-              let w=world("player")?;
-              let overlay=w.stage[14].iter().find(|p| p.id==435 && p.depth==98).unwrap();
-              let item=w.clips[&435][2].iter().find(|p| p.id==434 && p.depth==1).unwrap();
-              println!("Wheel path {:?} / {:?}", overlay.name,item.name);
-              assert_eq!(overlay.name,"overlay");
-              assert_eq!(item.name,"itemselect");
-              assert_eq!(w.clips[&434].len(),60);
-              let sky=world("sky3")?;
-              assert_eq!(sky.stage.len(),5);
-              assert_eq!(sky.stage[4].iter().map(|p|p.id).collect::<Vec<_>>(),[2,2,2,2]);
-              Ok(())
-          }
-          RS
-          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib check_published_movie_controls -- --nocapture
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-build
-          path: release-assets/
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
-
-  draft:
-    needs: [test, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: windows-build
-          path: release-assets
-      - name: Stage this verified build in the unpublished 0.7.9 draft
-        working-directory: release-assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: 0.7.9
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          sha256sum -c SHA256SUMS
           base="repos/$GITHUB_REPOSITORY"
-          previous=$(gh api "$base/releases?per_page=20" --jq '.[] | select(.tag_name=="v0.7.9") | .id')
-          if [[ -n "$previous" ]]; then
-            [[ "$previous" =~ ^[0-9]+$ ]]
-            gh api "$base/releases/$previous" | jq -e '
-              .draft and (.prerelease|not) and .tag_name=="v0.7.9" and
-              .author.login=="github-actions[bot]" and .name=="Castle Telemetry 0.7.9" and
-              (.target_commitish=="16f4684a885eedea303e1c2fe153653d64370cb6" or .target_commitish=="498fb933508d2b9de7f472febfcd86321c8b6de3") and
-              (.assets | length == 2) and
-              all(.assets[]; .state=="uploaded" and (.name=="castle-telemetry-windows.zip" or .name=="castle-telemetry-update.json"))'
-            gh release upload "v$VERSION" castle-telemetry-windows.zip castle-telemetry-update.json --clobber -R "$GITHUB_REPOSITORY"
-            jq -n --arg sha "$GITHUB_SHA" --rawfile notes RELEASE_NOTES.md '{target_commitish:$sha,body:$notes,draft:true}' |
-              gh api -X PATCH "$base/releases/$previous" --input - --jq '.id'
-          else
-            gh release create "v$VERSION" castle-telemetry-windows.zip castle-telemetry-update.json \
-              -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-              --title "Castle Telemetry $VERSION" --notes-file RELEASE_NOTES.md
-          fi
+          for i in {1..60}; do
+            target=$(gh api "$base/git/ref/heads/development/0.7.9" --jq '.object.sha')
+            if [[ "$target" != "$GITHUB_SHA" ]]; then break; fi
+            sleep 4
+          done
+          test "$target" != "$GITHUB_SHA"
+          gh api "$base/git/commits/$target" | jq -e --arg parent "$GITHUB_SHA" '.tree.sha == "38376dc84864c4eb5e5e8be93888db8727f62716" and (.parents | length == 1) and .parents[0].sha == $parent'
+          test "$(gh api "$base/git/ref/heads/main" --jq '.object.sha')" = "f7b4c2be3a86ebc9c1821f6583a1af2aa6f4891b"
+          test "$(gh api "$base/releases/latest" --jq '.tag_name')" = v0.7.8
+          test -z "$(gh api "$base/git/matching-refs/tags/v0.7.9" --jq '.[] | select(.ref=="refs/tags/v0.7.9") | .ref')"
+          gh api "$base/releases/484848093" | jq -e '
+            .draft and (.prerelease|not) and .tag_name == "untagged-f725c4d2ec0f79f8bd64" and .name == "Castle Telemetry 0.7.9" and
+            .target_commitish == "c7e7eab14a8a78bf441ebeb447bf8ba8602ebee0" and
+            (.body|contains("Full feature list") and contains("Castle Telemetry 0.7.7")) and
+            (.assets|length == 2) and
+            any(.assets[]; .name=="castle-telemetry-windows.zip" and .state=="uploaded" and .digest=="sha256:ea092dcf9524ab3255d55fd06a7dfe3078425fa966ae435bb7defc8eb66bad19") and
+            any(.assets[]; .name=="castle-telemetry-update.json" and .state=="uploaded" and .digest=="sha256:de9dc8fe09833a68a09c1a3792b945e71ee7243089a421e6d28a23a28c3a9888")'
+          python3 build-dependencies/release_notes.py 0.7.9 > "$RUNNER_TEMP/notes.md"
+          echo "7fca76a854d46e40061fece6fd43b9d53a6b1259ad6172e79f608cb9bd7a5569  $RUNNER_TEMP/notes.md" | sha256sum -c -
+          jq -n --arg sha "$target" --rawfile notes "$RUNNER_TEMP/notes.md" '{tag_name:"v0.7.9",name:"Castle Telemetry 0.7.9",target_commitish:$sha,body:$notes,draft:false,prerelease:false,make_latest:"true"}' |
+            gh api --method PATCH "$base/releases/484848093" --input - --jq '.html_url'
+          gh api "$base/releases/tags/v0.7.9" --jq '.assets[] | [.name, .size, .digest] | @tsv'
