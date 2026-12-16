@@ -23,7 +23,7 @@ You can inspect a single simulation tick or compare several recordings without i
 - Restore colours from the selected preset, update the taskbar icon and open Overlays on Camera bounds.
 - Use the optional cc-plugins loader for first-time recording installations.
 
-See the [0.8.1 changelog](CHANGELOG.md#081-unreleased) for fixes and earlier versions.
+See the [0.8.1 changelog](CHANGELOG.md#081) for fixes and earlier versions.
 
 ## Recordings and tabs
 

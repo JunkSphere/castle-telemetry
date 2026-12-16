@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[0.8.1 development notes](CHANGELOG.md#081-unreleased)** · Studio can retry with Direct3D 12 when OpenGL fails, preview artwork after PAK edits and restore the colours of the preset you chose. The download above points to the latest stable release.
+**[What’s new in 0.8.1](CHANGELOG.md#081)** · Studio can retry with Direct3D 12 when OpenGL fails, preview artwork after PAK edits and restore colours from your chosen preset. Try **Afterglow** and **Hominid** in Settings → Appearance → Presets.
 
 ## Features
 
