@@ -59,7 +59,7 @@ jobs:
 
           #[test]
           fn released_check_names() -> anyhow::Result<()> {
-              crate::mod_pack::use_helper_installation(std::env::current_dir()?)?;
+              crate::mod_pack::use_helper_installation(std::path::PathBuf::from(std::env::var_os("GITHUB_WORKSPACE").unwrap()))?;
               let mut pages = crate::playback_pages::Pages::installed();
               let mut seen = std::collections::BTreeSet::new();
               for (name,_,index) in pages.indexes() {
@@ -68,7 +68,7 @@ jobs:
                   let swf = pak::decode(&raw)?;
                   let data = scripts::actions(&swf)?.1;
                   let rules = inspect(&data)?;
-                  println!("PACK CHECK {name} {:?}", rules.functions.iter().filter(|(k,_)| k.contains("Hit")).collect::<Vec<_>>());
+                  println!("PACK CHECK {name} {key} {:?}", rules.functions.iter().filter(|(k,_)| k.contains("Hit")).collect::<Vec<_>>());
                   for pos in data.windows(2).enumerate().filter_map(|(n,s)| (s==b"f_").then_some(n)) {
                       let bytes: Vec<_> = data[pos..].iter().copied().take(56).take_while(|c| c.is_ascii_alphanumeric() || *c==b'_').collect();
                       let function = String::from_utf8(bytes)?;
@@ -77,7 +77,7 @@ jobs:
                       }
                   }
               }
-              println!("PACK CALLS {seen:?}");
+              assert!(!seen.is_empty()); println!("PACK CALLS {seen:?}");
               Ok(())
           }
           RS
