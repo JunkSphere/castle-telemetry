@@ -34,20 +34,6 @@ inline DWORD GetEnvironmentVariableW(const wchar_t* name,wchar_t* buf,DWORD size
     std::wcscpy(buf,local_app_data.c_str());
     return local_app_data.size();
 }
-inline std::vector<const wchar_t*> game_args;
-inline bool args_outstanding=false;
-inline const wchar_t* GetCommandLineW(){return L"mock";}
-inline const wchar_t** CommandLineToArgvW(const wchar_t*,int* count){
-    assert(!args_outstanding);
-    if(game_args.empty())return nullptr;
-    *count=static_cast<int>(game_args.size());
-    args_outstanding=true;
-    return game_args.data();
-}
-inline void LocalFree(const wchar_t** list){
-    assert(args_outstanding&&list==game_args.data());
-    args_outstanding=false;
-}
 inline DWORD GetPrivateProfileIntW(const wchar_t*,const wchar_t*,int,const wchar_t*){return setting;}
 inline DWORD GetFileAttributesW(const wchar_t* path){
     if(path==helper)return helper_attr;

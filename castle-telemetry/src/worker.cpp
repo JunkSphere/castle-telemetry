@@ -444,7 +444,7 @@ DWORD WINAPI worker(void*) {
     if(!len||len>=32768){OutputDebugStringW(L"CastleTelemetry: cannot resolve executable path\n");return 1;}
     std::wstring exe_path(path);auto exe_slash=exe_path.find_last_of(L"\\/");
     if(exe_slash==std::wstring::npos){OutputDebugStringW(L"CastleTelemetry: executable path has no directory\n");return 1;}
-    // start_worker admits one worker per plugin. A Steam launch check is
+    // start_worker admits one worker per plugin. The startup update check is
     // independent of capture, the artwork setting and available log space.
     check_updates_at_start(dir,exe_path.substr(exe_slash+1));
     std::wstring ini=dir+L"castle-telemetry.ini";read_config(ini.c_str());

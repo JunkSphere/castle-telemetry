@@ -15,7 +15,7 @@ Studio, recorder, artwork helper and nine resource packs for Windows.
 - **Hitbox targets** can jump to the previous or next recorded attack check. Refracted support includes projectile bounds and lava geyser checks. Install the updated plugins to record the target’s geyser range and immunity. Studio marks width-only checks when the range is unknown.
 - **Rendering** corrects shop prices, overlapping text and scenery, clipped text and animal orb shadows. The art panel can be made narrower.
 - **Settings → Defaults** lists current and default values. Reset individual settings, filter shortcuts by assignment, maximise windows and choose from new colour schemes including Oak, Arcade and Venom. Changes to UI scale apply when you release the slider.
-- **Studio updates** keeps the response buttons visible while the file list scrolls. The restart option reopens the current recording unless you untick it. **Check when Castle Crashers starts** works without a Steam launch option once both plugins are updated. If you use the optional Steam argument, Studio now verifies the clipboard copy.
+- **Studio updates** keeps the response buttons visible while the file list scrolls. The restart option reopens the current recording unless you untick it. Update both game plugins to use **Check when Castle Crashers starts** even when Studio is closed.
 - **Recorder** captures nested clips in active effects, including the fill and position of Refracted enemy health bars. Older recordings without those clips omit the mod’s bar. Studio’s separate health bar overlay remains available.
 
 All nine resource packs are unchanged.

@@ -29,8 +29,6 @@ pub(super) struct Panel {
     note: String,
     error: String,
     config_error: String,
-    copied_until: Option<f64>,
-    copy_failed: bool,
     game_check: bool,
     game_check_error: String,
     plan: Option<Plan>,
@@ -42,7 +40,6 @@ pub(super) struct Panel {
 fn location() -> Option<PathBuf> {
     super::settings_path().map(|p| p.with_file_name("updates.json"))
 }
-const STEAM_OPTION: &str = "-cct-check-updates";
 
 // Kept outside shared profiles and the game directory. The recorder checks
 // this marker before it reads any recording options, including enabled=0.
@@ -89,27 +86,6 @@ fn set_game_check(path: &Path, enable: bool) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(windows, not(test)))]
-fn copy_launch_option(_: &egui::Context) -> bool {
-    use clipboard_win::{Clipboard, Unicode, get, set};
-    // Supply the foreground Studio window as the clipboard owner. Verify
-    // our own write before releasing the lock, without reading prior content.
-    let owner = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
-    if owner.is_null() {
-        return false;
-    }
-    let Ok(_guard) = Clipboard::new_attempts_for(owner, 10) else {
-        return false;
-    };
-    set(Unicode, STEAM_OPTION).is_ok() && get::<String, _>(Unicode).is_ok_and(|s| s == STEAM_OPTION)
-}
-
-#[cfg(any(not(windows), test))]
-fn copy_launch_option(ctx: &egui::Context) -> bool {
-    ctx.copy_text(STEAM_OPTION.to_owned());
-    true
-}
-
 impl Panel {
     fn read_game_check(&mut self) {
         if cfg!(test) {
@@ -150,48 +126,16 @@ impl Panel {
             }
         }
         if path.is_none() {
-            ui.weak("The local Windows settings folder is unavailable. You can use the Steam option below.");
+            ui.weak("Game startup checks need access to the local Windows settings folder.");
         }
         if !self.game_check_error.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.game_check_error);
         }
-        ui.weak("Applies to this Windows account with both game plugins from 0.7.7 or later. The helper checks GitHub in the background and only shows a notice for a newer release. Close the game and use Studio to install it.");
-        ui.weak("If you already set -cct-check-updates in Steam, it still enables checks even when this box is unticked.");
-        ui.collapsing("Optional Steam launch option", |ui| self.steam_option(ui));
+        ui.weak("Both game plugins must be 0.7.7 or later. This setting applies to your Windows account. The helper checks GitHub even when Studio is closed and shows a notice if an update is available. Close the game to install it in Studio.");
     }
 
     pub(super) fn game_plugins(&self) -> Option<&std::path::Path> {
         self.prefs.plugins.as_deref()
-    }
-
-    fn steam_option(&mut self, ui: &mut egui::Ui) -> egui::Response {
-        ui.label("Use this alternative with the 0.7.6 plugins or to enable checks for a particular Steam installation.");
-        ui.label("In your Steam Library, right-click Castle Crashers. Open Properties, then find Launch Options under General.");
-        let copy = ui
-            .horizontal_wrapped(|ui| {
-                ui.code(STEAM_OPTION);
-                let copy = ui.button("Copy launch option");
-                let now = ui.input(|i| i.time);
-                if copy.clicked() {
-                    self.copy_failed = !copy_launch_option(ui.ctx());
-                    self.copied_until = (!self.copy_failed).then_some(now + 2.0);
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs(2));
-                }
-                if self.copied_until.is_some_and(|end| now < end) {
-                    ui.strong("Copied");
-                }
-                copy
-            })
-            .inner;
-        if self.copy_failed {
-            ui.colored_label(ui.visuals().warn_fg_color,
-                "Could not copy to the Windows clipboard. Try again or select the text and press Ctrl+C.");
-            let mut text = STEAM_OPTION;
-            ui.add(egui::TextEdit::singleline(&mut text).font(egui::TextStyle::Monospace));
-        }
-        ui.label("Paste this option after any others, separated by a space. Remove it and untick the game startup check to turn checks off.");
-        copy
     }
 
     pub(super) fn new(ctx: &egui::Context) -> Self {
@@ -620,7 +564,7 @@ impl Panel {
 }
 
 #[cfg(test)]
-mod steam_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -687,7 +631,11 @@ mod steam_tests {
             plugins: None,
             root: PathBuf::new(),
         };
-        for size in [egui::vec2(380., 228.), egui::vec2(900., 360.)] {
+        for size in [
+            egui::vec2(380., 228.),
+            egui::vec2(900., 360.),
+            egui::vec2(1172., 757.),
+        ] {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
             let ctx = egui::Context::default();
             let mut panel = Panel {
@@ -763,44 +711,5 @@ mod steam_tests {
         std::fs::create_dir(&marker).unwrap();
         assert!(set_game_check(&marker, false).is_err());
         assert!(marker.is_dir());
-    }
-
-    #[test]
-    fn copy_button_copies_only_the_game_option() {
-        let ctx = egui::Context::default();
-        let mut panel = Panel::default();
-        let mut frame = |events| {
-            let mut centre = egui::Pos2::ZERO;
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(480.0, 460.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| centre = panel.steam_option(ui).rect.center(),
-            );
-            output.textures_delta.clear();
-            (centre, output.platform_output.commands)
-        };
-        let (pos, first) = frame(vec![]);
-        assert!(first.is_empty());
-        let click = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
-        let (_, commands) = frame(vec![click(false)]);
-        assert_eq!(
-            commands,
-            [egui::OutputCommand::CopyText("-cct-check-updates".into())]
-        );
-        assert!(!panel.prefs.startup);
-        assert!(panel.rx.is_none());
-        assert!(panel.copied_until.is_some());
     }
 }

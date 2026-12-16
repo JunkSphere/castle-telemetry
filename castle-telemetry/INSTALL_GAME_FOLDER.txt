@@ -32,11 +32,8 @@ Make a new recording to see new fields. See docs/ATTRIBUTES.md for details.
 Optional game startup update check
 
 Open Check for updates in Studio and tick Check when Castle Crashers starts.
-This is off by default. Both 0.7.7 game plugins must be installed.
-
-If -cct-check-updates is in Steam Launch Options, the game will still check
-even if the box is unticked. Remove it under Properties > General in Steam
-to use the checkbox alone.
+This is off by default. Install both game plugins from 0.7.7 or later.
+The check runs even when Studio is closed or recording is disabled.
 
 The matching helper checks GitHub for a newer stable release in the background.
 It sends no recordings, player names or game paths. It only displays a notice.

@@ -6,9 +6,9 @@ Keep the recorder DLL and artwork helper from the same release together in the g
 
 ## Optional game startup check
 
-In Studio, select **Check for updates** and **Copy launch option**. In your Steam Library, right-click Castle Crashers, open **Properties**, then find **Launch Options** under **General**. Add `-cct-check-updates`, separated from any existing options by a space. Remove it to disable this check.
+In Studio, select **Check for updates** and tick **Check when Castle Crashers starts**. Both game plugins must be from 0.7.7 or later. The setting is off by default and applies to your Windows account.
 
-The plugin starts its matching helper once in the background with `--check-updates`. This mode reads the public GitHub release metadata and verifies the update manifest. It sends no recordings, other launch arguments, paths or player names. It only shows a notice when a newer stable version is available. The game continues to start even if GitHub is unavailable. No installation takes place during play.
+The plugin starts its matching helper once in the background even if Studio is closed. The helper reads public GitHub release metadata and verifies the update manifest. It sends no recordings, paths or player names. It only shows a notice when a newer stable version is available. The game continues to start even if GitHub is unavailable. No installation takes place during play.
 
 This option works independently of recording, automatic artwork and Studio’s own startup check. To install an update, close the game, wait for any artwork processing to finish and select **Check for updates** in Studio.
 
