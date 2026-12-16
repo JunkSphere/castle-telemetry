@@ -86,6 +86,9 @@ impl App {
                     }
                     if !self.world.pause_selected {
                         self.world.wheels.controls(ui, d);
+                        if self.world.wheels.selected.is_some() {
+                            self.world.hud.library.selected = None;
+                        }
                     }
                     let selected = if self.world.pause_selected {
                         self.world.pause_sample(movies, pause_detail)
@@ -859,6 +862,9 @@ impl Browser {
         ));
         if let Some(sel) = picked {
             lib.select(w, sel, ui.input(|i| i.time));
+            if self.hud_tab && !self.pause_selected {
+                self.wheels.selected = None;
+            }
             ui.ctx().request_repaint();
         }
     }
