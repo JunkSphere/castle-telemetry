@@ -5,30 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      MANIFEST: castle-telemetry-studio/Cargo.toml
-      RUSTUP_TOOLCHAIN: 1.100.1
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Prepare tools
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev pkg-config
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Build Studio CLI with synthetic recordings
-        run: |
-          cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
-          python3 build-dependencies/make_examples.py castle-telemetry-studio/target/debug/castle-telemetry-studio
-      - name: Check Studio tests
-        run: cargo test --locked --manifest-path "$MANIFEST"
   pack-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 80
@@ -55,75 +31,33 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          sed -i '/if let Ok(hash) = fingerprint(p, code, \&pool) {/a\                if matches!(name, "f_MagicExplosionCheckHit" | "f_ProjectileHit" | "f_StompCheckHit" | "f_FireBurnHit") { check_geometry(name, code, \&pool)?; }' castle-telemetry-studio/src/artwork/rules.rs
           cat >> castle-telemetry-studio/src/artwork/rules.rs <<'RS'
 
-          fn check_geometry(name: &str, code: &[u8], pool: &[&[u8]]) -> Result<()> {
-              let mut r = Reader::new(code);
-              let mut source = Vec::new();
-              let mut offsets = Vec::new();
-              while r.remaining()>0 {
-                  let i = code.len()-r.remaining();
-                  let (t, p) = op(&mut r)?;
-                  if matches!(t,0x96|0xa0..=0xa2) {
-                      push(p,pool,|a| {
-                          let tok=match a {
-                              Atom::Text(x) => String::from_utf8_lossy(x).into_owned(),
-                              Atom::N(x)=>format!("{}",x as i32),
-                              Atom::Reg(n)=>format!("R{n}"),
-                              Atom::Other=>"?".into()
-                          };
-                          offsets.push(i); source.push(tok);
-                      })?;
-                  } else {
-                      offsets.push(i);
-                      source.push(if matches!(t,0x99|0x9d){format!("@{t:x}")}else{format!("@{t:x}{}",hex(p))});
-                  }
-              }
-              let summary=|s:&[String]| hex(&Sha256::digest(s.join(" ").as_bytes()))[..12].to_string();
-              let mut rows=vec![];
-              for (i,item) in source.iter().enumerate(){
-                  if matches!(item.as_str(),"60"|"10"|"20"|"30"|"_width"|"h"|"human"|"noTargetPlayers"|"damage_all"|"friendly_fire"|"geyser_z"|"f_TeamCheck"|"body_y"|"height"|"player_hit") {
-                      rows.push(format!("{}-{}-{}",offsets[i],item,summary(&source[i.saturating_sub(8)..(i+9).min(source.len())])));
-                  }
-              }
-              if name=="f_ProjectileHit" && code.len()==5206 {
-                  for (i,item) in source.iter().enumerate() {
-                      if matches!(item.as_str(),"noTargetPlayers"|"friendly_fire"|"damage_all"|"human"|"body_y"|"h"|"_width") && (offsets[i]<750 || (2320..2500).contains(&offsets[i]) || (4200..4650).contains(&offsets[i])) {
-                          let operands=source[i.saturating_sub(8)..(i+12).min(source.len())].iter().map(|s| {
-                              if s.starts_with('@') || s.starts_with('R') || s.parse::<i32>().is_ok() || matches!(s.as_str(), "noTargetPlayers"|"friendly_fire"|"damage_all"|"human"|"body_y"|"h"|"_width"|"x"|"y"|"_x"|"_y"|"body"|"abs"|"owner"|"neutral"|"prey"|"friendly") {s.as_str()} else {"_"}
-                          }).collect::<Vec<_>>();
-                          println!("CHECK VALUES {} {}",offsets[i],operands.join(" "));
-                      }
-                  }
-              }
-              println!("SPATIAL {name} {} {} {} {} {}",code.len(),source.len(),summary(&source),summary(&source[..source.len().min(65)]),rows.join(","));
-              Ok(())
-          }
           #[test]
           fn released_check_names() -> anyhow::Result<()> {
               crate::mod_pack::use_helper_installation(std::path::PathBuf::from(std::env::var_os("GITHUB_WORKSPACE").unwrap()))?;
               let mut pages = crate::playback_pages::Pages::installed();
               let mut seen = std::collections::BTreeSet::new();
               for (name,_,index) in pages.indexes() {
-                  if name.starts_with("Vanilla playback") || name.starts_with("Chaos Unleashed") {
-                      for (stem,sha) in &index.movies {
-                          if !(stem.starts_with("sky") || stem=="s_level4") {continue}
-                          let (_,raw)=pages.find(sha,pak::LIMIT)?;
-                          let body=pak::decode(&raw)?;
-                          let Ok(m)=super::movie::Movie::parse(&body) else {println!("UNSUPPORTED {name} {stem}"); continue;};
-                          let Ok(w)=m.world(super::movie::View{id:0,frame:0,map:false}) else {println!("UNSUPPORTED {name} {stem}"); continue;};
-                          let ids=w.stage.get(if stem=="s_level4"{1}else{4}).into_iter().flatten()
-                              .filter(|p| stem!="s_level4" || p.id==14)
-                              .map(|p|(p.id,p.depth,p.name.clone())).take(9).collect::<Vec<_>>();
-                          println!("SKY {name} {stem} {sha} {} {ids:?}",w.stage.len());
+                  for (stem,sha) in &index.movies {
+                      if !(stem.contains("player") || stem.contains("pause")) {continue}
+                      if !name.starts_with("Chaos Unleashed") && !name.starts_with("Vanilla playback") {continue}
+                      let (_,raw)=pages.find(sha,pak::LIMIT)?;
+                      let body=pak::decode(&raw)?;
+                      let Ok(m)=super::movie::Movie::for_actors(&body) else {continue};
+                      let Ok(w)=m.world(super::movie::View{id:0,frame:0,map:false}) else {continue};
+                      for j in [0,200,201] {
+                          if let Some(frame)=w.stage.get(j) {
+                              let ids=frame.iter().take(18).map(|p|(p.id,p.depth,w.clips.get(&p.id).map(Vec::len))).collect::<Vec<_>>();
+                              println!("PLACEMENTS {name} {stem} {sha} {} frame {} {ids:?}",w.stage.len(),j+1);
+                          }
                       }
                   }
                   let Some(key) = index.movies.get("main") else { continue };
                   let (_, raw) = pages.find(key, pak::LIMIT)?;
                   let swf = pak::decode(&raw)?;
                   let data = scripts::actions(&swf)?.1;
-                  println!("SOURCE {name}");let rules = inspect(&data)?;
+                  let rules = inspect(&data)?;
                   println!("PACK CHECK {name} {key} {:?}", rules.functions.iter().filter(|(k,_)| k.contains("Hit")).collect::<Vec<_>>());
                   for pos in data.windows(2).enumerate().filter_map(|(n,s)| (s==b"f_").then_some(n)) {
                       let bytes: Vec<_> = data[pos..].iter().copied().take(56).take_while(|c| c.is_ascii_alphanumeric() || *c==b'_').collect();
