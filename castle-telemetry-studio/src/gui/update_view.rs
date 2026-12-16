@@ -295,7 +295,11 @@ impl Panel {
     }
     pub(super) fn check(&mut self, ctx: &egui::Context, manual: bool) {
         if manual {
-            self.read_game_check();
+            // Reopening the restart prompt must not register the old executable
+            // in place of the updated Studio.
+            if self.done.is_none() && !self.working {
+                self.read_game_check();
+            }
             self.open = true;
             self.automatic = false
         }
@@ -361,6 +365,7 @@ impl Panel {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(_) => {
                     self.error = "The update worker stopped. Check the installed files.".into();
+                    self.note.clear();
                     self.rx = None;
                     self.working = false;
                     break;
@@ -416,9 +421,14 @@ impl Panel {
             }
         }
     }
-    #[cfg(windows)]
+    pub(super) fn visible(&self) -> bool {
+        self.open || self.working
+    }
+    #[cfg(any(windows, test))]
     pub(super) fn reviewing_update(&self) -> bool {
-        self.open || self.working || self.done.is_some()
+        // Keep the old executable from offering to install its own shortcut
+        // after an update, without capturing keys once the window closes.
+        self.visible() || self.done.is_some()
     }
     pub(super) fn working(&self) -> bool {
         self.working
@@ -565,8 +575,12 @@ impl Panel {
                     .on_hover_text(path.display().to_string());
             }
         } else if self.working {
-            if !self.note.starts_with("Installing") && ui.button("Cancel download").clicked() {
-                self.cancel.store(true, Ordering::Relaxed);
+            if !self.note.starts_with("Installing") {
+                if self.cancel.load(Ordering::Relaxed) {
+                    ui.label("Cancelling download…");
+                } else if ui.button("Cancel download").clicked() {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
             }
         } else {
             let can_check = self.rx.is_none();
@@ -757,6 +771,21 @@ mod tests {
     }
 
     #[test]
+    fn stopped_worker_clears_stale_progress_and_releases_controls() {
+        let (tx, rx) = mpsc::channel();
+        let mut panel = Panel {
+            rx: Some(rx),
+            working: true,
+            note: "Preparing download…".into(),
+            ..Default::default()
+        };
+        drop(tx);
+        panel.poll();
+        assert!(panel.rx.is_none() && !panel.working && panel.note.is_empty());
+        assert!(!panel.error.is_empty());
+    }
+
+    #[test]
     fn restart_reopens_a_single_file_by_default_and_can_opt_out() {
         let (tx, rx) = mpsc::channel();
         let mut panel = Panel {
@@ -772,6 +801,10 @@ mod tests {
         .unwrap();
         panel.poll();
         assert!(panel.reopen_recording);
+        assert!(panel.reviewing_update());
+        assert!(!panel.visible());
+        panel.check(&egui::Context::default(), true);
+        assert!(panel.visible() && panel.rx.is_none());
         let file = Path::new("local recordings").join("one session.cctlog");
         let cmd = panel.restart_command(Some(&file)).unwrap();
         assert_eq!(cmd.get_program(), exe.as_os_str());

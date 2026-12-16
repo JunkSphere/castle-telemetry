@@ -111,6 +111,12 @@ impl Style {
             p.circle_stroke(c, r, Stroke::new(self.weight.clamp(0.5, 8.), self.ink()));
         }
     }
+    pub(super) fn origin_marker(&self, p: &egui::Painter, at: Pos2) {
+        for axis in [Vec2::X, Vec2::Y] {
+            self.segment(p, at - axis * 16., at + axis * 16.);
+        }
+        self.marker(p, at, 6.);
+    }
     pub fn quad(&self, p: &egui::Painter, pts: [Pos2; 4], label: &str) {
         if !pts.iter().all(|q| q.is_finite()) || !Rect::from_points(&pts).intersects(p.clip_rect())
         {
@@ -392,9 +398,24 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
     let p = ui.painter();
     p.rect_filled(rect, 4., Color32::from_rgb(14, 25, 36));
     let r = rect.shrink(9.);
-    if point {
+    if id == ORIGIN {
+        st.origin_marker(p, r.center());
+        if st.label {
+            p.text(
+                r.center() + Vec2::new(50., 0.),
+                egui::Align2::CENTER_CENTER,
+                "(0, 0)",
+                FontId::monospace(12.),
+                st.ink(),
+            );
+        }
+    } else if id == WAYPOINT {
         st.marker(p, r.center(), 10.);
-    } else if id == BSP || id == HEIGHT {
+    } else if id == HEIGHT {
+        let ground = r.center_bottom() - Vec2::Y * 4.;
+        st.segment(p, ground, r.center_top());
+        st.marker(p, ground, 6.);
+    } else if id == BSP {
         st.segment(p, r.left_center(), r.right_center());
     } else {
         st.quad(
@@ -502,6 +523,7 @@ mod tests {
             assert_eq!(visible("Use custom style"), id >= BSP);
             assert_eq!(visible("Dashed"), !matches!(id, WAYPOINT | ORIGIN));
             assert_eq!(visible("Show name"), id < BSP || id == ORIGIN);
+            assert_eq!(visible("(0, 0)"), id == ORIGIN);
             assert_eq!(serde_json::to_value(&styles).unwrap(), serde_json::to_value(&before).unwrap(), "{}", NAMES[id]);
         }
     }

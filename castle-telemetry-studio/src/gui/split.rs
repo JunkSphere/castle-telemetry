@@ -66,8 +66,7 @@ impl Dialog {
             let file = self.path.file_name().unwrap_or_default().to_string_lossy();
             ui.add(egui::Label::new(file.as_ref()).truncate())
                 .on_hover_text(self.path.display().to_string());
-            let mut submit = false;
-            ui.horizontal_wrapped(|ui| {
+            let edit = ui.horizontal_wrapped(|ui| {
                 ui.label("Maximum per part");
                 let mut edit = egui::TextEdit::singleline(&mut self.text)
                     .desired_width(112.)
@@ -82,14 +81,15 @@ impl Dialog {
                     )));
                     edit.state.store(ctx, edit.response.id);
                 }
-                submit = edit.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.label("MB");
                 if defaults::button(ui, self.text != as_mb(parts::DEFAULT_LIMIT), "Restore 19 MB per part") {
                     self.text = as_mb(parts::DEFAULT_LIMIT);
                     self.focus = true;
                     ctx.request_repaint();
                 }
-            });
+                edit.response
+            }).inner;
+            let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let preview = parse_mb(&self.text).and_then(|limit| {
                 parts::part_count(self.size, limit)
                     .map(|count| (limit, count))
@@ -100,7 +100,14 @@ impl Dialog {
                     let unit = if count == 1 { "part" } else { "parts" };
                     ui.strong(format!("{} MB in {count} {unit}", as_mb(self.size)));
                 }
-                Err(message) => { ui.colored_label(ui.visuals().warn_fg_color, message); }
+                Err(message) => {
+                    // Single-line edits release focus on Enter. Keep typing in
+                    // the same field when the input still needs correcting.
+                    if submit {
+                        edit.request_focus();
+                    }
+                    ui.colored_label(ui.visuals().warn_fg_color, message);
+                }
             }
             ui.weak("The limit includes each file header. Keep all parts together and open any one to load the recording.");
             ui.horizontal(|ui| {
@@ -226,6 +233,7 @@ mod tests {
         assert_eq!(dialog.text, "4");
         pass(&mut dialog, vec![key(Key::Backspace)]);
         assert_eq!(dialog.text, "");
+        assert!(matches!(pass(&mut dialog, vec![key(Key::Enter)]), Action::Edit));
         pass(&mut dialog, vec![Event::Paste("25.5".into())]);
         assert_eq!(dialog.text, "25.5");
         assert!(matches!(pass(&mut dialog, vec![key(Key::Enter)]), Action::Choose(25_500_000)));

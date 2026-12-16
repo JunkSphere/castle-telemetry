@@ -22,9 +22,13 @@ impl Default for Choice {
     }
 }
 impl Choice {
+    pub(super) fn valid_bounds(&self) -> bool {
+        self.all || self.start <= self.end
+    }
+
     pub(super) fn ranges(&self, info: &Info, ctx: u32) -> Vec<(u32, u64, u64)> {
         if !self.all {
-            if self.context != Some(ctx) || self.start > self.end {
+            if self.context != Some(ctx) || !self.valid_bounds() {
                 return vec![];
             }
             return vec![(ctx, self.start, self.end)];
@@ -44,13 +48,12 @@ impl Choice {
     pub(super) fn show(
         &mut self, ui: &mut egui::Ui, info: &Info, indices: &[usize],
         scenes: &[scenes::SceneSpan], ctx: u32, cursor: usize,
-    ) -> bool {
-        if indices.is_empty() { return false; }
+    ) {
+        if indices.is_empty() { return; }
         let at = |i: usize| info.ticks[indices[i]].tick;
         let whole = (at(0), at(indices.len() - 1));
         let visit = |s: &scenes::SceneSpan| (at(s.start), at(s.end - 1));
         let current = scenes.iter().find(|s| (s.start..s.end).contains(&cursor)).map(visit);
-        let before = *self;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.all, true, "Entire recording");
             ui.selectable_value(&mut self.all, false, "Tick range");
@@ -63,7 +66,7 @@ impl Choice {
                 ui.weak(format!("Context {ctx}"));
             }
         });
-        if self.all { return *self != before; }
+        if self.all { return; }
         if self.context != Some(ctx) {
             self.context = Some(ctx);
             (self.start, self.end) = current.unwrap_or(whole);
@@ -96,8 +99,7 @@ impl Choice {
             if ui.small_button("End here").clicked() { self.end = at(cursor); }
             ui.weak("Inclusive");
         });
-        if self.start > self.end { ui.label("The start must be at or before the end."); }
-        *self != before
+        if !self.valid_bounds() { ui.label("The start must be at or before the end."); }
     }
 }
 

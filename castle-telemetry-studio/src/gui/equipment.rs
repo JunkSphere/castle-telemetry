@@ -339,7 +339,7 @@ impl Panel {
                 counts.intervals, counts.total, counts.actors
             ));
             if ui
-                .small_button("Copy table")
+                .add_enabled(!self.shown.is_empty(), egui::Button::new("Copy table").small())
                 .on_hover_text(
                     "Copy the filtered rows with recorded and expected values for a spreadsheet",
                 )

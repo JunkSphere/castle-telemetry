@@ -22,6 +22,10 @@ struct Args {
     #[cfg(feature = "gui")]
     #[arg(long, hide = true)]
     no_reopen: bool,
+    /// Start Studio with Direct3D 12 instead of trying OpenGL first.
+    #[cfg(all(windows, feature = "gui"))]
+    #[arg(long = "direct3d")]
+    direct3d: bool,
     #[cfg(feature = "gui")]
     #[arg(long, hide = true, conflicts_with = "file")]
     update_game_plugins: Option<PathBuf>,
@@ -335,7 +339,11 @@ fn run() -> Result<()> {
         }
         None => {
             #[cfg(feature = "gui")]
-            return gui::run(args.file, args.no_reopen, args.update_game_plugins);
+            return gui::run(
+                args.file, args.no_reopen, args.update_game_plugins,
+                #[cfg(windows)]
+                args.direct3d,
+            );
             #[cfg(not(feature = "gui"))]
             anyhow::bail!("This build has CLI tools only. Use --help.");
         }
@@ -380,7 +388,9 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("{e:#}");
         #[cfg(feature = "gui")]
-        if std::env::args().len() <= 2 {
+        if std::env::args_os().len() <= 2
+            || std::env::args_os().skip(1).any(|arg| arg == "--direct3d" || arg == "--update-game-plugins")
+        {
             rfd::MessageDialog::new()
                 .set_title(APP_TITLE)
                 .set_description(format!("{e:#}"))

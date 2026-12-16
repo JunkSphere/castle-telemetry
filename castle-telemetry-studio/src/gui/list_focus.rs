@@ -80,7 +80,7 @@ pub(super) fn begin(ctx: &egui::Context, app: &App) {
         return;
     }
     #[cfg(windows)]
-    if app.updates.reviewing_update() {
+    if app.updates.visible() {
         return;
     }
     // Retain the original profile keys so existing remaps and unbindings

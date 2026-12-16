@@ -5,6 +5,7 @@ use super::*;
 impl App {
     pub(in super::super) fn art_panel(&mut self, ui: &mut egui::Ui) {
         if self.tab != 0 || !self.world.open {
+            self.world.active_library().command.clear();
             return;
         }
         let max = (ui.available_width() - 270.).clamp(176., 760.);
@@ -230,6 +231,16 @@ impl Player {
     fn seek(&mut self, frame: usize) {
         self.frame = frame;
         self.playing = false;
+    }
+    // Buttons and remapped shortcuts follow the same Loop setting.
+    fn step(&mut self, forward: bool, count: usize) {
+        let last = count.saturating_sub(1);
+        self.seek(match (forward, self.repeat) {
+            (true, true) if self.frame >= last => 0,
+            (false, true) if self.frame == 0 => last,
+            (true, _) => (self.frame + 1).min(last),
+            (false, _) => self.frame.saturating_sub(1),
+        });
     }
     fn play(&mut self, now: f64, count: usize) {
         if count <= 1 {
@@ -775,6 +786,9 @@ impl Browser {
         if lib.placements && !sample.status.is_empty() {
             ui.weak(sample.status);
         }
+        // Shortcuts belong to this frame. An empty filter must not replay a
+        // pending hide or playback command when results become visible again.
+        let nav = std::mem::take(&mut lib.command);
         if rows.is_empty() {
             ui.weak(if list.is_empty() {
                 "No entries at this tick."
@@ -794,7 +808,6 @@ impl Browser {
         }
         // Navigate in visible order. A search or tab change can leave the
         // old preview selected outside this list. Do not jump to another item.
-        let nav = std::mem::take(&mut lib.command);
         let step = list_focus::step(ui.ctx(), list_id);
         if let Some(selected) = lib.selected
             && let Some(current) = rows.iter().position(|r| r.selection == selected)
@@ -809,8 +822,8 @@ impl Browser {
                         player.play(ui.input(|i| i.time), count);
                     }
                 }
-                "art_back" => player.seek(player.frame.saturating_sub(1)),
-                "art_next" => player.seek((player.frame + 1).min(count - 1)),
+                "art_back" => player.step(false, count),
+                "art_next" => player.step(true, count),
                 "art_hide" => {
                     let was_hidden = selected.key.map_or_else(
                         || blocked.contains(&selected.id),
@@ -1014,11 +1027,7 @@ impl Browser {
                     p.seek(0);
                 }
                 if ui.button("Prev").clicked() {
-                    p.seek(if p.frame == 0 && p.repeat {
-                        count - 1
-                    } else {
-                        p.frame.saturating_sub(1)
-                    });
+                    p.step(false, count);
                 }
                 if ui
                     .button(if p.playing { "Pause" } else { "Play" })
@@ -1031,11 +1040,7 @@ impl Browser {
                     }
                 }
                 if ui.button("Next").clicked() {
-                    p.seek(if p.repeat {
-                        (p.frame + 1) % count
-                    } else {
-                        (p.frame + 1).min(count - 1)
-                    });
+                    p.step(true, count);
                 }
                 ui.checkbox(&mut p.repeat, "Loop");
                 egui::ComboBox::from_id_salt("art-speed")
@@ -1331,6 +1336,12 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         }]);
         assert_eq!(browser.library.selected.unwrap().id, 19);
+        browser.library.query = "no matching artwork".into();
+        browser.art_shortcut("art_hide");
+        frame(&mut browser, vec![]);
+        browser.library.query.clear();
+        frame(&mut browser, vec![]);
+        assert!(!browser.blocked.contains(&19));
     }
 
     #[test]
@@ -1417,6 +1428,17 @@ mod tests {
         assert!(!p.playing && p.frame == 27);
         p.play(7., 28);
         assert_eq!(p.frame, 0);
+        p.step(false, 28);
+        assert!(!p.playing && p.frame == 0);
+        p.repeat = true;
+        p.step(false, 28);
+        assert_eq!(p.frame, 27);
+        p.step(true, 28);
+        assert_eq!(p.frame, 0);
+        p.seek(27);
+        p.repeat = false;
+        p.step(true, 28);
+        assert_eq!(p.frame, 27);
     }
     #[test]
     fn named_and_unnamed_placements_are_separate_from_symbol_toggles() {

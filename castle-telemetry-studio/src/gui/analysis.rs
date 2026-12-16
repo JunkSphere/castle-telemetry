@@ -142,6 +142,7 @@ pub(super) struct Window {
     open: bool,
     confirmed: bool,
     spawned_only: bool,
+    handoff_filter: Option<(scope::Choice, bool, bool)>,
     selected_handoff: Option<usize>,
     reports: BTreeMap<u32, SessionReport>,
     drops: DropFilter,
@@ -207,7 +208,7 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
     }
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("{:.2} s   ·   30 Hz", r.seconds));
-        if ui.button("Copy table").clicked() {
+        if ui.add_enabled(!r.players.is_empty(), egui::Button::new("Copy table")).clicked() {
             ui.ctx().copy_text(
                 grid.iter()
                     .enumerate().map(|(i, r)| format!("{}\t{}", if i == 0 { "Context".into() } else { ctx.to_string() }, r.join("\t")))
@@ -279,6 +280,16 @@ struct MatchRow<'a> {
     last: u64,
 }
 impl Window {
+    fn sync_handoff_filter(&mut self, choice: scope::Choice) {
+        // A graph can also change the shared range. A row number from the
+        // previous result set may now point to a different actor.
+        let filter = (choice, self.spawned_only, self.confirmed);
+        if self.handoff_filter != Some(filter) {
+            self.selected_handoff = None;
+            self.handoff_filter = Some(filter);
+        }
+    }
+
     fn match_row<'a>(&self, event: &'a Instance, context: u32, scope: scope::Choice) -> Option<MatchRow<'a>> {
         if self.confirmed && !event.verified {
             return None;
@@ -478,16 +489,19 @@ impl App {
                     });
                 });
             }
-            if choice.show(ui, info, &self.indices, &self.scenes, ctx, self.cursor) {
-                s.selected_handoff = None;
-            }
-            if !choice.all && choice.start > choice.end { return; }
-            if !choice.all && s.kind == Kind::Carry {
+            choice.show(ui, info, &self.indices, &self.scenes, ctx, self.cursor);
+            if !choice.valid_bounds() { return; }
+            if s.kind == Kind::Carry && (!choice.all || a.role_evidence) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.radio_value(&mut s.spawned_only, false, "Active in range")
-                        .on_hover_text("Include a strafer already affected on the first selected tick.");
-                    ui.radio_value(&mut s.spawned_only, true, "Spawned in range")
-                        .on_hover_text("Only count a replacement if it first spawned inside the selected ticks.");
+                    if !choice.all {
+                        ui.radio_value(&mut s.spawned_only, false, "Active in range")
+                            .on_hover_text("Include a strafer already affected on the first selected tick.");
+                        ui.radio_value(&mut s.spawned_only, true, "Spawned in range")
+                            .on_hover_text("Only count a replacement if it first spawned inside the selected ticks.");
+                    }
+                    if a.role_evidence {
+                        ui.checkbox(&mut s.confirmed, "Observed only");
+                    }
                 });
             }
             ui.separator();
@@ -600,6 +614,7 @@ impl App {
                 }
                 return;
             }
+            s.sync_handoff_filter(*choice);
             let rows: Vec<_> = a
                 .instances
                 .iter()
@@ -611,9 +626,6 @@ impl App {
                     "{seen} observed   ·   {} candidates",
                     rows.len() - seen
                 ));
-                if a.role_evidence {
-                    if ui.checkbox(&mut s.confirmed, "Observed only").changed() { s.selected_handoff = None; }
-                }
                 if ui
                     .add_enabled(!rows.is_empty(), egui::Button::new("Copy table"))
                     .clicked()
@@ -745,6 +757,29 @@ impl App {
             }
         }
     }
+}
+
+#[test]
+fn handoff_selection_follows_the_filter_and_shared_range() {
+    let mut window = Window::default();
+    let mut choice = scope::Choice::default();
+    choice.all = false;
+    choice.end = 99;
+    window.sync_handoff_filter(choice);
+    window.selected_handoff = Some(2);
+    window.sync_handoff_filter(choice);
+    assert_eq!(window.selected_handoff, Some(2));
+    window.spawned_only = true;
+    window.sync_handoff_filter(choice);
+    assert!(window.selected_handoff.is_none());
+    window.selected_handoff = Some(1);
+    window.confirmed = true;
+    window.sync_handoff_filter(choice);
+    assert!(window.selected_handoff.is_none());
+    window.selected_handoff = Some(0);
+    choice.start = 12;
+    window.sync_handoff_filter(choice);
+    assert!(window.selected_handoff.is_none());
 }
 
 use castle_telemetry_studio::analysis::items;

@@ -125,6 +125,11 @@ struct Product {
     context: u32,
 }
 impl Product {
+    fn has_visible_values(&self) -> bool {
+        // Series are created with a numeric sample before any gap separators.
+        self.lines.iter().any(|s| !s.hidden && !s.points.is_empty())
+    }
+
     fn has_output(&self) -> bool {
         !(self.lines.is_empty() && self.summaries.is_empty() && self.marks.is_empty())
     }
@@ -607,7 +612,10 @@ fn context_picker(ui: &mut egui::Ui, info: &Info, results: &mut Results) {
     ui.horizontal_wrapped(|ui| {
         ui.weak(format!("{} contexts with results", results.products.len()));
         if results.products.iter().any(|p| !p.lines.is_empty())
-            && ui.small_button("Copy all contexts").on_hover_text(
+            && ui.add_enabled(
+                results.products.iter().any(Product::has_visible_values),
+                egui::Button::new("Copy all contexts").small(),
+            ).on_hover_text(
                 "Copy visible series in every context, including context IDs."
             ).clicked()
         {
@@ -639,7 +647,8 @@ fn context_picker(ui: &mut egui::Ui, info: &Info, results: &mut Results) {
                 p.context, p.lo, p.hi, p.samples, p.lines.len(), p.marks.len()
             );
             if ui
-                .add(egui::Button::selectable(results.selected == i, title).truncate())
+                .add(egui::Button::selectable(results.selected == i, &title).truncate())
+                .on_hover_text(&title)
                 .clicked()
             {
                 results.selected = i;
@@ -706,7 +715,7 @@ impl Panel {
             self.result = None;
             if !self.review {
                 self.notice.clear();
-                self.refresh = Some(now + Duration::from_millis(250));
+                self.refresh = choice.valid_bounds().then_some(now + Duration::from_millis(250));
             }
         }
         self.refresh.is_some_and(|deadline| now >= deadline)
@@ -731,6 +740,7 @@ impl Panel {
         self.job = None;
         self.notice.clear();
         self.result = None;
+        if !choice.valid_bounds() { return; }
         let (tx, rx) = mpsc::channel();
         let progress = Progress::default();
         self.job = Some(Job {
@@ -1143,7 +1153,7 @@ impl App {
                     if ui.button("Copy code").clicked() {
                         ui.ctx().copy_text(g.src.clone());
                     }
-                    if ui.button("Run").clicked() {
+                    if ui.add_enabled(choice.valid_bounds(), egui::Button::new("Run")).clicked() {
                         launch = true
                     }
                 });
@@ -1250,7 +1260,7 @@ impl App {
                     ));
                     if !out.lines.is_empty()
                         && ui
-                            .small_button("Copy values")
+                            .add_enabled(out.has_visible_values(), egui::Button::new("Copy values").small())
                             .on_hover_text(
                                 "Tab-separated context, series, tick and value. Gaps have no sample.",
                             )
@@ -1378,7 +1388,7 @@ mod tests {
     #[test]
     fn whole_recording_keeps_history_and_copies_separate() {
         let program = Program::compile("on ticks\nplot total = running(context)").unwrap();
-        let products = [2, 10].map(|context| {
+        let mut products = [2, 10].map(|context| {
             let mut calc = Compute::new(&program, (context, 7, 8));
             for tick in 7..=8 {
                 calc.row(Event {
@@ -1393,6 +1403,12 @@ mod tests {
             copy_values(&products),
             "context\tseries\ttick\tvalue\n2\ttotal\t7\t2\n2\ttotal\t8\t4\n10\ttotal\t7\t10\n10\ttotal\t8\t20\n"
         );
+        products[0].lines[0].hidden = true;
+        assert!(!products[0].has_visible_values());
+        assert!(products.iter().any(Product::has_visible_values));
+        assert_eq!(copy_values(&products), copy_values(&products[1..]));
+        products[1].lines[0].hidden = true;
+        assert!(!products.iter().any(Product::has_visible_values));
     }
     #[test]
     fn gameplay_totals_exclude_auxiliary_contexts() {
@@ -1457,7 +1473,11 @@ mod tests {
         let mut choice = scope::Choice::default();
         let now = Instant::now();
         choice.all = false;
+        choice.end = 9;
         assert!(!panel.refresh_due(choice, now));
+        choice.start = 10;
+        assert!(!panel.refresh_due(choice, now + Duration::from_millis(100)));
+        assert!(panel.refresh.is_none());
         choice.start = 2;
         assert!(!panel.refresh_due(choice, now + Duration::from_millis(200)));
         assert!(!panel.refresh_due(choice, now + Duration::from_millis(449)));

@@ -331,7 +331,10 @@ impl App {
             if let Some(label) = &cat.pack_preview {
                 ui.separator();
                 ui.strong("Local artwork preview");
-                ui.add(egui::Label::new(format!("{label} Share the original log, or choose File → Auto artwork to build a copy from matching game files.")).wrap());
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(label).wrap());
+                    ui.add(egui::Label::new("Share the original log, or choose File → Auto artwork to build a copy from matching game files.").wrap());
+                });
                 return;
             }
             let linked = cat
@@ -349,7 +352,10 @@ impl App {
                 } else {
                     format!("{linked} images and {} shapes linked", cat.linked.count)
                 };
-                ui.add(egui::Label::new(format!("Requires {names} · {details}")).wrap());
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(format!("Requires {names}")).wrap());
+                    ui.add(egui::Label::new(details).wrap());
+                });
             } else {
                 ui.weak("Self-contained artwork");
             }

@@ -112,7 +112,7 @@ pub(super) struct Player {
     disabled: bool,
     library: SoundList,
     requests: visibility_filter::Filter<String>,
-    selected_request: Option<(u64, usize)>,
+    selected_request: Option<(u32, u64, usize)>,
 }
 fn id(c: &Cue) -> u64 {
     if c.music() {
@@ -582,10 +582,10 @@ impl App {
         if visible.iter().any(|(_, cue)| cue.start()) {
             all_switch(ui, &mut self.settings.muted_sounds, visible.iter().map(|&(_, cue)| cue));
         }
-        let selected = visible.iter().position(|&(i, _)| self.audio.selected_request == Some((tick, i)));
+        let selected = visible.iter().position(|&(i, _)| self.audio.selected_request == Some((ctx, tick, i)));
         let moved = list_focus::moved(ui.ctx(), "sound-requests", selected, visible.len());
         if let Some(next) = moved {
-            self.audio.selected_request = Some((tick, visible[next].0));
+            self.audio.selected_request = Some((ctx, tick, visible[next].0));
         }
         let mut scroll = egui::ScrollArea::vertical();
         if reset {
@@ -596,10 +596,10 @@ impl App {
                 let row = ui.horizontal_wrapped(|ui| {
                     let changed = cue.start()
                         && sound_switch(ui, &mut self.settings.muted_sounds, cue);
-                    let selected = self.audio.selected_request == Some((tick, i));
+                    let selected = self.audio.selected_request == Some((ctx, tick, i));
                     let seq = egui::RichText::new(format!("#{}", cue.seq)).monospace();
                     if ui.selectable_label(selected, seq).clicked() || changed {
-                        self.audio.selected_request = Some((tick, i));
+                        self.audio.selected_request = Some((ctx, tick, i));
                         list_focus::claim(ui.ctx(), "sound-requests");
                     }
                     ui.strong(&cue.action);
@@ -618,9 +618,12 @@ impl App {
                                 cue.pan
                             ));
                         }
-                        if cue.id.len() != 64 || !cue.linked {
+                        if !identified(cue) {
                             ui.weak("Unavailable");
                         } else if ui.button("Preview once").clicked() {
+                            self.audio.selected_request = Some((ctx, tick, i));
+                            list_focus::claim(ui.ctx(), "sound-requests");
+                            self.held = None;
                             self.playing = false;
                             self.audio.stop();
                             self.audio.disabled = false;
@@ -1019,7 +1022,7 @@ impl SoundList {
                         search: format!(
                             "{} {} {}",
                             title.to_lowercase(),
-                            c.id,
+                            c.id.to_ascii_lowercase(),
                             if c.music() { "music" } else { "effect" }
                         ),
                         title,
@@ -1157,7 +1160,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
-                        r.cue.linked && r.cue.id.len() == 64,
+                        identified(&r.cue),
                         egui::Button::new("Preview once"),
                     )
                     .clicked()
@@ -1175,7 +1178,7 @@ impl App {
                     }
                 }
             });
-            if !r.cue.linked || r.cue.id.len() != 64 {
+            if !identified(&r.cue) {
                 ui.weak("Missing audio reference");
             }
         }
@@ -1427,6 +1430,39 @@ mod mute_tests {
             modifiers: egui::Modifiers::NONE,
         }]);
         assert_eq!(app.audio.library.selected, Some(1));
+    }
+
+    #[test]
+    fn library_search_accepts_uppercase_digests_and_invalid_ids_have_no_preview() {
+        let mut info = Info::default();
+        info.audio.insert((3, 1), vec![cue('A', "start"), cue('z', "start")]);
+        let mut list = SoundList::default();
+        list.index(&info, 3);
+        list.filter = "aAaA".into();
+        let rows = list.visible(1, 1, 1);
+        assert_eq!(rows.len(), 1);
+        assert!(identified(&list.rows[rows[0].0].cue));
+        assert!(!identified(&cue('z', "start")));
+    }
+
+    #[test]
+    fn malformed_reference_has_no_preview_action_in_the_requests_view() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        let mut info = Info::default();
+        info.ticks.push(session::Tick { tick: 1, context: 3, ..Default::default() });
+        info.audio.insert((3, 1), vec![cue('z', "start")]);
+        app.info = Some(Arc::new(info));
+        app.context = 3;
+        app.indices = vec![0];
+        let mut out = ctx.run_ui(Default::default(), |ui| app.sounds(ui));
+        out.textures_delta.clear();
+        let labels: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert!(labels.contains(&"Unavailable"));
+        assert!(!labels.contains(&"Preview once"));
     }
 
     #[test]

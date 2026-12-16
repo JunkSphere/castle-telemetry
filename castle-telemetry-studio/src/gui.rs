@@ -3039,23 +3039,38 @@ impl eframe::App for App {
         self.settings.save();
     }
 }
-pub fn run(path: Option<PathBuf>, no_reopen: bool, update_game_plugins: Option<PathBuf>) -> anyhow::Result<()> {
+#[cfg(any(windows, test))]
+mod graphics;
+
+pub fn run(
+    path: Option<PathBuf>, no_reopen: bool, update_game_plugins: Option<PathBuf>,
+    #[cfg(windows)] direct3d: bool,
+) -> anyhow::Result<()> {
     let no_reopen = no_reopen || update_game_plugins.is_some();
     let path = path.or_else(|| (!no_reopen).then(recording_folder::resume).flatten());
     // Explorer can select the taskbar icon before Studio paints its first frame.
     let settings = Settings::load();
-    eframe::run_native(
-        "Castle Telemetry Studio",
-        eframe::NativeOptions {
-            renderer: eframe::Renderer::Glow,
-            viewport: egui::ViewportBuilder::default()
-                .with_title(crate::APP_TITLE)
-                .with_icon(logo::startup_icon(&settings))
-                .with_inner_size([1360., 860.])
-                .with_min_inner_size([900., 600.]),
-            ..Default::default()
-        },
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_title(crate::APP_TITLE)
+            .with_icon(logo::startup_icon(&settings))
+            .with_inner_size([1360., 860.])
+            .with_min_inner_size([900., 600.]),
+        ..Default::default()
+    };
+    #[cfg(windows)]
+    let options = graphics::configure(options, direct3d);
+    // A later error after App creation must never cause a second launch.
+    #[cfg(windows)]
+    let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(windows)]
+    let flag = started.clone();
+    let result = eframe::run_native(
+        "Castle Telemetry Studio", options,
         Box::new(move |cc| {
+            #[cfg(windows)]
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut app = App::with_settings(cc.egui_ctx.clone(), path, true, settings);
             #[cfg(windows)]
             if update_game_plugins.is_none() {
@@ -3064,8 +3079,14 @@ pub fn run(path: Option<PathBuf>, no_reopen: bool, update_game_plugins: Option<P
             app.updates.on_launch(&cc.egui_ctx, update_game_plugins);
             Ok(Box::new(app))
         }),
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    );
+    #[cfg(windows)]
+    if let Err(error) = &result
+        && !started.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return graphics::failed(error, direct3d);
+    }
+    result.map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 #[cfg(test)]
