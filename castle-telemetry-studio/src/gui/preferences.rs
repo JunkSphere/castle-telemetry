@@ -319,7 +319,7 @@ impl Settings {
     pub(super) fn sanitize(&mut self) -> Result<()> {
         self.styles.sanitize();
         self.ui.normalize_colours();
-        self.limit = self.limit.clamp(129, 10_000_000_000);
+        self.limit = self.limit.clamp(parts::MIN_LIMIT, split::MAX_LIMIT);
         self.audio_gain=self.audio_gain.clamp(0.,1.);
         self.ui.speed = self.ui.speed.clamp(0.25, 8.);
         self.ui.delay_ms = self.ui.delay_ms.clamp(50, 1000);

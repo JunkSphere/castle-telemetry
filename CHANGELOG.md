@@ -4,6 +4,10 @@
 
 ## 0.8.0 (unreleased)
 
+### Sharing and artwork
+
+- **Export → Split for sharing** accepts typed or pasted sizes in MB. It remembers the limit, defaults to 19 MB and shows the number of parts before saving.
+
 ### Playback
 
 - At normal speed or slower, Studio prepares up to four recorded frames ahead. Changing direction or jumping to another tick cancels obsolete work.

@@ -40,6 +40,7 @@ mod settings_undo;
 mod log_browser;
 mod mod_estimate;
 mod selection;
+mod split;
 mod scope;
 mod visibility_filter;
 #[cfg(windows)]
@@ -885,6 +886,7 @@ pub struct App {
     all_columns: bool,
     entity_search: String,
     selection: Option<selection::Selection>,
+    split: Option<split::Dialog>,
     updates: update_view::Panel,
     pack_form: Option<(PathBuf,String)>,
     show_help: bool,
@@ -973,6 +975,7 @@ impl App {
             live: Default::default(),
             world: Default::default(),
             selection: None,
+            split: None,
             updates: if primary { update_view::Panel::new() } else { Default::default() },
             pack_form: None,
             show_help: false,
@@ -2858,13 +2861,13 @@ impl App {
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
         list_focus::begin(ui.ctx(), self);
-        if !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
+        if self.split.is_none() && !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
             self.shortcuts(ui.ctx());
         } else {
             self.prefs.call.clear();
         }
         self.poll();
-        if !self.log_browser.is_open() && !self.busy && self.guide.is_none() && self.artwork_notice.is_none() {
+        if self.split.is_none() && !self.log_browser.is_open() && !self.busy && self.guide.is_none() && self.artwork_notice.is_none() {
             let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
             if let Some(p) = drop {
                 self.open_tab(ui.ctx(), p);
@@ -2930,7 +2933,7 @@ impl App {
         self.graph_window(ui.ctx());
         self.target_panel(ui.ctx());
         #[cfg(windows)]
-        if !self.updates.reviewing_update() && !self.log_browser.is_open()
+        if self.split.is_none() && !self.updates.reviewing_update() && !self.log_browser.is_open()
             && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none()
         {
             self.prefs.shortcut.prompt(ui.ctx());
@@ -2943,8 +2946,9 @@ impl App {
         if let Some((path,original)) = self.log_browser.show(ui.ctx()) {
             self.open_tab_mode(ui.ctx(), path, original);
         }
+        self.split_dialog(ui.ctx());
         self.pack_editor(ui.ctx());
-        self.updates.show(ui.ctx(),self.busy||self.background_loading()||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
+        self.updates.show(ui.ctx(),self.busy||self.split.is_some()||self.background_loading()||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
         self.capture_details(ui.ctx());
         if self.show_help {
             egui::Window::new("Using Telemetry Studio")
@@ -2986,7 +2990,7 @@ impl App {
                     ui.label("Compare with shows the previous occupant’s final observed values next to current ones. Equal readings start with =. A dash means a value was absent.");
                     ui.label("Check attributes under Display or Inspect to show them on the map and in Entities. Raw fields filters the expanded records. These settings affect the viewer only.");
                     ui.separator();
-                    ui.label("Recordings stay local. The default sharing limit of 19,000,000 bytes includes each part’s header.");
+                    ui.label("Recordings stay local. The default sharing limit of 19 MB includes each part’s header.");
                 });
         }
         self.finish_settings_frame(ui.ctx());

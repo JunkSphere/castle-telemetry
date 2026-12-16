@@ -60,6 +60,7 @@ pub(super) fn begin(ctx: &egui::Context, app: &App) {
         app.context,
         app.prefs.open,
         app.log_browser.is_open(),
+        app.split.is_some(),
         app.recorder.open,
         app.guide.is_some(),
         app.artwork_notice.is_some(),

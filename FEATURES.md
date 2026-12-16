@@ -192,7 +192,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |
 | Save only a fight | **Export selection** (**Ctrl+E**) opens two timeline handles. Drag them, type ticks or use **Set here**. **Save selection** keeps both endpoints and the original tick numbers. |
-| Meet a file size limit | **Export → Split for sharing** defaults to 19,000,000 bytes per part, including headers. Keep every part together and open any one. |
+| Meet a file size limit | **Export → Split for sharing** lets you type a limit in MB and preview the part count. The default is 19 MB including headers. Keep every part together and open any one. |
 | Inspect the underlying data | **Export original streams** writes the recording streams to a new folder. **Compact copy** reduces redundant timing records in auxiliary contexts. |
 | Recover an interrupted run | Close the game. Use **File → Recover log** to save a separate copy through the last recoverable tick. |
 

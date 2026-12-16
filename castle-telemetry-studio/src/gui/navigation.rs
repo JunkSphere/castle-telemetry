@@ -104,18 +104,7 @@ impl App {
                 if let Some(info) = self.info.as_ref() {
                     let path = info.path.clone();
                     match cmd {
-                        "split" => {
-                            if let Some(parent) = rfd::FileDialog::new()
-                                .set_title("Choose a destination for the new folder of parts")
-                                .pick_folder()
-                            {
-                                self.work(Work::Split(
-                                    path,
-                                    parent.join(format!("telemetry-parts-{}", unique())),
-                                    self.settings.limit,
-                                ))
-                            }
-                        }
+                        "split" => self.start_split(path),
                         "compact"
                             if info.closed
                                 && !info
@@ -231,28 +220,10 @@ impl App {
                         ui,
                         "split",
                         "Split for sharing…",
-                        "Choose where to save the complete set of parts.",
+                        "Set the maximum size in MB and choose where to save the parts.",
                     ) {
                         action = Some("split")
                     }
-                    ui.horizontal(|ui| {
-                        ui.label("Bytes per part");
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut self.settings.limit)
-                                    .range(129..=10_000_000_000u64)
-                                    .speed(100_000),
-                            )
-                            .changed()
-                        {
-                            self.settings.save()
-                        }
-                        if defaults::button(ui, self.settings.limit != parts::DEFAULT_LIMIT, "Restore 19 MB per part") {
-                            self.settings.limit = parts::DEFAULT_LIMIT;
-                            self.settings.save()
-                        }
-                    });
-                    ui.weak("Includes headers. All parts are needed to open the recording.");
                 });
                 self.resource_menu(ui);
                 ui.separator();
