@@ -3696,6 +3696,43 @@ mod tests {
         output
     }
     #[test]
+    fn inspector_rows_stay_put_as_scaled_heights_and_coordinates_change() {
+        let (ctx, mut app) = fixture();
+        app.settings.ui.sidebar = true;
+        app.settings.by_slot = false;
+        app.world.open = false;
+        app.sidebar = Sidebar::Inspect;
+        app.selected = Some(Identity::Tracked { context: 10, uid: 2 });
+        app.attribute_list = ["target_x", "target_y"].map(|name| Field::Property(name.into())).into();
+        let mut position = None;
+        for (y, offset, x, child) in [
+            (-309., -309., 3., 1),
+            (-313., -313., 3135.073486328125, 100),
+            (-0.1234567, -127.1234567, -12345.0987654321, 2),
+            (0., 0., 0., 1),
+        ] {
+            let e = &mut app.detail.as_mut().unwrap().records[2];
+            let number = |v: f64| serde_json::json!({"status":"ok","value":v});
+            e["properties"]["target_x"] = number(x);
+            e["properties"]["target_y"] = number(-113.);
+            e["properties"]["body_y"] = number(y);
+            e["body_offset_y"] = offset.into();
+            e["y_scale"] = 104.into();
+            e["frame"] = 142.into();
+            e["frames"] = 257.into();
+            e["body_frame"] = child.into();
+            e["body_frames"] = 100.into();
+            for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+            let out = frame(&ctx, &mut app, vec![]);
+            let current = [label_pos(&out, "target_x").y, label_pos(&out, "target_y").y];
+            assert_eq!(current, *position.get_or_insert(current));
+            let graphs = out.shapes.iter().filter(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == "Graph")).count();
+            assert_eq!(graphs, 2);
+        }
+    }
+
+    #[test]
     fn raw_field_filter_preserves_toggled_rows_and_the_search_until_refreshed() {
         let (ctx, mut app) = fixture();
         app.sidebar = Sidebar::Raw;
