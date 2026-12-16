@@ -5,23 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  shell-icon:
-    runs-on: windows-2025
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Test Windows taskbar properties
-        working-directory: castle-telemetry-studio/windows
-        shell: pwsh
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'Visual Studio C++ tools unavailable' }
-          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
-          cmd.exe /d /c "call `"$dev`" -arch=x64 -host_arch=x64 && cl /nologo /std:c++17 /EHsc /Fe:studio-shell-test.exe shell_test.cpp shortcut.cpp user32.lib shell32.lib ole32.lib uuid.lib && studio-shell-test.exe"
-          exit $LASTEXITCODE
-  graphics-dependencies:
+  verify-dependencies:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -30,33 +14,31 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Preview DX12-only dependency and licence changes
+      - name: Collect upstream DX12 notices from the pinned dependencies
         working-directory: castle-telemetry-studio
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cp Cargo.lock "$RUNNER_TEMP/before.lock"
-          sed -i 's/"dep:winit"/"dep:winit", "dep:wgpu"/' Cargo.toml
-          echo 'eframe = { version = "=0.38.0", default-features = false, features = ["wgpu_no_default_features"], optional = true }' >> Cargo.toml
-          echo 'wgpu = { version = "=30.0.2", default-features = false, features = ["dx12"], optional = true }' >> Cargo.toml
-          cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-gnullvm > "$RUNNER_TEMP/meta.json"
-          echo BEGIN_LOCK
-          git diff --no-color -- Cargo.lock
-          echo END_LOCK
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-gnullvm > "$RUNNER_TEMP/meta.json"
           python3 - <<'PY'
-          import hashlib,json,pathlib,os,tomllib
+          import hashlib,json,pathlib,os,base64,gzip,textwrap
           P=pathlib.Path
           tmp=P(os.environ["RUNNER_TEMP"])
-          before={(p['name'],p['version']) for p in tomllib.loads((tmp/'before.lock').read_text())["package"]}
+          notes=[]
           for p in json.loads((tmp/'meta.json').read_text())['packages']:
               name,ver=p['name'],p['version']
-              if (name,ver) in before:continue
+              if name not in "allocator-api2 gpu-allocator hashbrown ordered-float presser range-alloc windows windows-collections windows-core windows-future windows-implement windows-interface windows-numerics windows-result windows-strings windows-threading".split():continue
+              if name=='hashbrown' and ver!='0.16.1': continue
               folder=P(p['manifest_path']).parent
-              print("LIC",name,ver,p.get("license"),[(x.name,hashlib.sha256(x.read_bytes()).hexdigest()) for x in folder.iterdir() if x.is_file() and x.name.lower().startswith(('licen','copying','notice'))])
+              files={x.name:x.read_text(encoding='utf-8') for x in folder.iterdir() if x.is_file() and x.name.lower().startswith(('licen','copying','notice'))}
+              notes.append([name,ver,p.get("license"),p.get("repository"),files])
+          for line in textwrap.wrap(base64.b64encode(gzip.compress(json.dumps(notes).encode())).decode(),width=400):
+              print("LICENCE_FILES",line)
           PY
           cd ~/.cargo/registry/src/*/eframe-0.38.0
-          grep -n -A30 'pub enum Renderer' src/epi.rs
-          grep -n -E 'renderer:|wgpu_options|pub glow_options' src/epi.rs
-          grep -n -E 'renderer|run_native' src/lib.rs | tail -30
-          grep -A45 'pub enum Dx12Compiler' ../wgpu-types-30.0.2/src/*.rs | head -50 || true
-          grep -A42 'pub enum WgpuSetup' ../egui-wgpu-0.38.0/src/*.rs | head -45 || true
+          grep -A50 'pub struct WgpuSetupCreateNew' ../egui-wgpu-0.38.0/src/setup.rs
+          grep -n 'egui_wgpu' src/lib.rs
+          grep -A18 'pub enum Error' src/lib.rs || true
+          grep -n 'pub struct WgpuConfiguration\|wgpu_setup\|pub.*setup' ../egui-wgpu-0.38.0/src/lib.rs
+          grep -n 'EnumDisplayDevicesW\|DISPLAY_DEVICE_ATTACHED_TO_DESKTOP' ../windows-sys-0.61.2/src/Windows/Win32/Graphics/Gdi/mod.rs
+          grep -n 'pub .*dx12\|pub .*backend_options' ../wgpu-types-30.0.2/src/*.rs | head -22 || true

@@ -3047,6 +3047,7 @@ pub fn run(path: Option<PathBuf>, no_reopen: bool, update_game_plugins: Option<P
     eframe::run_native(
         "Castle Telemetry Studio",
         eframe::NativeOptions {
+            renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default()
                 .with_title(crate::APP_TITLE)
                 .with_icon(logo::startup_icon(&settings))

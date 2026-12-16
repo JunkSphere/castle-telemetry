@@ -285,7 +285,7 @@ impl App {
         }
     }
     fn resource_menu(&mut self, ui: &mut egui::Ui) {
-        let cache = ui.id().with("resource-pack-inventory");
+        let cache = ui.scope_id().with("resource-pack-inventory");
         let mut open = false;
         toolbar_menu(ui, "Resource packs", |ui| {
             open = true;
