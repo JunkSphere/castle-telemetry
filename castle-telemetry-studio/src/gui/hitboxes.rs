@@ -155,6 +155,9 @@ fn width(tree: &tree::Tree, mut bounds: impl FnMut(u16) -> Option<[f64; 4]>) -> 
 // These function bodies have the same initial distance tests as vanilla.
 // That verifies only their spatial bounds. Never promote this result to
 // a damage, target or immunity verdict elsewhere in the inspector.
+// Chaos Unleashed, BossR and Locked Level 1 have matching resolved
+// distance checks to Crusades. Vanilla+ shares the vanilla stomp tests.
+// The complete method fingerprint still gates each entry individually.
 fn verified_distances(name: &str, digest: Option<&str>) -> bool {
     matches!(
         (name, digest),
@@ -163,12 +166,19 @@ fn verified_distances(name: &str, digest: Option<&str>) -> bool {
             Some(
                 "13a6bc0a65414b3337c119841580e67896cf8ef2b5badbf30756edd9df513049"
                     | "7cd3e290b009f52f85b746e17f4a1fd44926e186e2ab628d86f7bbf96dba7919"
+                    | "119c0129689c39a5d9c5f669ab2c714f0f3b0fef51b4b475d4598003365d2ee7" // Chaos Unleashed
+                    | "2e5b1e68fe3d7800b9beb24a37153dee0c56ebcd2214e74f94e745c513a1a6b3" // BossR
+                    | "779510b6aed7f95b4ce34e52ccc19762b9c18f4f3e86289fa4f4b56fcff348b0" // Locked Level 1
             )
         ) | (
             "f_StompCheckHit",
             Some(
                 "30061e204a5a280e09bba2658a4af6881b32706b83d19143d0951f63b013b473"
                     | "1a36791074e6b699dbe4c6ed54ed56693af7f14f436790567778b1aa72b66cec"
+                    | "ef771c2341d1966e63f4a1334df03329f98d55b15628b89b1d13d08e7b6b1eef" // Chaos Unleashed
+                    | "be507d3daebb1654e43537dbefc6ecfd90c2c1891c23347ae74c64a4d4448f4d" // BossR
+                    | "5af1cf3c509bb2507a9b91ff9e80997c5e95aa61ecf6029b6d377d1198db3f24" // Locked Level 1
+                    | "ce60261ee3954e5941c229e2de619cb60c8b5f99ec114294a0b2e9ab385d1861" // Vanilla+
             )
         ) | (
             "f_FireBurnHit",
@@ -242,6 +252,7 @@ pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
         }
         .into();
     }
+    let baseline = baseline.for_geometry();
     let digest = baseline
         .rules
         .and_then(|r| r.functions.get(name))
@@ -263,7 +274,7 @@ pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
 
 pub(super) fn geometry_note(call: &Value, baseline: Baseline<'_>) -> Option<&'static str> {
     let name = call.get("name")?.as_str()?;
-    let digest = baseline.rules?.functions.get(name).map(String::as_str);
+    let digest = baseline.for_geometry().rules?.functions.get(name).map(String::as_str);
     if name == "f_ProjectileHit" && ShotRules::from_digest(digest) == ShotRules::TeamChecked {
         return Some(
             "Team checks use the full band for enemies and the upper half for players. A frame with no shape has no measurable width. Individual target decisions were not recorded.",
@@ -485,23 +496,24 @@ pub(super) fn draw(
     let mut count = 0;
 
     let m = info.assets.as_ref().map(|c| &c.manifest);
+    let spatial = rules.for_geometry();
     let shot_rules = ShotRules::from_digest(
-        rules
+        spatial
             .rules
             .and_then(|r| r.functions.get("f_ProjectileHit"))
             .map(String::as_str),
     );
     for call in d.records.iter().filter(|r| {
-        r["event"] == "call_enter" && (r["name"] == "f_MeleeCheckHit" || r.get("hazard").is_some())
+        session::is_attack_check(r)
     }) {
         count += 1;
         let name = call["name"].as_str().unwrap_or("");
         let vanilla = rules.known_gate(name);
-        let digest = rules
+        let digest = spatial
             .rules
             .and_then(|r| r.functions.get(name))
             .map(String::as_str);
-        let distances = Distances::for_check(name, digest, vanilla);
+        let distances = Distances::for_check(name, digest, spatial.known_gate(name));
         let Some(checks) = areas(call, d, m, scene, distances, shot_rules) else {
             missing += 1;
             continue;
@@ -925,20 +937,79 @@ mod tests {
         assert_eq!(counts["f_FireBurnHit"], [2845, 0, 2845, 0, 0]);
     }
 
-    #[test]
-    fn script_bands_require_known_main_but_explicit_ranges_do_not() {
-        let magic = Some("13a6bc0a65414b3337c119841580e67896cf8ef2b5badbf30756edd9df513049");
-        assert!(verified_distances("f_MagicExplosionCheckHit", magic));
-        assert!(!verified_distances("f_StompCheckHit", magic));
-        assert!(!verified_distances("f_MagicExplosionCheckHit", None));
-        let d = Detail {
+    fn combat_tick() -> Detail {
+        Detail {
             context: 1,
             tick: 17,
             records: vec![],
             rng: vec![],
             state: None,
             state_phase: String::new(),
+        }
+    }
+
+    #[test]
+    fn jump_requires_a_matching_recorded_takeoff_and_keeps_the_call_centre() {
+        let mut d = combat_tick();
+        let mut call = json!({
+            "event":"call_enter","name":"f_MagicExplosionCheckHit","context":1,"tick":17,
+            "args":[{"status":"ok","uid":4,"object":"0x00000001","allocation_cookie":2}],
+            "hazard":{"x":{"status":"ok","value":66},"y":{"status":"ok","value":22}}
+        });
+        let fx = json!({
+            "event":"entity","role":"magic_jump","context":1,"tick":17,"inner_frame":1,
+            "properties":{"x":{"status":"ok","value":81},
+                "owner":{"status":"ok","uid":0,"object":"0x00000001","allocation_cookie":2}}
+        });
+        let area = |c: &Value, d: &Detail, distances| {
+            areas(c, d, None, None, distances, ShotRules::Unverified)
         };
+        assert_eq!(area(&call, &d, Distances::Fixed).unwrap()[0].label, "Magic");
+        d.records.push(fx.clone());
+        assert!(area(&call, &d, Distances::Unverified).is_none());
+        let jump = area(&call, &d, Distances::Fixed).unwrap()[0];
+        assert_eq!((jump.kind, jump.label), (MAGIC, "Magic jump"));
+        assert_eq!(jump.rect, [6., 126., -8., 52.]);
+        for (key, other) in [("tick", 18), ("context", 2), ("inner_frame", 2)] {
+            d.records[0][key] = other.into();
+            assert!(!magic_jump(&call, &d));
+            d.records[0] = fx.clone();
+        }
+        for (key, other) in [
+            ("allocation_cookie", json!(3)),
+            ("object", json!("0x00000002")),
+            ("status", json!("missing")),
+        ] {
+            d.records[0]["properties"]["owner"][key] = other;
+            assert!(!magic_jump(&call, &d));
+            d.records[0] = fx.clone();
+        }
+        d.records[0]["properties"]["owner"]["allocation_cookie"] = 0.into();
+        call["args"][0]["allocation_cookie"] = 0.into();
+        assert!(!magic_jump(&call, &d));
+    }
+
+    #[test]
+    fn chaos_unleashed_jump_and_stomp_use_only_their_own_verified_distances() {
+        let jump = Some("119c0129689c39a5d9c5f669ab2c714f0f3b0fef51b4b475d4598003365d2ee7");
+        let stomp = Some("ef771c2341d1966e63f4a1334df03329f98d55b15628b89b1d13d08e7b6b1eef");
+        for (name, known, other, y) in [
+            ("f_MagicExplosionCheckHit", jump, stomp, 30.),
+            ("f_StompCheckHit", stomp, jump, 20.),
+        ] {
+            let call = serde_json::json!({"name":name});
+            assert_eq!(depth_radius(&call, Distances::for_check(name, known, false)), Some(y));
+            assert_eq!(depth_radius(&call, Distances::for_check(name, other, false)), None);
+        }
+    }
+
+    #[test]
+    fn script_bands_require_known_main_but_explicit_ranges_do_not() {
+        let magic = Some("13a6bc0a65414b3337c119841580e67896cf8ef2b5badbf30756edd9df513049");
+        assert!(verified_distances("f_MagicExplosionCheckHit", magic));
+        assert!(!verified_distances("f_StompCheckHit", magic));
+        assert!(!verified_distances("f_MagicExplosionCheckHit", None));
+        let d = combat_tick();
         let mut c = serde_json::json!({"name":"f_MagicExplosionCheckHit","hazard":{"x":{"status":"ok","value":66},"y":{"status":"ok","value":22},"range_x":{"status":"ok","value":23},"range_y":{"status":"ok","value":19}}});
         assert!(
             areas(
@@ -977,7 +1048,9 @@ mod tests {
         let mut call = json!({"name":"f_MeleeCheckHit","args":[{}, {}, {}, {}, {}, {},
             {"status":"ok","value":-825.75},{"status":"ok","value":-825.75},
             {"status":"ok","value":17753.0449},{"status":"ok","value":17887.1582}]});
-        let line = melee(&call).unwrap();
+        let Some(Melee::Bounds(line)) = melee(&call) else {
+            panic!("Expected the recorded line");
+        };
         assert_eq!(line.rect, [17753.0449, 17887.1582, -825.75, -825.75]);
         call["args"][7]["value"] = (-826.).into();
         assert!(melee(&call).is_none());
@@ -1019,9 +1092,43 @@ mod tests {
     }
 
     #[test]
+    fn empty_melee_requires_four_measured_zeroes_and_does_not_draw() {
+        let d = combat_tick();
+        let mut call = json!({"name":"f_MeleeCheckHit","args":[{}, {}, {}, {}, {}, {},
+            {"status":"ok","value":0},{"status":"ok","value":0},
+            {"status":"ok","value":0},{"status":"ok","value":0}]});
+        let checks = |c: &Value| {
+            areas(c, &d, None, None, Distances::Unverified, ShotRules::Unverified)
+        };
+        assert!(checks(&call).unwrap().is_empty());
+        assert!(depth_note(&call, Baseline::default()).starts_with("Empty melee check"));
+        assert_eq!(bounds_summary(0, 1, 0), "1 empty melee check");
+        assert_eq!(
+            bounds_summary(1, 2, 1),
+            "1 check lacks verified bounds · 2 empty melee checks · 1 projectile check without a shape"
+        );
+        call["args"][6]["status"] = "missing".into();
+        assert!(checks(&call).is_none());
+        assert!(depth_note(&call, Baseline::default()).starts_with("Unverified melee bounds"));
+        call["args"][6]["status"] = "ok".into();
+        call["args"][7]["value"] = 2.into();
+        assert!(checks(&call).is_none());
+    }
+
+    #[test]
     fn dispatch_arguments_are_the_melee_rectangle() {
         let mut r = serde_json::json!({"name":"f_MeleeCheckHit","args":[{}, {}, {}, {}, {}, {},{"status":"ok","value":-40},{"status":"ok","value":12},{"status":"ok","value":45},{"status":"ok","value":87}]});
-        assert_eq!(melee(&r).unwrap().rect, [45., 87., -40., 12.]);
+        let Some(Melee::Bounds(plain)) = melee(&r) else {
+            panic!("Expected melee bounds");
+        };
+        assert_eq!(plain.rect, [45., 87., -40., 12.]);
+        assert_eq!((plain.kind, plain.label), (MELEE, "Melee"));
+        r["hit_state"] = json!({"attacker":{"splashattack":1,"punch_num":null}});
+        let Some(Melee::Bounds(splash)) = melee(&r) else {
+            panic!("Expected splash bounds");
+        };
+        assert_eq!((splash.kind, splash.label), (MAGIC, "Splash"));
+        assert_eq!(splash.rect, plain.rect);
         assert_eq!(depth_caption(&r, Distances::Fixed), "Depth unknown");
         r["args"][7]["status"] = "missing".into();
         assert!(melee(&r).is_none());

@@ -117,6 +117,8 @@ struct Settings {
     hidden_labels: BTreeSet<String>,
     #[serde(skip)]
     hidden_types: type_filters::Exclusions,
+    #[serde(skip)]
+    hidden_label_types: type_filters::Exclusions,
     attributes: BTreeSet<Field>,
     by_slot: bool,
     compare_slot: bool,
@@ -186,6 +188,7 @@ impl Default for Settings {
             gameplay_only: false,
             hidden_labels: BTreeSet::new(),
             hidden_types: Default::default(),
+            hidden_label_types: Default::default(),
             attributes: health_fields(),
             by_slot: false,
             compare_slot: true,
@@ -870,7 +873,7 @@ pub struct App {
     pack_form: Option<(PathBuf,String)>,
     show_help: bool,
     capture_open: bool,
-    home_icon: egui::TextureHandle,
+    home_icon: logo::StudioIcon,
     textures: BTreeMap<String, egui::TextureHandle>,
 }
 impl App {
@@ -955,14 +958,7 @@ impl App {
             show_help: false,
             capture_open: false,
             // The welcome mark stays resident when recording textures are cleared.
-            home_icon: ctx.load_texture(
-                "studio-icon",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [112, 112],
-                    include_bytes!(concat!(env!("OUT_DIR"), "/studio-home.rgba")),
-                ),
-                egui::TextureOptions::LINEAR,
-            ),
+            home_icon: logo::StudioIcon::new(&ctx),
             textures: BTreeMap::new(),
         };
         app.restore_layout();
@@ -1141,6 +1137,7 @@ impl App {
                     self.mod_choice=Default::default();
                     self.capture_open = false;
                     self.settings.hidden_types.clear();
+                    self.settings.hidden_label_types.clear();
                     self.info = Some(info);
                     self.global_requested = None;
                     self.global.clear();
@@ -1495,7 +1492,7 @@ impl App {
     }
     fn display_controls(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        changed |= self.settings.label_options(ui, &self.attribute_search);
+        changed |= self.settings.label_options(ui, &self.attribute_search, self.info.as_deref());
         let s = &mut self.settings;
         let searching=!self.attribute_search.trim().is_empty();
         let info = self.info.as_deref();
@@ -1543,8 +1540,6 @@ impl App {
             ("Camera and guides",&mut s.geometry,d.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
             ("Camera and guides",&mut s.waypoints,d.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
             ("Camera and guides",&mut s.frame2_other,d.frame2_other,"Other frame 2 guides","Show other shapes added or changed on the second game frame."),
-            ("Camera and guides",&mut s.hitboxes,d.hitboxes,"Attack hitboxes","Recorded melee, projectile, spell, blast and fire checks. Adjust colours and lines under Overlays."),
-            ("Camera and guides",&mut s.hurt_targets,d.hurt_targets,"Hurtbox targets","Mark each defender’s recorded ground position during a check. Older recordings use labelled tick samples. The cross marks a point, not a damage radius. Click it to inspect the check."),
             ("Readouts",&mut s.view_legend,d.view_legend,"View legend","Show the actor key and view width at the bottom of the scene."),
             ("Readouts",&mut s.health,d.health,"Health bars",""),
             ("Readouts",&mut s.labels,d.labels,"Entity IDs",""),
@@ -1578,7 +1573,7 @@ impl App {
             header.show(ui,|ui|{
                 for (_,value,default,label,hint) in rows {
                     if let Some(types) = type_filters::types(info, label) {
-                        changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search, *default);
+                        changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search, *default, type_filters::Scope::Artwork);
                     } else {
                         let r=defaults::compact_checkbox(ui, value, *default, label);changed|=r.changed();
                         if !hint.is_empty(){r.on_hover_text(*hint);}
@@ -2868,7 +2863,7 @@ impl App {
                     ui.strong("Art library");
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, pause menu, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
                     ui.label("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices.");
-                    ui.label("In Display → Entity labels, select Show all, Hide all or individual categories. Label choices leave sprites and health bars unchanged. Click a label to change its whole category.");
+                    ui.label("In Display → Entity labels, expand a category to choose recorded types. Search by name or add “labels” to find only label options. Label choices leave sprites and health bars unchanged.");
                     ui.label("In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on.");
                     ui.separator();
                     ui.strong("Inspect an enemy or a slot");
@@ -2887,6 +2882,8 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render(ui);
+        #[cfg(windows)]
+        self.home_icon.apply_taskbar(_frame);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sync_layout();
@@ -3880,6 +3877,42 @@ mod tests {
         let out = frame(&ctx, &mut app, vec![]);
         assert!((label_pos(&out, "Mode unknown").y - scene_y).abs() < 5.);
     }
+    #[test]
+    fn recorded_label_filters_are_independent_of_art_and_damage_numbers() {
+        let (ctx, mut app) = fixture();
+        let detail = app.detail.as_mut().unwrap();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        for (i, name) in [(1, "penguintrail"), (2, "grass1"), (3, "damage_val")] {
+            let v = &mut detail.records[i];
+            v["role"] = "fx".into();
+            v["fx_label"] = name.into();
+            let group = session::visual_group(v, &Value::Null);
+            info.visual_types.entry(group.into()).or_default()
+                .insert(session::visual_type(v, &Value::Null), format!("{name} (3)"));
+        }
+        let visibility = |app: &App| {
+            actors(app.detail.as_ref().unwrap()).into_iter()
+                .map(|a| app.settings.label_enabled(a)).collect::<Vec<_>>()
+        };
+        app.attribute_search = "labels penguintrail".into();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Penguin trail (3)"));
+        assert_eq!(visibility(&app), [false, true, true]);
+        assert!(app.settings.hidden_types.is_empty());
+        assert!(!serde_json::to_string(&app.settings).unwrap().contains("hidden_label_types"));
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Other FX labels"));
+        assert_eq!(visibility(&app), [false, false, true]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Penguin trail (3)"));
+        assert_eq!(visibility(&app), [true, false, true]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Show all"));
+        assert_eq!(visibility(&app), [true, true, true]);
+        assert!(app.settings.hidden_label_types.is_empty());
+    }
+
     #[test]
     fn splash_filters_affect_only_selected_visuals_and_the_parent_resets_them() {
         let (ctx, mut app) = fixture();

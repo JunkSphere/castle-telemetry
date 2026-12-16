@@ -396,7 +396,7 @@ impl App {
             v.widgets.inactive.weak_bg_fill = rgb(u.panel).lerp_to_gamma(rgb(u.text), 0.09);
             v.widgets.open.weak_bg_fill = rgb(u.accent).gamma_multiply(0.36);
         }
-        super::logo::refresh(ctx, &mut self.home_icon, v.hyperlink_color, v.panel_fill);
+        self.home_icon.refresh(ctx, v.hyperlink_color, v.panel_fill);
         ctx.set_visuals(v);
         ctx.global_style_mut(|style| {
             style.spacing.item_spacing = if u.compact {

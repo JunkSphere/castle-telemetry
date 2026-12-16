@@ -160,6 +160,27 @@ fn visit_rng(
     Ok(())
 }
 
+/// Keep incomplete calls navigable. Missing hazard fields prevent drawing
+/// a rectangle, but the call itself is still a recorded attack check.
+pub fn is_attack_check(v: &Value) -> bool {
+    v["event"] == "call_enter" && (v.get("hazard").is_some() ||
+        matches!(v["name"].as_str(), Some("f_MeleeCheckHit" | "f_ProjectileHit"
+            | "f_MagicExplosionCheckHit" | "f_ExplosionCheckHit"
+            | "f_StompCheckHit" | "f_FireBurnHit")))
+}
+
+#[test]
+fn incomplete_hazards_still_index_only_the_start_of_a_check() {
+    for (event, name, expected) in [
+        ("call_enter", "f_MagicExplosionCheckHit", true),
+        ("call_exit", "f_MagicExplosionCheckHit", false),
+        ("call_enter", "f_ProjectileHit", true),
+        ("call_enter", "f_Damage", false),
+    ] {
+        assert_eq!(is_attack_check(&serde_json::json!({"event":event,"name":name})), expected);
+    }
+}
+
 pub fn is_effect(role: &str) -> bool {
     matches!(
         role,
@@ -302,7 +323,7 @@ impl Session {
             }
             if let (Some(c), Some(t)) = (v["context"].as_u64(), v["tick"].as_u64()) {
                 ensure!(c <= u32::MAX as u64, "Invalid context id");
-                if event == "call_enter" && (v["name"] == "f_MeleeCheckHit" || v.get("hazard").is_some()) {
+                if event == "call_enter" && is_attack_check(&v) {
                     let ticks = info.attack_ticks.entry(c as u32).or_default();
                     if ticks.last() != Some(&t) {
                         ticks.push(t);

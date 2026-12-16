@@ -194,8 +194,13 @@ impl App {
             &mut self.settings.hidden_types,
             &mut other.settings.hidden_types,
         );
+        mem::swap(
+            &mut self.settings.hidden_label_types,
+            &mut other.settings.hidden_label_types,
+        );
         mem::swap(&mut self.recorder, &mut other.recorder);
         mem::swap(&mut self.prefs, &mut other.prefs);
+        mem::swap(&mut self.home_icon, &mut other.home_icon);
         mem::swap(&mut self.documents.others, &mut other.documents.others);
         other.documents.scroll = true;
         mem::swap(self, &mut other);

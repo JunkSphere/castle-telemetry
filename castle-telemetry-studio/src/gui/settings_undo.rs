@@ -111,6 +111,7 @@ impl App {
                 if before.recording.as_ref() != self.info.as_ref().map(|i| &i.path) {
                     // Per-recording exclusions and active tab layout never move to another log.
                     std::mem::swap(&mut before.settings.hidden_types, &mut self.settings.hidden_types);
+                    std::mem::swap(&mut before.settings.hidden_label_types, &mut self.settings.hidden_label_types);
                     before.settings.ui.speed = self.speed;
                     before.settings.ui.art = self.world.open;
                     before.settings.ui.sound_tab = self.world.sound_tab;
@@ -167,6 +168,7 @@ mod tests {
             a.settings.ui.bindings.clear();
             a.settings.ui.accent = [7,22,70];
             a.settings.ui.custom = true;
+            a.settings.hidden_label_types.insert("fx".into(), BTreeSet::from(["FX · smokefade".into()]));
             a.opening.reopen = false;
         });
         assert_eq!(app.prefs.history.stack.len(), 2);
@@ -176,6 +178,7 @@ mod tests {
         };
         frame(&mut app, vec![ctrl_z()], |_| {});
         assert_eq!(app.settings.ui, original.ui);
+        assert!(app.settings.hidden_label_types.is_empty());
         assert!(app.opening.reopen);
         assert_eq!(app.settings.audio_gain, 0.4);
         frame(&mut app, vec![], |a| a.prefs.history.requested = true);

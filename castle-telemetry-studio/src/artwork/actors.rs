@@ -163,6 +163,8 @@ pub(super) struct Index {
     pub visual_trees: bool,
     pub field_ids: BTreeSet<u16>,
     pub sky_lengths: BTreeSet<u16>,
+    // Revision 1 linked artwork was generated from the first child only.
+    pub first_sky_lengths: BTreeSet<u16>,
     heal_calls: BTreeSet<Life>,
     palettes: BTreeMap<(u32, String, u32), u16>,
     lives: BTreeMap<Life, LifeInfo>,

@@ -294,6 +294,7 @@ dependencies = [
  "tempfile",
  "vello_cpu",
  "windows-sys 0.61.2",
+ "winit",
  "zstd",
 ]
 
