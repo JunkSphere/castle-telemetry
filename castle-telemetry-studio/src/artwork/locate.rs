@@ -18,6 +18,8 @@ use std::{
 pub(super) struct Target {
     pub names: BTreeSet<String>,
     pub hashes: BTreeSet<String>,
+    /// The expected movie digest comes solely from a verified script binding.
+    pub alias_only: bool,
     // Only set on the transient visual targets after approving a pack preview.
     pub substitute: bool,
     pub folders: BTreeSet<String>,
@@ -355,7 +357,9 @@ pub(super) fn scan_with_actors(
     // Their fingerprints must still constrain pack selection and folder checks.
     for (name, source) in &scenes {
         if source.names.is_empty() && !source.hashes.is_empty() {
-            actors.sources.entry(name.clone()).or_default().hashes.extend(source.hashes.iter().cloned());
+            let actor = actors.sources.entry(name.clone()).or_default();
+            actor.alias_only = false;
+            actor.hashes.extend(source.hashes.iter().cloned());
         }
     }
     scenes.retain(|_, s| !s.names.is_empty());
