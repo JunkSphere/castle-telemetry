@@ -3484,6 +3484,38 @@ mod tests {
         assert!((label_pos(&out,"Save and close").y-footer.y).abs()<5.);
     }
     #[test]
+    fn plum_to_base_buttons_restore_all_eight_appearance_swatches() {
+        for light in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::from_context(ctx.clone(), None);
+            app.prefs.open = true;
+            let u = &mut app.settings.ui;
+            u.custom = true;
+            [u.panel, u.window, u.text, u.accent, u.canvas, u.grid, u.plot, u.inactive] =
+                [0x261d36u32, 0x35294a, 0xf4eaff, 0xffadcb, 0x171323, 0x302341, 0x5c3f77, 0x372943]
+                    .map(|n| [(n >> 16) as u8, (n >> 8) as u8, n as u8]);
+            for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+            let out = frame(&ctx, &mut app, vec![]);
+            label_pos(&out, "Plum");
+            click(&ctx, &mut app, label_pos(&out, if light { "Light" } else { "Dark" }));
+            frame(&ctx, &mut app, vec![]);
+            let u = &app.settings.ui;
+            assert!(!u.custom && u.light == light);
+            let expected = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
+            let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+            assert_eq!([u.panel, u.window, u.text, u.accent], [
+                rgb(expected.panel_fill), rgb(expected.window_fill),
+                rgb(expected.text_color()), rgb(expected.hyperlink_color),
+            ]);
+            let scene = if light {
+                [[239, 244, 250], [204, 215, 226], [37, 92, 135], [75, 89, 106]]
+            } else {
+                [[14, 21, 31], [30, 42, 55], [34, 77, 100], [50, 60, 72]]
+            };
+            assert_eq!([u.canvas, u.grid, u.plot, u.inactive], scene);
+        }
+    }
+    #[test]
     fn space_tap_hold_reverse_release_and_text_focus() {
         use egui::Key::{ArrowLeft, ArrowRight, Space};
         let (ctx, mut app) = fixture();

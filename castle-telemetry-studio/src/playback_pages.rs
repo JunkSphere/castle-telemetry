@@ -85,12 +85,30 @@ pub(crate) fn available() -> Vec<pack_info::Item> {
     scan(crate::mod_pack::folder().ok())
 }
 
+// The updater installs every official pack directly in resource_packs.
+// Preview installations may also have a copy in resource_packs/playback.
+// A renamed pack keeps its role. A custom mod with its own movie index
+// remains selectable as a mod, regardless of its filename.
+pub(crate) fn supplement_key(item: &pack_info::Item) -> Option<String> {
+    if !item.present || !matches!(item.id, Edition::Mod(_)) {
+        return None;
+    }
+    let meta = pack_info::Meta::open(&item.path).ok()??;
+    (meta.edition() == Some(item.id) && meta.key.starts_with("playback-")).then_some(meta.key)
+}
+
 /// Playback-only supplements have no independent mod profile or sound bank.
 /// Display them with the installed packs but omit them from mod selection.
 pub fn supplements() -> Vec<pack_info::Item> {
-    available().into_iter()
-        .filter(|item| item.path.parent().is_some_and(|dir| dir.ends_with("playback")))
-        .collect()
+    supplement_rows(available())
+}
+
+fn supplement_rows(mut files: Vec<pack_info::Item>) -> Vec<pack_info::Item> {
+    // Prefer the updater's copy for display. Keep both physical files in
+    // Pages so a damaged page can still be read from a verified second copy.
+    let mut seen = BTreeSet::new();
+    files.retain(|item| supplement_key(item).is_some() && seen.insert(item.id));
+    files
 }
 
 pub(crate) struct Pages {
@@ -112,10 +130,7 @@ impl Pages {
     }
 
     fn base_only(mut files: Vec<pack_info::Item>) -> Self {
-        files.retain(|item| {
-            item.path.parent().is_some_and(|dir| dir.ends_with("playback"))
-                && matches!(pack_info::Meta::open(&item.path), Ok(Some(meta)) if meta.key == "playback-vanilla")
-        });
+        files.retain(|item| supplement_key(item).as_deref() == Some("playback-vanilla"));
         Self::new(files)
     }
 
@@ -172,7 +187,7 @@ impl Pages {
                 continue;
             };
             let vanilla = item.id == Edition::Vanilla0614
-                || matches!(pack_info::Meta::open(&item.path), Ok(Some(meta)) if meta.key == "playback-vanilla");
+                || supplement_key(item).as_deref() == Some("playback-vanilla");
             seen.insert(item.id);
             indexes.push((item.label.clone(), vanilla, index));
         }
@@ -295,6 +310,54 @@ mod tests {
             assert_eq!(index.movies["map"], key);
         }
         assert_eq!(pages.find(&key, 16)?.1, b"movie");
+        Ok(())
+    }
+
+    #[test]
+    fn flat_and_preview_copies_share_a_row_and_a_movie_index() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("resource_packs");
+        fs::create_dir_all(root.join("playback"))?;
+        let flat = root.join("castle-playback-vanilla-3.3.cctpack");
+        let preview = root.join("playback/renamed.cctpack");
+        let page = MovieIndex::default().page()?;
+        let hash = Sha256::digest(&page);
+        let mut file = b"CCTVAN01".to_vec();
+        file.extend(1u32.to_le_bytes());
+        file.extend_from_slice(&hash);
+        file.extend((page.len() as u32).to_le_bytes());
+        let index = hex(&Sha256::digest(&file));
+        file.extend_from_slice(&page);
+        pack_info::Meta {
+            key: "playback-vanilla".into(),
+            name: "Vanilla playback".into(),
+            version: "3.3".into(),
+            index,
+        }
+        .write(&mut file)?;
+        fs::write(&flat, &file)?;
+        let inventory = || scan([root.clone()]);
+        assert_eq!(
+            Pages::base_only(inventory()).find(&hex(&hash), INDEX_LIMIT)?.1,
+            page
+        );
+        assert!(crate::mod_pack::discover(&root).is_empty());
+        fs::write(&preview, &file)?;
+        let rows = supplement_rows(inventory());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, flat);
+        assert_eq!(Pages::new(inventory()).indexes().len(), 1);
+
+        // Both paths remain available to the verified reader even if one
+        // payload is damaged. Labels and filenames do not prove a match.
+        file[48] ^= 1;
+        fs::write(&flat, file)?;
+        let mut pages = Pages::base_only(inventory());
+        assert_eq!(pages.indexes().len(), 1);
+        assert_eq!(pages.find(&hex(&hash), INDEX_LIMIT)?.1, page);
+        drop(pages);
+        fs::remove_file(flat)?;
+        assert_eq!(supplement_rows(inventory())[0].path, preview);
         Ok(())
     }
 

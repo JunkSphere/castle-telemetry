@@ -3,6 +3,29 @@ use castle_telemetry_studio::vanilla::Edition;
 use super::*;
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
+
+type Swatches = [[u8; 3]; 8];
+
+fn base_visuals(light: bool) -> egui::Visuals {
+    if light { egui::Visuals::light() } else { egui::Visuals::dark() }
+}
+
+fn base_colours(light: bool) -> Swatches {
+    let v = base_visuals(light);
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    // The canvas and timeline are painted directly. Timeline text and the
+    // playhead stay white in both themes, so both tracks need a dark fill.
+    let [canvas, grid, plot, inactive] = if light {
+        [[239, 244, 250], [204, 215, 226], [37, 92, 135], [75, 89, 106]]
+    } else {
+        [[14, 21, 31], [30, 42, 55], [34, 77, 100], [50, 60, 72]]
+    };
+    [
+        rgb(v.panel_fill), rgb(v.window_fill), rgb(v.text_color()), rgb(v.hyperlink_color),
+        canvas, grid, plot, inactive,
+    ]
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(super) struct Layout {
@@ -30,10 +53,15 @@ pub(super) struct Layout {
     pub grid: [u8; 3],
     pub plot: [u8; 3],
     pub inactive: [u8; 3],
+    // Only present while a hand-edited palette is stored behind a preset.
+    // An absent default keeps it out of the per-setting Defaults list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) saved_colours: Option<(bool, Swatches)>,
     pub bindings: BTreeMap<String, String>,
 }
 impl Default for Layout {
     fn default() -> Self {
+        let [panel, window, text, accent, canvas, grid, plot, inactive] = base_colours(false);
         Self {
             sidebar: true,
             status: true,
@@ -51,14 +79,15 @@ impl Default for Layout {
             delay_ms: 180,
             light: false,
             custom: false,
-            panel: [27; 3],
-            window: [30; 3],
-            text: [215; 3],
-            accent: [92, 190, 240],
-            canvas: [14, 21, 31],
-            grid: [30, 42, 55],
-            plot: [34, 77, 100],
-            inactive: [50, 60, 72],
+            panel,
+            window,
+            text,
+            accent,
+            canvas,
+            grid,
+            plot,
+            inactive,
+            saved_colours: None,
             bindings: defaults(),
         }
     }
@@ -281,6 +310,7 @@ impl Settings {
     }
     pub(super) fn sanitize(&mut self) -> Result<()> {
         self.styles.sanitize();
+        self.ui.normalize_colours();
         self.limit = self.limit.clamp(129, 10_000_000_000);
         self.audio_gain=self.audio_gain.clamp(0.,1.);
         self.ui.speed = self.ui.speed.clamp(0.25, 8.);
@@ -346,11 +376,7 @@ impl App {
             ctx.set_zoom_factor(u.zoom)
         }
         self.prefs.applied = Some(palette);
-        let mut v = if u.light {
-            egui::Visuals::light()
-        } else {
-            egui::Visuals::dark()
-        };
+        let mut v = base_visuals(u.light);
         if u.custom {
             v.panel_fill = rgb(u.panel);
             v.window_fill = rgb(u.window);
@@ -420,6 +446,7 @@ impl App {
     }
     pub(super) fn restore_layout(&mut self) {
         self.prefs.applied = None;
+        self.settings.ui.normalize_colours();
         self.speed = self.settings.ui.speed;
         self.world.open = self.settings.ui.art;
         self.world.sound_tab = self.settings.ui.sound_tab;
@@ -490,18 +517,18 @@ impl App {
                     let u=&mut self.settings.ui;
                     ui.strong("Theme");
                     ui.horizontal_wrapped(|ui|{
-                        if ui.selectable_label(!u.custom&&!u.light,"Dark").clicked(){u.custom=false;u.light=false;}
-                        if ui.selectable_label(!u.custom&&u.light,"Light").clicked(){u.custom=false;u.light=true;}
-                        if ui.selectable_label(u.custom,"Custom").clicked(){u.custom=true;}
+                        if ui.selectable_label(!u.custom&&!u.light,"Dark").clicked(){u.base(false);}
+                        if ui.selectable_label(!u.custom&&u.light,"Light").clicked(){u.base(true);}
+                        if ui.selectable_label(u.custom && u.preset().is_none(),"Custom").clicked(){u.use_custom();}
                     });
                     u.schemes(ui);
                     egui::Grid::new("custom_colours").num_columns(4).spacing([12.,8.]).show(ui,|ui|{
                         for (i,(s,c))in [("Panels",&mut u.panel),("Windows",&mut u.window),("Text",&mut u.text),("Accent",&mut u.accent),("World canvas",&mut u.canvas),("World grid",&mut u.grid),("Timeline",&mut u.plot),("Inactive segments",&mut u.inactive)].into_iter().enumerate(){
-                            if ui.color_edit_button_srgb(c).changed() && i<4{u.custom=true;}
+                            if ui.color_edit_button_srgb(c).changed(){u.custom=true;}
                             ui.label(s);if i%2==1{ui.end_row();}
                         }
                     });
-                    if ui.button("Reset colours").clicked(){let z=Layout::default();u.panel=z.panel;u.window=z.window;u.text=z.text;u.accent=z.accent;u.canvas=z.canvas;u.grid=z.grid;u.plot=z.plot;u.inactive=z.inactive;u.custom=false;u.light=false;}
+                    if ui.button("Reset colours").clicked(){u.base(false);u.saved_colours=None;}
                     ui.separator();ui.strong("Layout and playback");
                     ui.horizontal_wrapped(|ui| {
                         let mut value = self.prefs.zoom_preview.unwrap_or(u.zoom);
@@ -1143,41 +1170,96 @@ const SCHEMES: &[Scheme] = &[
             0xf6e6ec, 0xfff7fb, 0x3d1b32, 0x8b2553, 0xfff9f8, 0xe9d4dc, 0x773353, 0x5a404c,
         ],
     ),
+    Scheme("Graphite", false, [0x202225, 0x2c2f35, 0xf0f2f5, 0xffd37a, 0x111315, 0x32363e, 0x4d5767, 0x33393f]),
+    Scheme("Moss", false, [0x232918, 0x303b22, 0xf8f4cd, 0xcfe884, 0x151a0e, 0x404b2a, 0x566b35, 0x3d4227]),
+    Scheme("Copper", false, [0x31201e, 0x432e2c, 0xffece0, 0x80e2d8, 0x201310, 0x52332c, 0x8e4834, 0x4d3831]),
+    Scheme("Horizon", false, [0x11233e, 0x183453, 0xe7f4ff, 0xffab84, 0x08162b, 0x224869, 0x225c80, 0x4c405a]),
+    Scheme("Orchid", false, [0x321632, 0x452144, 0xffeaf4, 0x8ff4d3, 0x200d24, 0x572854, 0x883f79, 0x533254]),
+    Scheme("Cobalt", false, [0x111f56, 0x1d316d, 0xeff4ff, 0x71e6ff, 0x081438, 0x2c4587, 0x274fb0, 0x29396b]),
+    Scheme("Linen", true, [0xf3ebd9, 0xfdf9f0, 0x31261b, 0x784620, 0xf7f1e6, 0xd8cbb2, 0x735433, 0x4d483e]),
+    Scheme("Sage", true, [0xe0efe0, 0xf6fcf4, 0x1b372d, 0x16664d, 0xeff6ec, 0xbed4bf, 0x20614e, 0x415b50]),
+    Scheme("Lilac", true, [0xe9e3fb, 0xf9f7ff, 0x2f2050, 0x6137a7, 0xf4f0ff, 0xd0c4e7, 0x584197, 0x504a6c]),
+    Scheme("Peach", true, [0xffe6d6, 0xfff6ee, 0x472016, 0x8a3921, 0xfff0e7, 0xe2c2b1, 0x984528, 0x68463c]),
 ];
 fn colours(n: u32) -> [u8; 3] {
     [(n >> 16) as u8, (n >> 8) as u8, n as u8]
 }
 impl Layout {
-    fn scheme(&mut self, s: &Scheme) {
-        self.custom = true;
-        self.light = s.1;
+    fn swatches(&self) -> Swatches {
         [
-            self.panel,
-            self.window,
-            self.text,
-            self.accent,
-            self.canvas,
-            self.grid,
-            self.plot,
-            self.inactive,
-        ] = s.2.map(colours);
+            self.panel, self.window, self.text, self.accent,
+            self.canvas, self.grid, self.plot, self.inactive,
+        ]
+    }
+
+    fn apply_colours(&mut self, light: bool, custom: bool, swatches: Swatches) {
+        self.light = light;
+        self.custom = custom;
+        [
+            self.panel, self.window, self.text, self.accent,
+            self.canvas, self.grid, self.plot, self.inactive,
+        ] = swatches;
+    }
+
+    fn preset(&self) -> Option<&'static Scheme> {
+        SCHEMES.iter().find(|s| self.custom && self.light == s.1 && self.swatches() == s.2.map(colours))
+    }
+
+    fn remember_custom(&mut self) {
+        if self.custom && self.preset().is_none() {
+            self.saved_colours = Some((self.light, self.swatches()));
+        }
+    }
+
+    fn base(&mut self, light: bool) {
+        self.remember_custom();
+        self.apply_colours(light, false, base_colours(light));
+    }
+
+    fn scheme(&mut self, s: &Scheme) {
+        self.remember_custom();
+        self.apply_colours(s.1, true, s.2.map(colours));
+    }
+
+    fn use_custom(&mut self) {
+        if self.custom && self.preset().is_none() {
+            return;
+        }
+        let (light, swatches) = self.saved_colours.take()
+            .unwrap_or_else(|| (self.light, base_colours(self.light)));
+        self.apply_colours(light, true, swatches);
+    }
+
+    fn normalize_colours(&mut self) {
+        if self.custom {
+            return;
+        }
+        let current = self.swatches();
+        let mut base = base_colours(self.light);
+        if current == base {
+            return;
+        }
+        // Old Dark/Light buttons changed just the two flags. A full named
+        // palette left behind is stale even when its light flag differs.
+        let legacy: [[u8; 3]; 4] = [[27; 3], [30; 3], [215; 3], [92, 190, 240]];
+        let dark = base_colours(false);
+        if current[..4] == legacy {
+            // Editing the last four swatches used to leave Custom off.
+            if current[4..] != dark[4..] {
+                base[4..].copy_from_slice(&current[4..]);
+                self.apply_colours(self.light, true, base);
+                return;
+            }
+        } else if current != base_colours(!self.light)
+            && !SCHEMES.iter().any(|s| current == s.2.map(colours))
+            && self.saved_colours.is_none()
+        {
+            self.saved_colours = Some((self.light, current));
+        }
+        self.apply_colours(self.light, false, base);
     }
     fn schemes(&mut self, ui: &mut egui::Ui) {
-        let active = |s: &Scheme| {
-            self.custom
-                && self.light == s.1
-                && [
-                    self.panel,
-                    self.window,
-                    self.text,
-                    self.accent,
-                    self.canvas,
-                    self.grid,
-                    self.plot,
-                    self.inactive,
-                ] == s.2.map(colours)
-        };
-        let title = SCHEMES.iter().find(|s| active(s)).map_or(
+        let title = self.preset().map_or(
             if self.custom {
                 "Custom"
             } else if self.light {
@@ -1216,11 +1298,80 @@ impl Layout {
 fn schemes_retain_controls() {
     let mut u = Layout::default();
     let keys = u.bindings.clone();
+    let mut names = BTreeSet::new();
     for s in SCHEMES {
         u.scheme(s);
-        assert_eq!(u.grid, colours(s.2[5]));
+        assert!(names.insert(s.0));
+        assert_eq!(u.swatches(), s.2.map(colours));
+        assert_eq!(u.preset().unwrap().0, s.0);
         assert_eq!(u.bindings, keys);
         assert_ne!(u.panel, u.text);
         assert_eq!(s.0.split_whitespace().count(),1);
     }
+}
+
+#[test]
+fn leaving_plum_restores_all_eight_base_colours() {
+    let plum = SCHEMES.iter().find(|s| s.0 == "Plum").unwrap();
+    let mut u = Layout::default();
+    assert_eq!(u.swatches(), base_colours(false));
+    u.zoom = 1.25;
+    for light in [false, true] {
+        u.scheme(plum);
+        u.base(light);
+        let v = base_visuals(light);
+        assert!(!u.custom && u.light == light);
+        assert_eq!(rgb(u.panel), v.panel_fill);
+        assert_eq!(rgb(u.window), v.window_fill);
+        assert_eq!(rgb(u.text), v.text_color());
+        assert_eq!(rgb(u.accent), v.hyperlink_color);
+        assert_eq!(u.swatches(), base_colours(light));
+        for (value, previous) in u.swatches().into_iter().zip(plum.2.map(colours)) {
+            assert_ne!(value, previous);
+        }
+        assert_eq!(u.zoom, 1.25);
+        assert!(u.saved_colours.is_none());
+    }
+}
+
+#[test]
+fn hand_edits_survive_presets_base_themes_and_reopening_a_profile() {
+    let mut settings = Settings::default();
+    assert!(serde_json::json!(&settings)["ui"].get("saved_colours").is_none());
+    settings.ui.base(true);
+    settings.ui.use_custom();
+    settings.ui.accent = [65, 30, 114];
+    settings.ui.grid = [122, 153, 189];
+    let edited = settings.ui.clone();
+    settings.ui.scheme(&SCHEMES[0]);
+    settings.ui.scheme(&SCHEMES[1]);
+    settings.ui.base(false);
+    let mut restored = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
+    restored.ui.use_custom();
+    assert_eq!(restored.ui, edited);
+    restored.ui.scheme(&SCHEMES[0]);
+    restored.ui.use_custom();
+    assert_eq!(restored.ui, edited);
+}
+
+#[test]
+fn old_profiles_drop_stale_presets_but_keep_edited_canvas_colours() {
+    let mut settings = Settings::default();
+    settings.ui.scheme(SCHEMES.iter().find(|s| s.0 == "Plum").unwrap());
+    settings.ui.custom = false;
+    settings.ui.light = true;
+    settings.sanitize().unwrap();
+    assert_eq!(settings.ui.swatches(), base_colours(true));
+    assert!(settings.ui.saved_colours.is_none());
+    let legacy: Layout = serde_json::from_str(r#"{
+        "panel":[27,27,27], "window":[30,30,30], "text":[215,215,215],
+        "accent":[92,190,240], "canvas":[7,16,26]
+    }"#).unwrap();
+    settings.ui = legacy;
+    settings.sanitize().unwrap();
+    assert!(settings.ui.custom);
+    assert_eq!(settings.ui.canvas, [7, 16, 26]);
+    settings.ui.base(true);
+    settings.ui.use_custom();
+    assert_eq!(settings.ui.canvas, [7, 16, 26]);
 }
