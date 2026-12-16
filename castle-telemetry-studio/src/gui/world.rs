@@ -316,6 +316,21 @@ impl Overlays {
 }
 
 impl Browser {
+    // A new movie invalidates the scene-local symbol and placement IDs.
+    // Keep the user's choice of side panel and tab across that transition.
+    fn enter_scene(&mut self, name: &str) {
+        if self.scene != name {
+            *self = Self {
+                scene: name.to_owned(),
+                audit: self.audit.take(),
+                open: self.open,
+                sound_tab: self.sound_tab,
+                map_preview: self.map_preview,
+                ..Self::default()
+            };
+        }
+    }
+
     pub(super) fn guides(
         &mut self,
         p: &egui::Painter,
@@ -326,15 +341,7 @@ impl Browser {
         if !s.geometry && !s.waypoints && !s.frame2_other {
             return;
         }
-        if self.scene != scene.name {
-            *self = Self {
-                scene: scene.name.clone(),
-                audit: self.audit.take(),
-                open: self.open,
-                map_preview: self.map_preview,
-                ..Self::default()
-            };
-        }
+        self.enter_scene(&scene.name);
         if let Some(w) = &scene.world
             && self
                 .overlays
@@ -764,15 +771,7 @@ impl Browser {
             .pending
             .take()
             .filter(|(at, _)| *at == (d.context, d.tick));
-        if self.scene != scene.name {
-            *self = Self {
-                scene: scene.name.clone(),
-                audit: self.audit.take(),
-                open: self.open,
-                map_preview: self.map_preview,
-                ..Default::default()
-            };
-        }
+        self.enter_scene(&scene.name);
         if self.sample.is_none() {
             self.legacy_player_matrices = actor_matrices::verified_source(&info.metadata);
         }
@@ -1183,6 +1182,20 @@ mod filter_tests {
         assert!(!hidden.contains((0, 6)));
         s.splash = true;
         assert!(!HiddenActors::from_samples(&actors, &s).contains((20, -80)));
+    }
+
+    #[test]
+    fn changing_scene_keeps_the_sound_tab_but_resets_scene_visibility() {
+        let mut browser = Browser { open: true, sound_tab: true, ..Default::default() };
+        browser.enter_scene("level30");
+        assert!(browser.open && browser.sound_tab);
+        browser.blocked.insert(29);
+        browser.hidden.insert(101);
+        browser.enter_scene("level30");
+        assert!(browser.blocked.contains(&29) && browser.hidden.contains(&101));
+        browser.enter_scene("map");
+        assert!(browser.open && browser.sound_tab);
+        assert!(browser.blocked.is_empty() && browser.hidden.is_empty());
     }
 
     #[test]
