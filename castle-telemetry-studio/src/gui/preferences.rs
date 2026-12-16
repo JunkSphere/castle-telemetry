@@ -460,7 +460,24 @@ impl App {
         window_size::fit(ctx,"preferences",egui::Window::new("Studio settings").collapsible(false).id(egui::Id::unique("studio_preferences"))
           .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false))
           .show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{for(i,title)in ["Appearance","Shortcuts","Sharing","Defaults"].iter().enumerate(){if ui.selectable_value(&mut self.prefs.tab,i,*title).changed(){self.prefs.listen=None;self.prefs.notice.clear();}} ui.separator();window_size::button(ui,"preferences");});
+            ui.horizontal_wrapped(|ui| {
+                for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Defaults"].iter().enumerate() {
+                    if ui.selectable_value(&mut self.prefs.tab, i, *title).changed() {
+                        self.prefs.listen = None;
+                        self.prefs.notice.clear();
+                    }
+                }
+                // Keep the size control away from Defaults. At narrow widths
+                // it can wrap onto the next line with the rest of this row.
+                if ui.available_width() >= 170. {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        window_size::button(ui, "preferences");
+                    });
+                } else {
+                    ui.separator();
+                    window_size::button(ui, "preferences");
+                }
+            });
             ui.separator();
             let avail=(ui.available_height()-56.).max(180.);
             ui.allocate_ui(Vec2::new(ui.available_width(),avail),|ui|{
