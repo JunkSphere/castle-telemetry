@@ -20,14 +20,26 @@ For actors made from the level’s own symbols, the recorded display tree suppli
 
 An authored mask clips subsequent siblings through the specified depth. It does not draw as a visible shape. The Art library marks mask rows. A mask can be previewed independently of the game view. Masked leaves use the active paths and their relative transforms. If the viewer cannot use a required mask, the affected art may be absent. External movies with an indistinguishable symbol layout and script-only colour changes can still be ambiguous.
 
+## Playback packs
+
+Put the matching Vanilla and mod playback packs in `resource_packs/playback` beside Studio. Keep your regular packs for sound, mod detection and older recordings. On Windows, open Studio once after installing or moving it so the artwork helper can find this folder while Studio is closed.
+
+Generate artwork from the original gameplay log with the matching game data. When all required resources match, the artwork copy keeps the gameplay and RNG streams plus a short list of resource hashes. Studio reconstructs and verifies the artwork each time the copy opens, which adds some loading time. When full reconstruction is unavailable during generation, the helper links matching shapes and embeds the remaining artwork. The accompanying report describes which method it used.
+
+Everyone opening a linked copy needs the matching packs. Choose **Resource packs → Save self-contained copy** if you need a file that carries its own artwork. Sound playback still uses the regular packs. Keep your original gameplay log.
+
 ## Art library
+
+In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
+
+**Gameplay only** keeps the view in place. Use **Display → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone.
 
 Open **Positions → Art library**. The panel docks on the right. Drag its left edge to resize it. The preview stays above the list. Select **Sprites** for movie clips or **Shapes** for individual pieces of vector art. You can search by name or numeric ID, including unnamed objects.
 
 | Control | Effect |
 | --- | --- |
-| **Symbols** | Lists the definitions embedded for this scene. Uncheck one to hide all its uses in the world. |
-| **Placements** | Lists the level objects on the selected tick in hierarchy order. Incompatible movies are excluded. Uncheck a row to hide just that placement and its children. Hover over it for depth, parent and coordinates. |
+| **Symbols** | Lists the definitions for this scene and tab. Uncheck one to hide all its uses in the world. |
+| **Placements** | Lists the objects in the active tab on the selected tick in hierarchy order. Incompatible movies are excluded. Uncheck a row to hide just that placement and its children. Hover over it for depth, parent and coordinates. |
 | **Disable all of this type** | Right-click a sprite or shape in either list and tick this box to hide every copy in the scene, including copies outside the current search. Untick it to restore the copies you had visible. Individually hidden placements stay hidden. |
 | **Show matches**, **Hide matches** | Change the rows matching your search and type filter in this tab. |
 | **Reset visibility** | Clear the current scene’s symbol and placement filters. Recorded visibility still applies. |
@@ -35,7 +47,7 @@ Open **Positions → Art library**. The panel docks on the right. Drag its left 
 
 Click a row to keep its preview selected. Static shapes each have their own row and preview. If a single-frame container has a moving child, the selector above the preview lets you inspect that child inside its parent. A preview can show art that was hidden during play. Preview controls never alter the recording, its playhead or the game. Filters reset on scene change or file open.
 
-**Level artwork** is on by default. **Display → Entity labels** controls text separately for each category. Uncheck **Animal orbs**, for example, to keep their sprites visible without names. The master **Labels** switch can still hide all labels.
+**Level artwork** is on by default. **Display → Entity labels** controls text separately for each category. Uncheck **Animal orbs**, for example, to keep their sprites visible without names. Use **Hide all** or **Show all** in the same section to change all categories.
 
 ## Recording the scene
 
@@ -71,11 +83,11 @@ closed. Automatic artwork needs no Python, Java, JPEXS or external asset tool.
 | Location below the game folder | What it contains |
 |---|---|
 | `telemetry-logs\telemetry-….cctlog` | Original gameplay and RNG capture |
-| `telemetry-logs\with-artwork\telemetry-…-art.cctlog` | Shareable copy with available character sprites, backgrounds, BSPs and waypoints |
+| `telemetry-logs\with-artwork\telemetry-…-art.cctlog` | Playback copy with artwork or references to matching packs |
 | `telemetry-logs\with-artwork\telemetry-…-art.txt` | Match method, dimensions, geometry counts and any skipped scenes |
 | `telemetry-logs\telemetry-….cctlog.artwork-error.txt` | Windows error code if starting the installed helper failed |
 
-Open the **-art.cctlog** in Studio 0.6.9. **Display** controls character sprites, level artwork and geometry
+Open the **-art.cctlog** in the matching Studio version. **Display** controls character sprites, level artwork and geometry
 independently. Use **Fit level** to see the full illustration. **Session** shows
 each embedded scene's PAK digest, matching method, symbol and frame. The recipient
 only needs Studio and this file or all split parts. No PAKs are inside it.

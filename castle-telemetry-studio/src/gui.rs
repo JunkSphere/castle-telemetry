@@ -3397,11 +3397,15 @@ mod tests {
         click(&ctx,&mut app,label_pos(&out,"Shortcuts"));
         let out=draw(&mut app);
         let footer=label_pos(&out,"Save and close");
-        click(&ctx,&mut app,label_pos(&out,"Maximise"));
+        click(&ctx,&mut app,label_pos(&out,"Maximise window"));
         let out=draw(&mut app);
         let after=label_pos(&out,"Save and close");
         assert!(after.y>footer.y+50. && after.y<860.,"{footer:?} {after:?}");
-        click(&ctx,&mut app,label_pos(&out,"Restore"));
+        let restore = label_pos(&out, "Restore window size");
+        assert!(restore.x > label_pos(&out, "Defaults").x + 160.);
+        click(&ctx, &mut app, restore);
+        assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
+        assert_eq!(app.prefs.tab, 1);
         let out=draw(&mut app);
         assert!((label_pos(&out,"Save and close").y-footer.y).abs()<5.);
     }

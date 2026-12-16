@@ -1,4 +1,4 @@
-//! Independent window IDs retain the user's normal dimensions on Restore.
+//! Independent window IDs retain the user's normal dimensions when leaving the expanded view.
 use super::*;
 fn key(name: &str) -> egui::Id {
     egui::Id::unique(("large_dialog", name))
@@ -27,9 +27,9 @@ pub(super) fn fit<'a>(
 pub(super) fn button(ui: &mut egui::Ui, name: &str) {
     let active = large(ui.ctx(), name);
     if ui
-        .button(if active { "Restore" } else { "Maximise" })
+        .button(if active { "Restore window size" } else { "Maximise window" })
         .on_hover_text(if active {
-            "Return to the previous window size"
+            "Return this window to its previous size. Your settings stay unchanged."
         } else {
             "Use the whole Studio window"
         })
