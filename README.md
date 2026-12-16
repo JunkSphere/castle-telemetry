@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[0.8.2 development notes](CHANGELOG.md#082-unreleased)** · Browse colour presets with the arrow keys and press Enter to apply one. The download above points to the latest stable release.
+**[0.8.2 development notes](CHANGELOG.md#082-unreleased)** · Use Up, Down and Enter in every dropdown. The list scrolls as you move. The download above points to the latest stable release.
 
 ## Features
 
@@ -113,7 +113,9 @@ At startup, choose **Create shortcut** or tick **Don’t ask again** to skip fut
 
 Drag the edge or corner of the settings window to resize it.
 
-Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. Use **Up** and **Down** to move the highlight and **Enter** to apply a palette. The list scrolls to keep the highlight visible. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
+In any open dropdown, use **Up** and **Down** to browse. The list scrolls to keep the highlight visible. Press **Enter** to select the highlighted option or **Escape** to dismiss the list. Your selection in the list behind the dropdown stays in place.
+
+Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. This list stays open after you choose a preset so you can try several in a row. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
 
 **Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
 
