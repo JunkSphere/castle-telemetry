@@ -2,7 +2,7 @@
 
 Analyse a Castle Crashers play session tick by tick.
 
-[Features and controls](../START_HERE.md) · [Build instructions](../BUILDING.md) · [Log format](FORMAT.md)
+[Full feature list](../FEATURES.md) · [Installation and controls](../START_HERE.md) · [Build instructions](../BUILDING.md) · [Log format](FORMAT.md)
 
 ## Analysis
 
@@ -66,6 +66,8 @@ Click a marker, a label or a row in **Entities → Values**. In **E1  #40**, E1 
 
 ## Share a recording
 
+When the playback packs supply all the artwork, send the original `.cctlog` to anyone with matching packs. The local artwork cache stays on your computer. If Studio used extra game files, share the copy it created after you checked the PAK hashes. See [loading artwork](../START_HERE.md#loading-artwork) for the available choices.
+
 Open a complete `.cctlog`, set the part limit, and click **Split for sharing…**. Choose the parent folder. The tool creates a new `telemetry-parts-…` child folder. Each part is at most **19,000,000 bytes by default**, including its 128-byte header, strictly below 20 MB. The limit is configurable and saved with display settings.
 
 Send **all** `.cctpart` files. The recipient puts them together in one folder and opens any part. The viewer validates each payload and the reconstructed file hash, then reads across the parts without making a second full-size copy. Names must retain the `.cctpart` extension. Missing, duplicate, conflicting or damaged parts produce an error. Parts are not independently playable.
@@ -74,7 +76,7 @@ To split an already split session again, use the `join` command to reconstruct a
 
 ## Command-line tools
 
-Use `castle-telemetry-studio-v0.7.7.exe` instead of `./castle-telemetry-studio` on Windows. Paths with spaces need quotes. Output files/directories must not already exist.
+Use `castle-telemetry-studio-v0.7.8.exe` instead of `./castle-telemetry-studio` on Windows. Paths with spaces need quotes. Output files/directories must not already exist.
 
 ```bash
 ./castle-telemetry-studio recording.cctlog
