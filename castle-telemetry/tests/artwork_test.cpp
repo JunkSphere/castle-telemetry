@@ -55,6 +55,34 @@ int main(){
     assert(launched==L"\""+helper+L"\" --finish \""+log+L"\"");
     ct::Artwork disabled;setting=0;disabled.configure(plugins,root,L"unused");assert(!disabled.enabled());
     ct::Artwork absent;setting=1;helper.clear();absent.configure(plugins,root,L"unused");assert(!absent.enabled());
-    std::cout<<"Native artwork worker mock checks passed.\n";
+    const auto option=L"-cct-check-updates";
+    const auto game=L"castle.exe";
+    auto check=[&](const wchar_t* host,unsigned expected){
+        ct::check_updates_at_start(plugins,host);
+        assert(!args_outstanding&&launched_count==expected);
+    };
+    // A missing or old helper does not launch. Auto artwork is independent.
+    setting=0;
+    game_args={game,option};
+    check(game,1);
+    helper=plugins+L"castle-telemetry-art-v0.0.1.exe";
+    check(game,1);
+    helper=plugins+CT_ARTWORK_HELPER;
+    check(L"other.exe",1);
+    helper_attr=FILE_ATTRIBUTE_REPARSE_POINT;
+    check(game,1);
+    helper_attr=FILE_ATTRIBUTE_DIRECTORY;
+    check(game,1);
+    helper_attr=FILE_ATTRIBUTE_NORMAL;
+    game_args.clear();
+    check(game,1);
+    game_args={option};
+    check(game,1);
+    game_args={game,L"--check-updates",L"-cct-check-updates=1",L"x-cct-check-updates",L"-cct-check-updates extra"};
+    check(game,1);
+    game_args={game,L"--other",option,L"sample path",option};
+    check(L"CASTLE.EXE",2);
+    assert(launched==L"\""+helper+L"\" --check-updates");
+    std::cout<<"Native artwork and startup update worker mock checks passed.\n";
 }
 

@@ -1,5 +1,8 @@
 #include "artwork.hpp"
 #include "ct_release.h"
+#ifdef _WIN32
+#include <shellapi.h>
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
@@ -15,14 +18,18 @@ static std::wstring as_name(const char* text) {
     while(*text)out.push_back(static_cast<unsigned char>(*text++));
     return folded(out);
 }
+// Never search PATH or run an older helper from the same folder.
+static std::wstring matching_helper(const std::wstring& plugins) {
+    if(plugins.empty() || plugins.find_last_of(L"\\/")!=plugins.size()-1)return {};
+    const std::wstring file=plugins+CT_ARTWORK_HELPER;
+    const DWORD a=GetFileAttributesW(file.c_str());
+    if(a==INVALID_FILE_ATTRIBUTES||(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return {};
+    return file;
+}
 void Artwork::configure(const std::wstring& plugins,const std::wstring& game,const std::wstring& ini) {
     if(!GetPrivateProfileIntW(L"telemetry",L"auto_artwork",1,ini.c_str()))return;
-    // Pair with the helper built for this release. Never pick a different
-    // executable by wildcard if several versions have been left on disk.
-    const std::wstring helper=plugins+CT_ARTWORK_HELPER;
-    DWORD a=GetFileAttributesW(helper.c_str());
-    if(a==INVALID_FILE_ATTRIBUTES||(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return;
-    helper_=helper;
+    helper_=matching_helper(plugins);
+    if(helper_.empty())return;
     root_=game+L"data";
 }
 void Artwork::index(const std::wstring& dir,unsigned depth) {
@@ -106,17 +113,39 @@ std::string Artwork::observe(const char* scene,const char* level_path,bool (*dig
     return report(old.hash);
 }
 
-// Internal, non-exported ABI used by the compiled launch regression test.
-// Only the final, closed session is passed. No shell or inherited handles.
-extern "C" __declspec(noinline) DWORD ct_finish_artwork(const wchar_t* exe,wchar_t* line,
-                                                      bool normal,bool complete) {
-    if(!normal||!complete||!exe||!*exe)return ERROR_SUCCESS;
+// No shell expansion, handle inheritance or wait for the helper.
+static DWORD launch(const wchar_t* exe,wchar_t* line) {
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
     PROCESS_INFORMATION proc{};
     if(!CreateProcessW(exe,line,nullptr,nullptr,FALSE,CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,
                        nullptr,nullptr,&startup,&proc))return GetLastError();
     CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
     return ERROR_SUCCESS;
+}
+void check_updates_at_start(const std::wstring& plugins,const std::wstring& host) {
+    if(folded(host)!=L"castle.exe")return;
+    int count=0;
+    auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+    if(!args)return;
+    bool requested=false;
+    for(int i=1;i<count;++i){
+        if(std::wcscmp(args[i],L"-cct-check-updates")==0){requested=true;break;}
+    }
+    LocalFree(args);
+    if(!requested)return;
+    const auto exe=matching_helper(plugins);
+    if(exe.empty())return;
+    auto command=L"\""+exe+L"\" --check-updates";
+    // Optional notices are independent of the recording and its log.
+    launch(exe.c_str(),command.data());
+}
+
+// Internal, non-exported ABI used by the compiled launch regression test.
+// Only the final, closed session is passed. No shell or inherited handles.
+extern "C" __declspec(noinline) DWORD ct_finish_artwork(const wchar_t* exe,wchar_t* line,
+                                                      bool normal,bool complete) {
+    if(!normal||!complete||!exe||!*exe)return ERROR_SUCCESS;
+    return launch(exe,line);
 }
 void Artwork::finish(const std::wstring& capture,bool normal,bool complete) const {
     if(!enabled()||!normal||!complete)return;

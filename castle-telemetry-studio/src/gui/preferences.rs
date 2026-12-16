@@ -153,6 +153,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Analysis", "carry", "kill cactus finger grope"),
     ("Files", "open", "Open a recording"),
     ("Files", "recover", "Recover a recording"),
+    ("Files", "recorder", "Recording settings (INI)"),
     ("Files", "split", "Split for sharing"),
     ("Files", "extract", "Export original streams"),
     ("Files", "select", "Export selection"),
@@ -520,6 +521,11 @@ impl App {
             ui.separator();
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Save and close").clicked(){save=true;}
+                if ui.button("Recording settings (INI)…").on_hover_text("Edit what the game plugin records.").clicked(){
+                    self.prefs.open=false;
+                    self.prefs.listen=None;
+                    self.open_recorder();
+                }
                 if !self.prefs.notice.is_empty(){ui.label(&self.prefs.notice);}else{ui.weak("Changes apply immediately and persist when Studio closes.");}
             });
         });
@@ -680,6 +686,7 @@ impl App {
             let ui = &mut self.settings.ui;
             match cmd.as_str() {
                 "settings" => self.prefs.open = true,
+                "recorder" if !self.busy => self.open_recorder(),
                 "help" => self.show_help = true,
                 "updates" => self.updates.check(ctx,true),
                 "view" => ui.sidebar ^= true,
@@ -873,6 +880,9 @@ const TOGGLES: &[&str] = &[
     "player_inputs",
     "motion",
     "origin",
+    "world_grid",
+    "position_markers",
+    "view_legend",
     "artwork",
     "sky",
     "background",
@@ -923,6 +933,9 @@ impl Settings {
             "player_inputs" => self.player_inputs ^= true,
             "motion" => self.motion ^= true,
             "origin" => self.origin ^= true,
+            "world_grid" => self.world_grid ^= true,
+            "position_markers" => self.position_markers ^= true,
+            "view_legend" => self.view_legend ^= true,
             "artwork" => self.artwork ^= true,
             "sky" => self.sky ^= true,
             "background" => self.background ^= true,

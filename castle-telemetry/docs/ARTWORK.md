@@ -2,7 +2,15 @@
 
 ## Updating Studio
 
-For a viewer-only update, extract `castle-telemetry-studio-v0.6.9.exe` into a folder outside the game and launch it. Keep your installed v0.6.8 plugin and helper together. Open the existing `-art.cctlog` directly. There is no need to rebuild artwork, recapture the run or change your PAKs. For a new installation use the two matching files from the full Windows ZIP.
+Keep the recorder DLL and artwork helper from the same release together in the game’s `plugins` folder. Studio can open existing artwork recordings without the game installed.
+
+## Optional game startup check
+
+In Studio, select **Check for updates** and **Copy launch option**. In your Steam Library, right-click Castle Crashers, open **Properties**, then find **Launch Options** under **General**. Add `-cct-check-updates`, separated from any existing options by a space. Remove it to disable this check.
+
+The plugin starts its matching helper once in the background with `--check-updates`. This mode reads the public GitHub release metadata and verifies the update manifest. It sends no recordings, other launch arguments, paths or player names. It only shows a notice when a newer stable version is available. The game continues to start even if GitHub is unavailable. No installation takes place during play.
+
+This option works independently of recording, automatic artwork and Studio’s own startup check. To install an update, close the game, wait for any artwork processing to finish and select **Check for updates** in Studio.
 
 ## Enemy and boss rendering
 

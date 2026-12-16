@@ -439,13 +439,16 @@ DWORD WINAPI worker(void*) {
     LARGE_INTEGER freq;QueryPerformanceFrequency(&freq);qpc_frequency=uint64_t(freq.QuadPart);
     wchar_t path[32768];DWORD len=GetModuleFileNameW(self_module,path,32768);if(!len||len>=32768)return 1;
     std::wstring dir(path);auto slash=dir.find_last_of(L"\\/");dir=dir.substr(0,slash+1);
-    std::wstring ini=dir+L"castle-telemetry.ini";read_config(ini.c_str());
-    if(!GetPrivateProfileIntW(L"telemetry",L"enabled",1,ini.c_str()))return 0;
     // Resolve the host executable, not this DLL: a plugin can live in a subfolder.
     len=GetModuleFileNameW(nullptr,path,32768);
     if(!len||len>=32768){OutputDebugStringW(L"CastleTelemetry: cannot resolve executable path\n");return 1;}
     std::wstring exe_path(path);auto exe_slash=exe_path.find_last_of(L"\\/");
     if(exe_slash==std::wstring::npos){OutputDebugStringW(L"CastleTelemetry: executable path has no directory\n");return 1;}
+    // start_worker admits one worker per plugin. A Steam launch check is
+    // independent of capture, the artwork setting and available log space.
+    check_updates_at_start(dir,exe_path.substr(exe_slash+1));
+    std::wstring ini=dir+L"castle-telemetry.ini";read_config(ini.c_str());
+    if(!GetPrivateProfileIntW(L"telemetry",L"enabled",1,ini.c_str()))return 0;
     audio_data=exe_path.substr(0,exe_slash+1)+L"data/";
     std::wstring outdir=exe_path.substr(0,exe_slash+1)+L"telemetry-logs";
     if(!CreateDirectoryW(outdir.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS){OutputDebugStringW(L"CastleTelemetry: cannot create output directory\n");return 2;}

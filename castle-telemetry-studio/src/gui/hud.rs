@@ -190,55 +190,63 @@ pub(super) fn populate(
     (bottom, missing_tally)
 }
 
-// This text belongs to the player's world-space overlay. The number
-// displayed by the icon can differ from the current inventory quantity.
-pub(super) fn item_count(rows: &[Value], tree: &Tree, base: usize, w: &World) -> Option<Caption> {
-    let root = tree.nodes.get(base)?;
+// The overlay is part of the player's animation, separate from the MAIN
+// HUD and Studio's labels. Use only a visible native field and the owning
+// player's current stage. Never copy values from inventory or player names.
+pub(super) fn player_field(
+    w: &World,
+    tree: &Tree,
+    node: &Node,
+    line: Caption,
+    opacity: f32,
+) -> Option<Caption> {
+    if !line.direct || line.text.is_empty() || !node.visible || opacity <= 0. {
+        return None;
+    }
+    let root = tree.nodes.first()?;
     let stage = w.stage.get(usize::from(root.frame.checked_sub(1)?))?;
-    let overlay = stage.iter().find(|p| p.name == "overlay")?;
     let parent = |n: &Node| tree.nodes.get(n.parent?);
-    captions(rows, tree, "display_tree", None)
-        .into_iter()
-        .find_map(|(i, line)| {
-            if !line.direct || line.text.is_empty() {
-                return None;
-            }
-            let n = tree.nodes.get(i)?;
-            let icon = parent(n)?;
-            let select = parent(icon)?;
-            let top = parent(select)?;
-            if top.parent != Some(base)
-                || top.symbol != overlay.id
-                || top.depth != i32::from(overlay.depth) - 16384
-                || name(w, tree, select) != "itemselect"
-                || name(w, tree, icon) != "icon"
-            {
-                return None;
-            }
-            let field = if let Some(field) = w.captions.get(&n.symbol) {
-                field.clone()
-            } else {
-                // Vanilla PLAYER #305. Empty EditText metadata is missing
-                // from older exports. Match all three original placements.
-                let depth = n.depth.checked_add(16384)?;
-                if icon.symbol != 305
-                    || !matches!(
-                        (icon.frame, n.symbol, depth),
-                        (8, 297, 2) | (9, 302, 6) | (11, 304, 2)
-                    )
-                {
-                    return None;
-                }
-                artwork::FieldLabel {
-                    text: String::new(),
-                    origin: [0., 1.875],
-                    height: 32.,
-                    align: 0,
-                    colour: [0, 0, 0, 255],
-                }
-            };
-            Some(line.with_layout(&field, n, 1.))
-        })
+    let on_stage = |top: &Node| {
+        top.parent == Some(0)
+            && stage.iter().any(|p| {
+                p.name == "overlay" && p.id == top.symbol && i32::from(p.depth) - 16384 == top.depth
+            })
+    };
+    // Some exports omit the empty item counter's EditText metadata.
+    // Its three known placements still identify it on the wheel.
+    let icon = parent(node)?;
+    if icon.symbol == 305
+        && name(w, tree, icon) == "icon"
+        && name(w, tree, parent(icon)?) == "itemselect"
+        && on_stage(parent(parent(icon)?)?)
+        && matches!(
+            (icon.frame, node.symbol, node.depth.checked_add(16384)?),
+            (8, 297, 2) | (9, 302, 6) | (11, 304, 2)
+        )
+    {
+        let legacy = artwork::FieldLabel {
+            text: String::new(),
+            origin: [0., 1.875],
+            height: 32.,
+            align: 0,
+            colour: [0, 0, 0, 255],
+        };
+        return Some(line.with_layout(
+            w.captions.get(&node.symbol).unwrap_or(&legacy),
+            node,
+            opacity,
+        ));
+    }
+    // Check every parent and depth on the current frame. Matching just
+    // one symbol ID can pick another actor's field or a nested movie.
+    let field = w.captions.get(&node.symbol)?;
+    let mut child = node;
+    while child.parent? != 0 {
+        let clip = parent(child)?;
+        w.paint_info(Some(clip.symbol), clip.frame, child.depth, child.symbol)?;
+        child = clip;
+    }
+    on_stage(child).then(|| line.with_layout(field, node, opacity))
 }
 
 #[cfg(test)]
@@ -399,16 +407,14 @@ mod tests {
                     .iter()
                     .position(|n| (n.life, n.depth) == key)
                     .unwrap();
-                let (_, _, w) = dictionary(movies, &tree, base, false, Some("@player")).unwrap();
+                assert!(dictionary(movies, &tree, base, false, Some("@player")).is_some());
                 // The old log contains inventory, but no displayed value.
                 assert_eq!(session::property(player, "beefies"), Some(9.));
-                assert!(item_count(&d.records, &tree, base, w).is_none());
+                let mut before = Rendered::default();
+                browser.draw_external(&ctx, &d, cat, &tree, &settings, &mut before);
+                assert!(before.captions.is_empty());
                 for (value, expected) in [(0, "0"), (7, "7")] {
                     d.records.push(json!({"event":"display_text","tree":"display_tree","node":627,"native_text":expected,"numeric_text":value}));
-                    assert_eq!(
-                        item_count(&d.records, &tree, base, w).unwrap().text,
-                        expected
-                    );
                     let mut rendered = Rendered::default();
                     browser.draw_external(&ctx, &d, cat, &tree, &settings, &mut rendered);
                     assert_eq!(

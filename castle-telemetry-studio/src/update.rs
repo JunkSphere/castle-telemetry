@@ -514,6 +514,7 @@ fn legacy_matches(p: &Path, expected: &str) -> Result<bool> {
 pub struct Applied {
     pub restart: Option<PathBuf>,
     pub backups: Vec<PathBuf>,
+    pub leftovers: Vec<PathBuf>,
 }
 type Stage = (Change, tempfile::NamedTempFile);
 fn game_closed() -> Result<()> {
@@ -588,6 +589,16 @@ impl Plan {
         &self,
         net: &impl Source,
         cancel: &AtomicBool,
+        progress: impl FnMut(String),
+    ) -> Result<Applied> {
+        self.apply_with_backups(net, cancel, false, progress)
+    }
+
+    pub fn apply_with_backups(
+        &self,
+        net: &impl Source,
+        cancel: &AtomicBool,
+        keep_backups: bool,
         mut progress: impl FnMut(String),
     ) -> Result<Applied> {
         game_closed()?;
@@ -688,10 +699,106 @@ impl Plan {
             }
         }
         progress("Installing verified files. Please keep Studio open.".to_string());
-        commit(staged)
+        commit(staged, keep_backups)
     }
 }
-fn commit(staged: Vec<Stage>) -> Result<Applied> {
+
+const TEMP_PREFIX: &str = ".ct-rollback-";
+const STUDIO_BACKUP: &str = "previous-studio.bak";
+const COMPLETED: &str = "installed.json";
+
+/// A running Windows executable can be renamed but still deny deletion.
+/// Only a successful installation may leave this receipt for the new Studio.
+/// No paths are supplied by the receipt.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    previous: String,
+    installed: String,
+    sha256: String,
+}
+
+fn defer_studio_cleanup(dir: &Path, new: &Path) -> Result<()> {
+    let [a, b, c] = component(new, "castle-telemetry-studio-v", ".exe")
+        .context("Unexpected Studio filename")?;
+    real(dir, true)?;
+    let old = dir.join(STUDIO_BACKUP);
+    real(&old, false)?;
+    let receipt = Receipt {
+        previous: PRODUCT.to_string(),
+        installed: format!("{a}.{b}.{c}"),
+        sha256: file_hash(&old)?,
+    };
+    let mut marker = File::create_new(dir.join(COMPLETED))?;
+    marker.write_all(&serde_json::to_vec(&receipt)?)?;
+    marker.sync_all()?;
+    Ok(())
+}
+
+fn cleanup_completed(dir: &Path, current: &str) -> Result<()> {
+    ensure!(
+        dir.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.starts_with(TEMP_PREFIX)),
+        "Unknown temporary directory"
+    );
+    real(dir, true)?;
+    let marker = dir.join(COMPLETED);
+    let old = dir.join(STUDIO_BACKUP);
+    real(&marker, false)?;
+    real(&old, false)?;
+    ensure!(
+        fs::read_dir(dir)?.count() == 2,
+        "Unexpected files in temporary directory"
+    );
+    let receipt: Receipt = serde_json::from_reader(File::open(&marker)?.take(1024))?;
+    ensure!(
+        receipt.installed == current
+            && version(&receipt.previous)? < version(current)?
+            && file_hash(&old)? == receipt.sha256,
+        "Unrecognised temporary copy"
+    );
+    fs::remove_file(&old)?;
+    fs::remove_file(&marker)?;
+    fs::remove_dir(dir)?;
+    Ok(())
+}
+
+/// Never recursively remove an update directory. An interrupted update may
+/// still hold the only copy of a previous installation.
+pub fn cleanup_after_restart() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if component(&exe, "castle-telemetry-studio-v", ".exe") != version(PRODUCT).ok() {
+        return;
+    }
+    let Some(root) = exe.parent() else { return };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX) {
+            continue;
+        }
+        // The launching Studio may still be releasing the old image.
+        let path = entry.path();
+        for delay in [0, 300, 1500] {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            let Err(e) = cleanup_completed(&path, PRODUCT) else {
+                break;
+            };
+            if !e.downcast_ref::<io::Error>().is_some_and(|e| {
+                e.kind() == io::ErrorKind::PermissionDenied
+                    || matches!(e.raw_os_error(), Some(32 | 33))
+            }) {
+                break;
+            }
+        }
+    }
+}
+
+fn commit(staged: Vec<Stage>, keep_backups: bool) -> Result<Applied> {
     use std::collections::BTreeMap;
     let mut backups = BTreeMap::<PathBuf, PathBuf>::new();
     let mut journal = Vec::<(PathBuf, Option<(PathBuf, PathBuf)>, bool)>::new();
@@ -710,21 +817,34 @@ fn commit(staged: Vec<Stage>) -> Result<Applied> {
             let saved = if let Some(old) = c.old {
                 real(&old, false)?;
                 if !backups.contains_key(&c.backup_root) {
-                    let dir = c.backup_root.join("telemetry-update-backups");
-                    if !present(&dir)? {
-                        fs::create_dir(&dir)?
-                    }
-                    real(&dir, true)?;
-                    let tmp = tempfile::Builder::new()
-                        .prefix(&format!("v{PRODUCT}-"))
-                        .tempdir_in(dir)?;
+                    real(&c.backup_root, true)?;
+                    let tmp = if keep_backups {
+                        let dir = c.backup_root.join("telemetry-update-backups");
+                        if !present(&dir)? {
+                            fs::create_dir(&dir)?
+                        }
+                        real(&dir, true)?;
+                        tempfile::Builder::new()
+                            .prefix(&format!("v{PRODUCT}-"))
+                            .tempdir_in(dir)?
+                    } else {
+                        tempfile::Builder::new()
+                            .prefix(TEMP_PREFIX)
+                            .tempdir_in(&c.backup_root)?
+                    };
+                    // Take ownership now, before moving originals. A failed
+                    // restoration must leave recoverable files on disk.
                     backups.insert(c.backup_root.clone(), tmp.keep());
                 }
-                let backup = backups[&c.backup_root].join(format!(
-                    "{}-{}.bak",
-                    journal.len(),
-                    old.file_name().unwrap().to_string_lossy()
-                ));
+                let backup = if c.entry.kind == Kind::Studio && !keep_backups {
+                    backups[&c.backup_root].join(STUDIO_BACKUP)
+                } else {
+                    backups[&c.backup_root].join(format!(
+                        "{}-{}.bak",
+                        journal.len(),
+                        old.file_name().unwrap().to_string_lossy()
+                    ))
+                };
                 fs::rename(&old, &backup).with_context(|| {
                     format!(
                         "Cannot move {} to backup. Close other copies or update manually.",
@@ -758,14 +878,45 @@ fn commit(staged: Vec<Stage>) -> Result<Applied> {
                 trouble.push(backup)
             }
         }
+        for dir in backups.values() {
+            // Only succeeds for an empty directory.
+            let _ = fs::remove_dir(dir);
+        }
         if !trouble.is_empty() {
             bail!("{e:#}. Rollback needs attention. Check {trouble:?}")
         }
         return Err(e.context("Installation stopped. Earlier files restored"));
     }
+    let mut leftovers = vec![];
+    if !keep_backups {
+        let mut deferred = None;
+        for (path, saved, _) in journal {
+            let Some((_, old)) = saved else { continue };
+            if fs::remove_file(&old).is_err() {
+                if restart.as_ref() == Some(&path)
+                    && let Some(dir) = old.parent()
+                    && defer_studio_cleanup(dir, &path).is_ok()
+                {
+                    deferred = Some(dir.to_path_buf());
+                } else {
+                    leftovers.push(old);
+                }
+            }
+        }
+        for dir in backups.values() {
+            if Some(dir) != deferred.as_ref()
+                && fs::remove_dir(dir).is_err()
+                && !leftovers.iter().any(|p| p.parent() == Some(dir))
+            {
+                leftovers.push(dir.clone());
+            }
+        }
+        backups.clear();
+    }
     Ok(Applied {
         restart,
         backups: backups.into_values().collect(),
+        leftovers,
     })
 }
 

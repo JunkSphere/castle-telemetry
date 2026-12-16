@@ -127,6 +127,20 @@ fn unrecorded_fade(stem: &str, w: &World, tree: &Tree, n: &Node, label: &str) ->
             })
 }
 
+// Display text references the original index in its own tree. Screen
+// nodes retain that ordinal through nested movie loaders. Actor nodes
+// keep their world depth, so resolve them from the original subtree base.
+pub(super) enum MovieText<'a> {
+    Screen {
+        scenes: &'a [assets::Scene],
+        lines: &'a mut BTreeMap<usize, Caption>,
+    },
+    Player {
+        lines: &'a mut BTreeMap<usize, Caption>,
+        output: &'a mut Vec<Caption>,
+    },
+}
+
 impl Browser {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn movie_layers(
@@ -140,13 +154,16 @@ impl Browser {
         depth: u8,
         sky: bool,
         movie: Option<&str>,
-        screen_scenes: Option<&[assets::Scene]>,
+        mut text: Option<&mut MovieText<'_>>,
     ) -> bool {
         if depth >= 8 {
             return false;
         }
         let Some((slot, stem, w)) = dictionary(movies, source, base, sky, movie).or_else(|| {
-            let scenes = screen_scenes?;
+            let MovieText::Screen { scenes, .. } = text.as_deref()? else {
+                return None;
+            };
+            let scenes = *scenes;
             if movie.is_some() || sky {
                 return None;
             }
@@ -205,9 +222,53 @@ impl Browser {
         for (i, n) in tree.nodes.iter().enumerate().skip(1) {
             let Some(p) = n.parent else { continue };
             let label = name(w, &tree, n);
+            let ink = &plan.info[i];
+            shown[i] = shown[p]
+                && n.visible
+                && !unrecorded_fade(stem, w, &tree, n, label)
+                && (settings.vignettes || !label.to_ascii_lowercase().contains("vignette"));
+            // Resolve native text only in its owning movie. A nested PAK
+            // can reuse the very same symbol number for unrelated content.
+            // Text currently has no clip-path renderer, so hide masked text.
+            if !n.clip
+                && let Some(fields) = text.as_deref_mut()
+            {
+                let visible =
+                    shown[i] && ink.stencil.is_none() && ink.masks.is_empty() && ink.opacity > 0.;
+                match fields {
+                    MovieText::Screen { lines, .. } => {
+                        let key = n.order as usize;
+                        if let Some(line) = lines.get_mut(&key) {
+                            if !visible {
+                                lines.remove(&key);
+                            } else if !ink.external
+                                && (line.style.is_none() || n.colour_sampled)
+                                && let Some(field) = w.captions.get(&n.symbol)
+                            {
+                                line.apply_layout(field, n, ink.opacity);
+                            }
+                            shown[i] = false;
+                            continue;
+                        }
+                    }
+                    MovieText::Player { lines, output } if depth == 0 => {
+                        if let Some(line) = lines.remove(&(base + i)) {
+                            if visible
+                                && !ink.external
+                                && let Some(caption) =
+                                    hud::player_field(w, &tree, n, line, ink.opacity)
+                            {
+                                output.push(caption);
+                            }
+                            shown[i] = false;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             // The authored HUD name and its shadow contain width gauges
-            // (e.g. fifteen Ms). A real display_text row is rendered by
-            // captions() above the movie. Never draw a stand-in identity.
+            // (e.g. fifteen Ms). Never draw a stand-in identity.
             if !n.clip
                 && (label.eq_ignore_ascii_case("gamertag")
                     || label.eq_ignore_ascii_case("gamertagbg")
@@ -216,14 +277,9 @@ impl Browser {
                 shown[i] = false;
                 continue;
             }
-            shown[i] = shown[p]
-                && n.visible
-                && !unrecorded_fade(stem, w, &tree, n, label)
-                && (settings.vignettes || !label.to_ascii_lowercase().contains("vignette"));
             if !shown[i] {
                 continue;
             }
-            let ink = &plan.info[i];
             if ink.external {
                 if n.clip && !plan.info[p].external {
                     complete &= self.movie_layers(
@@ -236,7 +292,7 @@ impl Browser {
                         depth + 1,
                         false,
                         None,
-                        screen_scenes,
+                        text.as_deref_mut(),
                     );
                 }
                 continue;
@@ -296,6 +352,12 @@ impl Browser {
         let Ok(Some(mut tree)) = Tree::read_stream(&d.records, "screen_tree") else {
             return screen;
         };
+        // The screen stream is preorder. World actor depths group a
+        // whole branch together, so they cannot order nested HUD text
+        // relative to a later fade. Keep this change local to screen_tree.
+        for (i, node) in tree.nodes.iter_mut().enumerate() {
+            node.order = i as i64;
+        }
         let movies = &bundle.manifest.movies;
         let root_movie = dictionary(movies, &tree, 0, false, None);
         let mut lines = captions(
@@ -304,27 +366,10 @@ impl Browser {
             "screen_tree",
             Some(&bundle.manifest.field_strings),
         );
-        let layout = if lines.is_empty() {
-            None
-        } else {
-            root_movie.map(|(_, _, w)| Plan::build(w, &tree, &[]))
-        };
         if screen.gameplay
             && let Some((_, "main", w)) = root_movie
         {
             (screen.hud_text_bottom, screen.missing_tally) = hud::populate(&tree, w, &mut lines);
-        }
-        for (idx, mut line) in lines {
-            if (line.style.is_none() || tree.nodes[idx].colour_sampled)
-                && let Some((_, _, w)) = root_movie
-                && let Some(field) = w.captions.get(&tree.nodes[idx].symbol)
-                && let Some(ink) = layout.as_ref().map(|plan| &plan.info[idx])
-                && !ink.external
-            {
-                line = line.with_layout(field, &tree.nodes[idx], ink.opacity);
-            }
-            tree.nodes[idx].visible = false;
-            screen.captions.push(line);
         }
         let get = |key| {
             d.records
@@ -335,7 +380,13 @@ impl Browser {
         };
         if let Some((w, h)) = get("GAME_WIDTH").zip(get("GAME_HEIGHT")) {
             screen.size = [w, h];
-            if !screen.gameplay {
+            // A loading fade may be much larger than the viewport.
+            if !screen.gameplay
+                || (screen.bounds.is_none()
+                    && d.records.iter().any(|v| {
+                        v["event"] == "tick_end" && crate::gui::capture_details::loading(v)
+                    }))
+            {
                 screen.bounds = Some([0., w, 0., h]);
             }
         } else if let Some([l, r, t, b]) = bounds {
@@ -346,6 +397,10 @@ impl Browser {
             &[][..]
         } else {
             bundle.manifest.scenes.as_slice()
+        };
+        let mut text = MovieText::Screen {
+            scenes,
+            lines: &mut lines,
         };
         if root_movie.is_some() {
             self.movie_layers(
@@ -358,7 +413,7 @@ impl Browser {
                 0,
                 false,
                 None,
-                Some(scenes),
+                Some(&mut text),
             );
         } else {
             // A loader may be attached to an outer shell with no available symbols.
@@ -378,10 +433,11 @@ impl Browser {
                     0,
                     false,
                     None,
-                    Some(scenes),
+                    Some(&mut text),
                 );
             }
         }
+        screen.captions = lines.into_values().collect();
         if screen.bounds.is_none() && !screen.layers.is_empty() {
             let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
             for layer in &screen.layers {
@@ -432,7 +488,13 @@ impl Screen {
             }
         };
         let first_hud = obstacles.len();
+        // Interleave text and art. Later layers, including translucent
+        // fades, must composite over the earlier text and its shadow.
+        let mut captions = self.captions.as_slice();
         for layer in &self.layers {
+            for line in before_layer(&mut captions, layer.depth) {
+                line.draw(&clip, &project);
+            }
             layer.draw(&clip, &project);
             // The tally is screen-space. Protect its actual visible
             // parchment and icons from world-space entity labels.
@@ -443,7 +505,7 @@ impl Screen {
                 }
             }
         }
-        for line in &self.captions {
+        for line in captions {
             line.draw(&clip, &project)
         }
         if s.gameplay_only || !self.gameplay || !s.hud_values || !s.hud || rect.width() < 150. {
@@ -565,6 +627,7 @@ impl Browser {
         {
             return;
         }
+        let mut player_fields = None;
         let mut roots = BTreeMap::new();
         for (i, n) in tree
             .nodes
@@ -621,6 +684,17 @@ impl Browser {
                 continue;
             }
             let mut layers = Vec::new();
+            let mut overlay = Vec::new();
+            let mut text = (s.players
+                && v["role"] == "player"
+                && v["display_visible"] != false
+                && v["properties"]["active"]["value"] != false
+                && v["properties"]["active"]["value"] != 0)
+                .then(|| MovieText::Player {
+                    lines: player_fields
+                        .get_or_insert_with(|| captions(&d.records, tree, "display_tree", None)),
+                    output: &mut overlay,
+                });
             let complete = self.movie_layers(
                 ctx,
                 tree,
@@ -631,20 +705,12 @@ impl Browser {
                 0,
                 false,
                 Some(&movie),
-                None,
+                text.as_mut(),
             );
             // A verified branch can contain just transparent zones during a
             // death flash. Preserve the blank rather than drawing a marker.
             if complete || !layers.is_empty() {
-                if s.players
-                    && v["role"] == "player"
-                    && v["display_visible"] != false
-                    && v["properties"]["active"]["value"] != false
-                    && v["properties"]["active"]["value"] != 0
-                    && let Some(line) = hud::item_count(&d.records, tree, i, &movies[&movie])
-                {
-                    result.captions.push(line);
-                }
+                result.captions.extend(overlay);
                 result.actors.insert(key, layers);
             }
         }
@@ -763,18 +829,37 @@ impl Browser {
 // Screen and level text share the same placement numbering as their tree.
 // Missing, truncated or unreadable cells must not erase an authored glyph.
 pub(in crate::gui) struct Caption {
+    order: i64,
     direct: bool,
     at: [f64; 2],
     text: String,
     size: f64,
     style: Option<(Align2, Color32)>,
 }
+fn before_layer<'a>(rest: &mut &'a [Caption], depth: i64) -> &'a [Caption] {
+    let mut count = 0;
+    while rest.get(count).is_some_and(|line| line.order < depth) {
+        count += 1;
+    }
+    let (before, after) = rest.split_at(count);
+    *rest = after;
+    before
+}
 impl Caption {
-    pub(super) fn with_layout(self, field: &artwork::FieldLabel, n: &Node, opacity: f32) -> Self {
-        let mut layout = Self::literal(field, n, opacity);
-        layout.text = self.text;
-        layout.direct = self.direct;
-        layout
+    fn apply_layout(&mut self, field: &artwork::FieldLabel, n: &Node, opacity: f32) {
+        let layout = Self::literal(field, n, opacity);
+        self.at = layout.at;
+        self.size = layout.size;
+        self.style = layout.style;
+    }
+    pub(super) fn with_layout(
+        mut self,
+        field: &artwork::FieldLabel,
+        n: &Node,
+        opacity: f32,
+    ) -> Self {
+        self.apply_layout(field, n, opacity);
+        self
     }
     pub(super) fn literal(field: &artwork::FieldLabel, n: &Node, opacity: f32) -> Self {
         let [a, b, c, d, x, y] = n.matrix;
@@ -798,6 +883,7 @@ impl Caption {
             (alpha as f32 * opacity.clamp(0., 1.)) as u8,
         );
         Self {
+            order: n.order,
             at: [a * u + c * v + x, b * u + d * v + y],
             direct: false,
             text: field.text.clone(),
@@ -913,6 +999,7 @@ pub(super) fn captions(
             lines.insert(
                 index,
                 Caption {
+                    order: node.order,
                     direct,
                     at: [x, y],
                     text,
@@ -958,6 +1045,272 @@ mod capture_tests {
             key: 0,
             level: 0,
         }
+    }
+
+    #[test]
+    fn screen_text_stays_between_earlier_and_later_layers() {
+        let mut tree = Tree::default();
+        let mut rows = vec![];
+        for (i, order) in [10, 11, 42].into_iter().enumerate() {
+            tree.nodes.push(Node {
+                order,
+                ..sample_node()
+            });
+            rows.push(
+                serde_json::json!({"event":"display_text","tree":"screen_tree",
+                "node":i,"native_text":"observed"}),
+            );
+        }
+        rows.reverse();
+        let lines: Vec<_> = captions(&rows, &tree, "screen_tree", None)
+            .into_values()
+            .collect();
+        let mut rest = lines.as_slice();
+        assert!(before_layer(&mut rest, 9).is_empty());
+        let covered = before_layer(&mut rest, 21);
+        assert_eq!(covered.len(), 2);
+        assert_eq!((covered[0].order, covered[1].order), (10, 11));
+        assert!(before_layer(&mut rest, 23).is_empty());
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].order, 42);
+    }
+
+    #[test]
+    fn shared_player_symbols_do_not_mix_names_or_fall_back_to_templates() {
+        let placement = |id, depth, label: &str, mask| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "depth": depth, "name": label, "mask": mask,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "tint": {"multiplier": [1, 1, 1, 1], "offset": [0, 0, 0, 0]}
+            }))
+            .unwrap()
+        };
+        let mut w = World::default();
+        w.stage.push(vec![placement(11, 9, "overlay", 0)]);
+        w.clips
+            .insert(11, vec![vec![placement(12, 3, "nameoverlay", 0)]]);
+        w.clips.insert(12, vec![vec![placement(13, 4, "name", 0)]]);
+        w.captions.insert(
+            13,
+            artwork::FieldLabel {
+                text: "template".into(),
+                origin: [1., 2.],
+                height: 23.,
+                align: 2,
+                colour: [255; 4],
+            },
+        );
+        let mut tree = Tree::default();
+        tree.nodes.push(Node {
+            clip: true,
+            ..sample_node()
+        });
+        let mut rows = Vec::new();
+        for (base, value) in [(1usize, "One"), (6, "Two")] {
+            for (parent, symbol, depth, level) in [
+                (0, 0, 0, 1),
+                (base, 11, 9, 2),
+                (base + 1, 12, 3, 3),
+                (base + 2, 20, 2, 4),
+                (base + 2, 13, 4, 4),
+            ] {
+                tree.nodes.push(Node {
+                    parent: Some(parent),
+                    symbol,
+                    depth: depth - 16384,
+                    level,
+                    frame: 1,
+                    total: 1,
+                    clip: symbol < 13,
+                    ..sample_node()
+                });
+            }
+            rows.push(serde_json::json!({"event":"display_text","tree":"display_tree","node":base+4,"native_text":value, "text":{"status":"ok","string_status":1,"value":"stale"}}));
+        }
+        let mut movies = BTreeMap::from([("@player".to_string(), w)]);
+        let render = |records: &[Value], tree: &Tree, movies: &BTreeMap<String, World>| {
+            let mut browser = Browser::default();
+            let mut lines = captions(records, tree, "display_tree", None);
+            let mut result = Vec::new();
+            for base in [1, 6] {
+                let mut fields = MovieText::Player {
+                    lines: &mut lines,
+                    output: &mut result,
+                };
+                browser.movie_layers(
+                    &egui::Context::default(),
+                    tree,
+                    base,
+                    movies,
+                    &Settings::default(),
+                    &mut Vec::new(),
+                    0,
+                    false,
+                    Some("@player"),
+                    Some(&mut fields),
+                );
+            }
+            result
+        };
+        let text = render(&rows, &tree, &movies);
+        assert_eq!(text.len(), 2);
+        assert_eq!(text[0].text, "One");
+        assert_eq!(text[1].text, "Two");
+        assert_eq!(text[1].style, Some((Align2::CENTER_TOP, Color32::WHITE)));
+        movies
+            .get_mut("@player")
+            .unwrap()
+            .clips
+            .get_mut(&12)
+            .unwrap()[0]
+            .insert(0, placement(20, 2, "mask", 4));
+        assert!(render(&rows, &tree, &movies).is_empty());
+        movies
+            .get_mut("@player")
+            .unwrap()
+            .clips
+            .get_mut(&12)
+            .unwrap()[0]
+            .remove(0);
+        rows[0]["native_text"] = Value::Null;
+        tree.nodes[10].visible = false;
+        assert!(render(&rows, &tree, &movies).is_empty());
+        tree.nodes[10].visible = true;
+        tree.nodes[8].depth += 1;
+        assert!(render(&rows, &tree, &movies).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires CT_FADE_SESSION with lobby and MAIN"]
+    fn lobby_uses_local_text_fields_under_the_main_loader() {
+        let path = std::env::var_os("CT_FADE_SESSION").unwrap();
+        let mut session = session::Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let i = info
+            .ticks
+            .iter()
+            .position(|t| t.context == 10 && t.tick == 83)
+            .unwrap();
+        let d = session.detail(i).unwrap();
+        let screen = Browser::default().screen(
+            &egui::Context::default(),
+            &d,
+            info.assets.as_deref(),
+            &Settings::default(),
+            None,
+            false,
+        );
+        for (order, x, height, align) in [
+            (26, 324.24, 21.91, Align2::CENTER_TOP),
+            (38, 527.53, 21.91, Align2::CENTER_TOP),
+            (48, 725.47, 21.91, Align2::CENTER_TOP),
+            (71, 161.21, 17.53, Align2::RIGHT_TOP),
+            (73, 124.85, 19.18, Align2::CENTER_TOP),
+            (428, 425.53, 24.54, Align2::CENTER_TOP),
+        ] {
+            let field = screen.captions.iter().find(|c| c.order == order).unwrap();
+            assert_eq!(field.style.unwrap().0, align, "node {order}");
+            assert!(
+                (field.at[0] - x).abs() < 0.1 && (field.size - height).abs() < 0.1,
+                "node {order} at {:?} height {}",
+                field.at,
+                field.size
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CT_FADE_SESSION with a player name above the arrow"]
+    fn player_arrow_uses_two_recorded_fields_without_annotations() {
+        let path = std::env::var_os("CT_FADE_SESSION").unwrap();
+        let mut session = session::Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let i = info
+            .ticks
+            .iter()
+            .position(|t| t.context == 10 && t.tick == 752)
+            .unwrap();
+        let mut d = session.detail(i).unwrap();
+        let cat = info.assets.as_deref().unwrap();
+        let tree = Tree::read(&d.records).unwrap().unwrap();
+        let mut browser = Browser::default();
+        let ctx = egui::Context::default();
+        let mut render = |detail: &Detail, settings: &Settings| {
+            let mut drawn = Rendered::default();
+            browser.draw_external(&ctx, detail, cat, &tree, settings, &mut drawn);
+            drawn.captions
+        };
+        let mut settings = Settings::default();
+        settings.hide_labels = true;
+        let lines = render(&d, &settings);
+        assert_eq!(lines.len(), 2);
+        for (k, rgb) in [Color32::BLACK, Color32::from_rgb(255, 172, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let row = d
+                .records
+                .iter()
+                .find(|v| {
+                    v["event"] == "display_text"
+                        && v["tree"] == "display_tree"
+                        && v["node"] == 1064 + k
+                })
+                .unwrap();
+            assert!(!lines[k].text.is_empty());
+            assert_eq!(lines[k].text, row["native_text"]);
+            assert_eq!(lines[k].style, Some((Align2::CENTER_TOP, rgb)));
+        }
+        assert!((lines[0].at[0] + 1. - lines[1].at[0]).abs() < 0.05);
+        assert!((lines[0].at[1] - 2. - lines[1].at[1]).abs() < 0.05);
+        settings.players = false;
+        assert!(render(&d, &settings).is_empty());
+        settings.players = true;
+        for v in &mut d.records {
+            if v["event"] == "display_text" && v["tree"] == "display_tree" {
+                v["native_text"] = Value::Null;
+            }
+        }
+        assert!(render(&d, &settings).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires CT_FADE_SESSION with a level transition"]
+    fn screen_fade_covers_hud_during_level_transition() {
+        let path = std::env::var_os("CT_FADE_SESSION").unwrap();
+        let mut session = session::Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let cat = info.assets.as_deref().unwrap();
+        let ctx = egui::Context::default();
+        let mut browser = Browser::default();
+        let settings = Settings::default();
+        let i = info
+            .ticks
+            .iter()
+            .position(|t| t.context == 10 && t.tick == 692)
+            .unwrap();
+        let d = session.detail(i).unwrap();
+        let screen = browser.screen(&ctx, &d, Some(cat), &settings, None, true);
+        assert_eq!(screen.bounds, Some([0., 848., 0., 480.]));
+        assert!(
+            screen
+                .layers
+                .windows(2)
+                .all(|pair| pair[0].depth <= pair[1].depth)
+        );
+        let fade = screen
+            .layers
+            .iter()
+            .find(|layer| layer.depth == 146)
+            .unwrap();
+        assert_eq!(fade.rgb, Color32::BLACK);
+        assert!(fade.opacity > 0.99);
+        let mut rest = screen.captions.as_slice();
+        let covered = before_layer(&mut rest, fade.depth);
+        for i in [87, 88, 90, 91, 93] {
+            assert!(covered.iter().any(|c| c.order == i && !c.text.is_empty()));
+        }
+        assert!(rest.iter().all(|line| line.order > fade.depth));
     }
 
     #[test]

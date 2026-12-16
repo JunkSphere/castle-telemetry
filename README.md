@@ -1,6 +1,6 @@
 # Castle Telemetry
 
-**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.5 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
+**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.6 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
 
 Analyse a Castle Crashers play session tick by tick.
 
@@ -15,19 +15,29 @@ The Windows ZIP contains Studio, the recorder, the artwork helper and nine resou
 - **Analysis** — Damage, DPS, healing, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.
 - **Resource packs** — Mod detection, sprite previews and optional sound playback.
 - **File tools** — Artwork generation, interrupted log recovery, selection export, compact copies and file splitting.
-- **Settings** — Keyboard shortcuts, colours, overlay styles, layout and shareable profiles.
-- **Updates** — Manual checks and optional startup checks. Downloads require approval.
+- **Settings** — Recorder INI editor, keyboard shortcuts, colours, overlay styles, layout and shareable profiles.
+- **Updates** — Manual checks and optional checks when Studio or Castle Crashers starts. Downloads require approval.
 
 ## Installation
 
 1. Extract the Windows ZIP to a writable folder. Keep `resource_packs` beside Studio.
 2. For recording, close Castle Crashers. With **cc-plugins** installed, copy both files from `plugins` into `CastleCrashers\plugins`. Leave the loader and any other plugins in place.
 3. Play and exit normally. The recorder closes the log and starts the artwork helper. Studio can stay closed. Keep the same mod installed until the helper finishes.
-4. Open `castle-telemetry-studio-v0.7.5.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
+4. Open `castle-telemetry-studio-v0.7.6.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
 
 The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You only need Studio and its packs to inspect an existing artwork recording.
 
-## Resource packs in 0.7.5
+## Recording settings
+
+Open **File → Recording settings (INI)** in Studio. You can do this without opening a log. Check the path at the top. If necessary, choose the Castle Crashers game folder to load its installed INI or create one beside the recorder.
+
+- **Standard rules** lists all 48 settings. Search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
+- **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. Each list accepts up to 16 names. Automatic discovery already looks for direct actor fields outside the list.
+- **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
+
+Use **Save as** to create a separate file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
+
+## Resource packs in 0.7.6
 
 All mod packs reuse matching artwork and audio from Vanilla. The pack builder checks each resource against Vanilla and compares the bytes before omitting a duplicate. Keep Vanilla installed alongside your mod packs.
 

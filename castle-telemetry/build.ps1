@@ -30,7 +30,7 @@ foreach ($s in @('src/observer.cpp','src/worker.cpp','src/proxy.cpp','src/rng.cp
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed: $s" }
 }
 $objects = @('safe_read','buffer','hook','trampoline','hde32','observer','worker','proxy','rng','shutdown','log_sink','artwork','zstd','plugin-version') | ForEach-Object { 'build/' + $_ + '.o' }
-& $cxx -shared -static -g @objects src/dinput8.def '-Wl,--kill-at' '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,-Map,bin/dinput8.map' -lbcrypt -lole32 -o bin/dinput8.dll
+& $cxx -shared -static -g @objects src/dinput8.def '-Wl,--kill-at' '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,-Map,bin/dinput8.map' -lbcrypt -lole32 -lshell32 -o bin/dinput8.dll
 if ($LASTEXITCODE -ne 0) { throw 'Link failed' }
 & (Join-Path $LlvmMingw 'bin/llvm-objcopy.exe') --only-keep-debug bin/dinput8.dll bin/dinput8.dll.debug
 if ($LASTEXITCODE -ne 0) { throw 'Debug extraction failed' }

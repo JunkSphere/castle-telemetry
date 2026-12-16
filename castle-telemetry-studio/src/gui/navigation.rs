@@ -12,7 +12,7 @@ impl App {
     fn menu_action(&self, ui: &mut egui::Ui, cmd: &str, label: &str, hint: &str) -> bool {
         let ok = !self.busy
             && match cmd {
-                "open" | "recover" => true,
+                "open" | "recover" | "recorder" => true,
                 "auto" => self
                     .info
                     .as_ref()
@@ -33,6 +33,11 @@ impl App {
             false
         }
     }
+    pub(super) fn open_recorder(&mut self) {
+        self.playing = false;
+        self.held = None;
+        self.recorder.launch(self.updates.game_plugins());
+    }
     fn file_action(&mut self, cmd: &str) {
         if self.busy {
             return;
@@ -44,11 +49,15 @@ impl App {
                 .as_millis()
         };
         match cmd {
+            "recorder" => self.open_recorder(),
             "open" => {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Telemetry", &["cctlog", "cctpart", "jsonl"])
-                    .pick_file()
-                {
+                let mut picker = rfd::FileDialog::new()
+                    .set_title("Open recording")
+                    .add_filter("Telemetry", &["cctlog", "cctpart", "jsonl"]);
+                if let Some(folder) = recording_folder::initial(self.updates.game_plugins(), false) {
+                    picker = picker.set_directory(folder);
+                }
+                if let Some(p) = picker.pick_file() {
                     self.open(p)
                 }
             }
@@ -145,6 +154,10 @@ impl App {
                         if self.menu_action(ui, key, name, why) {
                             action = Some(key)
                         }
+                    }
+                    ui.separator();
+                    if self.menu_action(ui,"recorder","Recording settings (INI)…","Create or edit the game plugin's INI and see all default rules.") {
+                        action=Some("recorder");
                     }
                     ui.separator();
                     ui.strong("Recording artwork");

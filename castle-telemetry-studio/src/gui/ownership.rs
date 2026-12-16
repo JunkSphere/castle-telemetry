@@ -85,6 +85,93 @@ pub(super) struct Plan {
     pub actors: BTreeSet<ActorKey>,
     pub external: usize,
 }
+
+// Some animated stage clips report one more frame at runtime than their
+// dictionary contains. Only trust the local movie if the stage placement
+// and the observed children identify the same artwork. This check never
+// changes the sampled playhead or substitutes an authored transform.
+fn verified_stage_frame(w: &World, tree: &Tree, i: usize) -> bool {
+    let n = &tree.nodes[i];
+    let root = &tree.nodes[0];
+    if n.parent != Some(0)
+        || root.game
+        || root.frame == 0
+        || n.frame == 0
+        || root.total as usize != w.stage.len()
+        || n.total < 3
+    {
+        return false;
+    }
+    let Some(clip) = w.clips.get(&n.symbol) else {
+        return false;
+    };
+    if clip.len() + 1 != usize::from(n.total)
+        || w.paint_info(None, root.frame, n.depth, n.symbol).is_none()
+    {
+        return false;
+    }
+    let Some(relative) = inv(n.matrix) else {
+        return false;
+    };
+    let mut children = tree.nodes[i + 1..]
+        .iter()
+        .take_while(|v| v.level > n.level)
+        .filter(|v| v.parent == Some(i));
+    let Some(page) = clip.get(usize::from(n.frame - 1)) else {
+        // The extra terminal sample has no authored frame. Only admit a
+        // single child whose slot, identity and neutral paint are constant
+        // across the entire movie. Its recorded matrix supplies the position.
+        let Some(v) = children.next() else {
+            return false;
+        };
+        return n.frame == n.total
+            && children.next().is_none()
+            && v.clip
+            && w.clips
+                .get(&v.symbol)
+                .is_some_and(|c| c.len() == usize::from(v.total))
+            && clip.iter().enumerate().all(|(j, page)| {
+                page.len() == 1
+                    && w.paint_info(Some(n.symbol), j as u16 + 1, v.depth, v.symbol)
+                        .is_some_and(|(end, alpha, colour)| {
+                            end == -16384
+                                && alpha == 1.
+                                && colour.key() == artwork::Colour::default().key()
+                        })
+            });
+    };
+    if page.is_empty() {
+        return false;
+    }
+    for p in page {
+        let Some(v) = children.next() else {
+            return false;
+        };
+        if v.symbol != p.id
+            || v.depth != i32::from(p.depth) - 16384
+            || v.clip != w.clips.contains_key(&v.symbol)
+            || (!v.clip && !w.shapes.contains_key(&v.symbol))
+        {
+            return false;
+        }
+        let sample = mul(relative, v.matrix);
+        let mut authored = p.coefficients();
+        authored[4] /= 20.;
+        authored[5] /= 20.;
+        // The sampled position drifts by up to two twips through the
+        // sky loop. Allow a small margin for f32 conversion.
+        if !sample
+            .iter()
+            .zip(authored)
+            .enumerate()
+            .all(|(j, (x, y))| (x - y).abs() <= if j < 4 { 0.0001 } else { 0.101 })
+        {
+            return false;
+        }
+    }
+    children.next().is_none()
+}
+
 impl Plan {
     pub fn build(w: &World, tree: &Tree, records: &[Value]) -> Self {
         let keys: BTreeSet<_> = records
@@ -127,6 +214,8 @@ impl Plan {
                     && w.clips
                         .get(&node.symbol)
                         .is_none_or(|c| c.len() != usize::from(node.total))
+                    && (keys.contains(&(node.life, node.depth))
+                        || !verified_stage_frame(w, tree, i))
                 {
                     ink.external = true;
                 }
@@ -270,6 +359,124 @@ mod tests {
             ],
         )
     }
+    #[test]
+    fn runtime_loop_extra_frame_needs_matching_stage_and_current_children() {
+        let (mut w, mut tree, events) = fixture();
+        let mut parent = w.clips[&20][0][1].clone();
+        parent.id = 10;
+        parent.depth = 1;
+        w.stage.push(vec![parent]);
+        let item = w.clips[&20][0][1].clone();
+        w.clips.insert(10, vec![vec![item.clone()]; 516]);
+        tree.nodes.truncate(3);
+        tree.nodes[0].game = false;
+        tree.nodes[1].level = 1;
+        tree.nodes[1].total = 517;
+        tree.nodes[1].matrix = [2., 0., 0., 2., 43., 71.];
+        tree.nodes[2].level = 2;
+        tree.nodes[2].symbol = item.id;
+        tree.nodes[2].depth = i32::from(item.depth) - 16384;
+        tree.nodes[2].clip = true;
+        tree.nodes[2].frame = 1;
+        tree.nodes[2].total = 1;
+        tree.nodes[2].matrix = [2., 0., 0., 2., 43.2, 71.];
+        let external = |w: &World, t: &Tree| Plan::build(w, t, &[]).info[2].external;
+        assert!(!external(&w, &tree));
+        assert!(Plan::build(&w, &tree, &events).info[2].external);
+        tree.nodes[1].total = 518;
+        assert!(external(&w, &tree));
+        tree.nodes[1].total = 517;
+        tree.nodes[1].depth += 1;
+        assert!(external(&w, &tree));
+        tree.nodes[1].depth -= 1;
+        tree.nodes[2].depth += 1;
+        assert!(external(&w, &tree));
+        tree.nodes[2].depth -= 1;
+        tree.nodes[2].matrix[4] = 43.25;
+        assert!(external(&w, &tree));
+        tree.nodes[1].frame = 517;
+        assert!(!external(&w, &tree));
+        assert_eq!(tree.nodes[2].matrix[4], 43.25);
+        let masked: artwork::Placement = serde_json::from_value(json!({
+            "id":item.id, "depth":item.depth, "name":"", "mask":6,
+            "transform":[1,0,0,1,0,0],
+            "tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}
+        }))
+        .unwrap();
+        w.clips.get_mut(&10).unwrap()[333][0] = masked;
+        assert!(external(&w, &tree));
+        w.clips.get_mut(&10).unwrap()[333][0] = item;
+        tree.nodes.push(tree.nodes[2].clone());
+        assert!(external(&w, &tree));
+    }
+
+    #[test]
+    #[ignore = "Requires CT_SKY_SESSION with level11 at ticks 998 to 1427 in context 10"]
+    fn level11_recorded_sky_tiling_is_not_a_second_external_movie() {
+        let mut session = Session::open(
+            &PathBuf::from(std::env::var_os("CT_SKY_SESSION").unwrap()),
+            |_| {},
+        )
+        .unwrap();
+        let info = session.info.clone();
+        let manifest = &info.assets.as_ref().unwrap().manifest;
+        let w = manifest
+            .scenes
+            .iter()
+            .find(|s| s.name == "level11")
+            .unwrap()
+            .world
+            .as_ref()
+            .unwrap();
+        let sky = &manifest.movies["sky1"];
+        assert!(sky.masked_leaf(2, &[]).is_ok());
+        let mut browser = Browser::default();
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        for tick in [998, 999, 1425, 1426, 1427] {
+            let index = info
+                .ticks
+                .iter()
+                .position(|t| t.context == 10 && t.tick == tick)
+                .unwrap();
+            let d = session.detail(index).unwrap();
+            let tree = Tree::read(&d.records).unwrap().unwrap();
+            let base = tree
+                .nodes
+                .iter()
+                .position(|n| n.visible && n.clip && name(w, &tree, n).eq_ignore_ascii_case("sky"))
+                .unwrap();
+            let source = &tree.nodes[base];
+            let branch = &tree.nodes[base + 1..];
+            let placements: Vec<_> = branch
+                .iter()
+                .take_while(|n| n.level > source.level)
+                .collect();
+            assert!(placements.iter().any(|n| n.total == 517
+                && sky.clips.get(&n.symbol).is_some_and(|c| c.len() == 516)
+                && (tick != 1426 || n.frame == 517)));
+            let mut layers = Vec::new();
+            browser.movie_layers(
+                &ctx,
+                &tree,
+                base,
+                &manifest.movies,
+                &settings,
+                &mut layers,
+                0,
+                true,
+                None,
+                None,
+            );
+            assert!(
+                layers.iter().any(|layer| placements
+                    .iter()
+                    .any(|n| n.visible && !n.clip && n.symbol == 2 && layer.matrix == n.matrix)),
+                "missing sampled sky tile at tick {tick}"
+            );
+        }
+    }
+
     #[test]
     fn movie_dictionary_and_actor_ownership_are_per_instance() {
         let (w, t, events) = fixture();

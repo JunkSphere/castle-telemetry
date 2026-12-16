@@ -21,7 +21,7 @@ done
 for source in src/observer.cpp src/worker.cpp src/proxy.cpp src/rng.cpp src/shutdown.cpp src/log_sink.cpp src/artwork.cpp; do
     "$CXX" "${CFLAGS[@]}" -std=c++17 -c "$source" -o "build/$(basename "${source%.cpp}").o"
 done
-"$CXX" -shared -static -g build/{safe_read,buffer,hook,trampoline,hde32,observer,worker,proxy,rng,shutdown,log_sink,artwork,zstd,plugin-version}.o src/dinput8.def -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -Wl,-Map,bin/dinput8.map -lbcrypt -lole32 -o bin/dinput8.dll
+"$CXX" -shared -static -g build/{safe_read,buffer,hook,trampoline,hde32,observer,worker,proxy,rng,shutdown,log_sink,artwork,zstd,plugin-version}.o src/dinput8.def -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -Wl,-Map,bin/dinput8.map -lbcrypt -lole32 -lshell32 -o bin/dinput8.dll
 "$LLVM_MINGW/bin/llvm-objcopy" --only-keep-debug bin/dinput8.dll bin/dinput8.dll.debug
 "$LLVM_MINGW/bin/llvm-strip" --strip-debug bin/dinput8.dll
 cp bin/dinput8.dll "plugins/castle-telemetry-v$version.dll"
