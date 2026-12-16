@@ -532,11 +532,13 @@ pub(super) fn on_open(ctx: &egui::Context, reader: &mut super::Session) -> Arc<s
     clear(ctx);
     let info = Arc::make_mut(&mut reader.info);
     if let Some(assets) = info.assets.as_mut() {
+        let allow_local_font = assets.linked.playback_inputs == 0;
         let manifest = &mut Arc::make_mut(assets).manifest;
         restore_map_layout(manifest);
         if let Some((metrics, dds)) = manifest.screen_font.as_ref().and_then(|s| s.unpack()) {
             install(ctx, metrics, &dds);
-        } else if let Some(data) = super::file_guide::folder_for(&info.path)
+        } else if allow_local_font
+            && let Some(data) = super::file_guide::folder_for(&info.path)
             && let Some(font) = super::artwork::ScreenFont::load(&data)
             && let Some((metrics, dds)) = font.unpack()
             && install(ctx, metrics, &dds)

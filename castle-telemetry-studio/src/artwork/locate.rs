@@ -332,6 +332,13 @@ pub(super) fn scan_with_actors(
     ensure!(!automatic || closed, "Session did not close normally");
     ensure!(ticks > 0, "No gameplay ticks in this recording");
     actors.complete(&scenes);
+    // Some source records belong to menu movies without a loaded scene.
+    // Their fingerprints must still constrain pack selection and folder checks.
+    for (name, source) in &scenes {
+        if source.names.is_empty() && !source.hashes.is_empty() {
+            actors.sources.entry(name.clone()).or_default().hashes.extend(source.hashes.iter().cloned());
+        }
+    }
     scenes.retain(|_, s| !s.names.is_empty());
     ensure!(
         !scenes.is_empty() || actors.needed() || actors.screens,

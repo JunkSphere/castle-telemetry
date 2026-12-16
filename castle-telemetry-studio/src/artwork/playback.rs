@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, path::Path};
 
 pub(super) enum Inputs<'a> {
     Folder(&'a Path),
+    Installed,
     Packed {
         movies: BTreeMap<String, Vec<u8>>,
         strings: BTreeMap<u16, String>,
@@ -51,6 +52,13 @@ fn signature(manifest: &Manifest) -> Result<String> {
 }
 
 impl Playback {
+    pub(super) fn from_index(index: crate::playback_pages::MovieIndex, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
+        Self {
+            revision: 1, automatic: true, movies: index.movies, font: index.font,
+            labels: index.labels, labels_inline: BTreeMap::new(), result: String::new(),
+        }.inputs(pages)
+    }
+
     fn inputs(&self, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
         ensure!(self.revision == 1 && (1..=1024).contains(&self.movies.len()),
             "Unsupported playback resource list");

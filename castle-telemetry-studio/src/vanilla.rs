@@ -118,25 +118,37 @@ impl Pack {
         Self::open(path, &index)
     }
     pub(crate) fn first_page(&self, prefix: &[u8]) -> Result<Option<Vec<u8>>> {
-        let Some((id, &(offset, len))) = self.offsets.iter().min_by_key(|(_, x)| x.0) else {
-            return Ok(None);
-        };
-        if len < prefix.len() {
-            return Ok(None);
-        }
-        {
-            let mut f = self
-                .file
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Resource pack unavailable"))?;
-            f.seek(SeekFrom::Start(offset))?;
-            let mut head = vec![0; prefix.len()];
-            f.read_exact(&mut head)?;
-            if head != prefix {
+        // Supplements begin with their movie index. A custom mod pack must
+        // keep its analysis profile first for compatibility with older Studio.
+        let movie_index = prefix == crate::playback_pages::INDEX_MAGIC;
+        let mut offset = 12 + 36 * self.offsets.len() as u64;
+        for slot in 0..2 {
+            let Some((id, &(_, len))) = self.offsets.iter().find(|(_, v)| v.0 == offset) else {
+                return Ok(None);
+            };
+            if len < prefix.len() {
                 return Ok(None);
             }
+            let mut head = vec![0; prefix.len()];
+            {
+                let mut f = self.file.lock()
+                    .map_err(|_| anyhow::anyhow!("Resource pack unavailable"))?;
+                f.seek(SeekFrom::Start(offset))?;
+                f.read_exact(&mut head)?;
+            }
+            if head == prefix {
+                ensure!(
+                    !movie_index || len <= crate::playback_pages::INDEX_LIMIT,
+                    "Playback movie index is too large"
+                );
+                return self.read(id, len).map(Some);
+            }
+            if !movie_index || slot != 0 || head != b"CTREF001" {
+                break;
+            }
+            offset += len as u64;
         }
-        Ok(Some(self.read(id, len)?))
+        Ok(None)
     }
     pub(crate) fn size(&self, id: &str) -> Option<usize> {
         self.offsets.get(id).map(|e| e.1)
@@ -308,7 +320,11 @@ pub fn copy(
     let restore = selection.is_none();
     progress("Verifying the recording and comparing artwork hashes…");
     let mut c = Container::open(input)?;
-    let catalog = assets::catalog(&mut c)?.context("Open an artwork recording first")?;
+    let catalog = match assets::catalog(&mut c)? {
+        Some(existing) => existing,
+        None if restore => crate::artwork::from_packs(&mut c, &mut progress)?.0,
+        None => anyhow::bail!("Open an artwork recording first"),
+    };
     let mut packs = Vec::new();
     if let Some(choice) = selection {
         packs.push((Edition::Vanilla0614, Pack::installed(Edition::Vanilla0614)?));

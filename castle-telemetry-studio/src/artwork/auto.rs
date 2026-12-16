@@ -73,6 +73,7 @@ pub(super) struct Builder {
     pub(super) blobs: assets::Blobs,
     hashes: BTreeMap<String, String>,
     pub(super) report: Report,
+    pub(super) installed: Option<assets::Linked>,
     // Source mapping is independent of identical thumbnail pixels.
     pub(super) movies: BTreeMap<(u32, u64), (String, u16)>,
     pub(super) dynamic: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -397,7 +398,7 @@ pub(super) fn prepare(
     mut progress: impl FnMut(&str),
 ) -> Result<Builder> {
     let clock = std::time::Instant::now();
-    let rebuilding = matches!(&inputs, Inputs::Packed { .. });
+    let rebuilding = !matches!(&inputs, Inputs::Folder(_));
     progress("Finding recorded scene visits…");
     let mut actors = Index::default();
     let mut targets = locate::scan_with_actors(c, automatic && !rebuilding, &mut actors)?;
@@ -428,7 +429,18 @@ pub(super) fn prepare(
                 .or_insert_with(|| "SWF argument".into());
         }
     }
+    let mut builder = Builder::default();
+    let inputs = if matches!(&inputs, Inputs::Installed) {
+        progress("Checking installed packs against recorded SHA-256 hashes…");
+        let (resolved, links, summary) = super::installed::resolve(&targets, &actors.sources)?;
+        builder.installed = Some(links);
+        builder.report.details.push(summary);
+        resolved
+    } else {
+        inputs
+    };
     let (data, strings, font) = match inputs {
+        Inputs::Installed => unreachable!(),
         Inputs::Folder(root) => (
             locate::Library::open(root, &candidates)?,
             super::locale::english(root).unwrap_or_default(),
@@ -456,9 +468,10 @@ pub(super) fn prepare(
         }
         ensure!(matched, "This recording has no game file fingerprints. Choose the data folder used when you recorded it.");
     }
-    let mut builder = Builder::default();
     builder.manifest.version = 1;
-    builder.report.details.push(if strings.is_empty() {
+    builder.report.details.push(if rebuilding && !strings.is_empty() {
+        "English labels from installed playback resources".to_owned()
+    } else if strings.is_empty() {
         "English ntext table unavailable for this folder or executable".into()
     } else {
         "English ntext labels from the matching local executable".into()
@@ -583,7 +596,7 @@ pub(super) fn prepare(
         match stage {
             Ok(Some(w)) => {
                 builder.report.details.push(format!(
-                    "{stem}   {} stage frames, {} shapes, {} clips from the selected data folder",
+                    "{stem}   {} stage frames, {} shapes, {} clips",
                     w.stage.len(),
                     w.shapes.len(),
                     w.clips.len()

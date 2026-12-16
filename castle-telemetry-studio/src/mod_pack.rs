@@ -3,12 +3,13 @@
 use crate::{
     artwork,
     container::hex,
+    playback_pages::MovieIndex,
     vanilla::{Edition, Pack},
 };
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -74,26 +75,42 @@ fn add(
     base: &Pack,
     sources: Option<&mut crate::playback_pages::Pages>,
     bytes: &[u8],
-) -> Result<bool> {
+) -> Result<(bool, String)> {
     let id: [u8; 32] = Sha256::digest(bytes).into();
+    let key = hex(&id);
     if let Some(old) = pages.get(&id) {
         same(old, bytes)?;
-        return Ok(false);
+        return Ok((false, key));
     }
-    let key = hex(&id);
     if let Some(size) = base.size(&key) {
         same(&base.read(&key, size)?, bytes)?;
-        return Ok(false);
+        return Ok((false, key));
     }
     if let Some(sources) = sources
         && let Some((_, page)) = sources.lookup(&key, bytes.len())
     {
         same(&page, bytes)?;
-        return Ok(false);
+        return Ok((false, key));
     }
     pages.insert(id, bytes.to_vec());
-    Ok(true)
+    Ok((true, key))
 }
+
+fn note_movie(index: &mut MovieIndex, ambiguous: &mut BTreeSet<String>, stem: &str, hash: String) {
+    let name = stem.to_ascii_lowercase();
+    if !MovieIndex::valid_stem(&name) || ambiguous.contains(&name) {
+        return;
+    }
+    if let Some(previous) = index.movies.get(&name)
+        && previous != &hash
+    {
+        index.movies.remove(&name);
+        ambiguous.insert(name);
+    } else {
+        index.movies.insert(name, hash);
+    }
+}
+
 fn scan(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for e in fs::read_dir(dir)? {
         let entry = e?;
@@ -134,22 +151,25 @@ pub fn build(
     let mut sources = 0;
     let mut shape_count = 0;
     let mut shared = crate::playback_pages::Pages::vanilla_sources();
-    let mut insert = |bytes: &[u8], count: &mut usize, source: bool| -> Result<()> {
-        if add(&mut pages, &base, source.then_some(&mut shared), bytes)? {
+    let mut directory = MovieIndex::default();
+    let mut ambiguous = BTreeSet::new();
+    let mut insert = |bytes: &[u8], count: &mut usize, source: bool| -> Result<String> {
+        let (added, hash) = add(&mut pages, &base, source.then_some(&mut shared), bytes)?;
+        if added {
             *count += 1;
         } else {
             identical += 1;
         }
-        Ok(())
+        Ok(hash)
     };
     if let Some(font) = artwork::ScreenFont::load(dir) {
-        insert(&serde_json::to_vec(&font)?, &mut sources, true)?;
+        directory.font = Some(insert(&serde_json::to_vec(&font)?, &mut sources, true)?);
     }
     // Only the parsed labels from a verified game build, never the executable.
     if let Some(strings) = artwork::locale::english(dir)
         && !strings.is_empty()
     {
-        insert(&serde_json::to_vec(&strings)?, &mut sources, true)?;
+        directory.labels = Some(insert(&serde_json::to_vec(&strings)?, &mut sources, true)?);
     }
     files.sort();
     for (i, path) in files.iter().enumerate() {
@@ -189,7 +209,10 @@ pub fn build(
             // Keep the exact input only after the bounded movie decoder accepted
             // it. The capture fingerprint can then recover timelines, scripts
             // and character poses which individual shape pages cannot supply.
-            insert(&b, &mut sources, true)?;
+            let digest = insert(&b, &mut sources, true)?;
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                note_movie(&mut directory, &mut ambiguous, stem, digest);
+            }
             for bytes in shapes {
                 insert(&bytes, &mut shape_count, false)?;
             }
@@ -199,13 +222,29 @@ pub fn build(
         !pages.is_empty() || profile.has_sources(),
         "No new supported assets found. {identical} were identical and {skipped} files were unsupported."
     );
+    // Inherit identical names from Vanilla, but retain aliases that refer to
+    // shared bytes under a different movie name.
+    for (_, _, vanilla) in shared.indexes() {
+        directory.movies.retain(|name, hash| vanilla.movies.get(name) != Some(&*hash));
+        if directory.labels == vanilla.labels {
+            directory.labels = None;
+        }
+        if directory.font == vanilla.font {
+            directory.font = None;
+        }
+    }
+    let mut headers = vec![profile.page()?];
+    if !directory.movies.is_empty() || directory.labels.is_some() || directory.font.is_some() {
+        headers.push(directory.page()?);
+    }
     let mut index = b"CCTVAN01".to_vec();
-    let profile_bytes = profile.page()?;
-    let profile_id: [u8; 32] = Sha256::digest(&profile_bytes).into();
-    ensure!(!pages.contains_key(&profile_id), "Resource ID conflict");
-    index.extend_from_slice(&u32::try_from(pages.len() + 1)?.to_le_bytes());
-    index.extend_from_slice(&profile_id);
-    index.extend_from_slice(&u32::try_from(profile_bytes.len())?.to_le_bytes());
+    index.extend_from_slice(&u32::try_from(pages.len() + headers.len())?.to_le_bytes());
+    for bytes in &headers {
+        let id: [u8; 32] = Sha256::digest(bytes).into();
+        ensure!(!pages.contains_key(&id), "Resource ID conflict");
+        index.extend_from_slice(&id);
+        index.extend_from_slice(&u32::try_from(bytes.len())?.to_le_bytes());
+    }
     for (id, bytes) in &pages {
         index.extend_from_slice(id);
         index.extend_from_slice(&u32::try_from(bytes.len())?.to_le_bytes());
@@ -232,7 +271,9 @@ pub fn build(
     );
     let mut tmp = tempfile::NamedTempFile::new_in(target)?;
     tmp.write_all(&index)?;
-    tmp.write_all(&profile_bytes)?;
+    for bytes in &headers {
+        tmp.write_all(bytes)?;
+    }
     for raw in pages.values() {
         tmp.write_all(raw)?;
     }
@@ -253,10 +294,9 @@ pub fn build(
     tmp.flush()?;
     {
         let check = Pack::open(tmp.path(), &digest)?;
-        same(
-            &check.read(&hex(&profile_id), profile_bytes.len())?,
-            &profile_bytes,
-        )?;
+        for bytes in &headers {
+            same(&check.read(&hex(&Sha256::digest(bytes)), bytes.len())?, bytes)?;
+        }
         for (id, raw) in &pages {
             same(&check.read(&hex(id), raw.len())?, raw)?;
         }
@@ -277,6 +317,19 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn conflicting_movie_names_are_omitted_even_after_a_repeat() {
+        let mut index = MovieIndex::default();
+        let mut ambiguous = BTreeSet::new();
+        for stem in ["MAP", "map", "level18"] {
+            note_movie(&mut index, &mut ambiguous, stem, "aa".repeat(32));
+        }
+        assert_eq!(index.movies.len(), 2);
+        note_movie(&mut index, &mut ambiguous, "Level18", "bb".repeat(32));
+        note_movie(&mut index, &mut ambiguous, "level18", "aa".repeat(32));
+        assert_eq!(index.movies, BTreeMap::from([("map".into(), "aa".repeat(32))]));
+    }
+
     #[test]
     fn reject_inequality_even_when_lookup_matches() {
         assert!(same(b"first", b"other").is_err());
