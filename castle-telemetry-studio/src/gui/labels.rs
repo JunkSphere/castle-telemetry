@@ -56,7 +56,7 @@ fn label_lines(
     }
     let mut extra = 0;
     for field in fields.iter().filter(|field| !field.is_health()) {
-        if let Some(cell) = actor.cell(field) {
+        if let Some(cell) = actor.readout(field).as_deref() {
             extra += 1;
             if extra <= 4 {
                 add(

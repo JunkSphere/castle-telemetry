@@ -1,4 +1,4 @@
-use super::{Actor, Settings, egui};
+use super::{Actor, Settings, defaults, egui};
 
 pub(super) const TYPES: [(&str, &str); 15] = [
     ("player", "Players"),
@@ -69,10 +69,13 @@ impl Settings {
 
     fn label_checkbox(&mut self, ui: &mut egui::Ui, key: &str, caption: &str) -> bool {
         let mut show = self.label_type_enabled(key);
-        if !ui.checkbox(&mut show, caption)
-            .on_hover_text("Applies to every label of this type. Sprites, shadows and health bars are unchanged.")
-            .changed()
-        {
+        let default = defaults::settings().label_type_enabled(key);
+        let changed = ui.horizontal_wrapped(|ui| {
+            let toggle = ui.checkbox(&mut show, caption)
+                .on_hover_text("Applies to every label of this type. Sprites, shadows and health bars are unchanged.");
+            toggle.changed() || defaults::compact(ui, show != default, "Restore this label type")
+        }).inner;
+        if !changed {
             return false;
         }
         self.toggle_label_type(key);
@@ -115,13 +118,23 @@ impl Settings {
             } else {
                 ui.weak("Hide text without hiding sprites or changing Inspect.");
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.small_button("Show all").clicked() {
                     self.show_all_labels();
                     changed = true;
                 }
                 if ui.small_button("Hide all").clicked() {
                     self.hide_labels = true;
+                    changed = true;
+                }
+                let d = defaults::settings();
+                if defaults::button(
+                    ui,
+                    self.hide_labels != d.hide_labels || self.hidden_labels != d.hidden_labels,
+                    "Restore all entity label choices",
+                ) {
+                    self.hide_labels = d.hide_labels;
+                    self.hidden_labels.clone_from(&d.hidden_labels);
                     changed = true;
                 }
             });

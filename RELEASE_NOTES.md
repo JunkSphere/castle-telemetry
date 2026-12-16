@@ -2,7 +2,7 @@
 
 [Full feature list](FEATURES.md) · [Changelog](CHANGELOG.md) · [Installation and controls](START_HERE.md) · [Published releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
-Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded game states and events. It doesn’t fill gaps in the recording with assumptions or predictions.
+Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. If you jump into the middle of a song, music can restart from the beginning of the loop.
 
 The Windows ZIP includes Studio, the recorder and its matching helper. Close Castle Crashers before updating both game plugins. Keep your INI, loader and other plugins.
 

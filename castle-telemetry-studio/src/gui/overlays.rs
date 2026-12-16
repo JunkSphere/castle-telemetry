@@ -207,27 +207,74 @@ impl Default for Styles {
         }
     }
 }
-fn colour_picker(ui: &mut egui::Ui, rgba: &mut [u8; 4]) {
-    // Converting to premultiplied colour and back can round translucent
-    // components. Preserve their original bytes until the user edits them.
-    let mut value = *rgba;
-    if ui.color_edit_button_srgba_unmultiplied(&mut value).changed() {
-        *rgba = value;
-    }
-}
-fn opacity(ui: &mut egui::Ui, name: &str, alpha: &mut u8) {
-    let mut pct = (f32::from(*alpha) * 100. / 255.).round();
-    if ui
-        .add(
+// Return true for manual edits only. Restoring one property must not also
+// switch on "Use custom style" for a guide that currently has it disabled.
+fn paint_controls(
+    ui: &mut egui::Ui,
+    name: &str,
+    enabled: &mut bool,
+    default_enabled: bool,
+    rgba: &mut [u8; 4],
+    default: [u8; 4],
+) -> bool {
+    let mut edited = false;
+    ui.horizontal(|ui| {
+        edited |= ui.checkbox(enabled, name).changed();
+        if defaults::button(ui, *enabled != default_enabled, format!("Restore the {name} checkbox.")) {
+            *enabled = default_enabled;
+        }
+        ui.separator();
+        // Preserve the original bytes until edited. Premultiplying translucent
+        // colours and converting back can otherwise round the RGB components.
+        let mut value = *rgba;
+        if ui.color_edit_button_srgba_unmultiplied(&mut value).changed() {
+            *rgba = value;
+            edited = true;
+        }
+        if defaults::button(
+            ui,
+            rgba[..3] != default[..3],
+            format!("Restore the {name} colour and keep its opacity."),
+        ) {
+            rgba[..3].copy_from_slice(&default[..3]);
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut pct = (f32::from(rgba[3]) * 100. / 255.).round();
+        if ui.add(
             egui::Slider::new(&mut pct, 0.0..=100.)
                 .fixed_decimals(0)
                 .suffix("%")
-                .text(name),
-        )
-        .changed()
-    {
-        *alpha = (pct * 255. / 100.).round() as u8;
-    }
+                .text(format!("{name} opacity")),
+        ).changed() {
+            rgba[3] = (pct * 255. / 100.).round() as u8;
+            edited = true;
+        }
+        if defaults::button(
+            ui,
+            rgba[3] != default[3],
+            format!("Restore {name} opacity to {:.0}%.", f32::from(default[3]) * 100. / 255.),
+        ) {
+            rgba[3] = default[3];
+        }
+    });
+    edited
+}
+fn line_slider(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    name: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+) -> bool {
+    ui.horizontal(|ui| {
+        let edited = ui.add_enabled(enabled, egui::Slider::new(value, range).text(name)).changed();
+        if defaults::button(ui, *value != default, format!("Restore {name} to {default}.")) {
+            *value = default;
+        }
+        edited
+    }).inner
 }
 impl Styles {
     pub(super) fn sanitize(&mut self) {
@@ -246,7 +293,7 @@ pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
         .config(menu)
         .ui(ui, |ui| {
             let old = s.styles.clone();
-            ui.set_min_width(255.);
+            ui.set_min_width(292.);
             egui::ScrollArea::vertical()
                 .id_salt("overlay_editor")
                 .max_height((ui.ctx().content_rect().height() - 100.).max(100.))
@@ -258,9 +305,20 @@ pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
 }
 
 fn editor(ui: &mut egui::Ui, style: &mut Styles) {
-    ui.set_min_width(245.);
+    ui.set_min_width(280.);
+    ui.spacing_mut().slider_width = 84.;
+    let d = &defaults::settings().styles;
     style.selected = style.selected.min(NAMES.len() - 1);
-    ui.strong("Choose a style");
+    ui.horizontal(|ui| {
+        ui.strong("Choose a style");
+        if defaults::button(
+            ui,
+            style.selected != d.selected,
+            format!("Select {} without changing its style.", NAMES[d.selected]),
+        ) {
+            style.selected = d.selected;
+        }
+    });
     // A nested ComboBox competes with the enclosing menu for popup focus.
     // Keep all choices directly in the menu so a selection leaves it open.
     egui::Grid::new("overlay_styles")
@@ -287,47 +345,49 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles) {
     ui.separator();
     let id = style.selected;
     if (MELEE..=FIRE).contains(&id) {
-        ui.checkbox(&mut style.enabled[id - MELEE], "Include this attack type");
+        defaults::checkbox(
+            ui,
+            &mut style.enabled[id - MELEE],
+            d.enabled[id - MELEE],
+            "Include this attack type",
+        );
     } else if id >= BSP {
-        ui.checkbox(&mut style.custom[id - BSP], "Use custom style");
+        defaults::checkbox(ui, &mut style.custom[id - BSP], d.custom[id - BSP], "Use custom style");
     }
     let st = &mut style.items[id];
-    let prev = *st;
+    let default = d.items[id];
+    let mut edited = false;
     let point = matches!(id, WAYPOINT | ORIGIN);
     if id != BSP && id != HEIGHT {
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut st.fill, "Fill");
-            colour_picker(ui, &mut st.inside);
-        });
-        opacity(ui, "Fill opacity", &mut st.inside[3]);
+        edited |= paint_controls(ui, "Fill", &mut st.fill, default.fill, &mut st.inside, default.inside);
     }
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut st.line, "Line");
-        colour_picker(ui, &mut st.stroke);
-    });
-    opacity(ui, "Line opacity", &mut st.stroke[3]);
-    ui.add_enabled_ui(st.line, |ui| {
-        if !point {
-            ui.horizontal(|ui| {
+    edited |= paint_controls(ui, "Line", &mut st.line, default.line, &mut st.stroke, default.stroke);
+    if !point {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(st.line, |ui| {
                 for (p, label) in [
                     (Pattern::Solid, "Solid"),
                     (Pattern::Dashed, "Dashed"),
                     (Pattern::Dotted, "Dotted"),
                 ] {
-                    ui.selectable_value(&mut st.pattern, p, label);
+                    edited |= ui.selectable_value(&mut st.pattern, p, label).changed();
                 }
             });
-        }
-        ui.add(egui::Slider::new(&mut st.weight, 0.5..=8.).text("Width"));
-        if !point && st.pattern != Pattern::Solid {
-            ui.add(egui::Slider::new(&mut st.gap, 1.0..=32.).text("Gap"));
-            if st.pattern == Pattern::Dashed {
-                ui.add(egui::Slider::new(&mut st.dash, 1.0..=64.).text("Dash"));
+            if defaults::button(ui, st.pattern != default.pattern, "Restore the line pattern.") {
+                st.pattern = default.pattern;
             }
+        });
+    }
+    edited |= line_slider(ui, st.line, "Width", &mut st.weight, 0.5..=8., default.weight);
+    if !point && st.pattern != Pattern::Solid {
+        edited |= line_slider(ui, st.line, "Gap", &mut st.gap, 1.0..=32., default.gap);
+        if st.pattern == Pattern::Dashed {
+            edited |= line_slider(ui, st.line, "Dash", &mut st.dash, 1.0..=64., default.dash);
         }
-    });
+    }
     if id < BSP || id == ORIGIN {
-        ui.checkbox(&mut st.label, "Show name");
+        edited |= defaults::checkbox(ui, &mut st.label, default.label, "Show name").changed()
+            && st.label != default.label;
     }
     let (rect, _) = ui.allocate_exact_size(Vec2::new(228., 52.), egui::Sense::hover());
     let p = ui.painter();
@@ -349,11 +409,11 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles) {
             NAMES[id],
         );
     }
-    if *st != prev && id >= BSP {
+    if edited && id >= BSP {
         style.custom[id - BSP] = true;
     }
     if ui.button("Reset this style").clicked() {
-        style.items[id] = Styles::default().items[id];
+        style.items[id] = default;
         if id >= BSP {
             style.custom[id - BSP] = false;
         }
@@ -363,6 +423,54 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fill_defaults_restore_colour_and_opacity_independently() {
+        let ctx = egui::Context::default();
+        let d = Styles::default().items[MELEE];
+        let mut st = d;
+        st.fill = false;
+        st.inside = [1, 2, 3, 99];
+        let frame = |st: &mut Style, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput { events, ..Default::default() },
+                |ui| {
+                    assert!(!paint_controls(ui, "Fill", &mut st.fill, d.fill, &mut st.inside, d.inside));
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let output = frame(&mut st, vec![]);
+        let buttons: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("Default") => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        }).collect();
+        assert_eq!(buttons.len(), 3);
+        let click = |st: &mut Style, pos| {
+            for pressed in [true, false] {
+                frame(st, vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+        click(&mut st, buttons[1]);
+        assert_eq!(st.inside[..3], d.inside[..3]);
+        assert_eq!(st.inside[3], 99);
+        click(&mut st, buttons[2]);
+        assert_eq!(st.inside, d.inside);
+        assert!(!st.fill);
+        click(&mut st, buttons[0]);
+        assert!(st == d);
+    }
 
     #[test]
     fn inline_picker_keeps_style_controls_separate_from_display() {

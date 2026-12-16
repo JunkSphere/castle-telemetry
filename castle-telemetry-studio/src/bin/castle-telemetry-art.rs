@@ -1,8 +1,11 @@
-//! Companion for post-session artwork and an optional game startup notice.
-//! The two modes share no input. The startup check reads release metadata only.
+//! Companion for manual artwork generation and optional game startup updates.
+//! Startup never accepts paths or process IDs from command-line arguments.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use castle_telemetry_studio::{artwork, update};
 use std::{env, ffi::OsString, path::PathBuf, process::ExitCode};
+
+#[cfg(windows)]
+mod startup;
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -20,51 +23,68 @@ fn command(mut args: impl Iterator<Item = OsString>) -> Option<Command> {
     }
 }
 
+const MANUAL: &str = "To update manually, close Castle Crashers, open Castle Telemetry Studio and select Check for updates.";
+
 fn notice(current: &str, available: &str) -> Option<String> {
     (update::version(available).ok()? > update::version(current).ok()?).then(|| {
         format!(
             "Castle Telemetry {available} is available. Your game plugins are version {current}.\n\n\
-             You can keep playing. To update later, close Castle Crashers, wait for artwork processing to finish, then open Studio and select Check for updates.\n\n\
+             You can keep playing. {MANUAL}\n\n\
              No update has been installed."
         )
     })
 }
 
-#[cfg(windows)]
-fn notify(text: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
-    let title: Vec<u16> = "Castle Telemetry updates"
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    let body: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    // Both strings are terminated and owned for the lifetime of the dialog.
-    // This is the helper's process. The game never waits for the dialog.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            body.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONINFORMATION,
-        );
-    }
+#[cfg(any(windows, test))]
+fn matches_game(helper: &std::path::Path, image: &std::path::Path) -> bool {
+    let Some(plugins) = helper.parent() else {
+        return false;
+    };
+    let Some(root) = plugins.parent() else {
+        return false;
+    };
+    helper.is_absolute()
+        && image.is_absolute()
+        && plugins.file_name().is_some_and(|n| n.eq_ignore_ascii_case("plugins"))
+        && image.file_name().is_some_and(|n| n.eq_ignore_ascii_case("castle.exe"))
+        && root.join("castle.exe").canonicalize().is_ok_and(|expected| {
+            image.canonicalize().is_ok_and(|actual| actual == expected)
+        })
 }
 
-#[cfg(not(windows))]
-fn notify(text: &str) {
-    println!("{text}");
+#[cfg(any(windows, test))]
+fn handoff(
+    consent: bool,
+    request_close: impl FnOnce() -> bool,
+    wait_for_exit: impl FnOnce() -> bool,
+    launch_studio: impl FnOnce() -> bool,
+) -> Result<(), &'static str> {
+    if !consent {
+        return Ok(());
+    }
+    if !request_close() {
+        return Err("Unable to send a close request to the game window.");
+    }
+    if !wait_for_exit() {
+        return Err("The game did not finish closing in time. Studio was not started.");
+    }
+    if !launch_studio() {
+        return Err("Castle Crashers closed, but Studio could not start.");
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
     let path = match command(env::args_os().skip(1)) {
         Some(Command::Check) => {
-            // Studio's metadata reader verifies the tag, manifest digest and
-            // ZIP metadata. It never fetches the ZIP or examines local files.
-            // Offline and malformed responses must not interrupt a game.
+            // Only a verified, newer stable release can offer an update.
             if let Ok(release) = update::latest(&update::Online)
                 && let Some(text) = notice(update::PRODUCT, &release.version)
             {
-                notify(&text);
+                #[cfg(windows)]
+                startup::offer(&release, &text);
+                #[cfg(not(windows))]
+                println!("{text}");
             }
             return ExitCode::SUCCESS;
         }
@@ -116,5 +136,34 @@ mod tests {
         let text = notice("0.7.6", "0.7.10").unwrap();
         assert!(text.contains("0.7.10") && text.contains("0.7.6"));
         assert!(text.contains("Check for updates"));
+        assert!(!text.contains("artwork"));
+    }
+
+    #[test]
+    fn startup_only_recognises_the_game_beside_its_own_plugins_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let helper = root.path().join("plugins/helper.exe");
+        let game = root.path().join("castle.exe");
+        let another = other.path().join("castle.exe");
+        assert!(!matches_game(&helper, &game));
+        std::fs::write(&game, b"").unwrap();
+        std::fs::write(&another, b"").unwrap();
+        assert!(matches_game(&helper, &game));
+        assert!(!matches_game(&helper, &another));
+        assert!(!matches_game(&root.path().join("other/helper.exe"), &game));
+    }
+
+    #[test]
+    fn only_consent_and_confirmed_exit_allow_studio_to_start() {
+        let never = || -> bool { panic!("unexpected handoff step") };
+        assert!(handoff(false, never, never, never).is_ok());
+        assert!(handoff(true, || false, never, never).is_err());
+        assert!(handoff(true, || true, || false, never).is_err());
+        assert!(handoff(true, || true, || true, || false).is_err());
+        let step = std::cell::Cell::new(0);
+        let advance = |expected| step.replace(expected + 1) == expected;
+        handoff(true, || advance(0), || advance(1), || advance(2)).unwrap();
+        assert_eq!(step.get(), 3);
     }
 }

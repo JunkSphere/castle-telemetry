@@ -1,5 +1,7 @@
 # Castle Telemetry @VERSION@ for Windows
 
+Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. If you jump into the middle of a song, music can restart from the beginning of the loop.
+
 ## Features
 
 - **Recording** — Local gameplay logs at 30 simulation ticks per second. Player names, inputs, entity attributes, ActionScript calls and RNG state.
@@ -26,6 +28,8 @@ The default Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\commo
 **Open recording** lists the game’s recordings newest first and groups matching original and artwork files. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
 
 Use **+** to open another recording in a tab. Switching tabs pauses playback. Use **Ctrl+Tab** to switch tabs, **Ctrl+Shift+Tab** to go back and **Ctrl+W** to close the active tab. Close tabs you no longer need to release their memory.
+
+Each loading tab shows the filename and explains the current step. You can switch tabs or select **Cancel** to stop that load. Cancelling artwork preparation leaves the recording open.
 
 ## Loading artwork
 
@@ -91,11 +95,19 @@ In **Display → Entity labels**, choose **Show all**, **Hide all** or tick indi
 
 Expand **Splash magic** or another display category to show or hide individual recorded types. Turning the category off and back on selects every type.
 
+Under **Display → Label and table values**, expand **Targeting** and tick **Current prey**. When the recorded reference matches a player on that tick, Studio shows their name and slot. **Inspect** retains the raw prey reference and shows the signed `body_y` reading separately from **Visual height**.
+
 In **Display → Camera and guides**, tick **Camera bounds** or **Attack hitboxes** to show them. Turn off **Gameplay only** to see your selected overlays.
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
-Use **Maximise window** for long lists. **Restore window size** returns to the previous dimensions and keeps your settings. **Settings → Defaults** shows current and default values. Tick **Changed only** to review your changes. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
+In **Settings → Shortcuts**, tick **Show Studio in Windows Search**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
+
+Use **Maximise window** for long lists. **Restore window size** returns to the previous dimensions and keeps your settings.
+
+Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+
+Recording rules have their own controls in the INI editor. Save the INI to apply changes on the next launch.
 
 New profiles show only camera bounds and health bars over gameplay. Existing profiles retain their display settings.
 
@@ -118,7 +130,7 @@ Above the Positions view, **Gameplay only** hides Studio annotations while keepi
 
 ## Recorded display and overlays
 
-The item wheel and HUD use the values captured from the game’s text fields on that tick. A missing reading leaves the field blank. You can check inventory and other internal attributes in **Inspect**. The optional **HP telemetry overlay** shows internal health separately.
+The item wheel and HUD counters use values captured from the game’s text fields on that tick. Missing readings leave those counters blank. Some menu labels can use English text from the matching resources. You can check inventory and other internal attributes in **Inspect**. The optional **HP telemetry overlay** shows internal health separately.
 
 Open **Overlays** and choose a style, such as **Melee**. Adjust its colours, line pattern and fill using the preview. Select another style to keep editing, or click outside the menu to close it.
 
@@ -144,20 +156,23 @@ Recordings can include player names, text and script data. Check the contents be
 
 ## Optional Windows updates
 
-Select **Check for updates** in Studio. Both startup checks are off by default. You can enable either one independently.
+In Studio, open **Check for updates**. The Studio and Castle Crashers startup checks are independent and both are off by default.
 
-- In Studio, tick **Check when Studio starts and ask before updating** to see a prompt when updates are available.
-- To check when the game starts, install both game plugins from 0.7.7 or later and tick **Check when Castle Crashers starts**. This setting applies to your Windows account.
+- **Check when Studio starts and ask before updating** looks for a release when you open Studio.
+- **Check when Castle Crashers starts** lets the helper check in the background even if Studio is closed or recording is disabled. Open the original versioned Studio executable once with this setting enabled to register its location.
 
-The helper checks for a newer release in the background, even when Studio is closed or recording is disabled. If it finds one, it displays a notice. No update is installed while you play.
+With both game plugins on version 0.7.9 or later, the helper verifies the registered Studio executable against its GitHub release before offering to open it. Choose **No** to keep playing. **Yes** asks Castle Crashers to close normally and waits for it to exit before opening Studio. **Unsaved progress may be lost.** Older helpers can only show a notice. If the helper can’t verify Studio or the game stays open, close the game yourself when ready and open **Check for updates** manually.
 
-1. Close Castle Crashers. Pause Studio playback and finish any file operations.
-2. Select **Check for updates**. To include the installed plugins, select **Choose game plugins folder…** and choose `CastleCrashers\plugins` beside `castle.exe`. The folder must already contain one matching recorder DLL and helper. Studio remembers it until you select **Stop updating the game folder**.
-3. Review the file paths and download size. Click **Download and install** to proceed, or **Not now** to cancel. Keep Studio open while it installs.
-4. Select **Restart Studio**. Untick **Reopen current recording** for a single restart without a recording. If you use a shortcut, point it to the new versioned EXE.
+### Review and install
+
+1. Close Castle Crashers before updating the game plugins. Pause playback and finish any file operations. In Studio, open **Check for updates** if the review isn’t already open.
+2. **Update game plugins** is ticked by default. Studio tries to detect the game folder. If necessary, select **Choose folder…** and choose `CastleCrashers` or its `plugins` folder. The plugins folder must already contain one matching recorder DLL and helper.
+3. Untick **Update game plugins** to update only the Studio folder. Studio remembers the path and leaves the game startup check unchanged. Without a detected or selected folder, only the Studio folder is updated.
+4. Check the file paths and download size. Even if you chose **Yes** in the game, installation requires **Download and install** in Studio. Choose **Not now** to cancel. Keep Studio open during installation.
+5. Select **Restart Studio**. Untick **Reopen current recording** for a single restart without a recording. If you use a shortcut, point it to the new versioned EXE.
 
 Checks fetch release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). No recordings, player names, local paths or settings are sent. Studio verifies the file index and changed files using SHA-256. It requests only the changed sections of the ZIP where possible. The server may send the entire ZIP.
 
-Studio leaves your INI files, loader, unrelated plugins, custom packs, game data and recordings in place. It keeps temporary copies until installation succeeds so it can restore replaced files if installation fails. Tick **Keep backups after updating** to retain copies in `telemetry-update-backups` for manual recovery. This is off by default. Existing backups stay in place. The first update from 0.7.5 still uses that version’s backup settings.
+Studio leaves your INI files, loader, unrelated plugins, custom packs, game data and recordings in place. It keeps temporary copies until installation succeeds so it can restore replaced files if installation fails. Tick **Keep backups after updating** to retain copies in `telemetry-update-backups` for manual recovery. This is off by default. Existing backups stay in place.
 
-Keep Studio in a separate writable folder. If Windows blocks changes to the game folder, select **Stop updating the game folder**, update Studio and copy the new plugin pair by hand. Studio does not request administrator rights.
+Keep Studio in a separate writable folder. If Windows blocks changes to the game folder, untick **Update game plugins**, update Studio and copy the new plugin pair by hand. Studio does not request administrator rights.

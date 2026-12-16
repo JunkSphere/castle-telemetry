@@ -32,9 +32,7 @@ fn main() {
     let numbers = format!("{},{},{},0", fields[0], fields[1], fields[2]);
     let msvc = env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc";
     if env::var_os("CARGO_FEATURE_GUI").is_some() {
-        println!("cargo:rerun-if-changed=windows/audio.cpp");
         println!("cargo:rerun-if-env-changed=CXX");
-        let obj = out.join("win_audio.obj");
         let compiler = env::var_os("CXX").unwrap_or_else(|| {
             if msvc {
                 "cl".into()
@@ -42,32 +40,40 @@ fn main() {
                 "x86_64-w64-mingw32-clang++".into()
             }
         });
-        let mut cpp = Command::new(compiler);
-        if msvc {
-            cpp.args(["/nologo", "/O2", "/MD", "/c", "windows/audio.cpp"])
-                .arg(format!("/Fo{}", obj.display()));
-        } else {
-            cpp.args([
-                "-O2",
-                "-std=c++17",
-                "-fno-exceptions",
-                "-fno-rtti",
-                "-c",
-                "windows/audio.cpp",
-                "-o",
-            ])
-            .arg(&obj);
+        for stem in ["audio", "shortcut"] {
+            let source = format!("windows/{stem}.cpp");
+            println!("cargo:rerun-if-changed={source}");
+            let obj = out.join(format!("win_{stem}.obj"));
+            let mut cpp = Command::new(&compiler);
+            if msvc {
+                cpp.args(["/nologo", "/O2", "/MD", "/c", &source])
+                    .arg(format!("/Fo{}", obj.display()));
+            } else {
+                cpp.args([
+                    "-O2",
+                    "-std=c++17",
+                    "-fno-exceptions",
+                    "-fno-rtti",
+                    "-c",
+                    &source,
+                    "-o",
+                ])
+                .arg(&obj);
+            }
+            assert!(
+                cpp.status()
+                    .expect("Cannot run the target C++ compiler")
+                    .success(),
+                "Failed to compile {source}"
+            );
+            println!(
+                "cargo:rustc-link-arg-bin=castle-telemetry-studio={}",
+                obj.display()
+            );
         }
-        assert!(
-            cpp.status()
-                .expect("Cannot run the target C++ compiler")
-                .success()
-        );
-        println!(
-            "cargo:rustc-link-arg-bin=castle-telemetry-studio={}",
-            obj.display()
-        );
         println!("cargo:rustc-link-lib=ole32");
+        println!("cargo:rustc-link-lib=shell32");
+        println!("cargo:rustc-link-lib=uuid");
     }
     let template = include_str!("windows/version.rc.in");
     for (name, component) in [

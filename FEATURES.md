@@ -1,6 +1,8 @@
-# Castle Telemetry 0.7.8 features
+# Castle Telemetry 0.7.9 features
 
-Castle Telemetry records what happened in a Castle Crashers session. Studio lets you replay it, inspect a single simulation tick or compare several runs. You can review an existing recording without installing the game.
+Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. If you jump into the middle of a song, music can restart from the beginning of the loop.
+
+You can inspect a single simulation tick or compare several recordings without installing the game.
 
 [Installation guide](START_HERE.md) · [Version history](CHANGELOG.md)
 
@@ -14,15 +16,14 @@ Castle Telemetry records what happened in a Castle Crashers session. Studio lets
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
-## What changed in 0.7.8
+## What changed in 0.7.9
 
-- **Artwork on demand.** Open the original gameplay log. Studio can build artwork from matching playback packs and cache it locally. The recording stays the same size.
-- **Independent tabs.** Switch to another recording while Studio indexes a log or prepares artwork. You can open the same run with and without art to compare the two views.
-- **Level and HUD selection.** Pick scenery and sky separately from the game interface. Right-click one sprite or shape to hide every copy in the scene.
-- **Refracted playback.** The renderer fixes a white rectangle and recognises the dinosaur mount’s own animation, including after the rider dismounts. Reopen the original gameplay log to get mount art missing from an older artwork copy.
-- **Pause menu capture.** New recordings can include the in-game pause menu. Older recordings can still show the menu’s symbols in the Art library when matching artwork is available.
-- **Music after seeking.** Starting playback partway through a looping track restarts the active loop. The Sounds panel stays selected across scene changes.
-- **Ten more colour schemes.** Try Graphite, Moss, Copper, Horizon, Orchid or Cobalt for a dark theme. Linen, Sage, Lilac and Peach are lighter choices.
+- Each tab explains its loading progress. Select **Cancel** to stop loading that recording.
+- Expand **Targeting** to show **Current prey** with the player’s name and slot when available.
+- **Default** resets one setting at a time. The colour scheme list stays open for live previews.
+- Studio looks for installed game plugins. The game can offer to open Studio for an update review.
+
+See the [changelog](CHANGELOG.md) for earlier versions.
 
 ## Recordings and tabs
 
@@ -32,6 +33,7 @@ With the recorder installed through **cc-plugins**, play normally. Studio can st
 - **Folder** changes the directory being searched. **File Explorer** lets you browse elsewhere. You can also drop a recording into Studio.
 - **Open original** skips the artwork cache and the artwork prompt. Use it to inspect data immediately or compare with a related artwork copy.
 - **+** opens another tab. Each tab remembers its position, zoom and selected actor. Changing tabs pauses playback. Close unused tabs to free memory.
+- Each loading tab shows the filename and explains the current step. You can switch tabs or select **Cancel** to stop that load. Cancelling artwork preparation leaves the recording open.
 
 | Default control | Action |
 | --- | --- |
@@ -124,6 +126,9 @@ Use the **Display** search field to find an option or attribute. New profiles st
 
 Click a marker, label or **Entities** row. **Inspect** shows the selected actor and, when recorded, the order of property changes within a tick.
 
+- Under **Display → Label and table values**, expand **Targeting** and tick **Current prey**. When the recorded reference matches a player on that tick, Studio shows their name and slot. **Inspect** retains the raw prey reference.
+- **AI role (derived)** interprets the recorded targeting fields using Vanilla rules. A mod may use different rules.
+- In **Inspect**, **Visual height** accounts for the sprite’s offset and scale. `body_y` is the signed physics value from the recording. A dash means the value was unavailable.
 - **Follow enemy** tracks an individual ID such as `#40`. **Follow slot** stays with a slot such as `E1` when another enemy takes it over.
 - **Previous ID**, **Next ID** and **First tick** navigate between occupants. **Compare with** puts an earlier occupant’s last observed values beside the current ones. An equals sign marks equal readings. A dash means the value was unavailable.
 - **Live values** keeps selected fields beside the action. Pin fields such as HP, `wander` or `magic_timer` to watch them change. **Graphs** shows trends over time.
@@ -178,8 +183,11 @@ A recording can include player names, text and scripts. Review what you are send
 
 ## Settings and storage
 
-- **Appearance** offers themes such as Oak, Arcade and Venom, custom colours, UI scale, compact spacing and controls for swapping or hiding panels.
-- **Shortcuts** lets you reassign controls and bind individual display options. **Defaults** shows current values beside defaults. Filter by **Changed only** to reset individual settings.
+Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+
+- **Appearance** controls the theme, individual colours, UI scale, compact spacing, panel visibility and Art library width. A swatch’s **Default** uses the underlying Dark or Light theme.
+- **Show Studio in Windows Search** under **Settings → Shortcuts** adds a Start menu shortcut for your Windows account. The built-in updater points it to the new executable after installation.
+- **Shortcuts** lets you reassign controls and bind individual display options.
 - **Sharing** exports and imports Studio settings as a JSON profile. Profiles can include pinned fields, filters, overlays, colours and shortcuts. Recordings, artwork and the recorder INI stay separate.
 - **Recordings** controls reopening the previous log, using cached artwork and asking to cache missing artwork. The cache holds up to **512 MiB** for up to **30 days**.
 - **Maximise window** gives long lists more space. **Restore window size** returns to the previous dimensions without resetting your choices.
@@ -188,6 +196,10 @@ A recording can include player names, text and scripts. Review what you are send
 
 ## Updates
 
-**Check for updates** checks GitHub releases. Optional checks when Studio starts and when Castle Crashers starts are independent and off by default. The game helper can notify you while Studio is closed, even with recording disabled.
+In **Check for updates**, the Studio and Castle Crashers startup checks are independent and both are off by default. Open Studio 0.7.9 or later once with **Check when Castle Crashers starts** ticked to register its location. The helper can check while Studio is closed or recording is disabled.
+
+With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. If the helper can’t verify Studio or open it, use **Check for updates** manually.
+
+**Update game plugins** is ticked by default. Studio looks for an installed recorder DLL and matching helper. If needed, use **Choose folder…** to select `CastleCrashers` or its `plugins` folder. Untick **Update game plugins** to update only the Studio folder and keep the saved path.
 
 Review the files and download size before choosing **Download and install**. Studio checks the files against SHA-256 hashes. **Keep backups after updating** retains copies of replaced files. **Restart Studio** reopens your current recording unless you untick **Reopen current recording**.

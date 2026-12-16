@@ -2,12 +2,29 @@ use super::*;
 use castle_telemetry_studio::update::{self, Applied, Install, Online, PRODUCT, Plan};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
     startup: bool,
     keep_backups: bool,
     plugins: Option<PathBuf>,
+    update_plugins: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self { startup: false, keep_backups: false, plugins: None, update_plugins: true }
+    }
+}
+impl Preferences {
+    fn update_target(&self) -> Option<PathBuf> {
+        self.plugins.clone().filter(|_| self.update_plugins)
+    }
+}
+
+fn plugin_folder(dir: PathBuf) -> anyhow::Result<PathBuf> {
+    let path = if dir.join("castle.exe").is_file() { dir.join("plugins") } else { dir };
+    update::plugin_pair(&path)?;
+    Ok(path)
 }
 enum Action {
     Check,
@@ -43,34 +60,18 @@ fn location() -> Option<PathBuf> {
 
 // Kept outside shared profiles and the game directory. The recorder checks
 // this marker before it reads any recording options, including enabled=0.
-fn game_check_path() -> Option<PathBuf> {
-    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    if !base.is_absolute() {
-        return None;
-    }
-    #[cfg(windows)]
-    if !matches!(
-        base.components().next(),
-        Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))
-    ) {
-        return None;
-    }
-    Some(
-        base.join("CastleTelemetryStudio")
-            .join("game-update-check.enabled"),
-    )
-}
+use update::game_check_path;
 
-fn check_marker(path: &Path) -> std::io::Result<bool> {
+pub(super) fn check_marker(path: &Path) -> std::io::Result<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => Ok(true),
-        Ok(_) => Err(std::io::Error::other("Unexpected update setting file type")),
+        Ok(_) => Err(std::io::Error::other("Unexpected setting file type")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-fn set_game_check(path: &Path, enable: bool) -> std::io::Result<()> {
+pub(super) fn set_marker(path: &Path, enable: bool) -> std::io::Result<()> {
     if check_marker(path)? == enable {
         return Ok(());
     }
@@ -96,6 +97,9 @@ impl Panel {
                 Ok(enabled) => {
                     self.game_check = enabled;
                     self.game_check_error.clear();
+                    if enabled {
+                        self.register_studio(&path);
+                    }
                 }
                 Err(e) => {
                     self.game_check_error = format!("Cannot read the game update setting. {e}")
@@ -104,21 +108,31 @@ impl Panel {
         }
     }
 
+    fn register_studio(&mut self, marker: &Path) {
+        let result = if self.game_check {
+            std::env::current_exe().map_err(anyhow::Error::from)
+                .and_then(|path| update::remember_studio(marker, Some(&path)))
+        } else {
+            update::remember_studio(marker, None)
+        };
+        if let Err(e) = result {
+            self.game_check_error = format!("Cannot save the Studio update shortcut. {e}");
+        }
+    }
+
     fn game_startup_option(&mut self, ui: &mut egui::Ui) {
         let path = game_check_path();
         let mut next = self.game_check;
-        if ui
-            .add_enabled(
-                path.is_some(),
-                egui::Checkbox::new(&mut next, "Check when Castle Crashers starts"),
-            )
-            .changed()
+        if ui.add_enabled_ui(path.is_some(), |ui| {
+            defaults::checkbox(ui, &mut next, false, "Check when Castle Crashers starts").changed()
+        }).inner
             && let Some(p) = &path
         {
-            match set_game_check(p, next) {
+            match set_marker(p, next) {
                 Ok(()) => {
                     self.game_check = next;
                     self.game_check_error.clear();
+                    self.register_studio(p);
                 }
                 Err(e) => {
                     self.game_check_error = format!("Cannot save the game update setting. {e}")
@@ -131,14 +145,14 @@ impl Panel {
         if !self.game_check_error.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.game_check_error);
         }
-        ui.weak("Both game plugins must be 0.7.7 or later. This setting applies to your Windows account. The helper checks GitHub even when Studio is closed and shows a notice if an update is available. Close the game to install it in Studio.");
+        ui.weak("The helper checks GitHub even when Studio is closed. When an update is available, you can keep playing or ask the game to close and review the update in Studio. Older helpers only show a notice.");
     }
 
     pub(super) fn game_plugins(&self) -> Option<&std::path::Path> {
         self.prefs.plugins.as_deref()
     }
 
-    pub(super) fn new(ctx: &egui::Context) -> Self {
+    pub(super) fn new() -> Self {
         let mut view = Self::default();
         if !cfg!(test) {
             #[cfg(windows)]
@@ -150,11 +164,30 @@ impl Panel {
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
             view.read_game_check();
-            if view.prefs.startup {
-                view.check(ctx, false)
+            if view.prefs.plugins.is_none() {
+                view.prefs.plugins = recording_folder::game_plugins().and_then(|p| plugin_folder(p).ok());
             }
         }
         view
+    }
+
+    pub(super) fn on_launch(&mut self, ctx: &egui::Context, from_game: Option<PathBuf>) {
+        if let Some(dir) = from_game {
+            // A handoff can only request a review. Never start an installation
+            // from command-line arguments or override a disabled checkbox.
+            match plugin_folder(dir) {
+                Ok(path) => {
+                    self.prefs.plugins = Some(path);
+                    self.check(ctx, true);
+                }
+                Err(e) => {
+                    self.open = true;
+                    self.error = format!("Choose the game's plugins folder to continue. {e}");
+                }
+            }
+        } else if self.prefs.startup {
+            self.check(ctx, false);
+        }
     }
     fn save(&mut self) {
         if cfg!(test) {
@@ -184,7 +217,7 @@ impl Panel {
         self.note = "Checking the latest stable GitHub release…".into();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
-        let plugins = self.prefs.plugins.clone();
+        let plugins = self.prefs.update_target();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<Plan> {
@@ -270,6 +303,18 @@ impl Panel {
                     self.note.clear();
                     match result {
                         Ok(done) => {
+                            // A failed or declined installation never changes the shortcut.
+                            #[cfg(windows)]
+                            if !cfg!(test) && let Some(path) = &done.restart {
+                                if let Err(e) = super::shortcut::refresh(path) {
+                                    self.config_error = format!("Update installed. {e}");
+                                }
+                                if self.game_check && let Some(marker) = game_check_path()
+                                    && let Err(e) = update::remember_studio(&marker, Some(path))
+                                {
+                                    self.game_check_error = format!("Open the updated Studio to register it. {e}");
+                                }
+                            }
                             self.reopen_recording = true;
                             self.done = Some(done);
                             self.plan = None
@@ -279,6 +324,10 @@ impl Panel {
                 }
             }
         }
+    }
+    #[cfg(windows)]
+    pub(super) fn reviewing_update(&self) -> bool {
+        self.open || self.working || self.done.is_some()
     }
     pub(super) fn working(&self) -> bool {
         self.working
@@ -332,13 +381,8 @@ impl Panel {
             ui.strong(format!("Castle Telemetry {PRODUCT}"));
         }
         ui.add_space(3.);
-        if ui
-            .checkbox(
-                &mut self.prefs.startup,
-                "Check when Studio starts and ask before updating",
-            )
-            .changed()
-        {
+        if defaults::checkbox(ui, &mut self.prefs.startup, Preferences::default().startup,
+            "Check when Studio starts and ask before updating").changed() {
             self.save()
         }
         ui.label("Studio checks public releases on GitHub. The check sends no recordings, player names, local paths or settings. Only release information is fetched before you approve.");
@@ -347,43 +391,51 @@ impl Panel {
         ui.separator();
         ui.strong("Game plugins");
         ui.add_enabled_ui(self.rx.is_none(), |ui| {
-            if let Some(dir) = &self.prefs.plugins {
-                ui.label(dir.display().to_string());
-                ui.label("Also replace the matching recorder DLL and artwork helper here. Close the game first.");
-                if ui.button("Stop updating the game folder").clicked() {
-                    self.prefs.plugins = None;
-                    self.save();
-                    self.plan = None;
-                    check = true;
-                }
-            } else {
-                ui.label("Game folder updates are off. To update an installed DLL and helper, select the plugins folder beside castle.exe.");
-                if ui.button("Choose game plugins folder…").clicked()
-                    && let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Choose CastleCrashers\\plugins with the existing telemetry pair")
-                        .pick_folder()
-                {
-                    self.plan = None;
-                    match update::plugin_pair(&dir) {
-                        Ok(_) => {
-                            self.prefs.plugins = Some(dir);
-                            self.save();
-                            check = true;
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Choose folder…").on_hover_text("Select CastleCrashers or its plugins folder").clicked() {
+                    let mut picker = rfd::FileDialog::new().set_title("Choose CastleCrashers or its plugins folder");
+                    if let Some(dir) = &self.prefs.plugins {
+                        picker = picker.set_directory(dir);
+                    }
+                    if let Some(dir) = picker.pick_folder() {
+                        match plugin_folder(dir) {
+                            Ok(path) => {
+                                self.prefs.plugins = Some(path);
+                                self.error.clear();
+                                check = true;
+                            }
+                            Err(e) => self.error = format!("Choose the folder with the installed recorder and helper. {e:#}"),
                         }
-                        Err(e) => self.error = format!("{e:#}"),
                     }
                 }
-            }
+                check |= ui.checkbox(&mut self.prefs.update_plugins, "Update game plugins").changed();
+                let default = Preferences::default().update_plugins;
+                if defaults::button(ui, self.prefs.update_plugins != default, "Default · Update game plugins") {
+                    self.prefs.update_plugins = default;
+                    check = true;
+                }
+            });
         });
+        if check {
+            self.save();
+            self.plan = None;
+        }
+        if let Some(path) = &self.prefs.plugins {
+            ui.label(path.display().to_string());
+        }
+        if !self.prefs.update_plugins {
+            ui.weak("Only the Studio folder will be updated. The installed game plugins stay as they are. Studio remembers your folder and the startup check is unchanged.");
+        } else if self.prefs.plugins.is_none() {
+            ui.colored_label(ui.visuals().warn_fg_color, "No game folder found. Choose the folder above to include the installed recorder and helper. Until then only the Studio folder will be updated.");
+        } else {
+            ui.weak("Includes the recorder DLL and helper in this folder. Close Castle Crashers before installing. Your INI, loader and other plugins stay in place.");
+        }
         ui.separator();
         ui.strong("What will change");
-        if ui
-            .add_enabled(
-                !self.working,
-                egui::Checkbox::new(&mut self.prefs.keep_backups, "Keep backups after updating"),
-            )
-            .changed()
-        {
+        if ui.add_enabled_ui(!self.working, |ui| {
+            defaults::checkbox(ui, &mut self.prefs.keep_backups, Preferences::default().keep_backups,
+                "Keep backups after updating").changed()
+        }).inner {
             self.save()
         }
         if self.prefs.keep_backups {
@@ -392,7 +444,7 @@ impl Panel {
             ui.weak("Studio keeps temporary copies for rollback until installation succeeds. Existing backups stay in place.");
         }
         ui.label("After approval, Studio downloads the changed files and new official packs and checks their SHA-256 hashes. If partial downloads are unavailable it may fetch the entire ZIP.");
-        ui.label("Your INI, loader, other plugins, custom packs, game data and recordings stay in place. Close the game first. Studio needs write access and never asks for administrator rights.");
+        ui.label("Your recordings, custom packs and game data stay in place. Studio needs write access and never asks for administrator rights.");
         if let Some(plan) = &self.plan {
             ui.separator();
             ui.strong("Files to update");
@@ -681,6 +733,33 @@ mod tests {
     }
 
     #[test]
+    fn plugin_updates_start_enabled_and_opt_out_keeps_the_selected_folder() {
+        assert!(Preferences::default().update_plugins);
+        let mut prefs: Preferences = serde_json::from_str(r#"{"plugins":"game/plugins"}"#).unwrap();
+        let folder = PathBuf::from("game/plugins");
+        assert_eq!(prefs.update_target().as_ref(), Some(&folder));
+        prefs.update_plugins = false;
+        let mut restored: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert!(restored.update_target().is_none());
+        assert_eq!(restored.plugins.as_ref(), Some(&folder));
+        restored.update_plugins = true;
+        assert_eq!(restored.update_target(), Some(folder));
+    }
+
+    #[test]
+    fn folder_picker_accepts_game_or_plugins_but_requires_a_matching_pair() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("plugins");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(tmp.path().join("castle.exe"), []).unwrap();
+        std::fs::write(dir.join("castle-telemetry-v0.7.7.dll"), []).unwrap();
+        assert!(plugin_folder(dir.clone()).is_err());
+        std::fs::write(dir.join("castle-telemetry-art-v0.7.7.exe"), []).unwrap();
+        assert_eq!(plugin_folder(tmp.path().to_owned()).unwrap(), dir);
+        assert_eq!(plugin_folder(dir.clone()).unwrap(), dir);
+    }
+
+    #[test]
     fn retaining_backups_is_opt_in_for_new_and_existing_settings() {
         assert!(!Preferences::default().keep_backups);
         let mut previous: Preferences = serde_json::from_str(r#"{"startup":true}"#).unwrap();
@@ -702,14 +781,14 @@ mod tests {
             .join("CastleTelemetryStudio")
             .join("game-update-check.enabled");
         assert!(!check_marker(&marker).unwrap());
-        set_game_check(&marker, false).unwrap();
+        set_marker(&marker, false).unwrap();
         assert!(!marker.parent().unwrap().exists());
         for enabled in [true, true, false, false] {
-            set_game_check(&marker, enabled).unwrap();
+            set_marker(&marker, enabled).unwrap();
             assert_eq!(check_marker(&marker).unwrap(), enabled);
         }
         std::fs::create_dir(&marker).unwrap();
-        assert!(set_game_check(&marker, false).is_err());
+        assert!(set_marker(&marker, false).is_err());
         assert!(marker.is_dir());
     }
 }

@@ -206,10 +206,45 @@ fn difficulty_only_accepts_known_tick_values() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn cancelling_mid_index_stops_before_the_rng_pass() -> Result<()> {
+    use crate::container::{LoadControl, Writer};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cancel.cctlog");
+    let mut output = Writer::new(std::fs::File::create(&path)?)?;
+    let records = b"{\"event\":\"stopped\"}\n".repeat(10_000);
+    for _ in 0..11 {
+        output.frame(1, &records)?;
+    }
+    drop(output.finish()?);
+    let load = LoadControl::default();
+    assert!(load.begin());
+    let result = Session::open_for_load(&path, &load, |stage| {
+        assert!(!stage.contains("RNG"));
+        if stage.starts_with("Indexed ") {
+            assert!(load.cancel());
+        }
+    });
+    assert_eq!(result.err().unwrap().to_string(), "Loading cancelled");
+    assert!(!load.finish());
+    assert!(!load.active());
+    assert!(load.begin() && load.finish());
+    assert!(!load.cancel());
+    Ok(())
+}
+
 impl Session {
-    pub fn open(path: &Path, mut progress: impl FnMut(&str)) -> Result<Self> {
+    pub fn open(path: &Path, progress: impl FnMut(&str)) -> Result<Self> {
+        Self::open_for_load(path, &crate::container::LoadControl::default(), progress)
+    }
+    pub fn open_for_load(
+        path: &Path,
+        load: &crate::container::LoadControl,
+        mut progress: impl FnMut(&str),
+    ) -> Result<Self> {
         progress("Checking container and split parts…");
-        let mut container = Container::open(path)?;
+        let mut container = Container::open_with_load(path, load)?;
         let mut info = Info {
             path: path.into(),
             incomplete_container: !container.clean,
@@ -220,13 +255,18 @@ impl Session {
         };
         let mut index = Builder::default();
         let mut fields = Fields::default();
+        if container.lengths[2] > 0 {
+            progress("Reading embedded artwork…");
+        }
         info.assets = crate::assets::catalog(&mut container)?.map(Arc::new);
         let mut total = 0u64;
 
         progress("Indexing gameplay records…");
+        load.check()?;
         let mut collector = crate::analysis::Collector::default();
         let mut visual_types = visuals::Collector::default();
         parallel::scan(&mut container, &mut fields, |offset, length, v| {
+            if total.is_multiple_of(1024) { load.check()?; }
             total += 1;
             let event = v["event"].as_str().unwrap_or("unknown");
             ensure!(event.len() <= 128, "Invalid length of event name");
@@ -340,6 +380,7 @@ impl Session {
             ticks.dedup();
         }
         progress("Checking and indexing RNG stream…");
+        load.check()?;
         let mut model = Model::default();
         if info.rng_bytes > 0 {
             ensure!(info.rng_bytes >= 64, "Incomplete RNG header");
@@ -365,6 +406,7 @@ impl Session {
                 info.metadata.iter().any(|v| v["selection"].is_object()),
             );
             visit_rng(&mut container, 64, count, |offset, r| {
+                if (offset - 64).is_multiple_of(128 * 1024) { load.check()?; }
                 if offset == 64 && r.seq != 1 {
                     model.warn("RNG stream does not begin at sequence 1");
                 }
@@ -416,6 +458,7 @@ impl Session {
             }
         }
         progress("Comparing level hashes with installed packs…");
+        load.check()?;
         info.references = crate::reference::Choices::inspect(&info);
         info.fields = fields.names.into_iter().collect();
         info.verified_draws = model.checked_draws;
@@ -499,8 +542,10 @@ impl Session {
         info.fields.insert("rng_state.mt_index".into());
         info.fields.insert("rng_state.words[]".into());
         progress("Ordering indexed ticks…");
+        load.check()?;
         (info.ticks, info.extra_ranges, info.contexts) = index.finish();
         for t in &info.ticks {
+            load.check()?;
             let ctx = info.context_details.entry(t.context).or_default();
             ctx.indexed += 1;
             if t.entities > 0 {
@@ -540,6 +585,7 @@ impl Session {
             info.warnings
                 .push("Camera was not recorded in this session".into());
         }
+        load.check()?;
         progress("Ready");
         Ok(Self {
             container,

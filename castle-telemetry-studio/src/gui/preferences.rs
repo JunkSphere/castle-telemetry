@@ -1,6 +1,7 @@
 use castle_telemetry_studio::vanilla::Edition;
 // One input map for file actions, transport, panels, overlays and field pins.
 use super::*;
+use super::defaults as reset;
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
 
@@ -54,7 +55,6 @@ pub(super) struct Layout {
     pub plot: [u8; 3],
     pub inactive: [u8; 3],
     // Only present while a hand-edited palette is stored behind a preset.
-    // An absent default keeps it out of the per-setting Defaults list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) saved_colours: Option<(bool, Swatches)>,
     pub bindings: BTreeMap<String, String>,
@@ -239,6 +239,8 @@ pub(super) struct Dialog {
     pub call: String,
     pending: Option<Settings>,
     cleanup: super::cleanup::Cleanup,
+    #[cfg(windows)]
+    pub(super) shortcut: super::shortcut::Shortcut,
 }
 #[derive(Clone, Copy, PartialEq)]
 struct Palette {
@@ -402,23 +404,36 @@ impl App {
     }
     pub(super) fn config_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("View", |ui| {
-            ui.checkbox(&mut self.settings.ui.sidebar, "Display sidebar");
-            ui.checkbox(&mut self.settings.ui.timeline, "Timeline");
-            ui.checkbox(&mut self.settings.ui.file_tools, "Quick actions");
-            ui.checkbox(&mut self.settings.ui.status, "Status bar");
+            let d = &reset::settings().ui;
+            let u = &mut self.settings.ui;
+            reset::checkbox(ui, &mut u.sidebar, d.sidebar, "Display sidebar");
+            reset::checkbox(ui, &mut u.timeline, d.timeline, "Timeline");
+            reset::checkbox(ui, &mut u.file_tools, d.file_tools, "Quick actions");
+            reset::checkbox(ui, &mut u.status, d.status, "Status bar");
             ui.separator();
-            if ui.checkbox(&mut self.world.open, "Art and sound library").changed() && self.world.open{self.tab=0;}
-            if ui
-                .selectable_label(self.live_visible(), "Live values")
-                .clicked()
+            if reset::checkbox(ui, &mut self.world.open, d.art, "Art and sound library").changed()
+                && self.world.open
             {
-                self.tab=0;
-                self.live.mode = Some(!self.live_visible());
+                self.tab = 0;
             }
-            if ui.checkbox(&mut self.targets.open, "Hitbox targets").changed() && self.targets.open{self.tab=0;self.settings.hitboxes=true;}
-            ui.checkbox(&mut self.settings.ui.swap, "Swap left and right panels");
+            ui.horizontal(|ui| {
+                if ui.selectable_label(self.live_visible(), "Live values").clicked() {
+                    self.tab = 0;
+                    self.live.mode = Some(!self.live_visible());
+                }
+                if reset::button(ui, self.live.mode != d.values, "Restore automatic visibility") {
+                    self.live.mode = d.values;
+                }
+            });
+            if reset::checkbox(ui, &mut self.targets.open, false, "Hitbox targets").changed()
+                && self.targets.open
+            {
+                self.tab = 0;
+                self.settings.hitboxes = true;
+            }
+            reset::checkbox(ui, &mut self.settings.ui.swap, d.swap, "Swap left and right panels");
             ui.separator();
-            self.settings.ui.schemes(ui);
+            ui.horizontal(|ui| self.settings.ui.schemes(ui));
             if ui.button("Reset layout").clicked() {
                 self.reset_layout();
                 ui.close();
@@ -426,16 +441,20 @@ impl App {
         });
     }
     fn reset_layout(&mut self) {
+        let d = &reset::settings().ui;
         let s = &mut self.settings.ui;
-        s.sidebar = true;
-        s.timeline = true;
-        s.file_tools = true;
-        s.status = true;
-        s.swap = false;
-        s.zoom = 1.;
-        s.compact = false;
-        self.world.open = false;
-        self.live.mode = None;
+        s.sidebar = d.sidebar;
+        s.timeline = d.timeline;
+        s.file_tools = d.file_tools;
+        s.status = d.status;
+        s.swap = d.swap;
+        s.zoom = d.zoom;
+        s.compact = d.compact;
+        s.art_width = d.art_width;
+        self.prefs.zoom_preview = None;
+        self.world.open = d.art;
+        self.world.sound_tab = d.sound_tab;
+        self.live.mode = d.values;
         self.targets.open = false;
     }
     pub(super) fn sync_layout(&mut self) {
@@ -481,6 +500,8 @@ impl App {
     pub(super) fn preferences(&mut self, ctx: &egui::Context) {
         self.sync_layout();
         if !self.prefs.open {
+            #[cfg(windows)]
+            self.prefs.shortcut.clear();
             self.prefs.cleanup.reset();
             return;
         }
@@ -491,15 +512,14 @@ impl App {
           .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false))
           .show(ctx,|ui|{
             ui.horizontal_wrapped(|ui| {
-                for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Defaults", "Recordings"].iter().enumerate() {
+                for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Recordings"].iter().enumerate() {
                     if ui.selectable_value(&mut self.prefs.tab, i, *title).changed() {
                         self.prefs.cleanup.reset();
                         self.prefs.listen = None;
                         self.prefs.notice.clear();
                     }
                 }
-                // Keep the size control away from Defaults. At narrow widths
-                // it can wrap onto the next line with the rest of this row.
+                // Keep the size control separate from the tabs, even at narrow widths.
                 if ui.available_width() >= 170. {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         window_size::button(ui, "preferences");
@@ -513,64 +533,19 @@ impl App {
             let avail=(ui.available_height()-56.).max(180.);
             ui.allocate_ui(Vec2::new(ui.available_width(),avail),|ui|{
                match self.prefs.tab{
-                0=>{egui::ScrollArea::vertical().show(ui,|ui|{
-                    let u=&mut self.settings.ui;
-                    ui.strong("Theme");
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.selectable_label(!u.custom&&!u.light,"Dark").clicked(){u.base(false);}
-                        if ui.selectable_label(!u.custom&&u.light,"Light").clicked(){u.base(true);}
-                        if ui.selectable_label(u.custom && u.preset().is_none(),"Custom").clicked(){u.use_custom();}
-                    });
-                    u.schemes(ui);
-                    egui::Grid::new("custom_colours").num_columns(4).spacing([12.,8.]).show(ui,|ui|{
-                        for (i,(s,c))in [("Panels",&mut u.panel),("Windows",&mut u.window),("Text",&mut u.text),("Accent",&mut u.accent),("World canvas",&mut u.canvas),("World grid",&mut u.grid),("Timeline",&mut u.plot),("Inactive segments",&mut u.inactive)].into_iter().enumerate(){
-                            if ui.color_edit_button_srgb(c).changed(){u.custom=true;}
-                            ui.label(s);if i%2==1{ui.end_row();}
-                        }
-                    });
-                    if ui.button("Reset colours").clicked(){u.base(false);u.saved_colours=None;}
-                    ui.separator();ui.strong("Layout and playback");
-                    ui.horizontal_wrapped(|ui| {
-                        let mut value = self.prefs.zoom_preview.unwrap_or(u.zoom);
-                        let response = ui.add(egui::Slider::new(&mut value,0.75..=1.75).step_by(0.05).fixed_decimals(2).text("UI scale"));
-                        // Re-scaling the pointer and slider mid-drag makes them chase each other.
-                        let editing = response.dragged() || (response.is_pointer_button_down_on() && !response.drag_stopped());
-                        if editing {
-                            self.prefs.zoom_preview = Some(value);
-                        } else if response.changed() || self.prefs.zoom_preview.take().is_some() {
-                            self.prefs.zoom_preview = None;
-                            u.zoom = value;
-                        }
-                        if ui.add_enabled(u.zoom != 1., egui::Button::new("Reset").small()).on_hover_text("Restore 100% scale").clicked() {
-                            self.prefs.zoom_preview=None;
-                            u.zoom=1.;
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui|{
-                        ui.add(egui::Slider::new(&mut u.delay_ms,50..=1000).text("Hold delay (ms)"));
-                        if ui.add_enabled(u.delay_ms!=Layout::default().delay_ms, egui::Button::new("Reset").small()).clicked() {u.delay_ms=Layout::default().delay_ms;}
-                    });
-                    ui.checkbox(&mut u.compact,"Compact spacing");
-                    ui.checkbox(&mut u.swap,"Put the checklist on the right and art on the left");
-                    ui.checkbox(&mut u.art_click,"Select artwork by clicking it in Positions");
-                    ui.checkbox(&mut u.sidebar,"Show checklist panel");
-                    ui.checkbox(&mut u.timeline,"Show timeline");
-                    ui.checkbox(&mut u.status,"Show status bar");
-                    ui.checkbox(&mut u.file_tools,"Show quick actions");
-                    ui.separator();
-                    if ui.button("Reset layout").clicked(){self.reset_layout();}
-                    ui.small("Use Overlays for per-category line and fill opacity.");
-                });},
+                0=>{egui::ScrollArea::vertical().id_salt("settings-appearance").show(ui, |ui| self.appearance(ui));},
                 1=>self.key_editor(ui),
-                3=>self.defaults_tab(ui),
-                4=>{egui::ScrollArea::vertical().id_salt("settings-recordings").show(ui, |ui| {
+                3=>{egui::ScrollArea::vertical().id_salt("settings-recordings").show(ui, |ui| {
                     let current = self.info.as_ref().map(|i| i.path.as_path());
                     ui.heading("Opening recordings");
                     self.opening.reopen_options(ui, current);
                     ui.separator();
                     ui.heading("Artwork");
                     self.opening.options(ui, false, current);
-                    ui.checkbox(&mut self.settings.show_artwork_notice, "Ask to cache artwork when none is available");
+                    reset::checkbox(
+                        ui, &mut self.settings.show_artwork_notice,
+                        reset::settings().show_artwork_notice, "Ask to cache artwork when none is available",
+                    );
                     ui.separator();
                     ui.heading("Storage");
                     ui.label("Studio keeps up to 512 MiB of generated artwork for up to 30 days. Clearing it leaves your recordings, open tabs and installed packs intact.");
@@ -624,7 +599,93 @@ impl App {
             }
         }
     }
+    fn appearance(&mut self, ui: &mut egui::Ui) {
+        let d = &reset::settings().ui;
+        let u = &mut self.settings.ui;
+        ui.strong("Theme");
+        ui.horizontal_wrapped(|ui| {
+            if ui.selectable_label(!u.custom && !u.light, "Dark").clicked() {
+                u.base(false);
+            }
+            if ui.selectable_label(!u.custom && u.light, "Light").clicked() {
+                u.base(true);
+            }
+            if ui.selectable_label(u.custom && u.preset().is_none(), "Custom").clicked() {
+                u.use_custom();
+            }
+            if reset::button(ui, u.custom || u.light != d.light, "Restore the Dark theme") {
+                u.base(d.light);
+            }
+        });
+        ui.horizontal_wrapped(|ui| u.schemes(ui));
+        u.edit_swatches(ui);
+        ui.separator();
+        ui.strong("Layout and playback");
+        ui.horizontal_wrapped(|ui| {
+            let mut value = self.prefs.zoom_preview.unwrap_or(u.zoom);
+            let response = ui.add(egui::Slider::new(&mut value, 0.75..=1.75)
+                .step_by(0.05).fixed_decimals(2).text("UI scale"));
+            // Rescaling the pointer and slider mid-drag makes them chase each other.
+            let editing = response.dragged()
+                || (response.is_pointer_button_down_on() && !response.drag_stopped());
+            if editing {
+                self.prefs.zoom_preview = Some(value);
+            } else if response.changed() || self.prefs.zoom_preview.is_some() {
+                self.prefs.zoom_preview = None;
+                u.zoom = value;
+            }
+            if reset::button(ui, u.zoom != d.zoom, "Restore 100% scale") {
+                self.prefs.zoom_preview = None;
+                u.zoom = d.zoom;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Slider::new(&mut u.delay_ms, 50..=1000).text("Hold delay (ms)"));
+            if reset::button(ui, u.delay_ms != d.delay_ms, format!("Restore {} ms", d.delay_ms)) {
+                u.delay_ms = d.delay_ms;
+            }
+        });
+        reset::checkbox(ui, &mut u.compact, d.compact, "Compact spacing");
+        reset::checkbox(ui, &mut u.swap, d.swap, "Put the checklist on the right and art on the left");
+        reset::checkbox(ui, &mut u.art_click, d.art_click, "Select artwork by clicking it in Positions");
+        reset::checkbox(ui, &mut u.sidebar, d.sidebar, "Show checklist panel");
+        reset::checkbox(ui, &mut u.timeline, d.timeline, "Show timeline");
+        reset::checkbox(ui, &mut u.status, d.status, "Show status bar");
+        reset::checkbox(ui, &mut u.file_tools, d.file_tools, "Show quick actions");
+        reset::checkbox(ui, &mut self.world.open, d.art, "Show art and sound library");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Library tab");
+            ui.selectable_value(&mut self.world.sound_tab, false, "Art");
+            ui.selectable_value(&mut self.world.sound_tab, true, "Sounds");
+            if reset::button(ui, self.world.sound_tab != d.sound_tab, "Restore the Art tab") {
+                self.world.sound_tab = d.sound_tab;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Slider::new(&mut u.art_width, 176. ..=760.).integer().text("Art library width"));
+            if reset::button(ui, u.art_width != d.art_width, format!("Restore {} points", d.art_width)) {
+                u.art_width = d.art_width;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Live values");
+            ui.selectable_value(&mut self.live.mode, None, "Auto");
+            ui.selectable_value(&mut self.live.mode, Some(true), "Show");
+            ui.selectable_value(&mut self.live.mode, Some(false), "Hide");
+            if reset::button(ui, self.live.mode != d.values, "Restore automatic visibility") {
+                self.live.mode = d.values;
+            }
+        });
+        ui.separator();
+        if ui.button("Reset layout").clicked() {
+            self.reset_layout();
+        }
+        ui.small("Use Overlays for per-category line and fill opacity.");
+    }
+
     fn key_editor(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        self.prefs.shortcut.show(ui);
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.prefs.search)
@@ -641,12 +702,20 @@ impl App {
             }
         });
         ui.weak("Click a shortcut, then press a key combination. Escape cancels. Reassigning a key clears the old binding.");
-        let rows = commands(&self.reference_fields);
+        let mut rows = commands(&self.reference_fields);
+        // A profile can contain a shortcut for a mod field absent from this
+        // recording. Keep the binding accessible so it can still be cleared.
+        let known = rows.iter().map(|(key, _)| key.as_str()).collect::<BTreeSet<_>>();
+        let extra = self.settings.ui.bindings.keys()
+            .filter(|key| !known.contains(key.as_str()))
+            .map(|key| (key.clone(), format!("Other  /  {key}")))
+            .collect::<Vec<_>>();
+        rows.extend(extra);
         let rows: Vec<_> = rows
             .iter()
             .filter(|(key, name)| (!self.prefs.assigned_only || self.settings.ui.bindings.contains_key(key)) && attributes::matches_words(&self.prefs.search, name))
             .collect();
-        let bindings = defaults();
+        let bindings = &reset::settings().ui.bindings;
         egui::ScrollArea::vertical()
             .id_salt(("commands", &self.prefs.search, self.prefs.assigned_only))
             .auto_shrink([false; 2])
@@ -683,13 +752,19 @@ impl App {
                                 self.settings.ui.bindings.remove(key);
                                 self.prefs.listen = None;
                             }
-                            let original=bindings.get(key);
-                            if ui.add_enabled(original!=self.settings.ui.bindings.get(key),egui::Button::new("Reset").small())
-                                .on_hover_text(original.map_or("Unassigned", String::as_str)).clicked() {
+                            let original = bindings.get(key);
+                            if reset::button(
+                                ui,
+                                original != self.settings.ui.bindings.get(key),
+                                original.map_or("Unassigned", String::as_str),
+                            ) {
                                 if let Some(default) = original {
-                                    self.settings.ui.bindings.retain(|_,v| v!=default);
-                                    self.settings.ui.bindings.insert(key.clone(), default.clone());
-                                } else {self.settings.ui.bindings.remove(key);}
+                                    if let Some(old) = bind(&mut self.settings.ui.bindings, key, default.clone()) {
+                                        self.prefs.notice = format!("Restored {default}. Cleared it from {old}.");
+                                    }
+                                } else {
+                                    self.settings.ui.bindings.remove(key);
+                                }
                                 self.prefs.listen = None;
                             }
                             ui.add(egui::Label::new(title.as_str()).truncate())
@@ -741,7 +816,10 @@ impl App {
                         };
                     }
                 }
-            } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.text_edit_focused() {
+            } else if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                && !ctx.text_edit_focused()
+                && !egui::Popup::is_any_open(ctx)
+            {
                 self.prefs.open = false;
             }
             return;
@@ -1258,6 +1336,49 @@ impl Layout {
         }
         self.apply_colours(self.light, false, base);
     }
+    fn edit_swatches(&mut self, ui: &mut egui::Ui) {
+        let names = [
+            "Panels", "Windows", "Text", "Accent",
+            "World canvas", "World grid", "Timeline", "Inactive segments",
+        ];
+        // A single light-theme reset must not put dark-theme text on a
+        // light panel. Use the base palette underneath the active scheme.
+        let base = base_colours(self.light);
+        let theme = if self.light { "Light" } else { "Dark" };
+        let mut palette = self.swatches();
+        let per_row = if ui.available_width() >= 460. { 2 } else { 1 };
+        egui::Grid::new(("custom_colours", per_row))
+            .num_columns(3 * per_row)
+            .spacing([8., 6.])
+            .show(ui, |ui| {
+                for (i, name) in names.into_iter().enumerate() {
+                    ui.color_edit_button_srgb(&mut palette[i]);
+                    ui.label(name);
+                    let [r, g, b] = base[i];
+                    if reset::button(
+                        ui,
+                        palette[i] != base[i],
+                        format!("Restore {name} to {theme} #{r:02X}{g:02X}{b:02X}"),
+                    ) {
+                        palette[i] = base[i];
+                    }
+                    if (i + 1) % per_row == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+        if palette != self.swatches() {
+            self.apply_colours(self.light, palette != base, palette);
+        }
+        if ui.button("Reset colours")
+            .on_hover_text("Restore the Dark theme and clear the saved custom palette.")
+            .clicked()
+        {
+            self.base(false);
+            self.saved_colours = None;
+        }
+    }
+
     fn schemes(&mut self, ui: &mut egui::Ui) {
         let title = self.preset().map_or(
             if self.custom {
@@ -1273,6 +1394,7 @@ impl Layout {
             .selected_text(title)
             .width(230.)
             .height(310.)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
                 for s in SCHEMES {
                     let width = ui.available_width().max(198.);
@@ -1288,10 +1410,15 @@ impl Layout {
                     }
                     if selected {
                         self.scheme(s);
-                        ui.close();
+                        // Apply the theme on the next frame while keeping the
+                        // list and its scroll position available for comparison.
+                        ui.ctx().request_repaint();
                     }
                 }
             });
+        if reset::button(ui, self.custom, "Restore this theme’s base colours") {
+            self.base(self.light);
+        }
     }
 }
 #[test]
@@ -1307,6 +1434,89 @@ fn schemes_retain_controls() {
         assert_eq!(u.bindings, keys);
         assert_ne!(u.panel, u.text);
         assert_eq!(s.0.split_whitespace().count(),1);
+    }
+}
+
+#[test]
+fn preview_multiple_schemes_and_escape_only_closes_the_list() {
+    let ctx = egui::Context::default();
+    let mut app = App::from_context(ctx.clone(), None);
+    app.prefs.open = true;
+    let frame = |app: &mut App, events| {
+        ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360., 860.))),
+            events,
+            focused: true,
+            ..Default::default()
+        }, |ui| app.render(ui))
+    };
+    let click = |app: &mut App, label: &str, offset: f32| {
+        for _ in 0..2 {
+            let _ = frame(app, vec![]);
+        }
+        let out = frame(app, vec![]);
+        let pos = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).unwrap_or_else(|| panic!("Missing {label}")) + Vec2::new(offset, 0.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let _ = frame(app, vec![button(false)]);
+    };
+    click(&mut app, "Colour scheme", -72.);
+    for name in ["Oak", "Arcade"] {
+        click(&mut app, name, 0.);
+        let _ = frame(&mut app, vec![]);
+        assert_eq!(app.settings.ui.preset().unwrap().0, name);
+        assert_eq!(app.prefs.applied.unwrap().panel, app.settings.ui.panel);
+        assert!(egui::Popup::is_any_open(&ctx));
+    }
+    let _ = frame(&mut app, vec![egui::Event::Key {
+        key: egui::Key::Escape, physical_key: None, pressed: true,
+        repeat: false, modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(!egui::Popup::is_any_open(&ctx));
+    assert!(app.prefs.open);
+    assert_eq!(app.settings.ui.preset().unwrap().0, "Arcade");
+}
+
+#[test]
+fn inline_panel_default_preserves_other_swatches_and_profile() {
+    for (light, width) in [(false, 640.), (true, 340.)] {
+        let mut settings = Settings::default();
+        let u = &mut settings.ui;
+        u.base(light);
+        u.use_custom();
+        u.panel = [42, 36, 37];
+        u.canvas = [41, 54, 87];
+        let mut expected = u.clone();
+        expected.panel = base_colours(light)[0];
+        let ctx = egui::Context::default();
+        let mut frame = |events| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 540.))),
+            events,
+            ..Default::default()
+        }, |ui| u.edit_swatches(ui));
+        for _ in 0..3 {
+            let _ = frame(Vec::new());
+        }
+        let out = frame(Vec::new());
+        let buttons = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Default" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(buttons.len(), 8);
+        let pos = buttons[0];
+        let button = |pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        let _ = frame(vec![button(false)]);
+        assert_eq!(*u, expected);
+        let reopened = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
+        assert_eq!(reopened.ui, expected);
     }
 }
 

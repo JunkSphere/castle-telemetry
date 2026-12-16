@@ -69,6 +69,7 @@ pub fn ready_path(input: &Path) -> Result<PathBuf> {
 
 #[derive(Default)]
 pub(super) struct Builder {
+    pub(super) load: crate::container::LoadControl,
     pub(super) manifest: Manifest,
     pub(super) blobs: assets::Blobs,
     hashes: BTreeMap<String, String>,
@@ -429,7 +430,8 @@ pub(super) fn prepare(
                 .or_insert_with(|| "SWF argument".into());
         }
     }
-    let mut builder = Builder::default();
+    c.load.check()?;
+    let mut builder = Builder { load: c.load.clone(), ..Default::default() };
     let inputs = if matches!(&inputs, Inputs::Installed) {
         progress("Checking installed packs against recorded SHA-256 hashes…");
         let (resolved, links, summary) = super::installed::resolve(&targets, &actors.sources)?;
@@ -559,6 +561,7 @@ pub(super) fn prepare(
     }
     let mut movies_added = 0;
     for stem in data.screens() {
+        c.load.check()?;
         let sky = stem.starts_with("sky");
         let mount = locate::MOUNTS.contains(&stem);
         if if sky {
@@ -619,6 +622,7 @@ pub(super) fn prepare(
     actors.level_sprites(&mut builder, &data, automatic, &mut progress);
     let count = targets.len();
     for (i, (stem, target)) in targets.into_iter().enumerate() {
+        c.load.check()?;
         progress(&format!("Preparing {stem} ({}/{count})…", i + 1));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             let (bytes, hash) = data.read(&stem, &target, automatic)?;
@@ -629,6 +633,7 @@ pub(super) fn prepare(
             builder.report.skipped.push(format!("{stem}  {e:#}"));
         }
     }
+    c.load.check()?;
     actors.add(&mut builder, &data, automatic, &mut progress);
     let new_sprites = builder.manifest.sprites.len();
     // Keep earlier poses whose source is no longer available. Prefer a
@@ -661,7 +666,9 @@ pub(super) fn prepare(
     // An I/O failure while writing whole sheets must never silently publish a
     // static-only file, or overwrite a user's earlier animated recording.
     let prepared = clock.elapsed();
+    c.load.check()?;
     actors.animate(&mut builder, &data, automatic, &mut progress)?;
+    c.load.check()?;
     let animated = clock.elapsed();
     if !films.is_empty() {
         ensure!(

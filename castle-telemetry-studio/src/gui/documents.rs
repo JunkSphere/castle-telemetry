@@ -44,7 +44,69 @@ fn name(path: &Path) -> String {
     }
     name.into_owned()
 }
+// Keep the worker's progress counter, with an explanation of the current pass.
+fn stage_help(status: &str) -> &'static str {
+    if status.starts_with("Indexing gameplay") || status.starts_with("Indexed ") {
+        "Studio finds where each tick starts so you can jump straight to it during playback."
+    } else if status.contains("RNG") {
+        "Studio checks the recorded random numbers and links them to the ticks that used them."
+    } else if status.starts_with("Comparing level") || status.starts_with("Checking installed packs") {
+        "Studio compares the recorded game files with installed packs to find a match."
+    } else if status.starts_with("Checking container") {
+        "Studio checks that the recording is readable and all split parts are present."
+    } else if status.starts_with("Converting legacy") {
+        "Studio saves a compressed copy of the older recording. The original stays unchanged."
+    } else if status.starts_with("Checking for cached") {
+        "Studio checks whether it can reuse artwork prepared for this recording."
+    } else if status.starts_with("Caching artwork") {
+        "Studio saves the artwork on this computer so the recording opens faster next time."
+    } else if status.starts_with("Reading embedded") {
+        "Studio reads the artwork stored inside this recording."
+    } else if status.starts_with("Finding recorded") {
+        "Studio lists the scenes you visited and the characters and effects to draw."
+    } else if status.starts_with("Ordering indexed") {
+        "Studio puts the ticks in order to build the playback timeline."
+    } else if status == "Ready" || status.starts_with("Preparing playback") || status.starts_with("Loaded cached") {
+        "Studio prepares the recording for display."
+    } else {
+        "Studio prepares artwork for this recording using the installed resource packs."
+    }
+}
+
 impl App {
+    pub(super) fn loading_progress(&self, ui: &mut egui::Ui) {
+        if let Some(path) = self.doc_path() {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            ui.add(egui::Label::new(egui::RichText::new(file.as_ref()).strong()).truncate())
+                .on_hover_text(path.display().to_string());
+        }
+        ui.spinner();
+        if self.load.cancelled() {
+            ui.label("Cancelling…");
+            return;
+        }
+        ui.label(&self.status);
+        ui.label(stage_help(&self.status));
+        ui.add_space(6.);
+        if ui.add_sized([112., 28.], egui::Button::new("Cancel")).clicked() {
+            self.load.cancel();
+            ui.ctx().request_repaint();
+        }
+    }
+    pub(super) fn finish_cancellation(&mut self, ctx: &egui::Context) {
+        self.busy = false;
+        self.error = false;
+        self.caching_art = false;
+        self.guide = None;
+        self.documents.loading = None;
+        if self.info.is_some() {
+            self.status = "Artwork loading cancelled. The recording is still open.".into();
+        } else if self.documents.others.is_empty() {
+            self.status = "Opening cancelled.".into();
+        } else {
+            self.close_document(ctx, self.documents.slot);
+        }
+    }
     pub(super) fn browse_recordings(&mut self) {
         self.playing = false;
         self.held = None;
@@ -105,6 +167,7 @@ impl App {
                         doc.error = true;
                         doc.status.clone_from(message);
                     }
+                    Reply::Cancelled(_) => doc.status = "Cancelled".into(),
                     _ => doc.status = "Ready to view".into(),
                 }
                 doc.documents.pending = Some(reply);
@@ -123,7 +186,6 @@ impl App {
         self.sync_layout();
         self.documents.font = game_font::current(ctx);
         game_font::restore(ctx, other.documents.font.take());
-        mem::swap(&mut self.default_search, &mut other.default_search);
         // The updater, preferences and any live operations belong to Studio.
         mem::swap(&mut self.updates, &mut other.updates);
         mem::swap(&mut self.opening, &mut other.opening);
@@ -328,6 +390,50 @@ mod tests {
         ready.cursor = 27;
         app.documents.others.push(ready);
         (app, tx)
+    }
+
+    #[test]
+    fn cancel_during_indexing_returns_to_the_other_recording() {
+        let ctx = egui::Context::default();
+        let (mut app, tx) = indexing_tab(&ctx);
+        assert!(app.load.begin() && app.load.cancel());
+        tx.send(Reply::Progress("Indexed 100000 gameplay records…".into())).unwrap();
+        assert!(!app.load.finish());
+        tx.send(Reply::Cancelled(ctx.clone())).unwrap();
+        app.poll();
+        assert!(!app.busy && !app.error && app.documents.others.is_empty());
+        assert_eq!(app.doc_path(), Some(Path::new("ready.cctlog")));
+        assert_eq!(app.cursor, 27);
+        assert!(app.guide.is_none() && app.artwork_notice.is_none());
+    }
+
+    #[test]
+    fn cancelled_worker_does_not_offer_recovery_or_attach_stale_artwork() {
+        let ctx = egui::Context::default();
+        let load = container::LoadControl::default();
+        let (tx, rx) = spawn(ctx, load.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.cctlog");
+        std::fs::write(&path, b"incomplete file").unwrap();
+        let receive = || loop {
+            let r = rx.recv_timeout(Duration::from_secs(10)).expect("reader did not reply");
+            if !matches!(r, Reply::Progress(_)) { break r; }
+        };
+        assert!(load.begin() && load.cancel());
+        tx.send(Work::Open(path.clone(), false)).unwrap();
+        assert!(matches!(receive(), Reply::Cancelled(_)));
+        assert!(!load.active());
+        let mut file = container::Writer::new(Vec::new()).unwrap();
+        file.frame(1, b"{\"event\":\"tick_end\",\"tick\":1,\"context\":1}\n").unwrap();
+        std::fs::write(&path, file.finish().unwrap()).unwrap();
+        assert!(load.begin());
+        tx.send(Work::Open(path.clone(), false)).unwrap();
+        assert!(matches!(receive(), Reply::Loaded(..)));
+        assert!(load.begin() && load.cancel());
+        tx.send(Work::PackArt(path)).unwrap();
+        assert!(matches!(receive(), Reply::Cancelled(_)));
+        tx.send(Work::Seek(0)).unwrap();
+        assert!(matches!(receive(), Reply::Detail(d, _) if d.tick == 1));
     }
 
     #[test]

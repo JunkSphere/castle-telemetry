@@ -17,6 +17,8 @@ use std::{
 };
 #[cfg(windows)]
 mod windows;
+mod startup;
+pub use startup::{game_check_path, remember_studio, startup_studio, StartupStudio};
 pub const OWNER: &str = "JunkSphere/castle-telemetry";
 pub const PRODUCT: &str = env!("CARGO_PKG_VERSION");
 pub const ZIP: &str = "castle-telemetry-windows.zip";

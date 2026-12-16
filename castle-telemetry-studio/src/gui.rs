@@ -37,6 +37,8 @@ mod window_size;
 mod log_browser;
 mod mod_estimate;
 mod selection;
+#[cfg(windows)]
+mod shortcut;
 mod sounds;
 mod mods;
 mod navigation;
@@ -449,7 +451,13 @@ enum Work {
     AutoArt(PathBuf, PathBuf, PathBuf, artwork::FolderCheck),
     Bundle(PathBuf, Vec<PathBuf>, PathBuf),
 }
+impl Work {
+    fn cancellable(&self) -> bool {
+        matches!(self, Self::Open(..) | Self::Convert(..) | Self::PackArt(..))
+    }
+}
 enum Reply {
+    Cancelled(egui::Context),
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
     Loaded(Arc<Info>, Option<Arc<game_font::Atlas>>, egui::Context),
@@ -465,14 +473,21 @@ enum Reply {
     Done(String),
     Error(String),
 }
-fn attach_packs(reader: &mut Session, progress: impl FnMut(&str)) -> anyhow::Result<artwork::Report> {
+fn attach_packs(
+    reader: &mut Session,
+    load: &container::LoadControl,
+    progress: impl FnMut(&str),
+) -> anyhow::Result<artwork::Report> {
+    // A recording opened by a recovery or export job also needs this tab's control.
+    reader.container.load = load.clone();
     let (catalog, report) = artwork::cache::load(&mut reader.container, &reader.info.path, progress)?;
+    load.check()?;
     let info = Arc::make_mut(&mut reader.info);
     info.assets = Some(Arc::new(catalog));
     info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
     Ok(report)
 }
-fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) {
+fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) {
     let (tx, rx) = mpsc::sync_channel::<Work>(2);
     let (otx, orx) = mpsc::channel();
     std::thread::Builder::new()
@@ -481,6 +496,7 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
             let mut session: Option<Session> = None;
             let mut cache = pages::Cache::default();
             while let Ok(work) = rx.recv() {
+                let cancellable = work.cancellable();
                 let result = (|| -> anyhow::Result<Reply> {
                     Ok(match work {
                         Work::Open(path, use_cache) => {
@@ -488,14 +504,15 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                 let _ = otx.send(Reply::Progress(s.to_owned()));
                                 ctx.request_repaint();
                             };
-                            let mut next = match Session::open(&path, &mut progress) {
+                            let mut next = match Session::open_for_load(&path, &load, &mut progress) {
                                 Ok(next) => next,
+                                Err(e) if load.cancelled() => return Err(e),
                                 Err(e)
                                     if path
                                         .extension()
                                         .is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
                                         && path.is_file()
-                                        && !container::Container::open(&path)
+                                        && !container::Container::open_with_load(&path, &load)
                                             .is_ok_and(|c| c.clean) =>
                                 {
                                     return Ok(Reply::Interrupted(path, format!("{e:#}")));
@@ -514,8 +531,11 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                                     info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
                                 }
                             }
+                            load.check()?;
+                            progress("Preparing playback…");
                             // An inactive reader must never replace the current tab's font.
                             let font = game_font::prepare(&ctx, &mut next);
+                            if !load.finish() { return Ok(Reply::Cancelled(ctx.clone())); }
                             let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone());
                             cache = pages::Cache::default();
                             session = Some(next);
@@ -627,19 +647,22 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                         }
                         Work::Convert(path, out) => {
                             let rng = path.with_extension("rng");
-                            container::convert(
+                            container::convert_for_load(
                                 &path,
                                 rng.is_file().then_some(rng.as_path()),
                                 &out,
+                                &load,
                             )?;
-                            let mut next = Session::open(&out, |s| {
+                            let mut next = Session::open_for_load(&out, &load, |s| {
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             })?;
-                            let info = game_font::on_open(&ctx, &mut next);
+                            let font = game_font::prepare(&ctx, &mut next);
+                            if !load.finish() { return Ok(Reply::Cancelled(ctx.clone())); }
+                            let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone());
                             cache = pages::Cache::default();
                             session = Some(next);
-                            Reply::Opened(info, None)
+                            loaded
                         }
                         Work::Extract(dir) => {
                             std::fs::create_dir(&dir)?;
@@ -658,13 +681,18 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                         Work::PackArt(path) => {
                             let reader = session.as_mut().ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
                             anyhow::ensure!(reader.info.path == path, "The selected recording changed.");
-                            match attach_packs(reader, |progress| {
+                            let original = reader.info.clone();
+                            match attach_packs(reader, &load, |progress| {
                                 let _ = otx.send(Reply::Progress(progress.to_owned()));
                                 ctx.request_repaint();
                             }) {
                                 Ok(report) => {
-                                    cache = pages::Cache::default();
                                     let font = game_font::prepare(&ctx, reader);
+                                    if !load.finish() {
+                                        reader.info = original;
+                                        return Ok(Reply::Cancelled(ctx.clone()));
+                                    }
+                                    cache = pages::Cache::default();
                                     Reply::ArtAttached(reader.info.clone(), Box::new(report), font, ctx.clone())
                                 }
                                 Err(e) => Reply::ArtworkNeeded(format!("{e:#}")),
@@ -713,6 +741,8 @@ fn spawn(ctx: egui::Context) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) 
                     })
                 })();
                 let _ = otx.send(match result {
+                    // Failure, recovery and pack-fallback paths also race with Cancel.
+                    _ if cancellable && load.active() && !load.finish() => Reply::Cancelled(ctx.clone()),
                     Ok(r) => r,
                     Err(e) => {
                         cache = pages::Cache::default();
@@ -776,7 +806,6 @@ pub struct App {
     guide: Option<file_guide::Guide>,
     artwork_notice: Option<file_guide::Notice>,
     documents: documents::Tabs,
-    default_search: String,
     log_browser: log_browser::Browser,
     opening: recording_folder::Opening,
     random: random_view::Panel,
@@ -785,6 +814,7 @@ pub struct App {
     settings: Settings,
     tx: mpsc::SyncSender<Work>,
     rx: mpsc::Receiver<Reply>,
+    load: container::LoadControl,
     busy: bool,
     caching_art: bool,
     skip_artwork_prompt: bool,
@@ -848,11 +878,13 @@ impl App {
     }
     fn create(ctx: egui::Context, path: Option<PathBuf>, primary: bool) -> Self {
         if primary { ctx.set_visuals(egui::Visuals::dark()); }
-        let (tx, rx) = spawn(ctx.clone());
+        let load = container::LoadControl::default();
+        let (tx, rx) = spawn(ctx.clone(), load.clone());
         let mut app = Self {
             settings: Settings::load(),
             tx,
             rx,
+            load,
             busy: false,
             caching_art: false,
             skip_artwork_prompt: false,
@@ -908,14 +940,13 @@ impl App {
             guide: None,
             artwork_notice: None,
             documents: Default::default(),
-            default_search: String::new(),
             log_browser: Default::default(),
             opening: recording_folder::Opening::load(),
             random: Default::default(),
             live: Default::default(),
             world: Default::default(),
             selection: None,
-            updates: if primary { update_view::Panel::new(&ctx) } else { Default::default() },
+            updates: if primary { update_view::Panel::new() } else { Default::default() },
             pack_form: None,
             show_help: false,
             capture_open: false,
@@ -937,10 +968,25 @@ impl App {
         app
     }
     fn work(&mut self, job: Work) {
+        let cancellable = job.cancellable();
+        if cancellable && (self.busy || !self.load.begin()) {
+            return;
+        }
+        let stage = match job {
+            Work::Open(..) => "Checking container and split parts…",
+            Work::Convert(..) => "Converting legacy recording…",
+            Work::PackArt(..) => "Checking for cached artwork…",
+            _ => "Working…",
+        };
         if self.tx.try_send(job).is_ok() {
             self.busy = true;
             self.error = false;
-            self.status = "Working…".into();
+            self.status = stage.into();
+        } else if cancellable {
+            self.load.finish();
+            self.documents.loading = None;
+            self.error = true;
+            self.status = "Could not start loading. Please try again.".into();
         }
     }
     fn open_mode(&mut self, path: PathBuf, original: bool) {
@@ -971,6 +1017,8 @@ impl App {
                 .save_file()
             {
                 self.work(Work::Convert(path, out));
+            } else {
+                self.documents.loading = None;
             }
         } else {
             self.work(Work::Open(path, !original && self.opening.artwork));
@@ -1027,6 +1075,10 @@ impl App {
     fn poll(&mut self) {
         while let Some(reply) = self.documents.pending.take().or_else(|| self.rx.try_recv().ok()) {
             match reply {
+                Reply::Cancelled(ctx) => {
+                    self.finish_cancellation(&ctx);
+                    return;
+                }
                 Reply::Progress(s) => self.status = s,
                 Reply::Interrupted(path, message) => {
                     self.busy = false;
@@ -1253,6 +1305,12 @@ impl App {
                         }
                     }
                 });
+            let normal = defaults::settings().ui.speed;
+            if defaults::compact(ui, self.speed != normal, "Restore normal playback speed") {
+                self.speed = normal;
+                self.play_at = Instant::now();
+                self.play_cursor = self.cursor;
+            }
             ui.label("Index");
             if ui
                 .add(egui::DragValue::new(&mut self.cursor).range(0..=self.indices.len() - 1))
@@ -1438,57 +1496,58 @@ impl App {
         let searching=!self.attribute_search.trim().is_empty();
         let info = self.info.as_deref();
         let search = self.attribute_search.trim();
+        let d = defaults::settings();
         let mut choices = [
-            ("Actors and items",&mut s.players,"Players",""),
-            ("Actors and items",&mut s.enemies,"Enemies",""),
-            ("Actors and items",&mut s.bosses,"Bosses","Identified boss actors retain their enemy slot and ID. Unresolved roles stay under Enemies."),
-            ("Actors and items",&mut s.allies,"NPC allies",""),
-            ("Actors and items",&mut s.animals,"Animal orbs",""),
-            ("Actors and items",&mut s.orb_shadows,"Animal orb shadows","Ground layer from the matching animal pose."),
-            ("Actors and items",&mut s.drops,"Item drops",""),
-            ("Actors and items",&mut s.inactive,"Inactive objects",""),
-            ("Animation and height",&mut s.characters,"Character sprites","Draw embedded sprites with recorded equipment. Select an actor for a larger preview."),
-            ("Animation and height",&mut s.animations,"Character animations","Select the embedded pose at this tick. Uncheck to use the standing artwork."),
-            ("Animation and height",&mut s.body_height,"Apply body height","Raise the body from the ground point. Uses the recorded body offset, falling back to body_y."),
-            ("Animation and height",&mut s.height_guides,"Height guides","Draw a ground ring and a line to each airborne sprite above the other overlays."),
-            ("Animation and height",&mut s.height_values,"Height numbers","Show nonzero height above ground on the map. Inspect shows the signed body_y as well."),
-            ("Animation and height",&mut s.motion,"Facing and frames","Show the facing direction and both recorded frame counters."),
-            ("Combat and effects",&mut s.projectiles,"Projectiles","Live shots in the FX pool. Requires a recording with projectile samples."),
-            ("Combat and effects",&mut s.boomerang_trails,"Boomerang trails","Fading copies behind each throw."),
-            ("Combat and effects",&mut s.impacts,"Projectile impacts","Impact sprites including ground hits and contact flashes."),
-            ("Combat and effects",&mut s.damage_numbers,"Damage numbers","Recorded floating damage, healing and gold amounts. This only changes the display."),
-            ("Combat and effects",&mut s.explosions,"Bomb explosions","Detonations and related explosion effects."),
-            ("Combat and effects",&mut s.splash,"Splash magic","Area attacks, their chained effects and the end of a tornado. The spinning character uses Character animations."),
-            ("Combat and effects",&mut s.magic_jump,"Magic jumps","Show the takeoff effect from generaljump."),
-            ("Combat and effects",&mut s.aura,"Magic auras","Show glow effects while magic is held."),
-            ("Combat and effects",&mut s.dust,"Footstep dust","Show dust effects from steps, slides and landings."),
-            ("Combat and effects",&mut s.other_fx,"Other FX","Additional visual effects in the game’s FX pool, including mod-defined effects."),
-            ("Scenery and HUD",&mut s.artwork,"Level artwork",""),
-            ("Scenery and HUD",&mut s.sky,"Sky","Loaded sky movie. Requires the corresponding PAK when embedding artwork."),
-            ("Scenery and HUD",&mut s.background,"Background layers","Named background placements behind the playfield."),
-            ("Scenery and HUD",&mut s.foreground,"Foreground (bg0)","Include the recorded foreground placements."),
-            ("Scenery and HUD",&mut s.vignettes,"Vignettes","Include named vignette layers and matching menu vignette movies."),
-            ("Scenery and HUD",&mut s.hud,"HUD","Draw the recorded screen display list over the camera."),
-            ("Scenery and HUD",&mut s.hud_values,"HP telemetry overlay","Separate overlay with internal health and notices for unrecorded tally values."),
-            ("Scenery and HUD",&mut s.menus,"Lobby and menus","Show captured lobby and menu screens in the absence of a gameplay world."),
-            ("Camera and guides",&mut s.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
-            ("Camera and guides",&mut s.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
-            ("Camera and guides",&mut s.world_grid,"World grid","Draw the coordinate grid behind the scene."),
-            ("Camera and guides",&mut s.position_markers,"Position markers","Show ground markers and the white circle around the selected entity."),
-            ("Camera and guides",&mut s.offscreen_arrows,"Off-screen arrows","Point towards entities outside the view. Recorded game arrows are unaffected."),
-            ("Camera and guides",&mut s.origin,"World origin (0, 0)","Mark world zero. When outside the view an arrow points toward it."),
-            ("Camera and guides",&mut s.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
-            ("Camera and guides",&mut s.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
-            ("Camera and guides",&mut s.frame2_other,"Other frame 2 guides","Show other shapes added or changed on the second game frame."),
-            ("Camera and guides",&mut s.hitboxes,"Attack hitboxes","Recorded melee, projectile, spell, blast and fire checks. Adjust colours and lines under Overlays."),
-            ("Readouts",&mut s.view_legend,"View legend","Show the actor key and view width at the bottom of the scene."),
-            ("Readouts",&mut s.health,"Health bars",""),
-            ("Readouts",&mut s.labels,"Entity IDs",""),
-            ("Readouts",&mut s.player_inputs,"Player inputs","Buttons the game read from each player on this tick."),
+            ("Actors and items",&mut s.players,d.players,"Players",""),
+            ("Actors and items",&mut s.enemies,d.enemies,"Enemies",""),
+            ("Actors and items",&mut s.bosses,d.bosses,"Bosses","Identified boss actors retain their enemy slot and ID. Unresolved roles stay under Enemies."),
+            ("Actors and items",&mut s.allies,d.allies,"NPC allies",""),
+            ("Actors and items",&mut s.animals,d.animals,"Animal orbs",""),
+            ("Actors and items",&mut s.orb_shadows,d.orb_shadows,"Animal orb shadows","Ground layer from the matching animal pose."),
+            ("Actors and items",&mut s.drops,d.drops,"Item drops",""),
+            ("Actors and items",&mut s.inactive,d.inactive,"Inactive objects",""),
+            ("Animation and height",&mut s.characters,d.characters,"Character sprites","Draw embedded sprites with recorded equipment. Select an actor for a larger preview."),
+            ("Animation and height",&mut s.animations,d.animations,"Character animations","Select the embedded pose at this tick. Uncheck to use the standing artwork."),
+            ("Animation and height",&mut s.body_height,d.body_height,"Apply body height","Raise the body from the ground point. Uses the recorded body offset, falling back to body_y."),
+            ("Animation and height",&mut s.height_guides,d.height_guides,"Height guides","Draw a ground ring and a line to each airborne sprite above the other overlays."),
+            ("Animation and height",&mut s.height_values,d.height_values,"Height numbers","Show nonzero height above ground on the map. Inspect shows the signed body_y as well."),
+            ("Animation and height",&mut s.motion,d.motion,"Facing and frames","Show the facing direction and both recorded frame counters."),
+            ("Combat and effects",&mut s.projectiles,d.projectiles,"Projectiles","Live shots in the FX pool. Requires a recording with projectile samples."),
+            ("Combat and effects",&mut s.boomerang_trails,d.boomerang_trails,"Boomerang trails","Fading copies behind each throw."),
+            ("Combat and effects",&mut s.impacts,d.impacts,"Projectile impacts","Impact sprites including ground hits and contact flashes."),
+            ("Combat and effects",&mut s.damage_numbers,d.damage_numbers,"Damage numbers","Recorded floating damage, healing and gold amounts. This only changes the display."),
+            ("Combat and effects",&mut s.explosions,d.explosions,"Bomb explosions","Detonations and related explosion effects."),
+            ("Combat and effects",&mut s.splash,d.splash,"Splash magic","Area attacks, their chained effects and the end of a tornado. The spinning character uses Character animations."),
+            ("Combat and effects",&mut s.magic_jump,d.magic_jump,"Magic jumps","Show the takeoff effect from generaljump."),
+            ("Combat and effects",&mut s.aura,d.aura,"Magic auras","Show glow effects while magic is held."),
+            ("Combat and effects",&mut s.dust,d.dust,"Footstep dust","Show dust effects from steps, slides and landings."),
+            ("Combat and effects",&mut s.other_fx,d.other_fx,"Other FX","Additional visual effects in the game’s FX pool, including mod-defined effects."),
+            ("Scenery and HUD",&mut s.artwork,d.artwork,"Level artwork",""),
+            ("Scenery and HUD",&mut s.sky,d.sky,"Sky","Loaded sky movie. Requires the corresponding PAK when embedding artwork."),
+            ("Scenery and HUD",&mut s.background,d.background,"Background layers","Named background placements behind the playfield."),
+            ("Scenery and HUD",&mut s.foreground,d.foreground,"Foreground (bg0)","Include the recorded foreground placements."),
+            ("Scenery and HUD",&mut s.vignettes,d.vignettes,"Vignettes","Include named vignette layers and matching menu vignette movies."),
+            ("Scenery and HUD",&mut s.hud,d.hud,"HUD","Draw the recorded screen display list over the camera."),
+            ("Scenery and HUD",&mut s.hud_values,d.hud_values,"HP telemetry overlay","Separate overlay with internal health and notices for unrecorded tally values."),
+            ("Scenery and HUD",&mut s.menus,d.menus,"Lobby and menus","Show captured lobby and menu screens in the absence of a gameplay world."),
+            ("Camera and guides",&mut s.camera,d.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
+            ("Camera and guides",&mut s.screen_shake,d.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
+            ("Camera and guides",&mut s.world_grid,d.world_grid,"World grid","Draw the coordinate grid behind the scene."),
+            ("Camera and guides",&mut s.position_markers,d.position_markers,"Position markers","Show ground markers and the white circle around the selected entity."),
+            ("Camera and guides",&mut s.offscreen_arrows,d.offscreen_arrows,"Off-screen arrows","Point towards entities outside the view. Recorded game arrows are unaffected."),
+            ("Camera and guides",&mut s.origin,d.origin,"World origin (0, 0)","Mark world zero. When outside the view an arrow points toward it."),
+            ("Camera and guides",&mut s.geometry,d.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
+            ("Camera and guides",&mut s.waypoints,d.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
+            ("Camera and guides",&mut s.frame2_other,d.frame2_other,"Other frame 2 guides","Show other shapes added or changed on the second game frame."),
+            ("Camera and guides",&mut s.hitboxes,d.hitboxes,"Attack hitboxes","Recorded melee, projectile, spell, blast and fire checks. Adjust colours and lines under Overlays."),
+            ("Readouts",&mut s.view_legend,d.view_legend,"View legend","Show the actor key and view width at the bottom of the scene."),
+            ("Readouts",&mut s.health,d.health,"Health bars",""),
+            ("Readouts",&mut s.labels,d.labels,"Entity IDs",""),
+            ("Readouts",&mut s.player_inputs,d.player_inputs,"Player inputs","Buttons the game read from each player on this tick."),
         ];
         for group in ["Actors and items","Animation and height","Combat and effects","Scenery and HUD","Camera and guides","Readouts"] {
             let all = attributes::matches_words(&self.attribute_search,group);
-            let mut rows=choices.iter_mut().filter(|(g,_,label,_)|*g==group && (all || attributes::matches_words(&self.attribute_search, label)
+            let mut rows=choices.iter_mut().filter(|(g,_,_,label,_)|*g==group && (all || attributes::matches_words(&self.attribute_search, label)
                 || (searching && type_filters::types(info, label)
                     .is_some_and(|(_, kinds)| type_filters::matches(kinds, search)))
                 || attributes::matches_words(
@@ -1512,11 +1571,11 @@ impl App {
                 .id_salt(("display-group",group)).default_open(matches!(group,"Actors and items"|"Camera and guides"));
             if searching {header=header.open(Some(true));}
             header.show(ui,|ui|{
-                for (_,value,label,hint) in rows {
+                for (_,value,default,label,hint) in rows {
                     if let Some(types) = type_filters::types(info, label) {
-                        changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search);
+                        changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search, *default);
                     } else {
-                        let r=ui.checkbox(value,*label);changed|=r.changed();
+                        let r=defaults::compact_checkbox(ui, value, *default, label);changed|=r.changed();
                         if !hint.is_empty(){r.on_hover_text(*hint);}
                     }
                 }
@@ -1553,7 +1612,7 @@ impl App {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                         let name = fields[i];
                         let mut show = !self.settings.hidden.contains(name);
-                        if ui.checkbox(&mut show, name).on_hover_text(name).changed() {
+                        if defaults::compact_checkbox(ui, &mut show, !defaults::settings().hidden.contains(name), name).changed() {
                             if show {
                                 self.settings.hidden.remove(name);
                             } else {
@@ -1593,7 +1652,10 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let game = ui.toggle_value(&mut self.settings.gameplay_only, "Gameplay only")
                 .on_hover_text("Hide Studio annotations, guides and markers. Keep recorded game artwork, effects and HUD.");
-            if game.changed() {
+            let default = defaults::settings().gameplay_only;
+            let reset = defaults::compact(ui, self.settings.gameplay_only != default, "Restore gameplay display");
+            if reset { self.settings.gameplay_only = default; }
+            if game.changed() || reset {
                 self.settings.save();
             }
             ui.separator();
@@ -2428,7 +2490,7 @@ impl App {
         }
     }
     fn inspector(&mut self, ui: &mut egui::Ui) {
-        if self.info.is_none(){self.home(ui);return}
+        if self.info.is_none() || self.caching_art { self.home(ui); return; }
         self.session_tabs(ui);
         if self.tab == 0 {
             self.viewport(ui);
@@ -2750,6 +2812,12 @@ impl App {
         self.analysis_window(ui);
         self.graph_window(ui.ctx());
         self.target_panel(ui.ctx());
+        #[cfg(windows)]
+        if !self.updates.reviewing_update() && !self.log_browser.is_open()
+            && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none()
+        {
+            self.prefs.shortcut.prompt(ui.ctx());
+        }
         self.preferences(ui.ctx());
         self.recorder.show(ui.ctx(), self.info.as_deref());
         self.sync_playback_mute();
@@ -2776,7 +2844,7 @@ impl App {
                     ui.strong("Open and navigate");
                     ui.label("Drop a recording here or use Open recording. Keep all split parts together.");
                     ui.label("Space plays or pauses. Tap ← or → for one tick. Hold an arrow to shuttle at the selected speed and release to pause.");
-                    ui.label("Priority number is recorded directly. AI role interprets the per-target priority. Current prey matches the reference to an actor in this tick.");
+                    ui.label("Expand Targeting to see recorded priority and the inferred AI role. Current prey shows the matching actor in this tick, including player slot and name when recorded. Inspect shows the raw reference.");
                     ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
                     ui.label("Click an actor label to inspect ordered property changes in a new recording. In the Art library use ↑ and ↓ to move between selected results.");
                     ui.label("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline.");
@@ -2815,7 +2883,8 @@ impl eframe::App for App {
         self.settings.save();
     }
 }
-pub fn run(path: Option<PathBuf>, no_reopen: bool) -> anyhow::Result<()> {
+pub fn run(path: Option<PathBuf>, no_reopen: bool, update_game_plugins: Option<PathBuf>) -> anyhow::Result<()> {
+    let no_reopen = no_reopen || update_game_plugins.is_some();
     let path = path.or_else(|| (!no_reopen).then(recording_folder::resume).flatten());
     eframe::run_native(
         "Castle Telemetry Studio",
@@ -2831,7 +2900,15 @@ pub fn run(path: Option<PathBuf>, no_reopen: bool) -> anyhow::Result<()> {
                 .with_min_inner_size([900., 600.]),
             ..Default::default()
         },
-        Box::new(move |cc| Ok(Box::new(App::new(cc, path)))),
+        Box::new(move |cc| {
+            let mut app = App::new(cc, path);
+            #[cfg(windows)]
+            if update_game_plugins.is_none() {
+                app.prefs.shortcut.on_launch();
+            }
+            app.updates.on_launch(&cc.egui_ctx, update_game_plugins);
+            Ok(Box::new(app))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
@@ -3477,7 +3554,10 @@ mod tests {
         let after=label_pos(&out,"Save and close");
         assert!(after.y>footer.y+50. && after.y<860.,"{footer:?} {after:?}");
         let restore = label_pos(&out, "Restore window size");
-        assert!(restore.x > label_pos(&out, "Defaults").x + 160.);
+        assert!(restore.x > label_pos(&out, "Recordings").x + 160.);
+        assert!(!out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "Defaults"
+        )));
         click(&ctx, &mut app, restore);
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
         let out=draw(&mut app);
@@ -4108,6 +4188,31 @@ mod tests {
         let out = frame(&ctx, &mut app, vec![]);
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="Choose a style")));
     }
+    #[test]
+    fn loading_screen_identifies_the_file_and_clicking_cancel_stops_only_this_tab() {
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx.clone(), None, false);
+        let (events, rx) = mpsc::channel();
+        app.rx = rx;
+        app.documents.loading = Some("recordings/test-run.cctlog".into());
+        app.settings.ui.status = false;
+        app.busy = true;
+        assert!(app.load.begin());
+        app.status = "Indexed 100000 gameplay records…".into();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "test-run.cctlog");
+        label_pos(&out, &app.status);
+        label_pos(&out, "Studio finds where each tick starts so you can jump straight to it during playback.");
+        click(&ctx, &mut app, label_pos(&out, "Cancel"));
+        assert!(app.load.cancelled());
+        assert!(!app.load.finish());
+        events.send(Reply::Cancelled(ctx.clone())).unwrap();
+        app.poll();
+        assert!(!app.busy && !app.error && app.documents.loading.is_none());
+        assert!(app.info.is_none() && app.guide.is_none() && app.artwork_notice.is_none());
+    }
+
     #[test]
     fn cache_prompt_starts_a_single_job_only_after_confirmation() {
         let (ctx, mut app) = fixture();

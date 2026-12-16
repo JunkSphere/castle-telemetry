@@ -1,6 +1,24 @@
 # Castle Telemetry changelog
 
-[0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.7.9
+
+[Released 16 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.7.9)
+
+### Opening and inspecting recordings
+
+- Each loading tab explains what Studio is doing. **Cancel** stops that load without interrupting other tabs. Cancelling artwork preparation keeps the original recording open.
+- **Targeting** now collapses. **Current prey** identifies the targeted player by name and slot when available. Other actor references use the same matching rules. **Inspect** keeps the raw prey reference and now shows the recorded `body_y` separately from the displayed height.
+- The guides explain where visual fallbacks and music timing can differ from the original session.
+
+### Settings and updates
+
+- Studio offers to create a Start menu shortcut for Windows Search at startup. Tick **Don’t ask again** to skip future prompts. **Settings → Shortcuts → Show Studio in Windows Search** lets you add or remove the shortcut. It follows in-app updates.
+- **Default** buttons beside individual settings replace the Defaults tab. Compact lists show **↺** beside changed items.
+- **Colour scheme** stays open while you try different palettes. Click outside or press **Escape** to keep your choice.
+- **Update game plugins** is ticked by default. Studio looks for the installed recorder and helper. Use **Choose folder…** to set the game or plugins folder, or untick the option to update only Studio and remember the folder.
+- Both startup checks remain optional and off by default. Open Studio 0.7.9 once with **Check when Castle Crashers starts** enabled to register it. The 0.7.9 helper can offer to close the game normally and open a verified copy of Studio to review an update. Older helpers show a notice only. You still choose **Download and install** before anything is installed.
 
 ## 0.7.8
 

@@ -94,25 +94,34 @@ impl Field {
             }
         }
         let mut fields: Vec<_> = fields.into_iter().collect();
+        // A group must stay contiguous in both Display and Inspect.
         fields.sort_by_key(|f| match f.group() {
-            "Targeting" => 0,
-            "Vitals and position" => match f.name() {
-                "health" => 1,
-                "health_max" => 1,
-                "x" => 2,
-                "y" => 3,
+            "Targeting" => match f {
+                Self::Property(k) if k == "priority" => 0,
+                Self::Record(k) if k == "ai_role" => 1,
+                Self::Record(k) if k == "prey_target" => 2,
+                Self::Property(k) if k == "prey" => 3,
                 _ => 4,
             },
-            "Character stats" => 5,
-            "Weapon stats" => 6,
-            "Weapon observations" => 7,
-            "Animation" => 8,
-            "Combat and resistances" => 9,
-            "Additional fields in this log" => 10,
-            "Vanilla properties" => 11,
-            "Appearance" => 12,
-            "Button codes" => 13,
-            _ => 14,
+            "Vitals and position" => match f.name() {
+                "health" | "health_max" => 5,
+                "x" => 6,
+                "y" => 7,
+                _ => 8,
+            },
+            "Character stats" => 9,
+            "Weapon stats" => 10,
+            "Weapon observations" => 11,
+            "Animation" => 12,
+            "Walking and wandering" => 13,
+            "Dash and jump" => 14,
+            "Hits and damage" => 15,
+            "Combat and resistances" => 16,
+            "Additional fields in this log" => 17,
+            "Vanilla properties" => 18,
+            "Appearance" => 19,
+            "Button codes" => 20,
+            _ => 21,
         });
         fields
     }
@@ -133,11 +142,14 @@ impl Field {
             .collect()
     }
     pub fn matches_search(&self, search: &str) -> bool {
+        if search.is_empty() {
+            return true;
+        }
         let alias = match self.name() {
             "weapon_critical" => "crit chance critical chance",
             "health" | "health_max" => "HP hit points",
             "ai_role" => "chaser assist strafer",
-            "prey_target" => "current prey target",
+            "prey_target" => "current prey target resolved player name slot",
             "priority" => "priority number",
             _ => "",
         };
@@ -223,18 +235,41 @@ impl Field {
         }
     }
 
+    pub fn pin_name(&self) -> &str {
+        match self {
+            Self::Property(k) if k == "health" => "HP",
+            Self::Property(k) if k == "health_max" => "Max HP",
+            Self::Property(k) if k == "priority" => "Priority number",
+            Self::Property(k) if k == "prey" => "Prey reference (raw)",
+            Self::Record(k) if k == "prey_target" => "Current prey",
+            Self::Record(k) if k == "ai_role" => "AI role (derived)",
+            _ => self.name(),
+        }
+    }
+
+    pub fn pin_hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Property(k) if k == "prey" => Some(
+                "The game's recorded prey reference. Choose Current prey to see which actor it points to.",
+            ),
+            Self::Record(k) if k == "prey_target" => Some(
+                "Studio matches the recorded prey reference to an actor on this tick. Player names and slots help identify the target.",
+            ),
+            Self::Record(k) if k == "ai_role" => Some(
+                "Studio interprets recorded targeting fields using Vanilla rules. Mods can assign different roles.",
+            ),
+            _ => None,
+        }
+    }
+
     pub fn caption(&self) -> String {
         match self {
             Self::Property(k) if k == "priority" => "Priority".into(),
-            Self::Property(k) if k == "health" => "HP".into(),
-            Self::Property(k) if k == "health_max" => "Max HP".into(),
-            Self::Property(k) => k.clone(),
+            Self::Property(_) => self.pin_name().into(),
             Self::Binding(k) => format!("button_{k}"),
             Self::Appearance(k) => format!("appearance.{k}"),
             Self::Record(k) if k == "wander_cleared" => "Wander false seen".into(),
-            Self::Record(k) if k == "ai_role" => "AI role".into(),
-            Self::Record(k) if k == "prey_target" => "Prey".into(),
-            Self::Record(k) if self.group() != "Record" => k.clone(),
+            Self::Record(_) if self.group() != "Record" => self.pin_name().into(),
             Self::Record(k) => format!("record.{k}"),
         }
     }
@@ -268,6 +303,7 @@ struct Metadata<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Actor<'a> {
     pub record: &'a Value,
+    rows: &'a [Value],
     pub id: Identity,
     metadata: Metadata<'a>,
     pub sprite: Option<&'a castle_telemetry_studio::assets::Sprite>,
@@ -325,6 +361,7 @@ pub(super) fn actors(detail: &Detail) -> Vec<Actor<'_>> {
             };
             Actor {
                 record,
+                rows: &detail.records,
                 id,
                 sprite: None,
                 animation: None,
@@ -562,9 +599,15 @@ impl<'a> Actor<'a> {
         let slot = self.record["slot"]
             .as_u64()
             .map_or_else(|| "?".into(), |v| v.to_string());
+        let mut label = format!("{prefix}{slot}");
+        if self.role() == "player" && let Some(n) = self.record["slot"].as_u64()
+            && let Some(name) = castle_telemetry_studio::targeting::player_name(self.rows, n)
+        {
+            label.push_str(&format!(" · {name}"));
+        }
         match self.id {
-            Identity::Tracked { uid, .. } => format!("{prefix}{slot}  #{uid}"),
-            Identity::Sample { .. } => format!("{prefix}{slot}  #?"),
+            Identity::Tracked { uid, .. } => format!("{label}  #{uid}"),
+            Identity::Sample { .. } => format!("{label}  #?"),
         }
     }
 
@@ -574,6 +617,19 @@ impl<'a> Actor<'a> {
         } // Capture has already checked the live FX body and type evidence.
         let value = &self.record["properties"]["active"]["value"];
         value != false && value.as_f64() != Some(0.)
+    }
+
+    // The separate raw prey field and the inspector's JSON hover remain intact.
+    pub fn readout(&self, field: &Field) -> Option<std::borrow::Cow<'a, Value>> {
+        use std::borrow::Cow;
+        let cell = self.cell(field)?;
+        if !matches!(field, Field::Property(k) if k == "prey" && self.record.get("prey_target").is_some())
+            && (cell.get("object").is_some() || cell.get("uid").is_some())
+            && let Some(label) = castle_telemetry_studio::targeting::reference_label(self.rows, cell)
+        {
+            return Some(Cow::Owned(Value::String(label)));
+        }
+        Some(Cow::Borrowed(cell))
     }
 
     pub fn cell(&self, field: &Field) -> Option<&'a Value> {

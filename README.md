@@ -2,9 +2,9 @@
 
 **[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [Changelog](CHANGELOG.md) · [Full feature list](FEATURES.md) · [Installation and controls](START_HERE.md) · [Build from source](BUILDING.md)
 
-Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded game states and events. It doesn’t fill gaps in the recording with assumptions or predictions.
+Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. If you jump into the middle of a song, music can restart from the beginning of the loop.
 
-**[What’s new in 0.7.8](CHANGELOG.md#078)** · Artwork caching, selectable HUD elements, tab switching during loading and ten new colour schemes.
+**[What’s new in 0.7.9](CHANGELOG.md#079)** · Cancel loading in one tab, identify an enemy’s target, preview colour schemes and reset individual settings.
 
 ## Features
 
@@ -27,15 +27,21 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You can review recordings without installing the game if you have the necessary artwork and packs.
 
-## Startup checks
+## Updates
 
-In Studio, open **Check for updates** and tick **Check when Castle Crashers starts**. With both game plugins from 0.7.7 or later installed, the helper checks in the background even when Studio is closed or recording is disabled. It shows a notice if a newer release is available. Close the game and use Studio to approve and install updates.
+In **Check for updates**, the Studio and Castle Crashers startup checks are independent and both are off by default. Open Studio 0.7.9 or later once with **Check when Castle Crashers starts** ticked to register its location. The helper can check while Studio is closed or recording is disabled.
+
+With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. If the helper can’t verify Studio or open it, use **Check for updates** manually.
+
+**Update game plugins** is ticked by default. Studio looks for an installed recorder DLL and matching helper. If needed, use **Choose folder…** to select `CastleCrashers` or its `plugins` folder. Untick **Update game plugins** to update only the Studio folder and keep the saved path. Review the files and download size. Installation requires a separate click on **Download and install**.
 
 ## Opening recordings
 
 **Open recording** lists the game’s recordings newest first and groups matching original and artwork files. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
 
 Use **+** to open another recording in a tab. Switching tabs pauses playback. Use **Ctrl+Tab** to switch tabs, **Ctrl+Shift+Tab** to go back and **Ctrl+W** to close the active tab. Close tabs you no longer need to release their memory.
+
+Each loading tab shows the filename and explains the current step. You can switch tabs or select **Cancel** to stop that load. Cancelling artwork preparation leaves the recording open.
 
 ## Loading artwork
 
@@ -78,11 +84,19 @@ Enable **Sound playback** and **Match speed and pitch** to play music and effect
 
 Click an entity label and untick **Show labels for all** for its category. Re-enable the category in **Display → Entity labels**. Expand **Splash magic** or another display category to show or hide individual recorded types. Turning the category off and back on selects every type.
 
+Under **Display → Label and table values**, expand **Targeting** and tick **Current prey**. When the recorded reference matches a player on that tick, Studio shows their name and slot. **Inspect** retains the raw prey reference and shows the signed `body_y` reading separately from **Visual height**.
+
 In **Display → Camera and guides**, tick **Camera bounds** or **Attack hitboxes** to show them. Turn off **Gameplay only** to see your selected overlays. In **Overlays**, choose a style such as **Melee** to customise its colours, line pattern and fill.
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
-Use **Maximise window** for long lists. **Restore window size** returns to the previous dimensions and keeps your settings. **Settings → Defaults** shows current and default values. Tick **Changed only** to review your changes. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
+At startup, choose **Create shortcut** or tick **Don’t ask again** to skip future prompts. You can also tick **Show Studio in Windows Search** under **Settings → Shortcuts**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
+
+Use **Maximise window** for long lists. **Restore window size** returns to the previous dimensions and keeps your settings.
+
+Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+
+Recording rules have their own controls in the INI editor. Save the INI to apply changes on the next launch.
 
 ## Recording settings
 
@@ -94,7 +108,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 
-## Resource packs in 0.7.8
+## Resource packs in 0.7.9
 
 Keep both Vanilla packs installed alongside the packs for your mod.
 
@@ -110,7 +124,7 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 | Troll Mod 5.1.2 | Additional artwork, 62 sound effects, 33 music tracks, 145 level fingerprints and MAIN reference data |
 | Vanilla+ 2.6.6.2 | Additional artwork, audio and mod reference data |
 
-## Sharing recordings in 0.7.8
+## Sharing recordings in 0.7.9
 
 - If Studio loaded all the artwork from packs, share the original gameplay log with anyone who has those same packs.
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
@@ -120,7 +134,7 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 
 Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
 
-## Artwork controls in 0.7.8
+## Artwork controls in 0.7.9
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 

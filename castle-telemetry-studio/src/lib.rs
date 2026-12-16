@@ -18,5 +18,5 @@ pub mod rng;
 pub mod scenes;
 pub mod session;
 pub mod slots;
-mod targeting;
+pub mod targeting;
 pub mod vanilla;

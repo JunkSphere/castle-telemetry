@@ -754,6 +754,7 @@ impl Bake {
     ) -> Result<()> {
         let mut tasks = BTreeMap::<Task, u64>::new();
         for (&outfit, g) in groups {
+            b.load.check()?;
             for (&f, &count) in &g.counts {
                 if let Some(mut t) = Task::resolve(m, outfit, f) {
                     t.actor_detail |= g.actor_detail;
@@ -790,6 +791,7 @@ impl Bake {
                 Ok((i, task, samples, side, raster))
             },
             |(i, task, samples, side, result)| {
+                b.load.check()?;
                 if i % 64 == 0 {
                     progress(&format!("Animating {stem} · {i} / {count} poses…"));
                 }
@@ -1095,6 +1097,7 @@ impl Index {
             }
         }
         for stem in ["player", "player_new"] {
+            b.load.check()?;
             if humans.is_empty() {
                 break;
             }
@@ -1111,6 +1114,7 @@ impl Index {
             });
         }
         for ((stem, root), g) in other {
+            b.load.check()?;
             let Ok(d) = read(&stem) else { continue };
             let Ok(mut movie) = Movie::for_actors(&d) else {
                 continue;
