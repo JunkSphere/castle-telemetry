@@ -46,6 +46,7 @@ pub(super) struct Layout {
     pub delay_ms: u32,
     pub light: bool,
     pub custom: bool,
+    pub intelligent_randomise: bool,
     pub panel: [u8; 3],
     pub window: [u8; 3],
     pub text: [u8; 3],
@@ -79,6 +80,7 @@ impl Default for Layout {
             delay_ms: 180,
             light: false,
             custom: false,
+            intelligent_randomise: true,
             panel,
             window,
             text,
@@ -231,15 +233,16 @@ pub(super) struct Dialog {
     pub open: bool,
     pub notice: String,
     tab: usize,
-    listen: Option<String>,
+    pub(super) listen: Option<String>,
     search: String,
     applied: Option<Palette>,
-    zoom_preview: Option<f32>,
+    pub(super) zoom_preview: Option<f32>,
     assigned_only: bool,
     pub call: String,
     pending: Option<Settings>,
     cleanup: super::cleanup::Cleanup,
-    cache_location: super::cache_location::Location,
+    pub(super) cache_location: super::cache_location::Location,
+    pub(super) history: super::settings_undo::History,
     #[cfg(windows)]
     pub(super) shortcut: super::shortcut::Shortcut,
 }
@@ -404,7 +407,7 @@ impl App {
         });
     }
     pub(super) fn config_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("View", |ui| {
+        super::navigation::toolbar_menu(ui, "View", |ui| {
             let d = &reset::settings().ui;
             let u = &mut self.settings.ui;
             reset::checkbox(ui, &mut u.sidebar, d.sidebar, "Display sidebar");
@@ -510,8 +513,8 @@ impl App {
         let mut open = true;
         let background_loading = self.background_loading();
         let mut save = false;
-        window_size::fit(ctx,"preferences",egui::Window::new("Studio settings").collapsible(false).id(egui::Id::unique("studio_preferences"))
-          .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false))
+        egui::Window::new("Studio settings").collapsible(false).id(egui::Id::unique("studio_preferences"))
+          .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false)
           .show(ctx,|ui|{
             ui.horizontal_wrapped(|ui| {
                 for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Recordings"].iter().enumerate() {
@@ -521,15 +524,6 @@ impl App {
                         self.prefs.listen = None;
                         self.prefs.notice.clear();
                     }
-                }
-                // Keep the size control separate from the tabs, even at narrow widths.
-                if ui.available_width() >= 170. {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        window_size::button(ui, "preferences");
-                    });
-                } else {
-                    ui.separator();
-                    window_size::button(ui, "preferences");
                 }
             });
             ui.separator();
@@ -584,6 +578,7 @@ impl App {
             });
             ui.separator();
             ui.horizontal_wrapped(|ui|{
+                self.prefs.history.button(ui, !self.updates.working());
                 if ui.button("Save and close").clicked(){save=true;}
                 if ui.button("Recording settings (INI)…").on_hover_text("Edit what the game plugin records.").clicked(){
                     self.prefs.open=false;
@@ -1090,6 +1085,7 @@ const TOGGLES: &[&str] = &[
     "compare_slot",
     "camera",
     "hitboxes",
+    "hurt_targets",
     "body_height",
     "height_guides",
     "height_values",
@@ -1145,6 +1141,7 @@ impl Settings {
             "compare_slot" => self.compare_slot ^= true,
             "camera" => self.camera ^= true,
             "hitboxes" => self.hitboxes ^= true,
+            "hurt_targets" => self.hurt_targets ^= true,
             "body_height" => self.body_height ^= true,
             "height_guides" => self.height_guides ^= true,
             "height_values" => self.height_values ^= true,
@@ -1180,6 +1177,52 @@ mod tests {
         for c in defaults().values() {
             assert!(valid_chord(c), "{c}");
         }
+    }
+
+    #[test]
+    fn intelligent_palettes_have_contrast_on_both_themes() {
+        // The boundary between these two greys catches rounding the ratio up.
+        assert!(contrast([118; 3], [255; 3]) >= 4.5);
+        assert!(contrast([119; 3], [255; 3]) < 4.5);
+        let mut layout: Layout = serde_json::from_str("{}").unwrap();
+        assert!(layout.intelligent_randomise);
+        for light in [false, true] {
+            layout.base(light);
+            for hue in 0_u8..=255 {
+                for tint in [0, 128, 255] {
+                    layout.randomise_colours([[hue, hue.wrapping_mul(17), tint]; 8]);
+                    assert!(layout.custom && layout.light == light);
+                    for bg in [layout.panel, layout.window] {
+                        assert!(contrast(layout.text, bg) >= 4.5);
+                        assert!(contrast(layout.accent, bg) >= 4.5);
+                    }
+                    for track in [layout.plot, layout.inactive] {
+                        assert!(contrast([255; 3], track) >= 4.5);
+                    }
+                    assert_ne!(layout.canvas, layout.grid);
+                    assert_ne!(layout.plot, layout.inactive);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn free_randomisation_preserves_raw_colours_and_other_preferences() {
+        let mut settings = Settings::default();
+        let u = &mut settings.ui;
+        u.base(true);
+        u.zoom = 1.25;
+        u.intelligent_randomise = false;
+        let mut expected = u.clone();
+        let samples = [[127; 3], [127; 3], [128; 3], [128; 3], [22; 3], [20; 3], [255; 3], [250; 3]];
+        expected.apply_colours(true, true, samples);
+        u.randomise_colours(samples);
+        assert_eq!(*u, expected);
+        u.scheme(&SCHEMES[0]);
+        u.use_custom();
+        assert_eq!(*u, expected);
+        let reopened = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
+        assert_eq!(reopened.ui, expected);
     }
 }
 
@@ -1266,6 +1309,68 @@ const SCHEMES: &[Scheme] = &[
 fn colours(n: u32) -> [u8; 3] {
     [(n >> 16) as u8, (n >> 8) as u8, n as u8]
 }
+
+// WCAG relative luminance, measured on the actual 8-bit sRGB swatches.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let luminance = |rgb: [u8; 3]| {
+        let [r, g, b] = rgb.map(|byte| {
+            let c = f64::from(byte) / 255.;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn random_swatches() -> Swatches {
+    use std::hash::{BuildHasher, RandomState};
+    // A fresh randomly keyed hash supplies independent RGB samples per click.
+    let random = RandomState::new();
+    std::array::from_fn(|i| colours(random.hash_one(i) as u32))
+}
+
+fn readable_palette(light: bool, seed: [u8; 3]) -> Swatches {
+    // Use one hue for the surfaces and a related or contrasting hue for highlights.
+    // egui's HSV value is linear. Keep both surfaces consistently light or dark.
+    let unit = |n: u8| f32::from(n) / 255.;
+    let [hue, offset, tint] = seed.map(unit);
+    let highlight = (hue + 0.09 + 0.82 * offset).fract();
+    let hsv = |h, s, v| egui::ecolor::Hsva::new(h, s, v, 1.).to_srgb();
+    let (panel, window, text, accent, canvas, grid) = if light {
+        let s = 0.08 + 0.22 * tint;
+        (
+            hsv(hue, s, 0.86), hsv(hue, s * 0.5, 1.),
+            hsv(hue, 0.54, 0.036), hsv(highlight, 0.93, 0.38),
+            hsv(hue, s * 0.65, 0.94), hsv(hue, s, 0.69),
+        )
+    } else {
+        let s = 0.35 + 0.55 * tint;
+        (
+            hsv(hue, s, 0.035), hsv(hue, s, 0.067),
+            hsv(hue, 0.14, 0.98), hsv(highlight, 0.88, 1.),
+            hsv(hue, s, 0.017), hsv(hue, s * 0.9, 0.073),
+        )
+    };
+    // Move only the foreground towards black or white until both backgrounds
+    // pass. Timeline text is always white, so adjust the two fills instead.
+    let adjust = |rgb: [u8; 3], backgrounds: &[[u8; 3]], end: u8| {
+        for step in 0..32 {
+            let mix = rgb.map(|c| ((u16::from(c) * (32 - step) + u16::from(end) * step) / 32) as u8);
+            if backgrounds.iter().all(|&bg| contrast(mix, bg) >= 4.5) {
+                return mix;
+            }
+        }
+        [end; 3]
+    };
+    let ink = |rgb| adjust(rgb, &[panel, window], if light { 0 } else { 255 });
+    let track = |rgb| adjust(rgb, &[[255; 3]], 0);
+    [
+        panel, window, ink(text), ink(accent), canvas, grid,
+        track(hsv(highlight, 0.88, 0.55)), track(hsv(hue, 0.42, 0.095)),
+    ]
+}
+
 impl Layout {
     fn swatches(&self) -> Swatches {
         [
@@ -1340,6 +1445,15 @@ impl Layout {
         }
         self.apply_colours(self.light, false, base);
     }
+    fn randomise_colours(&mut self, samples: Swatches) {
+        let palette = if self.intelligent_randomise {
+            readable_palette(self.light, samples[0])
+        } else {
+            samples
+        };
+        self.apply_colours(self.light, true, palette);
+    }
+
     fn edit_swatches(&mut self, ui: &mut egui::Ui) {
         let names = [
             "Panels", "Windows", "Text", "Accent",
@@ -1374,13 +1488,26 @@ impl Layout {
         if palette != self.swatches() {
             self.apply_colours(self.light, palette != base, palette);
         }
-        if ui.button("Reset colours")
-            .on_hover_text("Restore the Dark theme and clear the saved custom palette.")
-            .clicked()
-        {
-            self.base(false);
-            self.saved_colours = None;
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset colours")
+                .on_hover_text("Restore the Dark theme and clear the saved custom palette.")
+                .clicked()
+            {
+                self.base(false);
+                self.saved_colours = None;
+            }
+            if ui.button("Randomise colours")
+                .on_hover_text("Generate a new custom palette for the current theme.")
+                .clicked()
+            {
+                self.randomise_colours(random_swatches());
+                ui.ctx().request_repaint();
+            }
+            reset::checkbox(
+                ui, &mut self.intelligent_randomise,
+                reset::settings().ui.intelligent_randomise, "Intelligent randomise",
+            ).on_hover_text("Coordinate colours and keep text, accents and timeline labels readable. Untick to randomise every colour freely.");
+        });
     }
 
     fn schemes(&mut self, ui: &mut egui::Ui) {
@@ -1517,7 +1644,7 @@ fn inline_panel_default_preserves_other_swatches_and_profile() {
             egui::Shape::Text(t) if t.galley.text() == "Default" => Some(t.visual_bounding_rect().center()),
             _ => None,
         }).collect::<Vec<_>>();
-        assert_eq!(buttons.len(), 8);
+        assert_eq!(buttons.len(), 9);
         let pos = buttons[0];
         let button = |pressed| egui::Event::PointerButton {
             pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,

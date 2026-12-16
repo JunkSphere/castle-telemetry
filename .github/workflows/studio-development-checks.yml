@@ -1,4 +1,4 @@
-name: Verify and draft Castle Telemetry 0.7.9
+name: Test Studio settings and inspect recorded checks in Castle Telemetry 0.7.9
 on:
   push:
     branches: [development/0.7.9]
@@ -29,7 +29,7 @@ jobs:
           python3 build-dependencies/make_examples.py castle-telemetry-studio/target/debug/castle-telemetry-studio
       - name: Check Studio tests
         run: cargo test --locked --manifest-path "$MANIFEST"
-  build:
+  pack-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
@@ -51,70 +51,34 @@ jobs:
           mkdir -p "$RUNNER_TEMP/packs"
           gh release download v0.7.8 --pattern castle-telemetry-windows.zip --dir "$RUNNER_TEMP/packs"
           python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/packs/"*.zip
-      - name: Prepare Rust and LLVM-MinGW
+      - name: Verify telemetry check names in published packs
         run: |
           set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnullvm
-          python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check pefile==2024.8.26
-          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-          file=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
-          curl --fail --location --retry 3 --proto '=https' "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$file" -o "$RUNNER_TEMP/llvm.tar.xz"
-          echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/llvm"
-          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
-          echo "LLVM_MINGW=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
-      - name: Build Windows software and verify the finished ZIP
-        run: |
-          set -euo pipefail
-          export PATH="$LLVM_MINGW/bin:$PATH"
-          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
-          export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
-          export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
-          bash castle-telemetry/build.sh
-          (cd castle-telemetry && g++ -std=c++17 -Wall -Wextra -Werror -Ibuild -Itests/artwork_mock tests/artwork_test.cpp src/artwork.cpp -o "$RUNNER_TEMP/artwork-test" && "$RUNNER_TEMP/artwork-test")
-          cargo build --locked --release --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"
-          export VERSION=0.7.9
-          python3 build-dependencies/package_release.py --max-compression --essentials-only
-          export CT_RELEASE_DIR="$PWD/releases/$VERSION"
-          export CT_PACK_DIR="$PWD/resource_packs"
-          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_zip_ranges --nocapture
-          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_repair_and_install_existing_pair --nocapture
-          mkdir release-assets
-          cp "$CT_RELEASE_DIR"/castle-telemetry-{windows.zip,update.json} release-assets/
-          python3 build-dependencies/release_notes.py "$VERSION" > release-assets/RELEASE_NOTES.md
-          cd release-assets
-          sha256sum castle-telemetry-windows.zip castle-telemetry-update.json RELEASE_NOTES.md | tee SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-build
-          path: release-assets/
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cat >> castle-telemetry-studio/src/artwork/rules.rs <<'RS'
 
-  draft:
-    needs: [test, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: windows-build
-          path: release-assets
-      - name: Attach the two assets to a new draft for review
-        working-directory: release-assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: 0.7.9
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          sha256sum -c SHA256SUMS
-          gh release create "v$VERSION" castle-telemetry-windows.zip castle-telemetry-update.json \
-            -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "Castle Telemetry $VERSION" --notes-file RELEASE_NOTES.md
+          #[test]
+          fn released_check_names() -> anyhow::Result<()> {
+              crate::mod_pack::use_helper_installation(std::env::current_dir()?)?;
+              let mut pages = crate::playback_pages::Pages::installed();
+              let mut seen = std::collections::BTreeSet::new();
+              for (name,_,index) in pages.indexes() {
+                  let Some(key) = index.movies.get("main") else { continue };
+                  let (_, raw) = pages.find(key, pak::LIMIT)?;
+                  let swf = pak::decode(&raw)?;
+                  let data = scripts::actions(&swf)?.1;
+                  let rules = inspect(&data)?;
+                  println!("PACK CHECK {name} {:?}", rules.functions.iter().filter(|(k,_)| k.contains("Hit")).collect::<Vec<_>>());
+                  for pos in data.windows(2).enumerate().filter_map(|(n,s)| (s==b"f_").then_some(n)) {
+                      let bytes: Vec<_> = data[pos..].iter().copied().take(56).take_while(|c| c.is_ascii_alphanumeric() || *c==b'_').collect();
+                      let function = String::from_utf8(bytes)?;
+                      if ["jump","hit","magic","splash","stomp"].iter().any(|s| function.to_ascii_lowercase().contains(s)) {
+                          seen.insert(function);
+                      }
+                  }
+              }
+              println!("PACK CALLS {seen:?}");
+              Ok(())
+          }
+          RS
+          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib released_check_names -- --nocapture

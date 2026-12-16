@@ -2,7 +2,7 @@ use super::*;
 use castle_telemetry_studio::update::{self, Applied, Install, Online, PRODUCT, Plan};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
     startup: bool,
@@ -26,6 +26,17 @@ fn plugin_folder(dir: PathBuf) -> anyhow::Result<PathBuf> {
     update::plugin_pair(&path)?;
     Ok(path)
 }
+// Only the controls in details() emit edits. Checks, handoffs, downloads
+// and the one-shot restart choice are deliberately outside this history.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Change(Edit);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Edit {
+    Options { before: Preferences, after: Preferences },
+    GameCheck { before: bool },
+}
+
 enum Action {
     Check,
     Install,
@@ -40,6 +51,7 @@ enum Event {
 #[derive(Default)]
 pub(super) struct Panel {
     prefs: Preferences,
+    undo: std::collections::VecDeque<Change>,
     open: bool,
     automatic: bool,
     working: bool,
@@ -128,11 +140,14 @@ impl Panel {
         }).inner
             && let Some(p) = &path
         {
-            match set_marker(p, next) {
-                Ok(()) => {
+            match check_marker(p).and_then(|before| set_marker(p, next).map(|_| before)) {
+                Ok(before) => {
                     self.game_check = next;
                     self.game_check_error.clear();
                     self.register_studio(p);
+                    if before != next {
+                        self.undo.push_back(Change(Edit::GameCheck { before }));
+                    }
                 }
                 Err(e) => {
                     self.game_check_error = format!("Cannot save the game update setting. {e}")
@@ -189,18 +204,94 @@ impl Panel {
             self.check(ctx, false);
         }
     }
-    fn save(&mut self) {
+    fn save(prefs: &Preferences) -> Result<(), String> {
         if cfg!(test) {
-            return;
+            return Ok(());
         }
         let result = (|| -> anyhow::Result<()> {
             let p = location().ok_or_else(|| anyhow::anyhow!("Settings folder unavailable"))?;
-            preferences::write_json(&p, &serde_json::to_vec_pretty(&self.prefs)?)
+            preferences::write_json(&p, &serde_json::to_vec_pretty(prefs)?)
         })();
-        self.config_error = result
-            .err()
-            .map(|e| format!("Could not save update settings. {e}"))
-            .unwrap_or_default()
+        result.map_err(|e| format!("Could not save update settings. {e}"))
+    }
+    fn record_edit(&mut self, before: Preferences) {
+        if self.prefs == before {
+            return;
+        }
+        match Self::save(&self.prefs) {
+            Ok(()) => {
+                self.config_error.clear();
+                self.undo.push_back(Change(Edit::Options { before, after: self.prefs.clone() }));
+            }
+            Err(reason) => {
+                self.config_error = reason;
+                self.prefs = before;
+            }
+        }
+    }
+    pub(super) fn take_undo(&mut self) -> Option<Change> {
+        self.undo.pop_front()
+    }
+    pub(super) fn undo(&mut self, ctx: &egui::Context, change: Change) -> Result<(), String> {
+        if self.working || self.done.is_some() {
+            return Err("Update settings cannot change during installation or before restart.".into());
+        }
+        let stale = "Update settings have changed since this edit.";
+        match change.0 {
+            Edit::GameCheck { before } => {
+                if self.game_check == before {
+                    return Err(stale.into());
+                }
+                if cfg!(test) {
+                    self.game_check = before;
+                    return Ok(());
+                }
+                let path = game_check_path().ok_or("Game update settings folder unavailable.")?;
+                if check_marker(&path).map_err(|e| e.to_string())? != self.game_check {
+                    return Err(stale.into());
+                }
+                set_marker(&path, before).map_err(|e| format!("Cannot restore game update checks. {e}"))?;
+                self.game_check = before;
+                self.game_check_error.clear();
+                self.register_studio(&path);
+            }
+            Edit::Options { before, after } => {
+                if self.prefs != after {
+                    return Err(stale.into());
+                }
+                if !cfg!(test) {
+                    let current = location().and_then(|p| std::fs::read(p).ok())
+                        .and_then(|data| serde_json::from_slice::<Preferences>(&data).ok());
+                    if current.as_ref() != Some(&after) {
+                        return Err(stale.into());
+                    }
+                }
+                let target_changed = before.plugins != after.plugins
+                    || before.update_plugins != after.update_plugins;
+                if target_changed && let Some(folder) = &before.plugins
+                    && (before.update_plugins || before.plugins != after.plugins)
+                {
+                    update::plugin_pair(folder)
+                        .map_err(|e| format!("Cannot restore the previous game plugins folder. {e}"))?;
+                }
+                Self::save(&before)?;
+                self.prefs = before;
+                self.config_error.clear();
+                if target_changed {
+                    // An in-flight comparison was built for a different folder.
+                    // Drop its receiver so a late reply cannot restore that plan.
+                    self.rx = None;
+                    self.plan = None;
+                    self.note.clear();
+                    self.error.clear();
+                    if self.open && !cfg!(test) {
+                        self.check(ctx, true);
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
+        Ok(())
     }
     pub(super) fn check(&mut self, ctx: &egui::Context, manual: bool) {
         if manual {
@@ -381,10 +472,9 @@ impl Panel {
             ui.strong(format!("Castle Telemetry {PRODUCT}"));
         }
         ui.add_space(3.);
-        if defaults::checkbox(ui, &mut self.prefs.startup, Preferences::default().startup,
-            "Check when Studio starts and ask before updating").changed() {
-            self.save()
-        }
+        let before = self.prefs.clone();
+        defaults::checkbox(ui, &mut self.prefs.startup, Preferences::default().startup,
+            "Check when Studio starts and ask before updating");
         ui.label("Studio checks public releases on GitHub. The check sends no recordings, player names, local paths or settings. Only release information is fetched before you approve.");
         ui.separator();
         self.game_startup_option(ui);
@@ -417,7 +507,6 @@ impl Panel {
             });
         });
         if check {
-            self.save();
             self.plan = None;
         }
         if let Some(path) = &self.prefs.plugins {
@@ -432,12 +521,11 @@ impl Panel {
         }
         ui.separator();
         ui.strong("What will change");
-        if ui.add_enabled_ui(!self.working, |ui| {
+        ui.add_enabled_ui(!self.working, |ui| {
             defaults::checkbox(ui, &mut self.prefs.keep_backups, Preferences::default().keep_backups,
-                "Keep backups after updating").changed()
-        }).inner {
-            self.save()
-        }
+                "Keep backups after updating");
+        });
+        self.record_edit(before);
         if self.prefs.keep_backups {
             ui.weak("Previous versions of replaced files stay in telemetry-update-backups for manual recovery.");
         } else {
@@ -553,17 +641,14 @@ impl Panel {
         let mut action = None;
         let bounds = ctx.content_rect();
         let size = egui::vec2(600., (bounds.height() * 0.86).min(608.)).min(bounds.size());
-        super::window_size::fit(
-            ctx,
-            "updates",
-            egui::Window::new("Studio updates")
-                .collapsible(false)
-                .open(&mut open)
-                .default_pos(bounds.center() - size * 0.5)
-                .default_size(size)
-                .min_size(egui::vec2(336., 192.).min(bounds.size())),
-        )
-        .show(ctx, |ui| {
+        let window = egui::Window::new("Studio updates")
+            .collapsible(false)
+            .resizable(true)
+            .open(&mut open)
+            .default_pos(bounds.center() - size * 0.5)
+            .default_size(size)
+            .min_size(egui::vec2(336., 192.).min(bounds.size()));
+        window.show(ctx, |ui| {
             // Reserve the actions first, including their actual row heights.
             // Only the remaining area scrolls, even with hundreds of changes.
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -581,7 +666,6 @@ impl Panel {
                         .auto_shrink([false, false])
                         .min_scrolled_height(0.)
                         .show(ui, |ui| {
-                            super::window_size::button(ui, "updates");
                             if self.details(ui) {
                                 action = Some(Action::Check);
                             }
@@ -618,6 +702,59 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_edits_enter_history_and_undo_does_not_record_itself() {
+        let ctx = egui::Context::default();
+        let mut panel = Panel::new();
+        panel.preview();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui.ctx(), false, None));
+        frame.textures_delta.clear();
+        assert!(panel.take_undo().is_none());
+        let original = panel.prefs.clone();
+        panel.prefs.startup = true;
+        panel.record_edit(original.clone());
+        let startup = panel.prefs.clone();
+        panel.prefs.keep_backups = true;
+        panel.record_edit(startup.clone());
+        let first = panel.take_undo().unwrap();
+        let second = panel.take_undo().unwrap();
+        assert!(panel.undo(&ctx, first.clone()).is_err());
+        panel.undo(&ctx, second).unwrap();
+        assert_eq!(panel.prefs, startup);
+        panel.undo(&ctx, first).unwrap();
+        assert_eq!(panel.prefs, original);
+        assert!(panel.take_undo().is_none());
+        panel.game_check = true;
+        let game = Change(Edit::GameCheck { before: false });
+        panel.undo(&ctx, game.clone()).unwrap();
+        assert!(!panel.game_check);
+        assert!(panel.undo(&ctx, game).is_err());
+    }
+
+    #[test]
+    fn undo_drops_comparisons_for_the_wrong_target_and_checks_the_previous_folder() {
+        let ctx = egui::Context::default();
+        let mut panel = Panel::default();
+        let original = panel.prefs.clone();
+        panel.prefs.update_plugins = false;
+        panel.record_edit(original.clone());
+        let edit = panel.take_undo().unwrap();
+        let (tx, rx) = mpsc::channel();
+        panel.rx = Some(rx);
+        panel.working = true;
+        assert!(panel.undo(&ctx, edit.clone()).is_err());
+        panel.working = false;
+        panel.undo(&ctx, edit).unwrap();
+        assert!(tx.send(Event::Progress("Stale results".into())).is_err());
+        assert_eq!(panel.prefs, original);
+        let tmp = tempfile::tempdir().unwrap();
+        let before = Preferences { plugins: Some(tmp.path().join("plugins")), ..original };
+        panel.record_edit(before);
+        let folder = panel.take_undo().unwrap();
+        assert!(panel.undo(&ctx, folder).is_err());
+        assert!(panel.game_plugins().is_none());
+    }
 
     #[test]
     fn restart_reopens_a_single_file_by_default_and_can_opt_out() {

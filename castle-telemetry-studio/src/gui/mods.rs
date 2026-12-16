@@ -29,7 +29,7 @@ impl App {
         } else {
             format!("Mod · {}", base.label())
         };
-        ui.menu_button("Mod",|ui|{
+        super::navigation::toolbar_menu(ui, "Mod",|ui|{
             ui.set_max_width(408.);
             ui.strong("Analysis reference");ui.label(&current);
             ui.selectable_value(&mut self.mod_choice,Select::Auto,"Auto-detect mod");

@@ -15,6 +15,8 @@
 
 ### Settings and updates
 
+- Toolbar menus close when you move the pointer away. A short delay lets you reach submenus. Drag a window edge or corner to resize it. The separate maximise and restore buttons have been removed.
+
 - Studio offers to create a Start menu shortcut for Windows Search at startup. Tick **Don’t ask again** to skip future prompts. **Settings → Shortcuts → Show Studio in Windows Search** lets you add or remove the shortcut. It follows in-app updates.
 - **Default** buttons beside individual settings replace the Defaults tab. Compact lists show **↺** beside changed items.
 - **Colour scheme** stays open while you try different palettes. Click outside or press **Escape** to keep your choice.

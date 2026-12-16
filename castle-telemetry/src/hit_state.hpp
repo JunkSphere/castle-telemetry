@@ -26,7 +26,9 @@ inline constexpr const char* HitFields[]={
     "alive","jumping","nohit","onground","body_y","invincible_timer","toss_clock",
     "blocking","frozen","uniquehit","health","fire_timer","air_block_odds","full_block_odds","blocks","human",
     // Append only. Positions in the absent mask are part of the log format.
-    "geyser_z","geyser_proof"
+    "geyser_z","geyser_proof",
+    // Position of the target at dispatch. A point is not a damage radius.
+    "x","y"
 };
 constexpr unsigned HitCount=sizeof(HitFields)/sizeof(*HitFields), TargetStart=10;
 static_assert(HitCount<=32);

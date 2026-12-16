@@ -25,15 +25,47 @@ pub(super) fn refresh(exe: &Path) -> Result<bool, String> {
     shortcut(exe, Action::Refresh)
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Change {
+    enabled: Option<bool>,
+    suppress: Option<bool>,
+}
+
 #[derive(Default)]
 pub(super) struct Shortcut {
     state: Option<Result<bool, String>>,
     offer: bool,
     suppress: bool,
     notice: String,
+    before: Change,
 }
 
 impl Shortcut {
+    pub(super) fn take_undo(&mut self) -> Option<Change> {
+        let before = std::mem::take(&mut self.before);
+        (before != Change::default()).then_some(before)
+    }
+
+    pub(super) fn undo(&mut self, change: Change) -> Result<(), String> {
+        let previous = if let Some(skip) = change.suppress {
+            self.set_suppressed(skip)?
+        } else {
+            None
+        };
+        if let Some(enabled) = change.enabled
+            && let Err(e) = self.set_enabled(enabled)
+        {
+            if let Some(old) = previous
+                && let Err(rollback) = self.set_suppressed(old)
+            {
+                return Err(format!("{e} {rollback}"));
+            }
+            return Err(e);
+        }
+        self.notice.clear();
+        Ok(())
+    }
+
     fn marker() -> Option<PathBuf> {
         castle_telemetry_studio::update::game_check_path()
             .map(|p| p.with_file_name("skip-shortcut-prompt"))
@@ -48,20 +80,57 @@ impl Shortcut {
             .is_ok_and(|exe| matches!(shortcut(&exe, Action::Query), Ok(false)));
     }
 
+    fn set_suppressed(&mut self, value: bool) -> Result<Option<bool>, String> {
+        let path = Self::marker().ok_or_else(|| "Cannot find your local settings folder.".to_owned())?;
+        let previous = update_view::check_marker(&path)
+            .map_err(|e| format!("Could not check the prompt preference. {e}"))?;
+        if previous != value {
+            update_view::set_marker(&path, value)
+                .map_err(|e| format!("Could not save the prompt preference. {e}"))?;
+        }
+        self.suppress = value;
+        Ok((value != previous).then_some(previous))
+    }
+
     fn remember(&mut self, value: bool) -> bool {
-        let Some(path) = Self::marker() else {
-            self.notice = "Cannot find your local settings folder.".into();
-            return false;
-        };
-        match update_view::set_marker(&path, value) {
-            Ok(()) => {
-                self.suppress = value;
+        match self.set_suppressed(value) {
+            Ok(previous) => {
+                self.before.suppress = self.before.suppress.or(previous);
                 self.notice.clear();
                 true
             }
             Err(e) => {
-                self.notice = format!("Could not save the prompt preference. {e}");
+                self.notice = e;
                 false
+            }
+        }
+    }
+
+    // Re-check ownership on the actual click, including an undo. The native
+    // manager rejects unrelated links and never resolves their targets.
+    fn set_enabled(&mut self, value: bool) -> Result<Option<bool>, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let previous = shortcut(&exe, Action::Query)?;
+        if value != previous {
+            let actual = shortcut(&exe, if value { Action::Create } else { Action::Remove })?;
+            if actual != value {
+                return Err("Could not change the Start menu shortcut.".into());
+            }
+        }
+        self.state = Some(Ok(value));
+        if value { self.offer = false; }
+        Ok((value != previous).then_some(previous))
+    }
+
+    fn change_enabled(&mut self, value: bool) {
+        match self.set_enabled(value) {
+            Ok(previous) => {
+                self.before.enabled = self.before.enabled.or(previous);
+                self.notice.clear();
+            }
+            Err(e) => {
+                self.state = None;
+                self.notice = e;
             }
         }
     }
@@ -84,17 +153,7 @@ impl Shortcut {
                 }
                 ui.horizontal(|ui| {
                     if ui.button("Create shortcut").clicked() {
-                        match std::env::current_exe().map_err(|e| e.to_string())
-                            .and_then(|exe| shortcut(&exe, Action::Create))
-                        {
-                            Ok(true) => {
-                                self.state = Some(Ok(true));
-                                self.offer = false;
-                                self.notice.clear();
-                            }
-                            Ok(false) => self.notice = "Could not create the shortcut.".into(),
-                            Err(e) => self.notice = e,
-                        }
+                        self.change_enabled(true);
                     }
                     if ui.button("Not now").clicked() {
                         self.offer = false;
@@ -110,14 +169,15 @@ impl Shortcut {
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
         if cfg!(test) { return; }
-        let Ok(exe) = std::env::current_exe() else { return };
-        let status = self.state.get_or_insert_with(|| shortcut(&exe, Action::Query));
+        let status = self.state.get_or_insert_with(|| {
+            std::env::current_exe().map_err(|e| e.to_string())
+                .and_then(|exe| shortcut(&exe, Action::Query))
+        });
         match status {
             Ok(enabled) => {
                 let mut next = *enabled;
                 if defaults::checkbox(ui, &mut next, false, "Show Studio in Windows Search").changed() {
-                    *status = shortcut(&exe, if next { Action::Create } else { Action::Remove });
-                    if matches!(status, Ok(true)) { self.offer = false; }
+                    self.change_enabled(next);
                 }
                 ui.weak("Adds Castle Telemetry Studio to your Start menu. Studio updates this shortcut when you install a new version.");
             }

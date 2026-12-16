@@ -2,6 +2,42 @@
 use super::*;
 use castle_telemetry_studio::vanilla::Edition;
 
+// Only track open toolbar menus. Colour previews, context menus and other
+// popups elsewhere in the app retain their own dismissal rules.
+pub(super) fn toolbar_menu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let (button, menu) = egui::menu::MenuButton::new(title).ui(ui, content);
+    dismiss_on_leave(&button, menu.map(|inner| inner.response.rect));
+}
+
+pub(super) fn dismiss_on_leave(button: &egui::Response, menu: Option<Rect>) {
+    let ctx = &button.ctx;
+    let popup = egui::Popup::default_response_id(button);
+    let timer = popup.with("pointer_left");
+    let reset = || ctx.data_mut(|data| data.remove::<f64>(timer));
+    let Some(bounds) = menu else {
+        reset();
+        return;
+    };
+    let (pointer, held, now) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_down(), i.time));
+    // Do not interrupt slider drags or travel from a menu to its child popup.
+    if held || button.clicked() || pointer.is_some_and(|p| {
+        button.rect.expand(3.).contains(p) || bounds.expand(3.).contains(p)
+            || ctx.layer_id_at(p).is_some_and(|layer| layer.order == egui::Order::Foreground)
+    }) {
+        reset();
+        return;
+    }
+    let left = ctx.data_mut(|data| *data.get_temp_mut_or_insert_with(timer, || now));
+    let remaining = 0.18 - (now - left);
+    if remaining <= 0. {
+        egui::Popup::close_id(ctx, popup);
+        reset();
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+    }
+}
+
 // Pin the base pack by identity, even if it is missing or renamed.
 // This key is only for display. Lookup and mod detection retain their own order.
 pub(super) fn pack_menu_key(id: Edition, label: &str) -> (bool, String) {
@@ -127,7 +163,7 @@ impl App {
             ui.spacing_mut().interact_size.y = if self.settings.ui.compact { 21. } else { 26. };
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 3.;
-                ui.menu_button("File", |ui| {
+                toolbar_menu(ui, "File", |ui| {
                     ui.set_min_width(218.);
                     for (key, name, why) in [
                         (
@@ -169,7 +205,7 @@ impl App {
                     }
                 });
                 self.config_menu(ui);
-                ui.menu_button("Export", |ui| {
+                toolbar_menu(ui, "Export", |ui| {
                     ui.set_min_width(246.);
                     self.selection_button(ui, true);
                     for (key, name, why) in [
@@ -231,7 +267,7 @@ impl App {
                         self.show_help ^= true
                     }
                 } else {
-                    ui.menu_button("More", |ui| {
+                    toolbar_menu(ui, "More", |ui| {
                         if ui.button("Settings").clicked() {
                             self.prefs.open = true;
                             ui.close()
@@ -276,7 +312,7 @@ impl App {
         }
     }
     fn resource_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Resource packs", |ui| {
+        toolbar_menu(ui, "Resource packs", |ui| {
             ui.set_min_width(308.);
             ui.set_max_width(370.);
             let mut packs = castle_telemetry_studio::mod_pack::regular_packs();
