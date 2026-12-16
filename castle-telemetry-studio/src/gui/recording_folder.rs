@@ -215,7 +215,7 @@ impl Opening {
             ui.strong("For future recordings");
         }
         ui.checkbox(&mut self.artwork, "Load artwork from packs when opening a recording");
-        ui.small("Studio opens a matching artwork copy if available. Otherwise it loads verified packs and caches the artwork locally for faster reopening. Open original skips artwork for that recording.");
+        ui.small("Studio uses your local cache or verified packs first. If those cannot supply the artwork, it checks for a matching artwork copy. Open original skips artwork for that recording.");
         if !prompt && ui
             .add_enabled(
                 self.artwork != Self::default().artwork,

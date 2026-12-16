@@ -347,6 +347,10 @@ pub(super) fn scan_with_actors(
     Ok(scenes)
 }
 
+// Loaded by MAIN outside the level dictionary. These have their own
+// display-list playheads, even after their riders dismount.
+pub(super) const MOUNTS: [&str; 4] = ["horse", "mount2", "mount3", "mount4"];
+
 pub(super) struct Library {
     root: PathBuf,
     paths: BTreeMap<String, Vec<PathBuf>>,
@@ -416,6 +420,7 @@ impl Library {
                         continue;
                     };
                     if targets.contains_key(&name)
+                        || MOUNTS.contains(&name.as_str())
                         || matches!(
                             name.as_str(),
                             "player" | "player_new" | "main" | "animals" | "fx" | "ufo"
@@ -460,6 +465,7 @@ impl Library {
     pub fn screens(&self) -> impl Iterator<Item = &str> {
         self.paths.keys().map(String::as_str).filter(|k| {
             k.starts_with("sky")
+                || MOUNTS.contains(k)
                 || matches!(
                     *k,
                     "main"
@@ -585,6 +591,15 @@ mod tests {
         let mut w = Writer::new(Vec::new()).unwrap();
         w.frame(1, json.as_bytes()).unwrap();
         Container::from_source(Box::new(Cursor::new(w.finish().unwrap()))).unwrap()
+    }
+    #[test]
+    fn mount_libraries_are_optional_in_older_packed_recordings() {
+        let legacy = Library::from_pack(BTreeMap::from([("main".into(), vec![1])]));
+        assert_eq!(legacy.screens().collect::<Vec<_>>(), ["main"]);
+        let current = Library::from_pack(BTreeMap::from([
+            ("mount2".into(), vec![1]), ("horse".into(), vec![2]), ("mountain".into(), vec![3]),
+        ]));
+        assert_eq!(current.screens().collect::<Vec<_>>(), ["horse", "mount2"]);
     }
     #[test]
     fn exported_and_spaced_rows_preserve_visual_streams_and_script_evidence() {

@@ -50,7 +50,7 @@ impl Hold {
             let interrupted = i.events.iter().any(|event| match event {
                 egui::Event::PointerGone | egui::Event::WindowFocused(false) => true,
                 egui::Event::PointerMoved(pos) => !rect.contains(*pos),
-                egui::Event::PointerButton { button, pressed, .. } => *button == primary && !pressed,
+                egui::Event::PointerButton { button, pressed, .. } => *button == primary && !*pressed,
                 _ => false,
             });
             (
@@ -127,17 +127,14 @@ impl Cleanup {
             self.reset();
         }
         self.frame = Some(frame);
-        ui.separator();
-        ui.strong("Storage");
-        ui.small("Hold a clear button for 2 seconds. Release or move away to stop.");
+        ui.small("Hold for 2 seconds to clear files. Release or move away to stop.");
         if self.cache.button(ui, !busy && self.review.is_none(), "Clear artwork cache") {
             self.notice = Some(artwork::cache::clear()
                 .map(|n| format!("Removed {n} cached artwork files."))
                 .map_err(|e| format!("Could not finish clearing the artwork cache. {e:#}")));
         }
-        ui.small("Studio can rebuild cached artwork from packs. Your recordings stay intact.");
         if busy {
-            ui.weak("Wait for Studio to finish before clearing files.");
+            ui.weak("Pause playback and wait for Studio to finish before clearing files.");
         }
         ui.horizontal_wrapped(|ui| {
             if self.review.is_none()
@@ -162,6 +159,7 @@ impl Cleanup {
                 ui.colored_label(ui.visuals().error_fg_color, "This includes the recording open in Studio.");
             }
             ui.checkbox(&mut self.closed, "I confirm Castle Crashers is closed");
+            ui.small("Hold for 2 seconds to delete. Release or move away to stop.");
             let enabled = !busy && self.closed && !review.tree.children.is_empty();
             if self.logs.button(ui, enabled, "Permanently clear telemetry logs") {
                 let mut removed = Counts::default();

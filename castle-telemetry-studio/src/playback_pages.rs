@@ -1,15 +1,12 @@
-//! Verified playback inputs. The helper lives in the game's plugins folder,
-//! while the packs live beside Studio. Recordings supply hashes only.
+//! Verified playback inputs from the packs beside Studio. Recordings supply hashes only.
 use crate::{
     pack_info,
     vanilla::{Edition, Pack},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Write,
-    path::{Component, Path, PathBuf},
+    path::PathBuf,
 };
 
 pub(crate) const INDEX_MAGIC: &[u8; 8] = b"CTPLAY01";
@@ -62,65 +59,7 @@ impl MovieIndex {
     }
 }
 
-fn local_path(path: &Path) -> bool {
-    #[cfg(windows)]
-    if !matches!(
-        path.components().next(),
-        Some(Component::Prefix(p)) if matches!(
-            p.kind(),
-            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-        )
-    ) {
-        return false;
-    }
-    path.is_absolute() && !path.components().any(|part| part == Component::ParentDir)
-}
-
-fn hint_file() -> Option<PathBuf> {
-    if !cfg!(windows) || cfg!(test) {
-        return None;
-    }
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    local_path(&root).then(|| root.join("CastleTelemetryStudio/resource-packs.json"))
-}
-
-fn remembered(file: &Path) -> Option<PathBuf> {
-    if !file.symlink_metadata().ok()?.is_file() {
-        return None;
-    }
-    let bytes = crate::assets::read_limited(file, 128 * 1024).ok()?;
-    let folder: PathBuf = serde_json::from_slice(&bytes).ok()?;
-    (local_path(&folder) && folder.ends_with("resource_packs")).then_some(folder)
-}
-
-fn remember(file: &Path, folder: &Path) -> Result<()> {
-    ensure!(
-        local_path(folder) && folder.ends_with("resource_packs"),
-        "Expected a local resource_packs folder"
-    );
-    if remembered(file).as_deref() == Some(folder) {
-        return Ok(());
-    }
-    let parent = file.parent().context("Missing Studio settings folder")?;
-    fs::create_dir_all(parent)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut tmp, folder)?;
-    tmp.flush()?;
-    tmp.persist(file)?;
-    Ok(())
-}
-
-/// Called by Studio, never by the helper. A missing hint only disables linking.
-pub fn remember_studio_folder() -> Result<()> {
-    if let Some(file) = hint_file() {
-        remember(&file, &crate::mod_pack::folder()?)?;
-    }
-    Ok(())
-}
-
-// A helper can have an empty or partial local install. Search its own packs
-// first, then Studio's. scan() also handles legacy packs beside the EXE when
-// the resource_packs directory itself doesn't exist.
+// Include legacy packs beside Studio when resource_packs does not exist.
 fn scan(roots: impl IntoIterator<Item = PathBuf>) -> Vec<pack_info::Item> {
     let mut seen = BTreeSet::new();
     let mut files = Vec::new();
@@ -143,9 +82,7 @@ fn scan(roots: impl IntoIterator<Item = PathBuf>) -> Vec<pack_info::Item> {
 }
 
 pub(crate) fn available() -> Vec<pack_info::Item> {
-    let local = crate::mod_pack::folder().ok();
-    let studio = hint_file().as_deref().and_then(remembered);
-    scan(local.into_iter().chain(studio))
+    scan(crate::mod_pack::folder().ok())
 }
 
 /// Playback-only supplements have no independent mod profile or sound bank.
@@ -277,6 +214,7 @@ impl Pages {
 mod tests {
     use super::*;
     use crate::container::hex;
+    use std::{fs, path::Path};
     use sha2::{Digest, Sha256};
 
     #[test]
@@ -361,15 +299,11 @@ mod tests {
     }
 
     #[test]
-    fn helper_and_studio_packs_combine_without_hiding_a_good_copy() -> Result<()> {
+    fn regular_and_playback_packs_combine_without_hiding_a_good_copy() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let helper = root.path().join("plugins/resource_packs");
         let studio = root.path().join("Studio/resource_packs");
-        let hint = root.path().join("settings/resource-packs.json");
-        fs::create_dir_all(&helper)?;
         fs::create_dir_all(studio.join("playback"))?;
-        remember(&hint, &studio)?;
-        let inventory = || scan([helper.clone(), remembered(&hint).unwrap(), studio.clone()]);
+        let inventory = || scan([studio.clone(), studio.clone()]);
         let write = |path: &Path, name: &str, page: &[u8]| -> Result<Edition> {
             let mut bytes = b"CCTVAN01".to_vec();
             bytes.extend(1u32.to_le_bytes());
@@ -396,10 +330,10 @@ mod tests {
 
         let other = b"mod-specific movie";
         let other_hash = hex(&Sha256::digest(other));
-        let id = write(&helper.join("mod.cctpack"), "custom", other)?;
+        let id = write(&studio.join("mod.cctpack"), "custom", other)?;
         let mut damaged = fs::read(&shared)?;
         damaged[48] ^= 1;
-        fs::write(helper.join("damaged.cctpack"), damaged)?;
+        fs::write(studio.join("damaged.cctpack"), damaged)?;
         let mut pages = Pages::new(inventory());
         assert_eq!(pages.find(&other_hash, 100)?.0, id);
         assert!(pages.lookup_in(Some(id), &hash, 100).is_none());
@@ -415,27 +349,6 @@ mod tests {
         assert_eq!(old.len(), 1);
         assert_eq!(old[0].path, legacy);
         Ok(())
-    }
-
-    #[test]
-    fn only_local_pack_folders_are_remembered() {
-        let root = tempfile::tempdir().unwrap();
-        let hint = root.path().join("settings/resource-packs.json");
-        let packs = root.path().join("Studio édition/resource_packs");
-        remember(&hint, &packs).unwrap();
-        assert_eq!(remembered(&hint), Some(packs));
-        let moved = root.path().join("Moved/resource_packs");
-        remember(&hint, &moved).unwrap();
-        assert_eq!(remembered(&hint), Some(moved));
-        for invalid in [
-            PathBuf::from("resource_packs"),
-            root.path().join("../resource_packs"),
-            root.path().join("plugins"),
-        ] {
-            assert!(remember(&hint, &invalid).is_err());
-            fs::write(&hint, serde_json::to_vec(&invalid).unwrap()).unwrap();
-            assert!(remembered(&hint).is_none());
-        }
     }
 
     #[test]

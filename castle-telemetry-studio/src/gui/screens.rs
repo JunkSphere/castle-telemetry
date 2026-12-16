@@ -39,6 +39,44 @@ fn stage_score(tree: &Tree, base: usize, stage: &[artwork::Placement]) -> usize 
     score
 }
 
+// Mounts are independent children of the game, with no entity of their own.
+// The loader's symbol belongs to the parent movie. Match its entire current
+// stage instead, including each direct clip's timeline length. A rider's
+// "horse" attribute disappears on dismount while the mount stays on screen.
+pub(super) fn mount_movie<'a>(
+    movies: &'a BTreeMap<String, World>,
+    tree: &Tree,
+    base: usize,
+) -> Option<&'a str> {
+    let root = tree.nodes.get(base)?;
+    if !root.clip || !root.visible || root.life == 0 || root.depth < 0
+        || root.frame == 0 || !tree.nodes.get(root.parent?)?.game
+    {
+        return None;
+    }
+    let mut matched = None;
+    for (key, world) in movies {
+        if !key.starts_with("@mount-") || world.stage.len() != usize::from(root.total) {
+            continue;
+        }
+        let stage = world.stage.get(usize::from(root.frame - 1))?;
+        let recorded = tree.nodes[base + 1..].iter()
+            .take_while(|n| n.level > root.level)
+            .filter(|n| n.parent == Some(base))
+            .map(|n| (n.depth, n.symbol, n.clip.then_some(usize::from(n.total))));
+        let authored = stage.iter().map(|p| (
+            i32::from(p.depth) - 16384, p.id, world.clips.get(&p.id).map(Vec::len),
+        ));
+        if !stage.is_empty() && recorded.eq(authored) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(key.as_str());
+        }
+    }
+    matched
+}
+
 // When a level is being unloaded it can live exclusively in MAIN's screen
 // tree. Require a unique, exact multi-placement stage, never the next name.
 fn screen_stage<'a>(
@@ -1306,6 +1344,48 @@ mod capture_tests {
     }
 
     #[test]
+    fn mount_uses_its_own_recorded_pose_and_requires_one_exact_stage() {
+        let placement = |id: u16, depth: u16| -> artwork::Placement {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "depth":depth, "name":"", "mask":0,
+                "transform":[1,0,0,1,0,0],
+                "tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}
+            })).unwrap()
+        };
+        let mut w = World { stage: vec![vec![]; 7], ..Default::default() };
+        w.stage[3] = vec![placement(3, 1), placement(42, 3)];
+        w.stage[1] = vec![placement(3, 1), placement(34, 3), placement(35, 18)];
+        for (id, total) in [(3, 2), (42, 16), (34, 1), (35, 1)] {
+            w.clips.insert(id, vec![vec![]; total]);
+        }
+        let mut movies = BTreeMap::from([("@mount-test".to_owned(), w.clone())]);
+        let clip = |depth, symbol, total| Node {
+            clip: true, frame: 1, total, parent: Some(1), level: 2,
+            depth: depth - 16384, symbol, ..sample_node()
+        };
+        let mut tree = Tree {
+            nodes: vec![
+                Node { game: true, clip: true, ..sample_node() },
+                Node { parent: Some(0), level: 1, life: 23, depth: 20, clip: true,
+                    frame: 4, total: 7, ..sample_node() },
+                clip(1, 3, 2), clip(3, 42, 16),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(mount_movie(&movies, &tree, 1), Some("@mount-test"));
+        tree.nodes[3].total = 15;
+        assert!(mount_movie(&movies, &tree, 1).is_none());
+        tree.nodes[1].frame = 2;
+        tree.nodes[3] = clip(3, 34, 1);
+        assert!(mount_movie(&movies, &tree, 1).is_none());
+        tree.nodes.push(clip(18, 35, 1));
+        assert_eq!(mount_movie(&movies, &tree, 1), Some("@mount-test"));
+        movies.insert("@mount-other".into(), w);
+        assert!(mount_movie(&movies, &tree, 1).is_none());
+        assert!(mount_movie(&BTreeMap::new(), &tree, 1).is_none());
+    }
+
+    #[test]
     fn screen_clicks_follow_camera_clip_paint_order_and_alpha() {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1681,6 +1761,53 @@ mod capture_tests {
         assert!(before_layer(&mut rest, 23).is_empty());
         assert_eq!(rest.len(), 1);
         assert_eq!(rest[0].order, 42);
+    }
+
+    #[test]
+    fn actor_waterbox_at_runtime_depth_does_not_paint_over_the_level() {
+        let place = |id, depth, label: &str| -> artwork::Placement {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "depth": depth, "name": label, "mask": 0,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "tint": {"multiplier": [1, 1, 1, 1], "offset": [0, 0, 0, 0]}
+            }))
+            .unwrap()
+        };
+        let mut w = World::default();
+        w.stage.push(vec![place(368, 84, "waterbox"), place(379, 86, "wateroverlay")]);
+        w.clips.insert(368, vec![vec![], vec![place(367, 1, "")], vec![]]);
+        w.clips.insert(367, vec![vec![place(16, 1, "")]]);
+        // The visible overlay deliberately reuses the same shape.
+        w.clips.insert(379, vec![vec![place(16, 1, "")]]);
+        w.shapes.insert(16, serde_json::from_value(serde_json::json!({
+            "tag": 2, "bounds": [0., 0., 400., 200.],
+            "data": "r0100000000001015400001e064384c8e09c3873800"
+        })).unwrap());
+        let node = |parent, symbol, depth, frame, total, level| Node {
+            parent, symbol, depth: depth - 16384, frame, total, level,
+            clip: total > 0,
+            ..sample_node()
+        };
+        let mut tree = Tree::default();
+        tree.nodes = vec![
+            node(None, 0, 0, 1, 1, 0),
+            node(Some(0), 368, 0, 2, 3, 1), // moved from 84 at runtime
+            node(Some(1), 367, 1, 1, 1, 2),
+            node(Some(2), 16, 1, 0, 0, 3),
+            node(Some(0), 379, 86, 1, 1, 1),
+            node(Some(4), 16, 1, 0, 0, 2),
+        ];
+        for stem in ["@player", "@player_new", "@actor-test", "main"] {
+            let movies = BTreeMap::from([(stem.to_owned(), w)]);
+            let mut layers = Vec::new();
+            assert!(Browser::default().movie_layers(
+                &egui::Context::default(), &tree, 0, &movies, &Settings::default(),
+                &mut layers, 0, false, Some(stem), None,
+            ));
+            let drawn: Vec<_> = layers.iter().map(|l| l.placement).collect();
+            assert_eq!(drawn, if stem == "main" { vec![3, 5] } else { vec![5] });
+            w = movies.into_values().next().unwrap();
+        }
     }
 
     #[test]
