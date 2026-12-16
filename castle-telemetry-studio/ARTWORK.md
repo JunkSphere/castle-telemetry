@@ -4,7 +4,7 @@ Install the recorder DLL and its matching helper EXE in `CastleCrashers\plugins`
 
 Keep the regular Vanilla and mod packs in `resource_packs` beside Studio for audio, mod detection and older recordings. Put the matching Vanilla and mod **playback packs** in `resource_packs/playback`. The public 0.7.7 ZIP contains regular packs only.
 
-Use **Open recording** to choose the gameplay log. On a paired entry, **Open original** skips artwork even if it is cached. You can also use **File Explorer** to open a shared file.
+Use **Open recording** to choose the gameplay log. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. You can also use **File Explorer** to open a shared file.
 
 ## Loading artwork
 

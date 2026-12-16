@@ -932,7 +932,7 @@ impl App {
         };
         app.restore_layout();
         if let Some(path) = path {
-            app.open(path);
+            app.open_mode(path, false);
         }
         app
     }
@@ -943,8 +943,8 @@ impl App {
             self.status = "Working…".into();
         }
     }
-    fn open(&mut self, path: PathBuf) {
-        self.skip_artwork_prompt = false;
+    fn open_mode(&mut self, path: PathBuf, original: bool) {
+        self.skip_artwork_prompt = original;
         self.documents.loading = Some(path.clone());
         self.artwork_notice = None;
         self.log_browser = Default::default();
@@ -973,7 +973,7 @@ impl App {
                 self.work(Work::Convert(path, out));
             }
         } else {
-            self.work(Work::Open(path, self.opening.artwork));
+            self.work(Work::Open(path, !original && self.opening.artwork));
         }
     }
     fn select_context(&mut self, c: u32) {
@@ -1049,6 +1049,7 @@ impl App {
                     }
                 }
                 Reply::ArtAttached(info, report, font, ctx) => {
+                    self.skip_artwork_prompt = false;
                     self.caching_art = false;
                     game_font::restore(&ctx, font);
                     self.busy = false;
@@ -2755,11 +2756,7 @@ impl App {
         self.file_guide(ui.ctx());
         self.artwork_prompt(ui.ctx());
         if let Some((path,original)) = self.log_browser.show(ui.ctx()) {
-            let automatic = self.opening.artwork;
-            if original { self.opening.artwork=false; }
-            self.open_tab(ui.ctx(), path);
-            self.opening.artwork=automatic;
-            if original && self.documents.loading.is_some() { self.skip_artwork_prompt = true; }
+            self.open_tab_mode(ui.ctx(), path, original);
         }
         self.pack_editor(ui.ctx());
         self.updates.show(ui.ctx(),self.busy||self.background_loading()||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
@@ -4078,6 +4075,32 @@ mod tests {
         click(&ctx, &mut app, Pos2::new(1100., 687.));
         let out = frame(&ctx, &mut app, vec![]);
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="Choose a style")));
+    }
+    #[test]
+    fn cache_prompt_starts_a_single_job_only_after_confirmation() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gameplay.cctlog");
+        let (tx, jobs) = mpsc::sync_channel(4);
+        app.tx = tx;
+        let mut info = app.info.clone().unwrap();
+        Arc::make_mut(&mut info).path = path.clone();
+        app.info = Some(info.clone());
+        app.after_file_open(&info, None);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(jobs.try_recv().is_err());
+        click(&ctx, &mut app, label_pos(&out, "Cache artwork now"));
+        assert!(app.artwork_notice.is_none() && app.guide.is_none());
+        assert!(app.caching_art && app.busy);
+        assert!(matches!(jobs.try_recv(), Ok(Work::PackArt(p)) if p == path));
+        frame(&ctx, &mut app, vec![]);
+        assert!(jobs.try_recv().is_err());
+        assert_eq!(app.info.as_ref().unwrap().path, path);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        Arc::make_mut(&mut info).assets = Some(Arc::new(assets::Catalog::default()));
+        app.after_file_open(&info, None);
+        assert!(app.artwork_notice.is_none());
     }
     #[test]
     fn raw_reminder_can_be_suppressed_without_disabling_recovery() {

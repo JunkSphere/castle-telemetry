@@ -33,7 +33,7 @@ In Studio, open **Check for updates** and tick **Check when Castle Crashers star
 
 ## Opening recordings
 
-**Open recording** lists the game’s recordings newest first and groups matching original and artwork files. On a paired entry, **Open original** skips artwork even if it is cached. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
+**Open recording** lists the game’s recordings newest first and groups matching original and artwork files. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
 
 Use **+** to open another recording in a tab. Switching tabs pauses playback. Use **Ctrl+Tab** to switch tabs, **Ctrl+Shift+Tab** to go back and **Ctrl+W** to close the active tab. Close tabs you no longer need to release their memory.
 
