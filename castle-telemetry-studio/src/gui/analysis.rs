@@ -513,6 +513,7 @@ impl App {
                 let (mut count, mut total, mut fresh) = (0, 0, 0);
                 let rules = baseline.critical();
                 ranges.retain(|&(c, lo, hi)| {
+                    if choice.all && scope::pause_only(info, c) { return false; }
                     let result = s.reports.entry(c).or_default();
                     match kind {
                         Kind::Gear => {

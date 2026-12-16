@@ -1525,9 +1525,9 @@ impl App {
             self.capture_button(ui, t, map_without_level);
         });
     }
-    fn display_controls(&mut self, ui: &mut egui::Ui) -> bool {
+    fn display_controls(&mut self, ui: &mut egui::Ui, nav: &mut inspect::CheckRows) -> bool {
         let mut changed = false;
-        changed |= self.settings.guide_options(ui, &self.attribute_search, self.info.as_deref());
+        changed |= self.settings.guide_options(ui, &self.attribute_search, self.info.as_deref(), nav);
         let s = &mut self.settings;
         let searching=!self.attribute_search.trim().is_empty();
         let info = self.info.as_deref();
@@ -1595,9 +1595,10 @@ impl App {
             header.show(ui,|ui|{
                 for (_,value,default,label,hint) in rows {
                     if let Some(types) = type_filters::types(info, label) {
-                        changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search, *default, type_filters::Scope::Artwork);
+                        changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search, *default, type_filters::Scope::Artwork, nav);
                     } else {
                         let r=defaults::compact_checkbox(ui, value, *default, label);changed|=r.changed();
+                        nav.add(("display", *label), &r);
                         if !hint.is_empty(){r.on_hover_text(*hint);}
                     }
                 }
@@ -1625,16 +1626,23 @@ impl App {
                 .iter()
                 .filter(|s| s.to_lowercase().contains(&self.search.to_lowercase()))
                 .collect();
-            egui::ScrollArea::vertical().id_salt("fields").show_rows(
-                ui,
-                21.,
-                fields.len(),
+            const LIST: &str = "fields";
+            let (previous, moved) = inspect::row_selection(ui.ctx(), LIST, &fields, |name| egui::Id::unique(name));
+            inspect::arrow_rows(
+                ui, LIST, egui::ScrollArea::vertical(), 21., fields.len(), moved,
                 |ui, range| {
                     for i in range {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                         let name = fields[i];
                         let mut show = !self.settings.hidden.contains(name);
-                        if defaults::compact_checkbox(ui, &mut show, !defaults::settings().hidden.contains(name), name).changed() {
+                        let r = defaults::compact_checkbox(ui, &mut show, !defaults::settings().hidden.contains(name), name);
+                        if r.clicked() || r.changed() {
+                            inspect::pick(ui.ctx(), LIST, egui::Id::unique(name));
+                        }
+                        if moved.or(previous) == Some(i) {
+                            inspect::mark_checkbox(ui, &r, moved.is_some());
+                        }
+                        if r.changed() {
                             if show {
                                 self.settings.hidden.remove(name);
                             } else {
@@ -2013,16 +2021,16 @@ impl App {
                 paper,
             );
         }
-        let wheel_pos = response.interact_pointer_pos().filter(|pos| {
+        let overlay_pos = response.interact_pointer_pos().filter(|pos| {
             self.settings.ui.art_click && response.clicked() && rect.contains(*pos)
                 && (response.double_clicked()
                     || (self.world.open && self.world.hud_tab && !self.world.sound_tab))
         });
-        let mut wheel_hit = None;
+        let mut player_overlay = None;
         let mut draw_art = |item: &world::Paint<'_>, player| {
             item.draw(&painter, &transform);
-            if let Some(pos) = wheel_pos {
-                self.world.wheel_hit(&mut wheel_hit, item, player, &painter, pos, &transform);
+            if let Some(pos) = overlay_pos {
+                self.world.player_overlay_hit(&mut player_overlay, item, player, &painter, pos, &transform);
             }
         };
         while layers.peek().is_some_and(|l| l.depth() < i32::MIN as i64) {
@@ -2468,9 +2476,14 @@ impl App {
                             list_focus::claim(ui.ctx(), self.world.art_list());
                         }
                         picked
-                    } else if let Some(key) = wheel_hit {
-                        self.world.reveal_wheel(key);
-                        list_focus::claim(ui.ctx(), "item-wheels");
+                    } else if let Some((is_wheel, key)) = player_overlay {
+                        if is_wheel {
+                            self.world.reveal_wheel(key);
+                            list_focus::claim(ui.ctx(), "item-wheels");
+                        } else {
+                            self.world.reveal_name_tag(key);
+                            list_focus::claim(ui.ctx(), "player-name-tags");
+                        }
                         true
                     } else {
                         false
@@ -2642,9 +2655,7 @@ impl App {
                         ui.colored_label(Color32::YELLOW, warning);
                     }
                     ui.monospace(serde_json::to_string_pretty(&info.summary()).unwrap_or_default());
-                    for v in &info.metadata {
-                        render_record(ui, v, &self.settings.hidden);
-                    }
+                    record_list(ui, "session-records", info.metadata.iter().enumerate(), &self.settings.hidden);
                 }
             });
             return;
@@ -2680,15 +2691,11 @@ impl App {
                 }
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for v in &self.global {
-                    if self.event_search.is_empty()
-                        || v.to_string()
-                            .to_lowercase()
-                            .contains(&self.event_search.to_lowercase())
-                    {
-                        render_record(ui, v, &self.settings.hidden);
-                    }
-                }
+                let search = self.event_search.to_lowercase();
+                let rows = self.global.iter().enumerate().filter(|(_, v)| {
+                    search.is_empty() || v.to_string().to_lowercase().contains(&search)
+                });
+                record_list(ui, "unscoped-records", rows, &self.settings.hidden);
             });
             return;
         }
@@ -2732,13 +2739,16 @@ impl App {
                     ui.weak("Held but unchecked means the button was down at the start or end of the tick, with no check recorded for it. No input means no positive check and no unchecked hold among the mapped buttons.");
                     ui.weak("Shared bindings cannot identify who made a particular check. Remote controls are visible only when the local game exposes them.");
                     ui.collapsing("Raw button codes, checks and player names", |ui|{
-                    for v in session::player_inputs(d) {render_record(ui,&v,&self.settings.hidden);}
-                    for v in &d.records {if matches!(v["event"].as_str(),Some("input_mapping"|"key_queries"|"input_state"|"player_name")){render_record(ui,v,&self.settings.hidden);}}
+                        let inputs = session::player_inputs(d);
+                        let rows = inputs.iter().chain(d.records.iter().filter(|v| {
+                            matches!(v["event"].as_str(), Some("input_mapping"|"key_queries"|"input_state"|"player_name"))
+                        }));
+                        record_list(ui, "input-records", rows.enumerate(), &self.settings.hidden);
                     });
                     return;
                 }
-                let records=&d.records;
-                for v in records {
+                let search = self.event_search.to_lowercase();
+                let rows = d.records.iter().enumerate().filter(|(_, v)| {
                     let event = v["event"].as_str().unwrap_or("");
                     let matches = match self.tab {
                         1 => {
@@ -2752,20 +2762,46 @@ impl App {
                         6 => matches!(event,"input_state"|"key_queries"|"input_mapping"),
                         _ => true,
                     };
-                    if matches
-                        && (self.event_search.is_empty()
-                            || v.to_string()
-                                .to_lowercase()
-                                .contains(&self.event_search.to_lowercase()))
-                    {
-                        render_record(ui, v, &self.settings.hidden);
-                    }
-                }
+                    matches && (search.is_empty() || v.to_string().to_lowercase().contains(&search))
+                });
+                let list = if self.tab == 1 { "entity-records" } else { "as-call-records" };
+                record_list(ui, list, rows, &self.settings.hidden);
             });
         }
     }
 }
+fn record_list<'a>(
+    ui: &mut egui::Ui,
+    list: &str,
+    records: impl Iterator<Item = (usize, &'a Value)>,
+    hidden: &BTreeSet<String>,
+) {
+    // Use the unfiltered source index as a tie-breaker for events without a sequence.
+    let rows: Vec<_> = records.collect();
+    let key = |(i, v): &(usize, &Value)| egui::Id::unique((i, v["seq"].as_u64(), v["qpc"].as_u64()));
+    let (previous, moved) = inspect::row_selection(ui.ctx(), list, &rows, key);
+    for (i, row) in rows.iter().enumerate() {
+        let selected = moved.or(previous) == Some(i);
+        let open = moved.and_then(|_| (selected || previous == Some(i)).then_some(selected));
+        let header = ui.push_id((list, row.0), |ui| {
+            record_header(ui, row.1, hidden, selected, open)
+        }).inner;
+        if header.clicked() {
+            inspect::pick(ui.ctx(), list, key(row));
+        }
+        if moved == Some(i) {
+            header.scroll_to_me(Some(egui::Align::TOP));
+        }
+    }
+}
+
 fn render_record(ui: &mut egui::Ui, v: &Value, hidden: &BTreeSet<String>) {
+    record_header(ui, v, hidden, false, None);
+}
+
+fn record_header(
+    ui: &mut egui::Ui, v: &Value, hidden: &BTreeSet<String>, selected: bool, open: Option<bool>,
+) -> egui::Response {
     let event = v["event"].as_str().unwrap_or("record");
     let label = format!(
         "{}  {}  {}  {}",
@@ -2778,15 +2814,21 @@ fn render_record(ui: &mut egui::Ui, v: &Value, hidden: &BTreeSet<String>) {
             .unwrap_or(&Value::Null),
         v.get("seq").map(|x| format!("seq {x}")).unwrap_or_default()
     );
-    ui.push_id((event, v["seq"].to_string(), v["qpc"].to_string()), |ui| {
-        ui.collapsing(label, |ui| {
+    let mut title = egui::RichText::new(label);
+    if selected {
+        title = title.background_color(ui.visuals().selection.bg_fill);
+    }
+    egui::CollapsingHeader::new(title)
+        .id_salt((event, v["seq"].to_string(), v["qpc"].to_string()))
+        .open(open)
+        .show(ui, |ui| {
             if let Some(filtered) = session::filter(v, event, hidden) {
                 ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());
             } else {
                 ui.weak("All fields hidden by display checklist");
             }
-        });
-    });
+        })
+        .header_response
 }
 impl App {
     fn render(&mut self, ui: &mut egui::Ui) {
@@ -3586,6 +3628,53 @@ mod tests {
         output.textures_delta.clear();
         output
     }
+    #[test]
+    fn entity_arrows_follow_filtered_rows_until_a_checkbox_is_clicked() {
+        let (ctx, mut app) = fixture();
+        app.tab = 1;
+        app.entity_search = "enemy".into();
+        app.settings.ui.sidebar = true;
+        app.settings.by_slot = false;
+        app.settings.enemies = true;
+        app.settings.hidden.clear();
+        app.world.open = false;
+        let down = || Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let actor = |uid| Some(Identity::Tracked { context: 10, uid });
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "E2  #2"));
+        assert_eq!(app.selected, actor(2));
+        frame(&ctx, &mut app, vec![down(), down()]);
+        assert_eq!(app.selected, actor(3)); // The player was filtered out.
+
+        app.sidebar = Sidebar::Raw;
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "entity.role"));
+        assert!(app.settings.hidden.contains("entity.role"));
+        frame(&ctx, &mut app, vec![down()]);
+        let cursor = |list: &str| ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(("row-cursor", list))));
+        assert_eq!(cursor("fields"), Some(egui::Id::unique("entity.slot")));
+        assert!(!app.settings.hidden.contains("entity.slot"));
+        assert_eq!(app.selected, actor(3));
+
+        app.sidebar = Sidebar::Display;
+        app.settings.camera = true;
+        let guides = app.settings.height_guides;
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Camera bounds"));
+        assert!(!app.settings.camera);
+        frame(&ctx, &mut app, vec![down()]);
+        assert_eq!(cursor("display-checklist"), Some(egui::Id::unique(("guide", "Height guides"))));
+        assert_eq!(app.settings.height_guides, guides);
+        assert_eq!(app.cursor, 0);
+    }
+
     #[test]
     fn settings_colour_dropdown_and_manual_resize_keep_the_selection() {
         let ctx = egui::Context::default();
@@ -5013,6 +5102,40 @@ mod tests {
         let out=frame(&ctx,&mut app,vec![]);
         label_pos(&out,"Symbols");
         assert_eq!(app.tab,0);
+    }
+    #[test]
+    fn selecting_live_values_moves_the_arrow_keys_away_from_art() {
+        let mut w = artwork::World { rect: [0., 0., 2., 2.], ..Default::default() };
+        for id in 17..=20 {
+            w.clips.insert(id, vec![vec![], vec![]]);
+        }
+        let (ctx, mut app, out) = browse_art(w);
+        click(&ctx, &mut app, label_pos(&out, "Sprite #17  ·  2 frames"));
+        app.live.mode = Some(true);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Compare"));
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let header = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "E2  #2" =>
+                Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        click(&ctx, &mut app, header);
+        assert_eq!(app.selected, Some(Identity::Tracked { context: 10, uid: 2 }));
+        let down = Event::Key {
+            key: egui::Key::ArrowDown, physical_key: None,
+            pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![down.clone()]);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.selected, Some(Identity::Tracked { context: 10, uid: 3 }));
+        label_pos(&out, "Preview #17");
+        click(&ctx, &mut app, label_pos(&out, "Sprite #17  ·  2 frames"));
+        frame(&ctx, &mut app, vec![down]);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Preview #18");
+        assert_eq!(app.selected, Some(Identity::Tracked { context: 10, uid: 3 }));
     }
     #[test]
     fn arrow_navigation_is_local_to_the_selected_art_list() {

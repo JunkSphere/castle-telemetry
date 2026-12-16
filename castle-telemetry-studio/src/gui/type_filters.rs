@@ -64,15 +64,15 @@ impl Settings {
     }
 
     pub(super) fn selected_render_options(
-        &mut self, ui: &mut egui::Ui, actor: Actor<'_>, info: Option<&Info>,
+        &mut self, ui: &mut egui::Ui, actor: Actor<'_>, info: Option<&Info>, nav: &mut inspect::CheckRows,
     ) -> bool {
         let mut changed = false;
         if let Some(key) = placement(actor) {
             let mut show = !self.hidden_placements.contains(&key);
-            if defaults::compact_checkbox(ui, &mut show, true, "Show this placement")
-                .on_hover_text("Only this recorded instance, across ticks. The type filter also applies.")
-                .changed()
-            {
+            let r = defaults::compact_checkbox(ui, &mut show, true, "Show this placement")
+                .on_hover_text("Only this recorded instance, across ticks. The type filter also applies.");
+            nav.add(("placement", key), &r);
+            if r.changed() {
                 if show {
                     self.hidden_placements.remove(&key);
                 } else {
@@ -109,10 +109,10 @@ impl Settings {
             _ => return changed,
         };
         let mut show = *on && !self.hidden_types.get(group).is_some_and(|set| set.contains(&id));
-        if defaults::compact_checkbox(ui, &mut show, default, &format!("Show all {title}"))
-            .on_hover_text(format!("Show or hide all placements of {title}. Individually hidden placements stay hidden.\n{COUNT_HELP}"))
-            .changed()
-        {
+        let r = defaults::compact_checkbox(ui, &mut show, default, &format!("Show all {title}"))
+            .on_hover_text(format!("Show or hide all placements of {title}. Individually hidden placements stay hidden.\n{COUNT_HELP}"));
+        nav.add(("all-type", group, &id), &r);
+        if r.changed() {
             set_child(on, &mut self.hidden_types, group, kinds, &id, show);
             changed = true;
         }
@@ -175,6 +175,7 @@ pub(super) fn row(
     search: &str,
     default: bool,
     scope: Scope,
+    nav: &mut inspect::CheckRows,
 ) -> bool {
     let labels = scope == Scope::Labels;
     let filter = if labels {
@@ -201,6 +202,7 @@ pub(super) fn row(
             ui.add(egui::Checkbox::new(on, label).indeterminate(partial))
         }).inner;
         let reset = defaults::compact(ui, edited, "Restore this group and all its types");
+        nav.add(("type-group", labels, group), &result);
         if result.changed() || reset {
             if reset {
                 *on = default;
@@ -228,7 +230,9 @@ pub(super) fn row(
             if ui.push_id(key,|ui| {
                 let caption = labels.then(|| label_options::kind_caption(title));
                 let text = caption.as_deref().unwrap_or(title);
-                defaults::compact_checkbox(ui, &mut enabled, default, text)
+                let r = defaults::compact_checkbox(ui, &mut enabled, default, text);
+                nav.add(("type-child", labels, group, key), &r);
+                r
                     .on_hover_ui(|ui| {
                         ui.strong(format!("{label} · {text}"));
                         if text != title { ui.label(format!("Recorded as {title}")); }
@@ -275,7 +279,7 @@ mod tests {
         let frame = |s: &mut Settings, events| {
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 ui.set_width(230.);
-                s.selected_render_options(ui, actors[0], Some(&info));
+                s.selected_render_options(ui, actors[0], Some(&info), &mut inspect::CheckRows::default());
             });
             out.textures_delta.clear();
             out
@@ -328,6 +332,7 @@ mod tests {
                 changed |= row(
                     ui, ("splash", &kinds), &mut s.hidden_types, &mut s.splash,
                     "Splash magic", "", "fire", defaults::settings().splash, Scope::Artwork,
+                    &mut inspect::CheckRows::default(),
                 );
             });
             out.textures_delta.clear();

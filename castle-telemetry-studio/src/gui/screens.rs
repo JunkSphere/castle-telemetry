@@ -360,6 +360,9 @@ impl Browser {
         let screen = matches!(text.as_deref(), Some(MovieText::Screen { .. }));
         let main = screen && depth == 0 && base == 0 && stem == "main";
         let pause = screen && stem == "pause";
+        if depth == 0 && let Some(MovieText::Player { slot, .. }) = text.as_deref() {
+            self.name_tags.observe(*slot);
+        }
         let mut shown = vec![true; tree.nodes.len()];
         let mut caption_masks = CaptionMasks::default();
         let mut complete = true;
@@ -369,12 +372,17 @@ impl Browser {
             let Some(p) = n.parent else { continue };
             let label = name(w, &tree, n);
             let ink = &plan.info[i];
-            let wheel_visible = if depth == 0 && n.clip && n.visible && !ink.external
-                && label == "itemselect"
+            let overlay_visible = if depth == 0 && n.clip && n.visible && !ink.external
+                && n.level == 2
                 && let Some(MovieText::Player { slot, .. }) = text.as_deref()
-                && item_wheel::verified(w, &tree, n)
             {
-                self.wheels.register(*slot, &tree, base, i) && settings.hud
+                if label == "itemselect" && item_wheel::verified(w, &tree, n) {
+                    self.wheels.register(*slot, &tree, base, i) && settings.hud
+                } else if name_tags::verified(w, &tree, n) {
+                    self.name_tags.register(*slot, &tree, base, i)
+                } else {
+                    true
+                }
             } else {
                 true
             };
@@ -387,7 +395,7 @@ impl Browser {
             } else {
                 None
             };
-            shown[i] = shown[p] && wheel_visible
+            shown[i] = shown[p] && overlay_visible
                 && n.visible
                 && (ink.external || filters.is_none_or(|f| {
                     !f.hidden.contains(&n.key) && !f.blocked.contains(&n.symbol)

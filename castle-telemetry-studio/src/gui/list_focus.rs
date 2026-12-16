@@ -118,3 +118,92 @@ pub(super) fn reveal(position: usize, pitch: f32, offset: f32, height: f32) -> f
     let top = position as f32 * pitch;
     offset.min(top).max(top + pitch - height.max(pitch))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pass(ctx: &egui::Context, keys: &[egui::Key], mut draw: impl FnMut(&mut egui::Ui)) {
+        let events = keys.iter().flat_map(|&key| {
+            [true, false].map(|pressed| egui::Event::Key {
+                key, pressed, repeat: false, physical_key: None,
+                modifiers: egui::Modifiers::NONE,
+            })
+        }).collect();
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| draw(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn remaps_work_without_the_art_panel_and_expire_with_the_list() {
+        use egui::Key::{ArrowDown, ArrowUp, J};
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx.clone(), None, false);
+        app.settings = Settings::profile_defaults();
+        app.world.open = false;
+        app.settings.ui.bindings.insert("art_down".into(), "J".into());
+        app.settings.ui.bindings.remove("art_up");
+        pass(&ctx, &[], |_| {
+            begin(&ctx, &app);
+            claim(&ctx, "inspect");
+        });
+        pass(&ctx, &[ArrowDown, ArrowUp, J, J], |_| {
+            begin(&ctx, &app);
+            app.shortcuts(&ctx);
+            assert_eq!(step(&ctx, "level-art"), 0);
+            assert_eq!(moved(&ctx, "inspect", Some(1), 7), Some(3));
+            assert_eq!(step(&ctx, "inspect"), 0);
+            assert!(ctx.input(|i| i.key_pressed(ArrowDown) && i.key_pressed(ArrowUp)));
+        });
+        pass(&ctx, &[], |_| begin(&ctx, &app));
+        pass(&ctx, &[J], |_| {
+            begin(&ctx, &app);
+            assert_eq!(step(&ctx, "inspect"), 0);
+            claim(&ctx, "inspect");
+        });
+        app.context += 1;
+        pass(&ctx, &[J], |_| {
+            begin(&ctx, &app);
+            assert_eq!(step(&ctx, "inspect"), 0);
+        });
+    }
+
+    #[test]
+    fn text_fields_popups_and_rebinding_take_priority_over_the_list() {
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx.clone(), None, false);
+        app.settings = Settings::profile_defaults();
+        let mut text = String::new();
+        pass(&ctx, &[], |ui| {
+            begin(&ctx, &app);
+            claim(&ctx, "test");
+            ui.text_edit_singleline(&mut text).request_focus();
+        });
+        pass(&ctx, &[egui::Key::ArrowDown], |ui| {
+            assert!(ctx.text_edit_focused());
+            begin(&ctx, &app);
+            assert_eq!(step(&ctx, "test"), 0);
+            assert!(ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)));
+            ui.text_edit_singleline(&mut text).surrender_focus();
+        });
+        pass(&ctx, &[egui::Key::ArrowDown], |_| {
+            egui::Popup::open_id(&ctx, egui::Id::unique("test-popup"));
+            begin(&ctx, &app);
+            assert_eq!(step(&ctx, "test"), 0);
+            assert!(ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)));
+            egui::Popup::close_all(&ctx);
+        });
+        app.prefs.open = true;
+        app.prefs.listen = Some("art_up".into());
+        pass(&ctx, &[], |_| {
+            begin(&ctx, &app);
+            claim(&ctx, "command-list");
+        });
+        pass(&ctx, &[egui::Key::ArrowDown], |_| {
+            begin(&ctx, &app);
+            app.shortcuts(&ctx);
+            assert_eq!(step(&ctx, "command-list"), 0);
+            assert_eq!(app.settings.ui.bindings.get("art_up").unwrap(), "Down");
+        });
+    }
+}

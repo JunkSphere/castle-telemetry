@@ -516,6 +516,7 @@ fn gameplay(info: &Info, context: u32) -> bool {
     info.context_details
         .get(&context)
         .is_some_and(session::ContextDetail::gameplay)
+        && !scope::pause_only(info, context)
 }
 
 #[derive(Default)]
@@ -1399,8 +1400,11 @@ mod tests {
         for context in [2, 10] {
             info.context_details.entry(context).or_default().snapshots = 1;
         }
+        let pause = info.context_details.entry(4).or_default();
+        pause.snapshots = 3;
+        pause.levels.insert("pause".into());
         let mut totals = Totals::default();
-        for context in [2, 9, 10] {
+        for context in [2, 4, 9, 10] {
             totals.include(&info, &Product {
                 context,
                 samples: context as usize,

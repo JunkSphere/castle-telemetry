@@ -1,4 +1,5 @@
 use super::{Actor, Info, Settings, attributes, defaults, egui, session, type_filters};
+use super::inspect::CheckRows;
 
 pub(super) const TYPES: [(&str, &str); 16] = [
     ("player", "Players"),
@@ -112,13 +113,14 @@ impl Settings {
         }
     }
 
-    fn label_checkbox(&mut self, ui: &mut egui::Ui, key: &str, caption: &str) -> bool {
+    fn label_checkbox(&mut self, ui: &mut egui::Ui, key: &str, caption: &str, nav: &mut CheckRows) -> bool {
         let mut show = self.label_type_enabled(key);
         let default = defaults::settings().label_type_enabled(key);
         let changed = ui.horizontal_wrapped(|ui| {
             let partial = show && self.hidden_label_types.contains_key(key);
             let toggle = ui.add(egui::Checkbox::new(&mut show, caption).indeterminate(partial))
                 .on_hover_text("Applies to every label of this type. Sprites, shadows and health bars are unchanged.");
+            nav.add(("label", key), &toggle);
             toggle.changed() || defaults::compact(ui, show != default, "Restore this label type")
         }).inner;
         if !changed {
@@ -130,20 +132,27 @@ impl Settings {
     }
 
     pub(super) fn selected_label_option(&mut self, ui: &mut egui::Ui, actor: Actor<'_>) -> bool {
+        let mut nav = CheckRows::default();
+        let changed = self.actor_label_option(ui, actor, &mut nav);
+        nav.finish(ui, "change-log-visibility");
+        changed
+    }
+
+    pub(super) fn actor_label_option(&mut self, ui: &mut egui::Ui, actor: Actor<'_>, nav: &mut CheckRows) -> bool {
         let (key, category) = Self::label_type(actor);
         let name = match category {
             "NPC allies" => category.to_owned(),
             "Other FX" => "other FX".into(),
             _ => category.to_lowercase(),
         };
-        let changed = self.label_checkbox(ui, key, &format!("Show labels for all {name}"));
+        let changed = self.label_checkbox(ui, key, &format!("Show labels for all {name}"), nav);
         if self.gameplay_only {
             ui.weak("Gameplay only hides all labels.");
         }
         changed
     }
 
-    pub(super) fn guide_options(&mut self, ui: &mut egui::Ui, search: &str, info: Option<&Info>) -> bool {
+    pub(super) fn guide_options(&mut self, ui: &mut egui::Ui, search: &str, info: Option<&Info>, nav: &mut CheckRows) -> bool {
         let query = search.trim().to_lowercase();
         let guide_query = query.split_whitespace()
             .filter(|word| !matches!(*word, "guides" | "guide"))
@@ -189,8 +198,9 @@ impl Settings {
         if !query.is_empty() { header = header.open(Some(true)); }
         header.show(ui, |ui| {
             for (value, default, name, _, hint) in filtered {
-                changed |= defaults::compact_checkbox(ui, value(self), default, name)
-                    .on_hover_text(hint).changed();
+                let r = defaults::compact_checkbox(ui, value(self), default, name).on_hover_text(hint);
+                nav.add(("guide", name), &r);
+                changed |= r.changed();
             }
             if groups.is_empty() { return; }
             let mut labels = egui::CollapsingHeader::new("Entity labels").id_salt("entity-labels");
@@ -225,7 +235,7 @@ impl Settings {
                 });
                 for (key, label, kinds, search) in groups {
                     let Some(kinds) = kinds else {
-                        changed |= self.label_checkbox(ui, key, label);
+                        changed |= self.label_checkbox(ui, key, label, nav);
                         continue;
                     };
                     let was_on = self.label_type_enabled(key);
@@ -237,7 +247,7 @@ impl Settings {
                     };
                     if type_filters::row(ui, (key, kinds), &mut self.hidden_label_types, &mut on,
                         &format!("{label} labels"), hint, &search, d.label_type_enabled(key),
-                        type_filters::Scope::Labels)
+                        type_filters::Scope::Labels, nav)
                     {
                         // A child can enable its parent without losing the other exclusions.
                         if was_on != on { self.flip_category(key); }

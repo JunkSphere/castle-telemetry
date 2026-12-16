@@ -74,7 +74,7 @@ impl Settings {
 // keyboard cursor independently of the value being displayed or changed.
 pub(super) fn pick(ctx: &egui::Context, list: &str, row: egui::Id) {
     list_focus::claim(ctx, list);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("row-cursor", list)), row));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("row-cursor", list)), row));
 }
 
 pub(super) fn row_selection<T>(
@@ -83,7 +83,7 @@ pub(super) fn row_selection<T>(
     rows: &[T],
     key: impl Fn(&T) -> egui::Id,
 ) -> (Option<usize>, Option<usize>) {
-    let selected = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new(("row-cursor", list))));
+    let selected = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(("row-cursor", list))));
     let current = selected.and_then(|id| rows.iter().position(|r| key(r) == id));
     let moved = list_focus::moved(ctx, list, current, rows.len());
     if let Some(i) = moved {
@@ -96,12 +96,12 @@ pub(super) fn row_selection<T>(
 pub(super) struct CheckRows(Vec<(egui::Id, egui::Response)>);
 
 impl CheckRows {
-    pub(super) fn add(&mut self, key: impl std::hash::Hash, r: &egui::Response) {
-        self.0.push((egui::Id::new(key), r.clone()));
+    pub(super) fn add(&mut self, key: impl std::hash::Hash + std::fmt::Debug, r: &egui::Response) {
+        self.0.push((egui::Id::unique(key), r.clone()));
     }
 
     // Collect in render order so collapsed groups and search misses are skipped.
-    fn finish(self, ui: &egui::Ui, list: &str) {
+    pub(super) fn finish(self, ui: &egui::Ui, list: &str) {
         for (key, r) in &self.0 {
             if r.clicked() || r.changed() {
                 pick(ui.ctx(), list, *key);
@@ -485,8 +485,10 @@ impl App {
                     ui.weak("Inactive");
                 }
             });
-            changed |= self.settings.selected_render_options(ui, a, self.info.as_deref());
-            changed |= self.settings.selected_label_option(ui, a);
+            let mut visibility = CheckRows::default();
+            changed |= self.settings.selected_render_options(ui, a, self.info.as_deref(), &mut visibility);
+            changed |= self.settings.actor_label_option(ui, a, &mut visibility);
+            visibility.finish(ui, "inspect-visibility");
             restore(ui, &mut self.settings);
             let pose = a.motion();
             if !pose.is_empty() {
