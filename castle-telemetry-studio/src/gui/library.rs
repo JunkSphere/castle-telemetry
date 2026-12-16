@@ -46,6 +46,24 @@ impl App {
                     ui.weak("Open an artwork recording and select a tick.");
                     return;
                 };
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.world.hud_tab, false, "Level")
+                        .on_hover_text("Select level artwork and sky. Double-click to pick the frontmost artwork in either tab.");
+                    ui.selectable_value(&mut self.world.hud_tab, true, "HUD")
+                        .on_hover_text("Select the game HUD, screen filters and pointing hand. Double-click to pick across tabs.");
+                });
+                if self.world.hud_tab {
+                    let Some((w, sample)) = info.assets.as_deref()
+                        .and_then(|b| self.world.hud_sample(&b.manifest.movies, d)) else {
+                        ui.weak("No matching MAIN screen artwork at this tick.");
+                        return;
+                    };
+                    if !self.settings.hud {
+                        ui.weak("HUD is off in Display.");
+                    }
+                    self.world.objects(ui, w, &sample);
+                    return;
+                }
                 let scene_name=self.world.resolve_scene(info, d);
                 let Some((scene, w)) = info.assets.as_ref()
                     .and_then(|b| b.manifest.scenes.iter().find(|s| s.name==scene_name))
@@ -57,6 +75,23 @@ impl App {
                 let sample=self.world.prepare(scene,w,d,info);
                 if !self.settings.artwork {
                     ui.weak("Level artwork is off in Display.");
+                }
+                if let Some((sky, sky_sample)) = info.assets.as_deref()
+                    .and_then(|b| self.world.sky_sample(&b.manifest.movies, w, &sample))
+                {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.world.sky_selected, false, "Scene");
+                        ui.selectable_value(&mut self.world.sky_selected, true, "Sky");
+                    });
+                    if self.world.sky_selected {
+                        if !self.settings.sky {
+                            ui.weak("Sky is off in Display.");
+                        }
+                        self.world.objects(ui, sky, &sky_sample);
+                        return;
+                    }
+                } else {
+                    self.world.sky_selected = false;
                 }
                 self.world.objects(ui,w,&sample);
             }).response;
@@ -104,6 +139,8 @@ pub(super) struct Library {
     symbols: Vec<Row>,
     instances: Vec<Row>,
     updated: Option<(u32, u64)>,
+    screen: bool,
+    submovie: bool,
     selected: Option<Selection>,
     list_window: Option<(f32, f32)>,
     tracks: Vec<(u16, String)>,
@@ -165,6 +202,14 @@ impl Player {
         }
     }
 }
+fn hud_label(label: &str) -> &str {
+    match label {
+        "go_arrow" => "Pointing hand · go_arrow",
+        "insane_overlay" => "Insane mode filter · insane_overlay",
+        _ => label,
+    }
+}
+
 impl Library {
     fn set_track(&mut self, w: &World, root: u16, track: u16, now: f64) {
         self.player.track = track;
@@ -216,7 +261,8 @@ impl Library {
                 .chain(w.clips.values().flatten().flatten())
             {
                 if !p.name.is_empty() {
-                    names.entry(p.id).or_default().insert(&p.name);
+                    let label = if self.screen { hud_label(&p.name) } else { &p.name };
+                    names.entry(p.id).or_default().insert(label);
                 }
             }
             for &id in w.clips.keys().chain(w.shapes.keys()) {
@@ -258,7 +304,7 @@ impl Library {
         let tree = &sample.tree;
         for (i, n) in tree.nodes.iter().enumerate() {
             let ink = sample.plan.info.get(i);
-            if ink.is_some_and(|p| p.external) {
+            if (self.submovie && i == 0) || ink.is_some_and(|p| p.external) {
                 continue;
             }
             let label = if sample.legacy {
@@ -266,6 +312,7 @@ impl Library {
             } else {
                 name(w, tree, n)
             };
+            let label = if self.screen { hud_label(label) } else { label };
             let kind = if n.game {
                 "Game"
             } else if n.clip {
@@ -299,32 +346,68 @@ impl Library {
     }
 }
 
-impl Browser {
-    pub(in super::super) fn reveal_placement(
+impl MovieLibrary {
+    fn prepare(
         &mut self,
-        w: &World,
-        index: usize,
-        leaf: bool,
-        now: f64,
-    ) -> bool {
-        let Some(sample) = self.sample.as_ref() else {
-            return false;
-        };
+        movie: (usize, &str, &World),
+        source: &Tree,
+        base: usize,
+        at: (u32, u64),
+    ) -> Arc<Sample> {
+        let (slot, stem, w) = movie;
+        if self.stem != stem {
+            *self = Self {
+                stem: stem.to_owned(),
+                slot,
+                library: Library {
+                    screen: stem == "main",
+                    submovie: true,
+                    placements: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        }
+        if self.base == base && let Some(s) = &self.sample && s.at == at {
+            return s.clone();
+        }
+        let tree = screens::movie_tree(source, base);
+        let sample = Arc::new(Sample {
+            at,
+            plan: Plan::build(w, &tree, &[]),
+            tree,
+            legacy: false,
+            status: "",
+        });
+        self.base = base;
+        self.sample = Some(sample.clone());
+        sample
+    }
+}
+
+impl Library {
+    fn reveal(&mut self, w: &World, sample: &Sample, index: usize, leaf: bool, now: f64) -> bool {
         let Some(mut node) = sample.tree.nodes.get(index) else {
             return false;
         };
-        if !leaf {
+        if sample.plan.info.get(index).is_some_and(|p| p.external) {
+            return false;
+        }
+        // A normal HUD click selects the complete stage object (e.g. hud1),
+        // while Shift picks the leaf. Dynamic text may only have a parent sprite.
+        let exact = w.shapes.contains_key(&node.symbol) || w.clips.contains_key(&node.symbol);
+        if !leaf || (self.screen && !exact) {
             let mut parent = node.parent;
             while let Some(i) = parent {
-                let Some(n) = sample.tree.nodes.get(i) else {
-                    break;
-                };
+                let Some(n) = sample.tree.nodes.get(i) else { break };
                 if n.game || sample.plan.info.get(i).is_some_and(|p| p.external) {
                     break;
                 }
                 if w.clips.contains_key(&n.symbol) {
                     node = n;
-                    break;
+                    if !self.screen || leaf {
+                        break;
+                    }
                 }
                 parent = n.parent;
             }
@@ -332,26 +415,120 @@ impl Browser {
         if !w.clips.contains_key(&node.symbol) && !w.shapes.contains_key(&node.symbol) {
             return false;
         }
-        let sel = Selection {
-            id: node.symbol,
-            key: Some(node.key),
+        self.placements = true;
+        self.kind = 0;
+        self.query.clear();
+        self.select(w, Selection { id: node.symbol, key: Some(node.key) }, now);
+        self.reveal = true;
+        true
+    }
+}
+
+impl Browser {
+    fn hud_sample<'a>(
+        &mut self,
+        movies: &'a BTreeMap<String, World>,
+        d: &Detail,
+    ) -> Option<(&'a World, Arc<Sample>)> {
+        let tree = self.screen_tree(d)?;
+        let movie = screens::dictionary(movies, &tree, 0, false, None)?;
+        if movie.1 != "main" {
+            return None;
+        }
+        Some((movie.2, self.hud.prepare(movie, &tree, 0, (d.context, d.tick))))
+    }
+
+    fn sky_sample<'a>(
+        &mut self,
+        movies: &'a BTreeMap<String, World>,
+        w: &World,
+        sample: &Sample,
+    ) -> Option<(&'a World, Arc<Sample>)> {
+        let tree = &sample.tree;
+        let (base, movie) = tree.nodes.iter().enumerate().find_map(|(i, n)| {
+            (n.clip && n.level <= 3 && sample.plan.info.get(i)?.external
+                && name(w, tree, n).eq_ignore_ascii_case("sky"))
+                .then(|| screens::dictionary(movies, tree, i, true, None))
+                .flatten()
+                .map(|movie| (i, movie))
+        })?;
+        Some((movie.2, self.sky.prepare(movie, tree, base, sample.at)))
+    }
+
+    pub(in super::super) fn reveal_hud(
+        &mut self,
+        cat: &assets::Catalog,
+        d: &Detail,
+        index: usize,
+        leaf: bool,
+        now: f64,
+    ) -> bool {
+        let Some((w, sample)) = self.hud_sample(&cat.manifest.movies, d) else {
+            return false;
         };
-        let lib = &mut self.library;
-        lib.placements = true;
-        lib.kind = 0;
-        lib.query.clear();
-        lib.select(w, sel, now);
-        lib.reveal = true;
+        if !self.hud.library.reveal(w, &sample, index, leaf, now) {
+            return false;
+        }
+        self.hud_tab = true;
         self.open = true;
         self.sound_tab = false;
         true
     }
+
+    pub(in super::super) fn reveal_placement(
+        &mut self,
+        w: &World,
+        cat: &assets::Catalog,
+        index: usize,
+        leaf: bool,
+        now: f64,
+    ) -> bool {
+        let Some(sample) = self.sample.clone() else { return false };
+        let sky = sample.plan.info.get(index).is_some_and(|ink| ink.external);
+        let selected = if sky {
+            let Some((w, sample)) = self.sky_sample(&cat.manifest.movies, w, &sample) else {
+                return false;
+            };
+            index.checked_sub(self.sky.base).is_some_and(|i| {
+                self.sky.library.reveal(w, &sample, i, leaf, now)
+            })
+        } else {
+            self.library.reveal(w, &sample, index, leaf, now)
+        };
+        if selected {
+            self.hud_tab = false;
+            self.sky_selected = sky;
+            self.open = true;
+            self.sound_tab = false;
+        }
+        selected
+    }
+
+    fn active_library(&mut self) -> &mut Library {
+        if self.sound_tab {
+            &mut self.library
+        } else if self.hud_tab {
+            &mut self.hud.library
+        } else if self.sky_selected {
+            &mut self.sky.library
+        } else {
+            &mut self.library
+        }
+    }
+
     fn objects(&mut self, ui: &mut egui::Ui, w: &World, sample: &Sample) {
+        let (title, slot) = if self.hud_tab {
+            ("MAIN · HUD", self.hud.slot)
+        } else if self.sky_selected {
+            (self.sky.stem.as_str(), self.sky.slot)
+        } else {
+            (self.scene.as_str(), 0)
+        };
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!(
                     "{}   ·   {} sprites   ·   {} shapes",
-                    self.scene,
+                    title,
                     w.clips.len(),
                     w.shapes.len()
                 ))
@@ -363,19 +540,27 @@ impl Browser {
         let h = (ui.available_height() * 0.35)
             .min(ui.available_height() - reserve)
             .clamp(62., 310.);
+        let saved = std::mem::replace(&mut self.dictionary, slot);
         self.preview(ui, w, h);
+        self.dictionary = saved;
+        let (lib, hidden, blocked) = if self.hud_tab {
+            (&mut self.hud.library, &mut self.hud.hidden, &mut self.hud.blocked)
+        } else if self.sky_selected {
+            (&mut self.sky.library, &mut self.sky.hidden, &mut self.sky.blocked)
+        } else {
+            (&mut self.library, &mut self.hidden, &mut self.blocked)
+        };
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.library.placements, false, "Symbols")
+            ui.selectable_value(&mut lib.placements, false, "Symbols")
                 .on_hover_text("A checkbox controls every copy of the symbol.");
-            ui.selectable_value(&mut self.library.placements, true, "Placements")
+            ui.selectable_value(&mut lib.placements, true, "Placements")
                 .on_hover_text("Tick a box for one placement and its children. Right-click a row to hide or restore every copy of that sprite or shape.");
             if ui.small_button("Reset visibility").clicked() {
-                self.hidden.clear();
-                self.blocked.clear();
+                hidden.clear();
+                blocked.clear();
             }
         });
-        let lib = &mut self.library;
         lib.rows(w, sample);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut lib.kind, 0, "All");
@@ -459,7 +644,7 @@ impl Browser {
         }
         if let Some(show) = bulk {
             for r in &rows {
-                set_allowed(&mut self.blocked, &mut self.hidden, r.selection, show);
+                set_allowed(blocked, hidden, r.selection, show);
             }
         }
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -486,11 +671,11 @@ impl Browser {
                 "art_back" => player.seek(player.frame.saturating_sub(1)),
                 "art_next" => player.seek((player.frame + 1).min(count - 1)),
                 "art_hide" => {
-                    let hidden = selected.key.map_or_else(
-                        || self.blocked.contains(&selected.id),
-                        |k| self.hidden.contains(&k),
+                    let was_hidden = selected.key.map_or_else(
+                        || blocked.contains(&selected.id),
+                        |k| hidden.contains(&k),
                     );
-                    set_allowed(&mut self.blocked, &mut self.hidden, selected, hidden);
+                    set_allowed(blocked, hidden, selected, was_hidden);
                 }
                 _ => {}
             }
@@ -505,14 +690,14 @@ impl Browser {
             }
         }
         let visible = scroll
-            .id_salt(("art-rows", lib.placements, lib.kind, &self.scene))
+            .id_salt(("art-rows", slot, lib.placements, lib.kind, &self.scene))
             .show_rows(ui, 21., rows.len(), |ui, range| {
                 for index in range {
                     let r = rows[index];
                     let sel = r.selection;
                     let mut show = sel.key.map_or_else(
-                        || !self.blocked.contains(&sel.id),
-                        |k| !self.hidden.contains(&k),
+                        || !blocked.contains(&sel.id),
+                        |k| !hidden.contains(&k),
                     );
                     let kind = if w.shapes.contains_key(&sel.id) {
                         Some("Shape")
@@ -521,7 +706,7 @@ impl Browser {
                     } else {
                         None
                     };
-                    ui.push_id((&self.scene, sel.id, sel.key), |ui| {
+                    ui.push_id((&self.scene, slot, sel.id, sel.key), |ui| {
                         let row = ui.horizontal(|ui| {
                             let hint = if lib.placements {
                                 "Allow this recorded placement and its children"
@@ -529,11 +714,11 @@ impl Browser {
                                 "Allow all placements of this symbol"
                             };
                             if ui.checkbox(&mut show, "").on_hover_text(hint).changed() {
-                                set_allowed(&mut self.blocked, &mut self.hidden, sel, show);
+                                set_allowed(blocked, hidden, sel, show);
                             }
                             let selected = lib.selected == Some(sel);
                             let rich = egui::RichText::new(&r.title);
-                            let color = if !show || self.blocked.contains(&sel.id) {
+                            let color = if !show || blocked.contains(&sel.id) {
                                 rich.weak()
                             } else {
                                 rich
@@ -551,7 +736,7 @@ impl Browser {
                                     n.parent.map_or(0, |p| p + 1),
                                     n.matrix[4],
                                     n.matrix[5],
-                                    if self.blocked.contains(&sel.id) {
+                                    if blocked.contains(&sel.id) {
                                         "All copies disabled"
                                     } else if !n.visible {
                                         "Hidden in the recording"
@@ -567,15 +752,15 @@ impl Browser {
                         if let Some(kind) = kind {
                             row.response.container_context_menu(|ui| {
                                 ui.strong(format!("{kind} #{}", sel.id));
-                                let mut disabled = self.blocked.contains(&sel.id);
+                                let mut disabled = blocked.contains(&sel.id);
                                 if ui
                                     .checkbox(&mut disabled, "Disable all of this type")
                                     .changed()
                                 {
                                     // The Symbols tab owns this switch. Keep placement overrides intact.
                                     set_allowed(
-                                        &mut self.blocked,
-                                        &mut self.hidden,
+                                        blocked,
+                                        hidden,
                                         Selection { key: None, ..sel },
                                         !disabled,
                                     );
@@ -618,15 +803,16 @@ fn set_allowed(
 
 impl Browser {
     pub(in super::super) fn art_shortcut(&mut self, s: &str) {
+        let lib = self.active_library();
         match s {
-            "art_up" => self.library.nav_step = self.library.nav_step.saturating_sub(1),
-            "art_down" => self.library.nav_step = self.library.nav_step.saturating_add(1),
-            _ => self.library.command = s.into(),
+            "art_up" => lib.nav_step = lib.nav_step.saturating_sub(1),
+            "art_down" => lib.nav_step = lib.nav_step.saturating_add(1),
+            _ => lib.command = s.into(),
         }
     }
     fn preview(&mut self, ui: &mut egui::Ui, w: &World, height: f32) {
         let now = ui.input(|i| i.time);
-        let lib = &mut self.library;
+        let lib = self.active_library();
         let root = lib.selected.map_or(0, |sel| sel.id);
         let width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
@@ -776,6 +962,92 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hud_selects_the_stage_sprite_and_sky_stays_in_level_art() {
+        let placement = |id: u16, depth: u16, name: &str| -> artwork::Placement {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "depth": depth, "name": name, "mask": 0,
+                "transform": [1,0,0,1,0,0],
+                "tint": {"multiplier": [1,1,1,1], "offset": [0,0,0,0]}
+            })).unwrap()
+        };
+        let node = |symbol, parent, level, depth, clip, key| Node {
+            symbol, parent, level, depth: depth - 16384, clip, key,
+            life: 0, frame: u16::from(clip), total: u16::from(clip),
+            own_visible: true, visible: true, game: false,
+            matrix: [1., 0., 0., 1., 0., 0.],
+            colour_sampled: false, live_colour: None, order: key as i64,
+        };
+        let mut main = World::default();
+        main.stage.push(vec![
+            placement(15, 3, "insane_overlay"),
+            placement(408, 13, "hud1"),
+            placement(26, 525, "go_arrow"),
+        ]);
+        for id in [15, 408, 26] {
+            main.clips.insert(id, vec![vec![placement(14, 1, "")]]);
+        }
+        main.shapes.insert(14, serde_json::from_value(serde_json::json!({
+            "tag":2, "bounds":[0,0,400,200], "data":"r0100000000001015400001e064384c8e09c3873800"
+        })).unwrap());
+        let mut sky = World::default();
+        sky.stage.push(vec![placement(15, 1, "cloud")]);
+        sky.clips.insert(15, vec![vec![]]);
+        let mut m = assets::Manifest::default();
+        m.movies.insert("main".into(), main);
+        m.movies.insert("sky1".into(), sky);
+        let cat = assets::Catalog::new(m);
+        let d = Detail {
+            context: 1, tick: 933, records: vec![], rng: vec![],
+            state: None, state_phase: String::new(),
+        };
+        let at = (d.context, d.tick);
+        let mut browser = Browser::default();
+        let mut tree = Tree::default();
+        tree.nodes = vec![
+            node(0, None, 0, 0, true, 0),
+            node(15, Some(0), 1, 3, true, 1),
+            node(14, Some(1), 2, 1, false, 2),
+            node(408, Some(0), 1, 13, true, 3),
+            node(14, Some(3), 2, 1, false, 4),
+            node(26, Some(0), 1, 525, true, 5),
+            node(14, Some(5), 2, 1, false, 6),
+        ];
+        browser.screen_sample = Some((at, Some(Arc::new(tree))));
+        browser.blocked.insert(15);
+        for (index, leaf, id) in [(2, false, 15), (4, false, 408), (6, false, 26), (6, true, 14)] {
+            assert!(browser.reveal_hud(&cat, &d, index, leaf, 0.));
+            assert!(browser.hud_tab && browser.open && !browser.sound_tab);
+            assert_eq!(browser.hud.library.selected.unwrap().id, id);
+        }
+        let (w, sample) = browser.hud_sample(&cat.manifest.movies, &d).unwrap();
+        browser.hud.library.rows(w, &sample);
+        for word in ["pointing hand", "filter", "hud1"] {
+            assert!(browser.hud.library.instances.iter().any(|r| r.search.contains(word)));
+            assert!(browser.hud.library.symbols.iter().any(|r| r.search.contains(word)));
+        }
+        assert!(browser.hud.blocked.is_empty());
+        browser.hud.blocked.insert(15);
+
+        let mut level = World::default();
+        level.stage.push(vec![placement(99, 2, "sky")]);
+        let mut tree = Tree::default();
+        tree.nodes = vec![
+            node(0, None, 0, 0, true, 0),
+            node(99, Some(0), 1, 2, true, 1),
+            node(15, Some(1), 2, 1, true, 2),
+        ];
+        browser.sample = Some(Arc::new(Sample {
+            at, plan: Plan::build(&level, &tree, &[]), tree,
+            legacy: false, status: "",
+        }));
+        assert!(browser.reveal_placement(&level, &cat, 2, false, 0.));
+        assert!(!browser.hud_tab && browser.sky_selected);
+        assert_eq!(browser.sky.library.selected.unwrap().key, Some(2));
+        assert!(browser.sky.blocked.is_empty());
+        assert!(browser.blocked.contains(&15) && browser.hud.blocked.contains(&15));
+    }
+
     #[test]
     fn row_menu_changes_the_symbol_and_keeps_individual_placements() {
         use egui::{Event, PointerButton};

@@ -120,6 +120,25 @@ pub fn build(
     let mut skipped = 0;
     let mut reasons = Vec::new();
     let mut identical = 0;
+    let mut sources = 0;
+    let mut shape_count = 0;
+    let mut insert = |bytes: &[u8], count: &mut usize| -> Result<()> {
+        if add(&mut pages, &base, bytes)? {
+            *count += 1;
+        } else {
+            identical += 1;
+        }
+        Ok(())
+    };
+    if let Some(font) = artwork::ScreenFont::load(dir) {
+        insert(&serde_json::to_vec(&font)?, &mut sources)?;
+    }
+    // Only the parsed labels from a verified game build, never the executable.
+    if let Some(strings) = artwork::locale::english(dir)
+        && !strings.is_empty()
+    {
+        insert(&serde_json::to_vec(&strings)?, &mut sources)?;
+    }
     files.sort();
     for (i, path) in files.iter().enumerate() {
         if i % 5 == 0 {
@@ -129,18 +148,20 @@ pub fn build(
                 files.len()
             ))
         }
+        let audio_file = path.extension().unwrap().eq_ignore_ascii_case("xma");
+        if !audio_file && path.metadata()?.len() > 32 * 1024 * 1024 {
+            reasons.push(format!("{} (movie exceeds 32 MiB)", path.display()));
+            skipped += 1;
+            continue;
+        }
         let b = fs::read(path)?;
-        if path.extension().unwrap().eq_ignore_ascii_case("xma") {
+        if audio_file {
             if crate::audio::Clip::parse(&b).is_err() {
                 reasons.push(format!("{} (unsupported audio)", path.display()));
                 skipped += 1;
                 continue;
             }
-            if add(&mut pages, &base, &b)? {
-                audio += 1
-            } else {
-                identical += 1
-            }
+            insert(&b, &mut audio)?;
         } else {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 profile.add(stem, &b);
@@ -153,10 +174,12 @@ pub fn build(
                     continue;
                 }
             };
+            // Keep the exact input only after the bounded movie decoder accepted
+            // it. The capture fingerprint can then recover timelines, scripts
+            // and character poses which individual shape pages cannot supply.
+            insert(&b, &mut sources)?;
             for bytes in shapes {
-                if !add(&mut pages, &base, &bytes)? {
-                    identical += 1
-                }
+                insert(&bytes, &mut shape_count)?;
             }
         }
     }
@@ -235,8 +258,7 @@ pub fn build(
         format!(" Skipped files include {}", reasons[0])
     };
     Ok(format!(
-        "Saved {} shapes and {audio} audio files. Skipped {identical} duplicates and {skipped} unsupported files. {}{note}",
-        pages.len() - audio,
+        "Saved {shape_count} shapes, {sources} artwork sources and {audio} audio files. Skipped {identical} duplicates and {skipped} unsupported files. {}{note}",
         path.display()
     ))
 }

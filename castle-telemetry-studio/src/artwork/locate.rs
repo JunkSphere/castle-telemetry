@@ -42,7 +42,7 @@ struct Event {
     status: Option<String>,
     stop_reason: Option<String>,
 }
-fn key(name: &str) -> bool {
+pub(super) fn key(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 100
         && name != "."
@@ -343,6 +343,9 @@ pub(super) fn scan_with_actors(
 pub(super) struct Library {
     root: PathBuf,
     paths: BTreeMap<String, Vec<PathBuf>>,
+    packed: Option<BTreeMap<String, Vec<u8>>>,
+    // Captures successful movie reads, including optional stage and actor inputs.
+    used: std::sync::Mutex<BTreeMap<String, String>>,
 }
 fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -371,6 +374,8 @@ impl Library {
         let mut files = Self {
             root: root.clone(),
             paths: BTreeMap::new(),
+            packed: None,
+            used: Default::default(),
         };
         let mut dirs = vec![(root.clone(), 0)];
         while let Some((dir, depth)) = dirs.pop() {
@@ -429,6 +434,19 @@ impl Library {
         }
         Ok(files)
     }
+    pub(super) fn from_pack(movies: BTreeMap<String, Vec<u8>>) -> Self {
+        Self {
+            root: PathBuf::new(),
+            paths: movies.keys().map(|s| (s.clone(), Vec::new())).collect(),
+            packed: Some(movies),
+            used: Default::default(),
+        }
+    }
+    pub(super) fn inputs(&self) -> Result<BTreeMap<String, String>> {
+        let used = self.used.lock().map_err(|_| anyhow::anyhow!("Movie list unavailable"))?;
+        ensure!(used.values().all(|v| !v.is_empty()), "Multiple versions of the same movie");
+        Ok(used.clone())
+    }
     pub fn has(&self, stem: &str) -> bool {
         self.paths.contains_key(stem)
     }
@@ -457,6 +475,23 @@ impl Library {
             !automatic || !target.unavailable || !target.hashes.is_empty(),
             "The active PAK could not be verified during gameplay"
         );
+        if let Some(movies) = &self.packed {
+            // No filesystem fallback. Names from a recording are lookup keys only.
+            let data = movies.get(stem).context("Movie not used in this recording")?;
+            let hash = hex(&Sha256::digest(data));
+            ensure!(target.hashes.is_empty() || target.hashes.contains(&hash),
+                "Packed movie does not match the recording");
+            return Ok((data.clone(), hash));
+        }
+        let (bytes, hash) = self.local(stem, target, automatic)?;
+        let mut used = self.used.lock().map_err(|_| anyhow::anyhow!("Movie list unavailable"))?;
+        let digest = used.entry(stem.to_owned()).or_insert_with(|| hash.clone());
+        if *digest != hash {
+            digest.clear();
+        }
+        Ok((bytes, hash))
+    }
+    fn local(&self, stem: &str, target: &Target, automatic: bool) -> Result<(Vec<u8>, String)> {
         let mut paths = self
             .paths
             .get(stem)

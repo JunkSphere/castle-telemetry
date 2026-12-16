@@ -87,6 +87,7 @@ struct Settings {
     origin: bool,
     world_grid: bool,
     position_markers: bool,
+    offscreen_arrows: bool,
     view_legend: bool,
     artwork: bool,
     sky: bool,
@@ -155,6 +156,7 @@ impl Default for Settings {
             origin: false,
             world_grid: false,
             position_markers: false,
+            offscreen_arrows: false,
             view_legend: false,
             artwork: true,
             sky: true,
@@ -810,6 +812,7 @@ pub struct App {
 }
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+        let _ = castle_telemetry_studio::playback_pages::remember_studio_folder();
         Self::from_context(cc.egui_ctx.clone(), path)
     }
     fn from_context(ctx: egui::Context, path: Option<PathBuf>) -> Self {
@@ -1378,7 +1381,7 @@ impl App {
             ("Animation and height",&mut s.characters,"Character sprites","Draw embedded sprites with recorded equipment. Select an actor for a larger preview."),
             ("Animation and height",&mut s.animations,"Character animations","Select the embedded pose at this tick. Uncheck to use the standing artwork."),
             ("Animation and height",&mut s.body_height,"Apply body height","Raise the body from the ground point. Uses the recorded body offset, falling back to body_y."),
-            ("Animation and height",&mut s.height_guides,"Height guides","Draw a line from the ground point to the airborne sprite."),
+            ("Animation and height",&mut s.height_guides,"Height guides","Draw a ground ring and a line to each airborne sprite above the other overlays."),
             ("Animation and height",&mut s.height_values,"Height numbers","Show nonzero height above ground on the map. Inspect shows the signed body_y as well."),
             ("Animation and height",&mut s.motion,"Facing and frames","Show the facing direction and both recorded frame counters."),
             ("Combat and effects",&mut s.projectiles,"Projectiles","Live shots in the FX pool. Requires a recording with projectile samples."),
@@ -1402,7 +1405,8 @@ impl App {
             ("Camera and guides",&mut s.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
             ("Camera and guides",&mut s.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
             ("Camera and guides",&mut s.world_grid,"World grid","Draw the coordinate grid behind the scene."),
-            ("Camera and guides",&mut s.position_markers,"Position markers","Mark ground positions and point towards actors outside the view."),
+            ("Camera and guides",&mut s.position_markers,"Position markers","Mark ground positions in the scene."),
+            ("Camera and guides",&mut s.offscreen_arrows,"Off-screen arrows","Point towards entities outside the view. Recorded game arrows are unaffected."),
             ("Camera and guides",&mut s.origin,"World origin (0, 0)","Mark world zero. When outside the view an arrow points toward it."),
             ("Camera and guides",&mut s.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
             ("Camera and guides",&mut s.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
@@ -1429,6 +1433,7 @@ impl App {
                         "Boomerang trails" => "trail afterimage",
                         "Player inputs" => "buttons controls keys",
                         "Apply body height" => "body_y elevation",
+                        "Off-screen arrows" => "offscreen entities outside view",
                         _ => "",
                     },
                 ))).peekable();
@@ -1518,11 +1523,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let game = ui.toggle_value(&mut self.settings.gameplay_only, "Gameplay only")
                 .on_hover_text("Hide Studio annotations, guides and markers. Keep recorded game artwork, effects and HUD.");
-            let labels = ui.add_enabled_ui(!self.settings.gameplay_only, |ui| {
-                ui.toggle_value(&mut self.settings.hide_labels, "Hide labels")
-                    .on_hover_text("Hide entity information boxes and their lines. Keep health bars and other overlays.")
-            }).inner;
-            if game.changed() || labels.changed() {
+            if game.changed() {
                 self.settings.save();
             }
             ui.separator();
@@ -1542,6 +1543,7 @@ impl App {
         let clean = self.settings.gameplay_only;
         let cards = !clean && !self.settings.hide_labels;
         let positions = !clean && self.settings.position_markers;
+        let arrows = !clean && self.settings.offscreen_arrows;
         let bounds = detail.records.iter().find_map(session::camera);
         let scene_name = self
             .info
@@ -1670,17 +1672,20 @@ impl App {
                     .truncate(),
             );
         });
+        // Keep these rows in the layout when hiding annotations. The canvas
+        // below drives camera fitting, scaling and pointer coordinates.
         if let Some(b) = bounds {
             if self.follow {
                 self.center = [(b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5];
             }
-            if !clean {
-                ui.add(egui::Label::new(egui::RichText::new("Customise the camera frame and attack hitboxes in Overlays. Enable Screen shake in Display for camera rotation.").weak()).truncate());
-            }
-        } else if !clean && map {
-            ui.weak("Map viewport unavailable on this tick. Fit level shows the full artwork.");
-        } else if !clean {
-            ui.add(
+            ui.add_visible(!clean, egui::Label::new(egui::RichText::new("Customise the camera frame and attack hitboxes in Overlays. Enable Screen shake in Display for camera rotation.").weak()).truncate());
+        } else if map {
+            ui.add_visible(!clean, egui::Label::new(egui::RichText::new(
+                "Map viewport unavailable on this tick. Fit level shows the full artwork."
+            ).weak()));
+        } else {
+            ui.add_visible(
+                !clean,
                 egui::Label::new(
                     egui::RichText::new(
                         "Camera not recorded or invalid for this tick. Showing world positions.",
@@ -1690,7 +1695,7 @@ impl App {
                 .truncate(),
             );
         }
-        if !clean && self.settings.player_inputs && !map {
+        if self.settings.player_inputs && !map {
             let rows = session::input_summary(detail);
             let mut message = rows
                 .iter()
@@ -1700,7 +1705,8 @@ impl App {
             if message.is_empty() {
                 message = "No active player on this tick".to_string();
             }
-            ui.add(
+            ui.add_visible(
+                !clean,
                 egui::Label::new(
                     egui::RichText::new(&message).color(Color32::from_rgb(110, 222, 247)),
                 )
@@ -1901,6 +1907,7 @@ impl App {
                 .then_with(|| a.0.record["uid"].as_u64().cmp(&b.0.record["uid"].as_u64()))
         });
         let mut markers = Vec::with_capacity(points.len());
+        let mut height_guides = Vec::new();
         let mut obstacles: Vec<_> = rendered.layers.iter()
             .filter(|l| cards && l.reserve)
             .map(|l| l.bounds(&transform))
@@ -1980,7 +1987,7 @@ impl App {
             if !on_screen && actor.effect() {
                 continue;
             }
-            let p = if on_screen || !positions {
+            let p = if on_screen || !arrows {
                 if shot { elevated } else { ground }
             } else {
                 let delta = elevated - rect.center();
@@ -1989,7 +1996,7 @@ impl App {
                 rect.center() + delta * factor
             };
             let mut body = Rect::from_center_size(p, Vec2::splat(14.));
-            if positions && !on_screen {
+            if arrows && !on_screen {
                 let dir = (elevated - p).normalized();
                 painter.arrow(p - dir * 12., dir * 12., Stroke::new(2., color));
             } else {
@@ -2024,17 +2031,7 @@ impl App {
                     );
                 }
                 if !clean && !shot && self.settings.height_guides && (ground.y - sprite.y).abs() > 3. {
-                    if self.settings.styles.custom[overlays::HEIGHT - overlays::BSP] {
-                        let st = &self.settings.styles.items[overlays::HEIGHT];
-                        st.segment(&painter, ground, sprite);
-                        st.marker(&painter, ground, 6.);
-                    } else {
-                        painter.line_segment(
-                            [ground, sprite],
-                            Stroke::new(1.4, color.gamma_multiply(0.85)),
-                        );
-                        painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
-                    }
+                    height_guides.push((ground, sprite, color));
                 }
                 let frame = if self.settings.animations || actor.effect() {
                     actor.animation
@@ -2237,6 +2234,33 @@ impl App {
             selected,
             click,
         );
+        if !clean && self.settings.view_legend {
+            painter.text(
+                rect.left_bottom() + Vec2::new(12., -12.),
+                Align2::LEFT_BOTTOM,
+                if skipped > 0 {
+                    format!("{skipped} overlapping labels · Live values shows selected fields")
+                } else {
+                    format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {:.0} units across", f64::from(rect.width()) / scale)
+                },
+                FontId::proportional(12.),
+                Color32::GRAY,
+            );
+        }
+        // Draw last on the clipped viewport, before a click can change the selection or tab.
+        for (ground, sprite, color) in height_guides {
+            if self.settings.styles.custom[overlays::HEIGHT - overlays::BSP] {
+                let st = &self.settings.styles.items[overlays::HEIGHT];
+                st.segment(&painter, ground, sprite);
+                st.marker(&painter, ground, 6.);
+            } else {
+                painter.line_segment(
+                    [ground, sprite],
+                    Stroke::new(1.4, color.gamma_multiply(0.85)),
+                );
+                painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
+            }
+        }
         if click.is_some() {
             if card.is_none()
                 && let Some(id) = hit_check
@@ -2251,8 +2275,31 @@ impl App {
             if self.settings.ui.art_click
                 && card.is_none()
                 && let Some(pos) = click
-                && let Some(w) = scene.and_then(|s| s.world.as_ref())
+                && let Some(cat) = bundle
+                && (!self.world.open || !self.world.sound_tab || response.double_clicked())
             {
+                let leaf = ui.input(|i| i.modifiers.shift);
+                let now = ui.input(|i| i.time);
+                let hud = self.world.open && !self.world.sound_tab && self.world.hud_tab;
+                // The screen is painted last. Only double-click may cross
+                // tabs so a full-screen tint cannot steal normal level clicks.
+                if (hud || response.double_clicked())
+                    && let Some(node) = screen.clicked(&painter, pos, &stationary)
+                    && self.world.reveal_hud(cat, detail, node, leaf, now)
+                {
+                    self.playing = false;
+                    self.held = None;
+                    self.playback.pause();
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                if hud && !response.double_clicked() {
+                    return;
+                }
+                let Some(w) = scene.and_then(|s| s.world.as_ref()) else {
+                    self.select_actor(hit);
+                    return;
+                };
                 let own = hit
                     .and_then(|id| markers.iter().find(|m| m.actor.id == id))
                     .and_then(|m| rendered.actor(m.actor.record));
@@ -2262,12 +2309,7 @@ impl App {
                         layers.iter().rev().find_map(|l| l.clicked(pos, &transform))
                     });
                 if let Some(node) = pick
-                    && self.world.reveal_placement(
-                        w,
-                        node,
-                        ui.input(|i| i.modifiers.shift),
-                        ui.input(|i| i.time),
-                    )
+                    && self.world.reveal_placement(w, cat, node, leaf, now)
                 {
                     self.playing = false;
                     self.held = None;
@@ -2306,20 +2348,6 @@ impl App {
                 &mut self.settings,
             );
         }
-        if clean || !self.settings.view_legend {
-            return;
-        }
-        painter.text(
-            rect.left_bottom() + Vec2::new(12., -12.),
-            Align2::LEFT_BOTTOM,
-            if skipped > 0 {
-                format!("{skipped} overlapping labels · Live values shows selected fields")
-            } else {
-                format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {:.0} units across", f64::from(rect.width()) / scale)
-            },
-            FontId::proportional(12.),
-            Color32::GRAY,
-        );
     }
     fn inspector(&mut self, ui: &mut egui::Ui) {
         if self.info.is_none(){self.home(ui);return}
@@ -2685,9 +2713,10 @@ impl App {
                     ui.label("After normal exit the helper builds a separate -art.cctlog in telemetry-logs/with-artwork. Studio may be closed. Keep the mod installed until the copy appears. Embed artwork accepts custom manifests.");
                     ui.separator();
                     ui.strong("Art library");
-                    ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. On the Art tab, click a sprite or shape to preview it. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
-                    ui.label("Gameplay only hides Studio annotations. Hide labels removes the entity boxes while keeping health bars. Both preserve your individual display choices.");
-                    ui.label("Click a label to hide or show every label of its type. Display → Entity labels lists all categories. In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on.");
+                    ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
+                    ui.label("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices.");
+                    ui.label("In Display → Entity labels, select Show all, Hide all or individual categories. Label choices leave sprites and health bars unchanged. Click a label to change its whole category.");
+                    ui.label("In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on.");
                     ui.separator();
                     ui.strong("Inspect an enemy or a slot");
                     ui.label("Display lists fields seen anywhere in this recording. The vanilla reference also lists absent script names for lookup. Search for wander or magic_timer and pin values from Inspect. A dash means there is no observed value.");
@@ -2735,6 +2764,73 @@ pub fn run(path: Option<PathBuf>, no_reopen: bool) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton};
+
+    #[test]
+    fn airborne_guides_draw_above_the_viewport_legend_and_keep_its_clip() {
+        let (ctx, mut app) = fixture();
+        app.follow = true;
+        app.fit_camera = true;
+        app.settings = Settings {
+            height_guides: true,
+            view_legend: true,
+            ..Settings::default()
+        };
+        app.detail.as_mut().unwrap().records[1]["body_offset_y"] = (-100.).into();
+        let actor_colour = inspect::color(actors(app.detail.as_ref().unwrap())[0]);
+        let ring = |out: &egui::FullOutput, ink| {
+            out.shapes.iter().position(|s| matches!(&s.shape,
+                egui::Shape::Circle(c) if c.radius == 6. && c.stroke.color == ink))
+        };
+        for custom in [false, true] {
+            app.settings.styles.custom[overlays::HEIGHT - overlays::BSP] = custom;
+            let ink = if custom {
+                app.settings.styles.items[overlays::HEIGHT].ink()
+            } else {
+                actor_colour
+            };
+            let line = if custom { ink } else { ink.gamma_multiply(0.85) };
+            let out = frame(&ctx, &mut app, vec![]);
+            let legend = out.shapes.iter().position(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text().contains("units across"))).unwrap();
+            let guide = out.shapes.iter().position(|s| matches!(&s.shape,
+                egui::Shape::LineSegment { stroke, points }
+                    if stroke.color == line && points[0].y > points[1].y)).unwrap();
+            let circle = ring(&out, ink).unwrap();
+            assert!(legend < guide && guide < circle);
+            assert_eq!(out.shapes[guide].clip_rect, out.shapes[legend].clip_rect);
+            assert_eq!(out.shapes[circle].clip_rect, out.shapes[legend].clip_rect);
+        }
+        let ink = app.settings.styles.items[overlays::HEIGHT].ink();
+        app.settings.gameplay_only = true;
+        assert!(ring(&frame(&ctx, &mut app, vec![]), ink).is_none());
+        app.settings.gameplay_only = false;
+        app.settings.height_guides = false;
+        assert!(ring(&frame(&ctx, &mut app, vec![]), ink).is_none());
+    }
+
+    #[test]
+    fn offscreen_arrows_are_opt_in_and_independent_of_position_markers() {
+        let (ctx, mut app) = fixture();
+        app.follow = true;
+        app.fit_camera = true; // Enemy 3 is outside the recorded camera.
+        let ink = inspect::color(actors(app.detail.as_ref().unwrap())[2]);
+        let arrow = |app: &mut App| frame(&ctx, app, vec![]).shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::LineSegment { points, stroke }
+                if stroke.color == ink && stroke.width == 2.
+                    && (points[0].distance(points[1]) - 12.).abs() < 0.01)
+        });
+        assert!(!Settings::default().offscreen_arrows);
+        app.settings = serde_json::from_str(r#"{"position_markers":true}"#).unwrap();
+        assert!(app.settings.position_markers && !app.settings.offscreen_arrows);
+        assert!(!arrow(&mut app));
+        app.settings.position_markers = false;
+        app.settings.offscreen_arrows = true;
+        app.settings = serde_json::from_value(serde_json::to_value(&app.settings).unwrap()).unwrap();
+        assert!(arrow(&mut app));
+        app.settings.gameplay_only = true;
+        assert!(!arrow(&mut app));
+    }
+
     #[test]
     #[ignore = "Set CT_UI_SESSION to the 213044 recording with revision 2 artwork"]
     fn original_level6_guides() {
@@ -3772,9 +3868,51 @@ mod tests {
     }
 
     #[test]
-    fn quick_view_switches_preserve_individual_display_choices() {
+    fn entity_label_controls_work_from_a_hidden_default() {
+        let (ctx, mut app) = fixture();
+        app.settings = Settings::default();
+        app.attribute_search = "labels".into();
+        app.settings.ui.bindings.insert("label.enemy".into(), "F8".into());
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == label))
+        };
+        frame(&ctx, &mut app, vec![]);
+        let mut out = frame(&ctx, &mut app, vec![]);
+        assert!(!visible(&out, "Hide labels"));
+        assert!(!visible(&out, "P1  #1") && !visible(&out, "E2  #2"));
+        for (control, player, enemy) in [
+            ("Players", true, false),
+            ("Show all", true, true),
+            ("Hide all", false, false),
+            ("Enemies", false, true),
+            ("Enemies", false, false),
+            ("Show all", true, true),
+            ("Hide all", false, false),
+        ] {
+            click(&ctx, &mut app, label_pos(&out, control));
+            out = frame(&ctx, &mut app, vec![]);
+            assert_eq!(visible(&out, "P1  #1"), player, "{control}");
+            assert_eq!(visible(&out, "E2  #2"), enemy, "{control}");
+            assert!(app.settings.health && app.settings.players && app.settings.enemies);
+        }
+        let key = Event::Key {
+            key: egui::Key::F8,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![key]);
+        let out = frame(&ctx, &mut app, vec![]);
+        assert!(!visible(&out, "P1  #1") && visible(&out, "E2  #2"));
+    }
+
+    #[test]
+    fn gameplay_only_and_label_shortcut_preserve_individual_display_choices() {
         let (ctx, mut app) = fixture();
         app.settings.hidden_labels.insert("animal".into());
+        app.settings.ui.bindings.insert("toggle.hide_labels".into(), "F8".into());
         app.settings.height_values = false;
         app.settings.waypoints = false;
         app.settings.hitboxes = true;
@@ -3793,31 +3931,34 @@ mod tests {
         let origin = "(0, 0)";
         assert!(visible(&out, hp) && visible(&out, origin));
         let mut expected = serde_json::to_value(&app.settings).unwrap();
-        for (switch, game, hide) in [
-            ("Hide labels", false, true),
-            ("Gameplay only", true, true),
-            ("Gameplay only", false, true),
-            ("Hide labels", false, false),
-            ("Gameplay only", true, false),
-            ("Gameplay only", false, false),
+        for (game, hide) in [
+            (false, true), (true, true), (false, true),
+            (false, false), (true, false), (false, false),
         ] {
-            click(&ctx, &mut app, label_pos(&out, switch));
+            if game != app.settings.gameplay_only {
+                click(&ctx, &mut app, label_pos(&out, "Gameplay only"));
+            } else {
+                let key = |pressed| Event::Key {
+                    key: egui::Key::F8,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+                frame(&ctx, &mut app, vec![key(true), key(false)]);
+            }
             out = frame(&ctx, &mut app, vec![]);
-            assert_eq!(visible(&out, hp), !game && !hide, "{switch}");
-            assert_eq!(visible(&out, origin), !game, "{switch}");
-            assert_eq!(bar(&out), !game, "health bar after {switch}");
+            assert_eq!(visible(&out, hp), !game && !hide);
+            assert_eq!(visible(&out, origin), !game);
+            assert_eq!(bar(&out), !game);
             expected["gameplay_only"] = game.into();
             expected["hide_labels"] = hide.into();
-            assert_eq!(
-                serde_json::to_value(&app.settings).unwrap(),
-                expected,
-                "{switch}"
-            );
+            assert_eq!(serde_json::to_value(&app.settings).unwrap(), expected);
         }
     }
 
     #[test]
-    fn quick_view_switches_default_off_and_persist_independently() {
+    fn legacy_profiles_keep_gameplay_and_label_visibility_independent() {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(!settings.gameplay_only && !settings.hide_labels);
         for (game, hide) in [(true, false), (false, true), (true, true), (false, false)] {
@@ -4276,18 +4417,50 @@ mod tests {
         assert_eq!(app.cursor, 1);
         assert!(!app.playing);
     }
+    fn canvas(out: &egui::FullOutput) -> Rect {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == Color32::from_rgb(14, 21, 31) => Some(r.rect),
+                _ => None,
+            })
+            .expect("world canvas")
+    }
+    #[test]
+    fn gameplay_only_keeps_the_canvas_and_camera_fixed() {
+        let (ctx, mut app) = fixture();
+        app.settings.player_inputs = true;
+        app.fit_camera = true;
+        app.follow = true;
+        Arc::make_mut(app.info.as_mut().unwrap()).assets = Some(Arc::new(assets::Catalog::new(
+            assets::Manifest {
+                scenes: vec![assets::Scene {
+                    name: "synthetic-camera-demo".into(),
+                    world: Some(artwork::World {
+                        rect: [-424., -480., 424., 0.],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )));
+        frame(&ctx, &mut app, vec![]);
+        let mut out = frame(&ctx, &mut app, vec![]);
+        let original = (canvas(&out), app.center, app.span);
+        label_pos(&out, "0 placements");
+        for clean in [true, false] {
+            click(&ctx, &mut app, label_pos(&out, "Gameplay only"));
+            out = frame(&ctx, &mut app, vec![]);
+            assert_eq!(app.settings.gameplay_only, clean);
+            assert_eq!((canvas(&out), app.center, app.span), original);
+            assert_eq!(out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == "0 placements")), !clean);
+        }
+    }
     #[test]
     fn loading_status_does_not_move_the_world_canvas() {
         let (ctx, mut app) = fixture();
-        let canvas = |out: &egui::FullOutput| {
-            out.shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.fill == Color32::from_rgb(14, 21, 31) => Some(r.rect),
-                    _ => None,
-                })
-                .expect("world canvas")
-        };
         frame(&ctx, &mut app, vec![]);
         let ready = canvas(&frame(&ctx, &mut app, vec![]));
         app.busy = true;

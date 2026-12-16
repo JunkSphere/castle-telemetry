@@ -79,7 +79,7 @@ fn screen_stage<'a>(
     }
     found
 }
-fn dictionary<'a>(
+pub(super) fn dictionary<'a>(
     movies: &'a BTreeMap<String, World>,
     tree: &Tree,
     base: usize,
@@ -168,7 +168,49 @@ pub(super) enum MovieText<'a> {
     },
 }
 
+// Both rendering and the Art list must use the same local parent indices.
+pub(super) fn movie_tree(source: &Tree, base: usize) -> Tree {
+    let root = &source.nodes[base];
+    let mut nodes = vec![root.clone()];
+    nodes[0].parent = None;
+    nodes[0].game = false;
+    nodes[0].level = 0;
+    nodes[0].symbol = 0;
+    for old in source.nodes[base + 1..]
+        .iter()
+        .take_while(|n| n.level > root.level)
+    {
+        let mut n = old.clone();
+        n.parent = n.parent.map(|p| p - base);
+        n.level -= root.level;
+        n.game = false;
+        nodes.push(n);
+    }
+    Tree {
+        nodes,
+        world_only: false,
+    }
+}
+
 impl Browser {
+    pub(super) fn screen_tree(&mut self, d: &Detail) -> Option<Arc<Tree>> {
+        let at = (d.context, d.tick);
+        if let Some((last, tree)) = &self.screen_sample
+            && *last == at
+        {
+            return tree.clone();
+        }
+        let tree = Tree::read_stream(&d.records, "screen_tree").ok().flatten().map(|mut tree| {
+            // Screen preorder interleaves text and fades, independent of actor depth.
+            for (i, node) in tree.nodes.iter_mut().enumerate() {
+                node.order = i as i64;
+            }
+            Arc::new(tree)
+        });
+        self.screen_sample = Some((at, tree.clone()));
+        tree
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn movie_layers(
         &mut self,
@@ -219,29 +261,13 @@ impl Browser {
         if !root.visible {
             return false;
         }
-        let mut nodes = vec![root.clone()];
-        nodes[0].parent = None;
-        nodes[0].game = false;
-        nodes[0].level = 0;
-        nodes[0].symbol = 0;
-        for old in source.nodes[base + 1..]
-            .iter()
-            .take_while(|n| n.level > root.level)
-        {
-            let mut n = old.clone();
-            n.parent = n.parent.map(|p| p - base);
-            n.level -= root.level;
-            n.game = false;
-            nodes.push(n);
-        }
+        let mut tree = movie_tree(source, base);
         if stem == "@player" && self.legacy_player_matrices && !root.colour_sampled {
-            actor_matrices::normalise(w, &mut nodes);
+            actor_matrices::normalise(w, &mut tree.nodes);
         }
-        let tree = Tree {
-            nodes,
-            world_only: false,
-        };
         let plan = Plan::build(w, &tree, &[]);
+        let main = depth == 0 && base == 0 && stem == "main"
+            && matches!(text.as_deref(), Some(MovieText::Screen { .. }));
         let mut shown = vec![true; tree.nodes.len()];
         let mut caption_masks = CaptionMasks::default();
         let mut complete = true;
@@ -251,8 +277,18 @@ impl Browser {
             let Some(p) = n.parent else { continue };
             let label = name(w, &tree, n);
             let ink = &plan.info[i];
+            let filters = if main {
+                Some(&self.hud)
+            } else if sky && self.sky.stem == stem {
+                Some(&self.sky)
+            } else {
+                None
+            };
             shown[i] = shown[p]
                 && n.visible
+                && (ink.external || filters.is_none_or(|f| {
+                    !f.hidden.contains(&n.key) && !f.blocked.contains(&n.symbol)
+                }))
                 && !unrecorded_fade(stem, w, &tree, n, label)
                 && (settings.vignettes || !label.to_ascii_lowercase().contains("vignette"));
             // Resolve native text only in its owning movie. A nested PAK
@@ -351,7 +387,7 @@ impl Browser {
             {
                 layers.push(Layer {
                     rgb: modulation(n),
-                    pick: None,
+                    pick: (main || sky).then_some(base + i),
                     placement: base + i,
                     reserve: ink.reserve,
                     depth: n.order,
@@ -400,15 +436,9 @@ impl Browser {
         let Some(bundle) = bundle.filter(|c| !c.manifest.movies.is_empty()) else {
             return screen;
         };
-        let Ok(Some(mut tree)) = Tree::read_stream(&d.records, "screen_tree") else {
+        let Some(tree) = self.screen_tree(d) else {
             return screen;
         };
-        // The screen stream is preorder. World actor depths group a
-        // whole branch together, so they cannot order nested HUD text
-        // relative to a later fade. Keep this change local to screen_tree.
-        for (i, node) in tree.nodes.iter_mut().enumerate() {
-            node.order = i as i64;
-        }
         let movies = &bundle.manifest.movies;
         let root_movie = dictionary(movies, &tree, 0, false, None);
         let mut lines = captions(
@@ -512,6 +542,47 @@ impl Browser {
     }
 }
 impl Screen {
+    fn project(
+        &self,
+        [l, r, t, b]: [f64; 4],
+        view: &impl Fn(f64, f64) -> Pos2,
+        x: f64,
+        y: f64,
+    ) -> Pos2 {
+        if self.size[0] > 0. && self.size[1] > 0. {
+            view(l + x * (r - l) / self.size[0], t + y * (b - t) / self.size[1])
+        } else {
+            view(x, y)
+        }
+    }
+
+    // Exactly the stationary, clipped camera projection used for drawing,
+    // not the shaken level transform. Later screen art covers earlier text.
+    pub(in crate::gui) fn clicked(
+        &self,
+        painter: &egui::Painter,
+        pos: Pos2,
+        view: &impl Fn(f64, f64) -> Pos2,
+    ) -> Option<usize> {
+        let [l, r, t, b] = self.bounds?;
+        let rect = Rect::from_two_pos(view(l, t), view(r, b));
+        if !rect.is_finite() || !rect.intersect(painter.clip_rect()).contains(pos) {
+            return None;
+        }
+        let project = |x, y| self.project([l, r, t, b], view, x, y);
+        let layer = self.layers.iter().rev()
+            .find_map(|l| l.clicked(pos, &project).map(|i| (l.depth, i)));
+        for line in self.captions.iter().rev() {
+            if layer.is_some_and(|(depth, _)| depth > line.order) {
+                break;
+            }
+            if line.hit(painter, pos, &project) {
+                return Some(line.placement);
+            }
+        }
+        layer.map(|(_, i)| i)
+    }
+
     pub(in crate::gui) fn draw(
         &self,
         p: &egui::Painter,
@@ -528,16 +599,7 @@ impl Screen {
             return;
         }
         let clip = p.with_clip_rect(rect);
-        let project = |x, y| {
-            if self.size[0] > 0. && self.size[1] > 0. {
-                view(
-                    l + x * (r - l) / self.size[0],
-                    t + y * (b - t) / self.size[1],
-                )
-            } else {
-                view(x, y)
-            }
-        };
+        let project = |x, y| self.project([l, r, t, b], view, x, y);
         let first_hud = obstacles.len();
         // Interleave text and art. Later layers, including translucent
         // fades, must composite over the earlier text and its shadow.
@@ -1015,6 +1077,34 @@ impl Caption {
             style: Some((anchor, colour)),
         }
     }
+    fn hit(&self, p: &egui::Painter, pos: Pos2, view: &impl Fn(f64, f64) -> Pos2) -> bool {
+        if self.text.is_empty()
+            || self.style.is_some_and(|(_, colour)| colour.a() <= 8)
+            || self.clip.is_some_and(|[l, t, r, b]| {
+                !Rect::from_two_pos(view(l, t), view(r, b)).contains(pos)
+            })
+        {
+            return false;
+        }
+        let [x, y] = self.at;
+        let start = view(x, y);
+        let height = start.distance(view(x, y + self.size));
+        let width = start.distance(view(x + self.size_x, y));
+        let em = Vec2::new(width, height);
+        if !start.is_finite() || !em.is_finite() || height < 1. || width <= 0. {
+            return false;
+        }
+        let (at, align) = self.style.map_or((start, Align2::LEFT_TOP), |(a, _)| {
+            (start + Vec2::new(0., height * 0.5), Align2([a.x(), egui::Align::Center]))
+        });
+        game_font::hit(p, at, align, &self.text, em, pos).unwrap_or_else(|| {
+            let font = FontId::proportional(height.clamp(5., 72.));
+            let galley = p.layout_no_wrap(self.text.clone(), font, Color32::WHITE);
+            let anchor = self.style.map_or(Align2::LEFT_TOP, |(a, _)| a);
+            anchor.anchor_size(start, galley.size()).contains(pos)
+        })
+    }
+
     pub(in crate::gui) fn draw(&self, p: &egui::Painter, view: &impl Fn(f64, f64) -> Pos2) {
         if self.text.is_empty() {
             return;
@@ -1194,6 +1284,43 @@ mod capture_tests {
             key: 0,
             level: 0,
         }
+    }
+
+    #[test]
+    fn screen_clicks_follow_camera_clip_paint_order_and_alpha() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let texture = ui.ctx().load_texture(
+                "HUD test",
+                egui::ColorImage::new([2, 1], vec![Color32::WHITE; 2]),
+                egui::TextureOptions::NEAREST,
+            );
+            let layer = |index, alpha: [u8; 2], opacity| Layer {
+                rgb: Color32::WHITE, pick: Some(index), placement: index,
+                reserve: false, depth: index as i64,
+                tile: Tile {
+                    alpha: Arc::from(alpha), image: texture.clone(),
+                    rect: [0., 0., 100., 80.], cost: 10,
+                },
+                matrix: [1., 0., 0., 1., 0., 0.], opacity,
+            };
+            let screen = Screen {
+                bounds: Some([25., 225., 40., 120.]),
+                size: [100., 80.],
+                layers: vec![
+                    layer(2, [255, 255], 0.22),
+                    layer(9, [255, 0], 1.),
+                    layer(10, [255, 255], 0.),
+                ],
+                ..Default::default()
+            };
+            let view = |x: f64, y: f64| Pos2::new(x as f32, y as f32);
+            let pick = |x| screen.clicked(ui.painter(), Pos2::new(x, 60.), &view);
+            assert_eq!(pick(50.), Some(9));
+            assert_eq!(pick(175.), Some(2));
+            assert_eq!(pick(23.), None);
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

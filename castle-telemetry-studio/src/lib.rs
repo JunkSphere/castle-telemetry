@@ -1,5 +1,6 @@
 pub mod update;
 pub mod pack_info;
+pub mod playback_pages;
 pub mod analysis;
 pub mod audio;
 pub mod names;

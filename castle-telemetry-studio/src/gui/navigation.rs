@@ -378,38 +378,39 @@ impl App {
                     .map(|p| p.display_name())
                     .collect::<Vec<_>>()
                     .join(" + ");
-                ui.add(
-                    egui::Label::new(format!(
-                        "Requires {names} · {linked} images and {} shapes linked",
-                        cat.linked.count
-                    ))
-                    .wrap(),
-                );
+                let details = if cat.linked.playback_inputs > 0 {
+                    format!("Artwork rebuilt from {} pack resources", cat.linked.playback_inputs)
+                } else {
+                    format!("{linked} images and {} shapes linked", cat.linked.count)
+                };
+                ui.add(egui::Label::new(format!("Requires {names} · {details}")).wrap());
             } else {
                 ui.weak("Self-contained artwork");
             }
-            ui.menu_button("Save smaller copy", |ui| {
-                let Some(base) = packs.iter().find(|r| r.id == Edition::Vanilla0614) else {
-                    return;
-                };
-                for r in &packs {
-                    let name = if r.id == base.id {
-                        r.label.clone()
-                    } else {
-                        format!("{} + {}", base.label, r.label)
+            ui.add_enabled_ui(cat.linked.playback_inputs == 0, |ui| {
+                ui.menu_button("Save smaller copy", |ui| {
+                    let Some(base) = packs.iter().find(|r| r.id == Edition::Vanilla0614) else {
+                        return;
                     };
-                    if ui
-                        .add_enabled(
-                            !self.busy && base.present && r.present,
-                            egui::Button::new(format!("{name}…")),
-                        )
-                        .on_hover_text("Link only identical artwork. The original stays intact.")
-                        .clicked()
-                    {
-                        ui.close();
-                        self.vanilla_copy(Some(r.id))
+                    for r in &packs {
+                        let name = if r.id == base.id {
+                            r.label.clone()
+                        } else {
+                            format!("{} + {}", base.label, r.label)
+                        };
+                        if ui
+                            .add_enabled(
+                                !self.busy && base.present && r.present,
+                                egui::Button::new(format!("{name}…")),
+                            )
+                            .on_hover_text("Link only identical artwork. The original stays intact.")
+                            .clicked()
+                        {
+                            ui.close();
+                            self.vanilla_copy(Some(r.id))
+                        }
                     }
-                }
+                });
             });
             if ui
                 .add_enabled(
