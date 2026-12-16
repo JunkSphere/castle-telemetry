@@ -11,6 +11,7 @@
 
 ### Playback
 
+- At normal speed or slower, Positions shows closely spaced ticks in order after a loading stall. It catches up to the recording clock if more than four ticks are due or the next frame is over 100 ms late.
 - At normal speed or slower, Studio prepares up to four recorded frames ahead. Changing direction or jumping to another tick cancels obsolete work.
 - Studio keeps recently drawn artwork in its bounded cache through loading screens. Separate level dictionaries prevent a symbol in one level from replacing another level’s artwork.
 - Studio prepares nearby audio clips in the background. When a requested clip is still loading, the playback clock waits for it and the window remains interactive.

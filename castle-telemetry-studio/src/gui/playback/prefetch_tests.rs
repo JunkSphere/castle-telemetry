@@ -161,3 +161,56 @@ fn reverse_uses_only_context_indices_and_pause_releases_all_tickets() {
     playback.fill(&[3, 8, 10, 17], 2, false, &tx);
     assert!(playback.ahead.is_empty());
 }
+
+#[test]
+fn close_timestamps_after_loading_are_presented_in_order_across_repaints() {
+    let (mut app, original, jobs) = recording();
+    let mut info = (*original).clone();
+    // A long wait followed by two roughly 1 ms gaps, then normal cadence.
+    info.frequency = 1_000_000;
+    for (t, qpc) in info.ticks.iter_mut().zip([
+        0, 980_000, 981_000, 982_000, 1_000_000, 1_033_000, 1_066_000, 1_099_000,
+    ]) {
+        t.qpc = qpc;
+    }
+    app.info = Some(Arc::new(info.clone()));
+    app.tab = 0;
+    app.present(&info);
+    let _batch = next_batch(&jobs);
+    for index in 1..=LOOKAHEAD {
+        app.accept_ahead(index, Some((detail(info.ticks[index].tick), Default::default())));
+    }
+    assert_eq!(app.due_position(&info, 979_999., 1), 0);
+    for (frame, target, position) in [
+        (2, 986_000., 1), (2, 987_000., 1), (3, 1_002_000., 2),
+        (4, 1_019_000., 3), (5, 1_035_000., 4),
+    ] {
+        app.cursor = app.due_position(&info, target, frame);
+        app.present(&info);
+        assert_eq!(app.cursor, position);
+        assert_eq!(app.detail.as_ref().unwrap().tick, info.ticks[position].tick);
+    }
+    assert_eq!(app.playback.meter.dropped, 0);
+    assert_eq!(app.playback.meter.shown, 4);
+}
+
+#[test]
+fn catch_up_is_bounded_and_does_not_slow_fast_playback_or_seeks() {
+    let (mut app, info, _jobs) = recording();
+    app.tab = 0;
+    app.present(&info);
+    assert_eq!(app.due_position(&info, 400., 1), 1);
+    app.cursor = 1;
+    // A pending frame cannot be overtaken until the bounded wait expires.
+    assert_eq!(app.due_position(&info, 499., 2), 1);
+    assert_eq!(app.due_position(&info, 501., 3), 4);
+    assert_eq!(app.due_position(&info, 800., 4), 7);
+    app.speed = 2.;
+    assert_eq!(app.due_position(&info, 400., 5), 3);
+    app.speed = 1.;
+    app.play_cursor = 2;
+    assert_eq!(app.due_position(&info, 400., 6), 3);
+    app.play_cursor = 0;
+    app.playback.pause();
+    assert_eq!(app.due_position(&info, 400., 7), 3);
+}

@@ -52,6 +52,7 @@ impl Batch {
 pub(super) struct Playback {
     ahead: BTreeMap<usize, Prepared>,
     meter: Meter,
+    advanced_frame: Option<u64>,
     pauses: Option<Vec<(u64, usize)>>,
     pause_pending: Option<usize>,
     pause_frame: Option<((u32, u64), usize, Detail)>,
@@ -128,6 +129,7 @@ impl Playback {
 
     pub(super) fn pause(&mut self) {
         self.meter.last = None;
+        self.advanced_frame = None;
         self.ahead.clear();
     }
 
@@ -165,6 +167,36 @@ impl App {
         }
     }
 
+    // After loading, several recorded ticks can fall between two repaints.
+    // Present them in order while the delay fits in the prefetch window and
+    // is at most 100 ms of wall time. Never move a timestamp, invent a tick
+    // or reset the playback clock. Longer stalls still catch up immediately.
+    fn due_position(&mut self, info: &Info, target: f64, frame: u64) -> usize {
+        let due = self.indices
+            .partition_point(|&i| info.ticks[i].qpc as f64 <= target)
+            .saturating_sub(1)
+            .max(self.play_cursor)
+            .min(self.indices.len() - 1);
+        if self.tab != 0 || self.speed > 1. || due <= self.cursor || info.frequency == 0 {
+            return due;
+        }
+        let Some((last, false)) = self.playback.meter.last else { return due };
+        if last < self.play_cursor || last > self.cursor {
+            return due;
+        }
+        // A second layout pass can run without a screen presentation.
+        if self.playback.advanced_frame == Some(frame) {
+            return self.cursor;
+        }
+        self.playback.advanced_frame = Some(frame);
+        let first_unshown = last + 1;
+        let deadline = info.ticks[self.indices[first_unshown]].qpc as f64;
+        if due - last <= LOOKAHEAD && target - deadline <= info.frequency as f64 * self.speed * 0.1 {
+            return first_unshown.max(self.cursor);
+        }
+        due
+    }
+
     pub(super) fn clock(&mut self, ctx: &egui::Context, info: &Info) {
         if !self.playing {
             return;
@@ -182,12 +214,8 @@ impl App {
         };
         let target = info.ticks[first].qpc as f64
             + self.play_at.elapsed().as_secs_f64() * self.speed * info.frequency as f64;
-        let next = self
-            .indices
-            .partition_point(|i| info.ticks[*i].qpc as f64 <= target)
-            .saturating_sub(1);
         if !waiting {
-            self.cursor = next.max(self.play_cursor).min(self.indices.len() - 1);
+            self.cursor = self.due_position(info, target, ctx.cumulative_frame_nr());
         }
         let game = &info.ticks[self.indices[self.cursor]];
         let pauses = self.playback.pauses.get_or_insert_with(|| {
@@ -197,7 +225,11 @@ impl App {
             frames.sort_unstable();
             frames
         });
-        if let Some(index) = menu_at(info, pauses, game, target as u64) {
+        // A pause belonging to a later gameplay tick must not cover a
+        // preceding tick while the display catches up.
+        let catching_up = self.indices.get(self.cursor + 1)
+            .is_some_and(|&i| info.ticks[i].qpc as f64 <= target);
+        if !catching_up && let Some(index) = menu_at(info, pauses, game, target as u64) {
             let owner = (game.context, game.tick);
             if self.playback.pause_for != Some(owner) {
                 self.playback.pause_pending = None;
