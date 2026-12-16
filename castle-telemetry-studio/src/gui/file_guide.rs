@@ -534,6 +534,10 @@ impl App {
             };
             ui.heading(title);
             if guide.running {
+                if guide.step == Step::Artwork && self.load.active() {
+                    self.loading_progress(ui);
+                    return;
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(&self.status);

@@ -96,6 +96,7 @@ pub(super) fn row(
     label: &str,
     hint: &str,
     search: &str,
+    default: bool,
 ) -> bool {
     let filter = matches(kinds, search) && !attributes::matches_words(search, label);
     let id = ui.make_persistent_id(("recorded-types", group, filter));
@@ -107,12 +108,25 @@ pub(super) fn row(
     let mut changed = false;
     let partial = *on && hidden.contains_key(group);
     header.show_header(ui, |ui| {
-        let result = ui.add(egui::Checkbox::new(on, label).indeterminate(partial));
-        if result.changed() {
+        let edited = *on != default || partial;
+        let result = ui.scope(|ui| {
+            if edited {
+                let reserve = 24. + ui.spacing().item_spacing.x;
+                ui.set_max_width((ui.available_width() - reserve).max(20.));
+            }
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            ui.add(egui::Checkbox::new(on, label).indeterminate(partial))
+        }).inner;
+        let reset = defaults::compact(ui, edited, "Restore this group and all its types");
+        if result.changed() || reset {
+            if reset {
+                *on = default;
+            }
             hidden.remove(group);
             changed = true;
         }
         result.on_hover_ui(|ui| {
+            ui.strong(label);
             if !hint.is_empty() {ui.label(hint);}
             ui.label("Expand to choose recorded types. The group tickbox switches every type off or on, including those hidden by a search.");
         });
@@ -121,7 +135,7 @@ pub(super) fn row(
             if filter && !attributes::matches_words(search,title) {continue;}
             let mut enabled = *on && !hidden.get(group).is_some_and(|set| set.contains(key));
             if ui.push_id(key,|ui| {
-                ui.checkbox(&mut enabled,title.as_str())
+                defaults::compact_checkbox(ui, &mut enabled, default, title)
                     .on_hover_text(format!("{label} · {title}\nChanges the display for this recording only."))
                     .changed()
             }).inner {
@@ -136,6 +150,40 @@ pub(super) fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_default_restores_filtered_out_children_only_in_its_group() {
+        let kinds = Kinds::from([("a".into(), "Fire".into()), ("b".into(), "Ice".into())]);
+        let mut s = Settings::default();
+        s.hidden_types.insert("splash".into(), BTreeSet::from(["b".into()]));
+        s.hidden_types.insert("enemy".into(), BTreeSet::from(["other".into()]));
+        let ctx = egui::Context::default();
+        let frame = |s: &mut Settings, events| {
+            let mut changed = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                ui.set_width(180.);
+                changed |= row(
+                    ui, ("splash", &kinds), &mut s.hidden_types, &mut s.splash,
+                    "Splash magic", "", "fire", defaults::settings().splash,
+                );
+            });
+            out.textures_delta.clear();
+            (out, changed)
+        };
+        let (out, _) = frame(&mut s, vec![]);
+        // Fire is already visible. Only the partially hidden parent needs a reset.
+        let pos = out.shapes.iter().find_map(|shape| {
+            let egui::Shape::Text(t) = &shape.shape else { return None };
+            (t.galley.text() == "↺").then(|| t.visual_bounding_rect().center())
+        }).expect("partial group default");
+        let event = |pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut s, vec![egui::Event::PointerMoved(pos), event(true)]);
+        assert!(frame(&mut s, vec![event(false)]).1);
+        assert!(s.splash && !s.hidden_types.contains_key("splash"));
+        assert!(s.hidden_types["enemy"].contains("other"));
+    }
 
     #[test]
     fn an_off_group_can_enable_one_type_then_restore_or_clear_everything() {

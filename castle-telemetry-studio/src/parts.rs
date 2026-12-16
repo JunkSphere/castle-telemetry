@@ -185,6 +185,9 @@ impl Seek for PartsSource {
     }
 }
 pub fn open_source(path: &Path) -> Result<Box<dyn ReadSeek>> {
+    open_for_load(path, &crate::container::LoadControl::default())
+}
+pub(crate) fn open_for_load(path: &Path, load: &crate::container::LoadControl) -> Result<Box<dyn ReadSeek>> {
     if crate::container::sniff(path)? != *b"CCTPART1" {
         return Ok(Box::new(File::open(path)?));
     }
@@ -195,6 +198,7 @@ pub fn open_source(path: &Path) -> Result<Box<dyn ReadSeek>> {
         .unwrap_or(Path::new("."));
     let mut parts = vec![];
     for entry in fs::read_dir(parent)? {
+        load.check()?;
         let p = entry?.path();
         if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("cctpart") {
             continue;
@@ -230,6 +234,7 @@ pub fn open_source(path: &Path) -> Result<Box<dyn ReadSeek>> {
         let mut ph = Sha256::new();
         let mut remaining = p.length;
         while remaining > 0 {
+            load.check()?;
             let n = (remaining as usize).min(b.len());
             f.read_exact(&mut b[..n])?;
             ph.update(&b[..n]);

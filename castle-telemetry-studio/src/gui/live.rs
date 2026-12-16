@@ -69,7 +69,19 @@ impl App {
                                 }
                             }
                         });
-                    ui.checkbox(&mut self.settings.by_slot, "By slot");
+                    let default = defaults::settings().by_slot;
+                    let toggle = ui.checkbox(&mut self.settings.by_slot, "By slot");
+                    let reset = defaults::compact(
+                        ui,
+                        self.settings.by_slot != default,
+                        "Restore follow mode",
+                    );
+                    if reset {
+                        self.settings.by_slot = default;
+                    }
+                    if toggle.changed() || reset {
+                        self.settings.save();
+                    }
                 });
                 ui.separator();
                 let columns = if self.live.compare {
@@ -104,7 +116,7 @@ impl App {
                                     ui.label(field.caption()).on_hover_text(field.name());
                                     for a in &columns {
                                         ui.monospace(
-                                            a.cell(field)
+                                            a.readout(field).as_deref()
                                                 .map_or_else(|| "—".to_owned(), value_text),
                                         );
                                     }

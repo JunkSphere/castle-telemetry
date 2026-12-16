@@ -10,13 +10,60 @@ struct Target {
     uid: u64,
 }
 impl Target {
-    fn label(self) -> String {
-        if self.uid == 0 {
-            format!("{}{}", self.prefix, self.slot)
-        } else {
-            format!("{}{} #{}", self.prefix, self.slot, self.uid)
-        }
+    fn from_record(v: &Value) -> Option<Self> {
+        if v["event"] != "entity" { return None; }
+        let prefix = match v["role"].as_str()? {
+            "player" => "P",
+            "ally" => "A",
+            "enemy" => "E",
+            _ => return None,
+        };
+        Some(Self { prefix, slot: v["slot"].as_u64()?, uid: v["uid"].as_u64().unwrap_or(0) })
     }
+
+    fn label(self, records: &[Value]) -> String {
+        let mut label = format!("{}{}", self.prefix, self.slot);
+        if self.prefix == "P" && let Some(name) = player_name(records, self.slot) {
+            label.push_str(&format!(" · {name}"));
+        }
+        if self.uid != 0 {
+            label.push_str(&format!(" #{}", self.uid));
+        }
+        label
+    }
+}
+
+/// Only identify a player using a name and a unique slot from this same tick.
+pub fn player_name(records: &[Value], slot: u64) -> Option<String> {
+    let name = crate::names::at(records, slot)?;
+    let players = records.iter().filter(|v| {
+        v["event"] == "entity" && v["role"] == "player" && v["slot"] == slot
+    });
+    (players.take(2).count() == 1).then_some(name)
+}
+
+/// Resolve other object-valued fields using the same evidence as prey.
+/// Numeric properties might be scores, depths or indices. Never treat them as IDs.
+pub fn reference_label(records: &[Value], cell: &Value) -> Option<String> {
+    if cell["status"] != "ok" { return None; }
+    let uid = cell["uid"].as_u64().filter(|n| *n != 0);
+    let h = handle(cell);
+    if h.is_none() && (cell.get("object").is_some() || uid.is_none()) {
+        return None;
+    }
+    let mut matches = records.iter().filter_map(|v| {
+        let t = Target::from_record(v)?;
+        let ok = match h {
+            Some(key) => handle(v) == Some(key),
+            None => Some(t.uid) == uid,
+        };
+        ok.then_some(t)
+    });
+    let target = matches.next()?;
+    if matches.next().is_some() || uid.is_some_and(|id| id != target.uid) {
+        return None;
+    }
+    Some(target.label(records))
 }
 fn truth(cell: &Value) -> Option<bool> {
     if cell["status"] != "ok" {
@@ -31,7 +78,7 @@ fn handle(v: &Value) -> Option<(&str, u64)> {
     if address.is_empty() || address == "0x00000000" || address.len() > 32 {
         return None;
     }
-    Some((address, v["allocation_cookie"].as_u64()?))
+    Some((address, v["allocation_cookie"].as_u64().filter(|n| *n != 0)?))
 }
 fn priority_role(n: f64) -> Option<&'static str> {
     if n.fract() != 0. || n < 1. {
@@ -84,19 +131,7 @@ pub(crate) fn resolve(records: &mut [Value]) {
                     truth(&p["boss_meter"]) == Some(true) || truth(&p["boss"]) == Some(true),
                 );
             }
-            if v["event"] != "entity" {
-                continue;
-            }
-            let prefix = match v["role"].as_str() {
-                Some("player") => "P",
-                Some("ally") => "A",
-                Some("enemy") => "E",
-                _ => continue,
-            };
-            let Some(slot) = v["slot"].as_u64() else {
-                continue;
-            };
-            let t = Target { prefix, slot, uid };
+            let Some(t) = Target::from_record(v) else { continue };
             if uid != 0 {
                 uids.entry(uid).and_modify(|a| *a = None).or_insert(Some(t));
             }
@@ -136,7 +171,7 @@ pub(crate) fn resolve(records: &mut [Value]) {
                 None
             };
             let prey = if let Some(t) = target {
-                Some(t.label())
+                Some(t.label(records))
             } else if cell["status"] != "ok" {
                 None
             } else if cell["type"] == 0x8000_0000u32 || cell["value"] == false || cell["value"] == 0
@@ -179,6 +214,29 @@ mod tests {
             "prey":{"status":"ok","object":format!("0x{prey:08x}"),"allocation_cookie":prey+100}});
         v
     }
+    #[test]
+    fn names_follow_only_unique_player_references_from_this_tick() {
+        let mut records = vec![
+            actor("player", 12, 2), e(5, 12, 1), actor("player", 13, 1),
+            json!({"event":"player_name","slot":1,"name":"Another","string_status":1}),
+            json!({"event":"player_name","slot":2,"source":"hud","name":"RenÃ© (2)","string_status":1}),
+        ];
+        let mut cell = records[1]["properties"]["prey"].clone();
+        resolve(&mut records);
+        assert_eq!(records[1]["prey_target"], "P2 · René #12");
+        assert_eq!(records[1]["properties"]["prey"], cell);
+        assert_eq!(reference_label(&records, &cell).as_deref(), Some("P2 · René #12"));
+        assert!(reference_label(&records, &json!({"status":"ok","value":2})).is_none());
+        cell["allocation_cookie"] = 0.into();
+        assert!(reference_label(&records, &cell).is_none());
+        cell["allocation_cookie"] = 112.into();
+        records.push(actor("player", 14, 2));
+        assert_eq!(reference_label(&records, &cell).as_deref(), Some("P2 #12"));
+        records.push(records[0].clone());
+        assert!(reference_label(&records, &cell).is_none());
+        assert!(reference_label(&[], &cell).is_none());
+    }
+
     #[test]
     fn independent_targets_use_observed_priority_even_out_of_order() {
         let mut records = vec![

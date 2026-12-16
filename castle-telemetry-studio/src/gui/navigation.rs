@@ -210,15 +210,12 @@ impl App {
                         {
                             self.settings.save()
                         }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("Reset to 19 MB").clicked() {
+                        if defaults::button(ui, self.settings.limit != parts::DEFAULT_LIMIT, "Restore 19 MB per part") {
                             self.settings.limit = parts::DEFAULT_LIMIT;
                             self.settings.save()
                         }
-                        ui.weak("Includes headers");
                     });
-                    ui.weak("All parts are needed to open the recording.");
+                    ui.weak("Includes headers. All parts are needed to open the recording.");
                 });
                 self.resource_menu(ui);
                 ui.separator();
@@ -462,6 +459,22 @@ impl App {
         }
     }
     pub(super) fn home(&mut self, ui: &mut egui::Ui) {
+        if self.busy && self.load.active() {
+            let height = ui.available_height();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add_space((height * 0.5 - 120.).max(4.));
+                ui.vertical_centered(|ui| {
+                    if height >= 280. {
+                        ui.image((self.home_icon.id(), Vec2::splat(56.)));
+                        ui.add_space(8.);
+                    }
+                    ui.heading(if self.caching_art { "Preparing artwork" } else { "Opening recording" });
+                    self.loading_progress(ui);
+                });
+            });
+            return;
+        }
         let top = (ui.available_height() * 0.5 - 121.).max(8.);
         ui.add_space(top);
         ui.vertical_centered(|ui| {

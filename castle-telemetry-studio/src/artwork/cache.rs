@@ -2,7 +2,7 @@
 use super::Report;
 use crate::{
     assets::{self, Catalog, Linked},
-    container::{Container, Writer, hex},
+    container::{Container, LoadControl, Writer, hex},
 };
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -123,9 +123,12 @@ fn read(path: &Path, key: &str) -> Result<(Catalog, Report)> {
 }
 
 // Bound temporary writes too, including the final manifest length patch.
-struct Limited<'a>(&'a mut File, u64);
+struct Limited<'a>(&'a mut File, u64, &'a LoadControl);
 impl Write for Limited<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.2.cancelled() {
+            return Err(io::Error::other("Loading cancelled"));
+        }
         if data.len() as u64 > self.1 {
             return Err(io::Error::other("Artwork exceeds the cache budget"));
         }
@@ -139,7 +142,7 @@ impl Seek for Limited<'_> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> { self.0.seek(pos) }
 }
 
-fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report) -> Result<()> {
+fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report, load: &LoadControl) -> Result<()> {
     let dir = path.parent().context("Missing cache directory")?;
     let header = serde_json::to_vec(&(key, &catalog.linked, report))?;
     ensure!(header.len() as u64 <= HEADER_LIMIT, "Cache header is too large");
@@ -154,11 +157,12 @@ fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report) -> Result<()
     assets::room(dir, BUDGET)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     {
-        let mut writer = Writer::with_assets(BufWriter::new(Limited(temp.as_file_mut(), BUDGET)))?;
+        let mut writer = Writer::with_assets(BufWriter::new(Limited(temp.as_file_mut(), BUDGET, load)))?;
         writer.frame(1, &header)?;
         catalog.write_cache(&mut writer)?;
         writer.finish()?;
     }
+    load.check()?;
     temp.persist(path)?;
     prune(dir, BUDGET)?;
     Ok(())
@@ -191,11 +195,14 @@ pub fn load(
         progress("Loaded cached artwork");
         return Ok(result);
     }
+    c.load.check()?;
     let mut result = super::from_packs(c, &mut progress)?;
+    c.load.check()?;
     if let Some((path, id)) = entry {
         progress("Caching artwork for next time…");
         // Cache unavailability must never prevent a session from opening.
-        if let Err(e) = save(&path, &id, &result.0, &result.1) {
+        if let Err(e) = save(&path, &id, &result.0, &result.1, &c.load) {
+            c.load.check()?;
             result.1.details.push(format!("Artwork loaded but could not be cached. {e:#}"));
         } else {
             result.1.details.push("Saved the artwork to the local cache.".into());
@@ -247,7 +254,7 @@ mod tests {
         };
         let catalog = Catalog::generated(manifest, blobs, linked)?;
         let report = Report { images: 1, ..Default::default() };
-        save(&path, &id, &catalog, &report)?;
+        save(&path, &id, &catalog, &report, &LoadControl::default())?;
         assert!(read(&path, "different recording").is_err());
         let (hit, report) = read(&path, &id)?;
         assert_eq!(report.images, 1);
@@ -259,7 +266,7 @@ mod tests {
         assert_eq!(original.lengths[2], 0);
         assert_eq!(original.read_stream(0, 0, 14)?, b"first gameplay");
 
-        save(&path, &id, &catalog, &report)?;
+        save(&path, &id, &catalog, &report, &LoadControl::default())?;
         let mut corrupt = fs::read(&path)?;
         let last_payload = corrupt.len() - 33;
         corrupt[last_payload] ^= 1;

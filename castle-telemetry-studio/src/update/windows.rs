@@ -166,7 +166,7 @@ pub(super) fn game_closed() -> Result<()> {
             ensure!(
                 name != "castle.exe"
                     && !(name.starts_with("castle-telemetry-art") && name.ends_with(".exe")),
-                "Close Castle Crashers and let the artwork helper finish before updating."
+                "Close Castle Crashers and wait for the game helper to exit before installing."
             );
             if Process32NextW(list, &mut entry) == 0 {
                 ensure!(

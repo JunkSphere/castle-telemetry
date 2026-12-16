@@ -69,7 +69,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     ui.push_id(key, |ui| {
         ui.horizontal_wrapped(|ui| {
             reset = ui
-                .add_enabled(value != default, egui::Button::new("Reset").small())
+                .add_enabled(value != default, egui::Button::new("Default").small())
                 .on_hover_text(format!(
                     "Restore {key}={default} in this draft. Other rules stay unchanged."
                 ))

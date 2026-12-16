@@ -279,12 +279,17 @@ fn set_audible(muted: &mut BTreeSet<String>, c: &Cue, enabled: bool) {
     }
 }
 fn sound_switch(ui: &mut egui::Ui, muted: &mut BTreeSet<String>, c: &Cue) {
-    let mut enabled = identified(c) && !muted.contains(&c.id);
-    if ui.add_enabled(identified(c),egui::Checkbox::new(&mut enabled,""))
-          .on_hover_text("Include this sound in playback for every recording. Preview once works even when muted.")
-          .on_disabled_hover_text("No matching audio reference was recorded.")
-          .changed() {
-        set_audible(muted,c,enabled);
+    let available = identified(c);
+    let mut enabled = available && !muted.contains(&c.id);
+    if ui.add_enabled(available, egui::Checkbox::new(&mut enabled, ""))
+        .on_hover_text("Include this sound in playback for every recording. Preview once works even when muted.")
+        .on_disabled_hover_text("No matching audio reference was recorded.")
+        .changed()
+    {
+        set_audible(muted, c, enabled);
+    }
+    if defaults::compact(ui, available && !enabled, "Unmute this sound in every recording.") {
+        set_audible(muted, c, true);
     }
 }
 fn all_switch<'a>(
@@ -348,41 +353,74 @@ impl App {
     }
 
     fn sound_controls(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let d = defaults::settings();
+        let width = ui.available_width();
+        let checkbox = if compact && width < 225. {
+            defaults::compact_checkbox
+        } else {
+            defaults::checkbox
+        };
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .checkbox(&mut self.settings.play_sounds, "Sound playback")
-                .changed()
+            if checkbox(
+                ui,
+                &mut self.settings.play_sounds,
+                d.play_sounds,
+                "Sound playback",
+            ).changed()
             {
                 self.audio.stop();
                 self.audio.bank = None;
                 self.audio.disabled = false;
                 self.audio.notice.clear();
             }
-            ui.add(
-                egui::Slider::new(&mut self.settings.audio_gain, 0.0..=1.0)
-                    .text("Volume")
-                    .fixed_decimals(2),
-            );
+            if ui.available_rect_before_wrap().width() < 258. {
+                ui.end_row();
+            }
+            ui.horizontal(|ui| {
+                if compact {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.spacing_mut().slider_width = (width - 148.).clamp(28., 100.);
+                }
+                ui.add(
+                    egui::Slider::new(&mut self.settings.audio_gain, 0.0..=1.0)
+                        .text("Volume")
+                        .fixed_decimals(2),
+                );
+                if defaults::button(
+                    ui,
+                    self.settings.audio_gain != d.audio_gain,
+                    format!("Restore volume to {:.0}%.", d.audio_gain * 100.),
+                ) {
+                    self.settings.audio_gain = d.audio_gain;
+                }
+            });
             if ui.button("Stop sounds").clicked() {
                 self.audio.stop();
                 self.playing = false;
             }
-            if ui
-                .add_enabled(
-                    !self.settings.muted_sounds.is_empty(),
-                    egui::Button::new("Reset mutes"),
-                )
-                .on_hover_text("Unmute every saved sound, including sounds outside this list.")
-                .clicked()
-            {
-                self.settings.muted_sounds.clear();
+            if ui.available_rect_before_wrap().width() < 180. {
+                ui.end_row();
             }
+            ui.horizontal(|ui| {
+                ui.small(format!("Muted sounds ({})", self.settings.muted_sounds.len()));
+                if defaults::button(
+                    ui,
+                    self.settings.muted_sounds != d.muted_sounds,
+                    "Unmute every saved sound, including sounds outside this list.",
+                ) {
+                    self.settings.muted_sounds.clone_from(&d.muted_sounds);
+                }
+            });
         });
         if let Some(d) = &self.audio.output {
             d.pump(self.settings.audio_gain, self.audio.rate.unwrap_or(1.))
         }
-        ui.checkbox(&mut self.settings.match_sound_speed, "Match speed and pitch")
-            .on_hover_text("Music and effects slow down and sound lower, or speed up and sound higher. Previews stay at 1×.");
+        checkbox(
+            ui,
+            &mut self.settings.match_sound_speed,
+            d.match_sound_speed,
+            "Match speed and pitch",
+        ).on_hover_text("Music and effects slow down and sound lower, or speed up and sound higher. Previews stay at 1×.");
         if self.settings.play_sounds && self.settings.match_sound_speed {
             ui.weak(format!("Music and effects play at {}× with pitch changes.", self.speed));
         } else if self.settings.play_sounds && self.speed > 1. {
@@ -939,9 +977,16 @@ impl App {
         let mut stop_preview = false;
         let mut jump = None;
         let next_row = list.navigate(&visible, step);
-        if ui.checkbox(&mut self.settings.sound_key_preview,"Preview on ↑ / ↓")
-           .on_hover_text("While paused, select a row and use Up or Down to hear the next sound. The Art list navigation keys also apply here.")
-           .changed() && list.selected.is_some(){ list.focused=true; }
+        if defaults::checkbox(
+            ui,
+            &mut self.settings.sound_key_preview,
+            defaults::settings().sound_key_preview,
+            "Preview on ↑ / ↓",
+        )
+        .on_hover_text("While paused, select a row and use Up or Down to hear the next sound. The Art list navigation keys also apply here.")
+        .changed() && list.selected.is_some() {
+            list.focused = true;
+        }
         if let Some(i) = list.selected
             && let Some(r) = list.rows.get(i)
             && visible.iter().any(|v| v.0 == i)
@@ -1112,6 +1157,41 @@ mod mute_tests {
             "attached": true,
             "sound_object": "0x4321"
         }))
+    }
+
+    #[test]
+    fn resetting_one_muted_sound_keeps_the_other_assets_muted() {
+        let ctx = egui::Context::default();
+        let a = cue('a', "start");
+        let b = cue('b', "start");
+        let mut muted = BTreeSet::from([a.id.clone(), b.id.clone()]);
+        let frame = |muted: &mut BTreeSet<String>, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput { events, ..Default::default() },
+                |ui| {
+                    ui.horizontal(|ui| sound_switch(ui, muted, &a));
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let out = frame(&mut muted, vec![]);
+        let pos = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "↺" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).unwrap();
+        for pressed in [true, false] {
+            frame(&mut muted, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert_eq!(muted, BTreeSet::from([b.id]));
     }
 
     #[test]

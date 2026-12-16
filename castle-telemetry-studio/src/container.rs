@@ -6,7 +6,7 @@ use std::{
     io::{self, BufWriter},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicU8, Ordering}},
 };
 pub const CHUNK: usize = 256 * 1024;
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -27,7 +27,39 @@ pub struct Frame {
     codec: u32,
     crc: u32,
 }
+/// Each tab has a single reader. Only open and cache operations are
+/// cancellable. Ending a job and accepting Cancel are mutually exclusive.
+#[derive(Clone, Default)]
+pub struct LoadControl(Arc<AtomicU8>);
+impl LoadControl {
+    const IDLE: u8 = 0;
+    const RUNNING: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    pub fn begin(&self) -> bool {
+        self.0.compare_exchange(Self::IDLE, Self::RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+    pub fn cancel(&self) -> bool {
+        self.0.compare_exchange(Self::RUNNING, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+    pub fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire) != Self::IDLE
+    }
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::CANCELLED
+    }
+    /// Called on the reader before committing any session or artwork changes.
+    pub fn finish(&self) -> bool {
+        self.0.swap(Self::IDLE, Ordering::AcqRel) != Self::CANCELLED
+    }
+    pub fn check(&self) -> Result<()> {
+        ensure!(!self.cancelled(), "Loading cancelled");
+        Ok(())
+    }
+}
+
 pub struct Container {
+    pub load: LoadControl,
     source: Box<dyn ReadSeek>,
     pub frames: Vec<Frame>,
     streams: [Vec<usize>; 3],
@@ -48,6 +80,7 @@ impl Container {
         let mut block = vec![0; CHUNK];
         self.source.rewind()?;
         while left > 0 {
+            self.load.check()?;
             let n = left.min(CHUNK as u64) as usize;
             self.source.read_exact(&mut block[..n])?;
             hash.update(&block[..n]);
@@ -70,16 +103,20 @@ impl Container {
         )
     }
     pub fn open(path: &Path) -> Result<Self> {
-        Self::from_source(crate::parts::open_source(path)?)
+        Self::open_with_load(path, &LoadControl::default())
+    }
+    pub fn open_with_load(path: &Path, load: &LoadControl) -> Result<Self> {
+        load.check()?;
+        Self::scan(crate::parts::open_for_load(path, load)?, false, load.clone())
     }
     pub fn from_source(source: Box<dyn ReadSeek>) -> Result<Self> {
-        Self::scan(source, false)
+        Self::scan(source, false, LoadControl::default())
     }
     /// Recovery alone is allowed to use the verified prefix after damage.
     pub(crate) fn verified_prefix(path: &Path) -> Result<Self> {
-        Self::scan(crate::parts::open_source(path)?, true)
+        Self::scan(crate::parts::open_source(path)?, true, LoadControl::default())
     }
-    fn scan(mut source: Box<dyn ReadSeek>, salvage: bool) -> Result<Self> {
+    fn scan(mut source: Box<dyn ReadSeek>, salvage: bool, load: LoadControl) -> Result<Self> {
         let size = source.seek(SeekFrom::End(0))?;
         source.seek(SeekFrom::Start(0))?;
         let mut h = [0u8; 16];
@@ -93,6 +130,7 @@ impl Container {
             "Unsupported telemetry container"
         );
         let mut this = Self {
+            load,
             source,
             frames: vec![],
             streams: [vec![], vec![], vec![]],
@@ -106,6 +144,7 @@ impl Container {
         let mut seq = 1;
         let headers: Result<()> = (|| {
             while offset < size {
+                this.load.check()?;
                 if size - offset < 32 {
                     this.warnings
                         .push("Partial final frame header discarded".into());
@@ -203,6 +242,7 @@ impl Container {
         Ok(this)
     }
     pub(crate) fn packet(&mut self, id: usize) -> Result<Packet> {
+        self.load.check()?;
         let f = &self.frames[id];
         self.source.seek(SeekFrom::Start(f.offset))?;
         let mut packed = vec![0; f.stored];
@@ -390,9 +430,13 @@ impl<W: Write> Writer<W> {
         self.output.write_all(data)?;
         Ok(())
     }
-    pub fn stream(&mut self, stream: u32, mut input: impl Read) -> Result<()> {
+    pub fn stream(&mut self, stream: u32, input: impl Read) -> Result<()> {
+        self.stream_for_load(stream, input, &LoadControl::default())
+    }
+    fn stream_for_load(&mut self, stream: u32, mut input: impl Read, load: &LoadControl) -> Result<()> {
         let mut b = vec![0; CHUNK];
         loop {
+            load.check()?;
             let mut n = 0;
             while n < b.len() {
                 let x = input.read(&mut b[n..])?;
@@ -417,6 +461,9 @@ impl<W: Write> Writer<W> {
     }
 }
 pub fn convert(json: &Path, rng: Option<&Path>, output: &Path) -> Result<()> {
+    convert_for_load(json, rng, output, &LoadControl::default())
+}
+pub fn convert_for_load(json: &Path, rng: Option<&Path>, output: &Path, load: &LoadControl) -> Result<()> {
     // Check pairing before creating any output. We never silently combine unrelated sessions.
     let mut line = String::new();
     {
@@ -460,9 +507,9 @@ pub fn convert(json: &Path, rng: Option<&Path>, output: &Path) -> Result<()> {
         .context("Output already exists or cannot be created")?;
     let result = (|| {
         let mut w = Writer::new(std::io::BufWriter::new(output_file))?;
-        w.stream(1, File::open(json)?)?;
+        w.stream_for_load(1, File::open(json)?, load)?;
         if let Some(p) = rng {
-            w.stream(2, File::open(p)?)?;
+            w.stream_for_load(2, File::open(p)?, load)?;
         }
         w.finish()?;
         Ok(())

@@ -753,6 +753,7 @@ impl Index {
         progress: &mut impl FnMut(&str),
     ) {
         for (stem, instances) in &std::mem::take(&mut self.placed) {
+            if b.load.cancelled() { return; }
             progress(&format!("Checking {stem} character instances…"));
             let result = guard(|| {
                 let (bytes, _) = self.read(data, stem, automatic)?;
@@ -1013,6 +1014,7 @@ impl Index {
             }
         }
         for (stem, ids) in &self.external {
+            if b.load.cancelled() { return; }
             progress(&format!("Preparing {stem}…"));
             let result = guard(|| {
                 let (bytes, info) = self.read(data, stem, automatic)?;
@@ -1070,6 +1072,7 @@ impl Index {
         let mut poses = BTreeMap::new();
         let mut issues = BTreeSet::new();
         for stem in ["player", "player_new"] {
+            if b.load.cancelled() { return; }
             if work.is_empty() {
                 break;
             }
@@ -1105,6 +1108,7 @@ impl Index {
                 let start = b.manifest.sprites.len();
                 let mut attempts = 0;
                 work.retain(|(human, _)| {
+                    if b.load.cancelled() { return true; }
                     let o = human.outfit;
                     if !poses.contains_key(&o) {
                         if attempts % 8 == 0 {
@@ -1145,6 +1149,7 @@ impl Index {
                 let mut portraits = BTreeMap::new();
                 let start = b.manifest.sprites.len();
                 work.retain(|(h, _)| {
+                    if b.load.cancelled() { return true; }
                     let key = h.outfit.helmet;
                     if let std::collections::btree_map::Entry::Vacant(entry) = portraits.entry(key)
                     {

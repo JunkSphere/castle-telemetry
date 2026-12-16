@@ -13,9 +13,23 @@ impl App {
         } else {
             egui::Panel::right("scene-art-library")
         };
+        // egui retains a dragged width separately on each side. Apply an
+        // explicit settings change once, then allow normal dragging again.
+        let width = self.settings.ui.art_width.min(max);
+        let id = ui.scope_id().with(("art-library-width", self.settings.ui.swap));
+        let changed = ui.data_mut(|data| {
+            if data.get_temp::<f32>(id) == Some(width) {
+                return false;
+            }
+            data.insert_temp(id, width);
+            true
+        });
+        let panel = if changed {
+            panel.exact_size(width)
+        } else {
+            panel.default_size(width).size_range(176. ..=max)
+        };
         let response = panel
-            .default_size(self.settings.ui.art_width.min(max))
-            .size_range(176. ..=max)
             .resizable(true)
             .show(ui, |parent| {
                 // PanelState remembers the outer size after the drag ends.
@@ -120,7 +134,7 @@ impl App {
                 self.world.objects(ui,w,&sample);
             }).response;
         let edge = if self.settings.ui.swap { response.rect.right() } else { response.rect.left() };
-        if ui.ctx().drag_stopped_id().is_some()
+        if !changed && ui.ctx().drag_stopped_id().is_some()
             && ui.input(|i| i.pointer.latest_pos().is_some_and(|p| (p.x - edge).abs() < 8.))
             && (self.settings.ui.art_width - response.rect.width()).abs() >= 0.5
         {
@@ -1025,6 +1039,30 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn library_width_default_overrides_each_sides_remembered_width() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.world.open = true;
+        for width in [217., preferences::Layout::default().art_width] {
+            app.settings.ui.art_width = width;
+            for swap in [false, true] {
+                app.settings.ui.swap = swap;
+                for _ in 0..2 {
+                    let _ = ctx.run_ui(egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 720.))),
+                        ..Default::default()
+                    }, |ui| {
+                        let before = ui.available_width();
+                        app.art_panel(ui);
+                        let used = before - ui.available_width();
+                        assert!((used - width).abs() < 1., "Panel used {used} instead of {width}");
+                    });
+                }
+            }
+        }
+    }
+
     #[test]
     fn hud_selects_the_stage_sprite_and_sky_stays_in_level_art() {
         let placement = |id: u16, depth: u16, name: &str| -> artwork::Placement {

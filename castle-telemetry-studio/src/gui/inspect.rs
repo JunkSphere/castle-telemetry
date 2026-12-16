@@ -1,5 +1,5 @@
 use super::attributes::{Actor, Field, Identity, actors, health_fields, value_text};
-use super::{App, Settings, Work};
+use super::{App, Settings, Work, defaults};
 use castle_telemetry_studio::slots::{Role, Slot};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Vec2};
 use serde_json::Value;
@@ -70,12 +70,27 @@ impl Settings {
     }
 }
 
-fn pin_field(ui: &mut egui::Ui, field: &Field, pins: &mut BTreeSet<Field>, text: &str) -> bool {
+fn pin_field(ui: &mut egui::Ui, field: &Field, pins: &mut BTreeSet<Field>) -> bool {
+    let text = field.pin_name();
     let mut enabled = pins.contains(field);
-    let toggle = ui.checkbox(&mut enabled, text).on_hover_text(format!(
-        "Show {} on the map and in the table",
-        field.caption()
-    ));
+    let default = defaults::settings().attributes.contains(field);
+    let toggle = if ui.layout().main_dir == egui::Direction::LeftToRight {
+        // A short pin can share its row with the graph button and its value.
+        let mut toggle = ui.checkbox(&mut enabled, text);
+        if defaults::compact(ui, enabled != default, "Restore this field’s pin") {
+            enabled = default;
+            toggle.mark_changed();
+        }
+        toggle
+    } else {
+        defaults::compact_checkbox(ui, &mut enabled, default, text)
+    };
+    let toggle = toggle.on_hover_ui(|ui| {
+        ui.label(format!("Show {} on the map and in the table", field.caption()));
+        if let Some(hint) = field.pin_hint() {
+            ui.small(hint);
+        }
+    });
     if !toggle.changed() {
         return false;
     }
@@ -137,15 +152,100 @@ fn weapon_details(
     }
 }
 
-fn short_name(field: &Field) -> &str {
-    match field {
-        Field::Property(name) if name == "health" => "HP",
-        Field::Property(name) if name == "health_max" => "Max HP",
-        Field::Property(name) if name == "priority" => "Priority number",
-        Field::Record(name) if name == "ai_role" => "AI role",
-        Field::Record(name) if name == "prey_target" => "Current prey",
-        _ => field.name(),
+// Keep these pins available for older recordings and before a file opens.
+// Match complete field keys so a mod's property named ai_role remains distinct.
+static TARGET_PINS: std::sync::LazyLock<[Field; 3]> = std::sync::LazyLock::new(|| [
+    Field::Property("priority".into()),
+    Field::Record("ai_role".into()),
+    Field::Record("prey_target".into()),
+]);
+
+fn display_pins(
+    ui: &mut egui::Ui,
+    search: &str,
+    fields: &[Field],
+    reference: &[Field],
+    pins: &mut BTreeSet<Field>,
+    has_log: bool,
+) -> bool {
+    let search = search.trim();
+    let include = |f: &&Field| !TARGET_PINS.contains(f) && f.matches_search(search);
+    let visible: Vec<_> = TARGET_PINS.iter().filter(|f| f.matches_search(search))
+        .chain(fields.iter().filter(include))
+        .collect();
+    let absent: Vec<_> = reference.iter().filter(include).collect();
+    if visible.is_empty() && absent.is_empty() {
+        return false;
     }
+    ui.separator();
+    ui.strong("Label and table values");
+    let mut changed = false;
+    let searching = !search.is_empty();
+    if !searching {
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("HP only").clicked() {
+                *pins = health_fields();
+                changed = true;
+            }
+            if ui.small_button("Clear").clicked() {
+                pins.clear();
+                changed = true;
+            }
+        });
+        if !has_log {
+            ui.weak("Open a recording for measured values.");
+        }
+    }
+    let mut section = |group: &str, title: &str, rows: &[&Field]| {
+        let mut header = egui::CollapsingHeader::new(RichText::new(title).strong())
+            .id_salt(("pin-group", group, searching))
+            .default_open(matches!(group, "Targeting" | "Vitals and position"));
+        if searching {
+            header = header.open(Some(true));
+        }
+        header.show(ui, |ui| {
+            match group {
+                "Vanilla reference" => {
+                    ui.weak("These fields are absent from this recording. Pin them for a future run.");
+                }
+                "Additional fields in this log" => {
+                    ui.weak("These fields come from the recording and are outside the Vanilla reference.");
+                }
+                _ => {}
+            }
+            for &field in rows {
+                changed |= ui.push_id(field, |ui| pin_field(ui, field, pins)).inner;
+            }
+        });
+    };
+    for rows in visible.chunk_by(|a, b| a.group() == b.group()) {
+        let group = rows[0].group();
+        section(group, group, rows);
+    }
+    if !absent.is_empty() {
+        section("Vanilla reference", &format!("Vanilla reference · {} absent", absent.len()), &absent);
+    }
+    changed
+}
+
+fn height_readout(actor: Actor<'_>) -> Option<String> {
+    if actor.role() == "projectile" {
+        return actor.height().map(|h| format!("Flight height {h}"));
+    }
+    if actor.world_object() {
+        return None;
+    }
+    let v = actor.record;
+    let raw = v["properties"].get("body_y")
+        .filter(|cell| !cell.is_null())
+        .map_or_else(|| "—".to_owned(), value_text);
+    let height = if actor.height().is_some() || v["body_offset_y"].as_f64().is_some() {
+        let dy = super::lift(v, true)[1];
+        if dy == 0. { "0".into() } else { (-dy).to_string() }
+    } else {
+        "—".into()
+    };
+    Some(format!("Visual height {height}   body_y {raw}"))
 }
 
 fn display_value(
@@ -231,45 +331,14 @@ impl App {
                     .id_salt("display-options")
                     .show(ui, |ui| {
                         let mut changed = self.display_controls(ui);
-                        let search=self.attribute_search.trim().to_lowercase();
-                        for (field,label) in [(Field::Property("priority".into()),"Priority number"),(Field::Record("ai_role".into()),"AI role"),(Field::Record("prey_target".into()),"Current prey")]{
-                            if field.matches_search(&search){changed|=pin_field(ui,&field,&mut self.settings.attributes,label);}
-                        }
-                        ui.separator();
-                        if search.is_empty(){
-                        ui.strong("Label and table values");
-                        ui.horizontal(|ui| {
-                            if ui.small_button("HP only").clicked() {self.settings.attributes = health_fields();changed = true;}
-                            if ui.small_button("Clear").clicked() {self.settings.attributes.clear();changed = true;}
-                        });}
-                        let absent=self.reference_fields.iter().filter(|f|f.matches_search(&search)).count();
-                        let mut matches=0;
-                        let mut group="";
-                        for field in &self.attribute_list {
-                            if !field.matches_search(&search)||matches!(field.name(),"priority"|"ai_role"|"prey_target"){continue;}
-                            matches+=1;
-                            if group!=field.group(){
-                                group=field.group();
-                                ui.separator();
-                                ui.strong(group).on_hover_text("Additional fields are present in this file and outside the vanilla reference. Their origin may be a mod or another runtime component.");
-                            }
-                            ui.push_id(("matched",field),|ui|changed|=pin_field(ui,field,&mut self.settings.attributes,short_name(field)));
-                        }
-                        if matches==0 && search.is_empty(){
-                            ui.weak(if self.info.is_none(){"Open a recording for measured values."}else{"No recorded fields match."});
-                        }
-                        if absent>0{
-                            ui.separator();
-                            let title=format!("Vanilla reference · {absent} absent");
-                            let mut header=egui::CollapsingHeader::new(title).id_salt("vanilla-reference");
-                            if !search.is_empty(){header=header.open(Some(true));}
-                            header.show(ui,|ui|{
-                                ui.weak("Script names with no measured values here. Pin for a future run.");
-                                for field in self.reference_fields.iter().filter(|f|f.matches_search(&search)){
-                                    changed|=pin_field(ui,field,&mut self.settings.attributes,short_name(field));
-                                }
-                            });
-                        }
+                        changed |= display_pins(
+                            ui,
+                            &self.attribute_search,
+                            &self.attribute_list,
+                            &self.reference_fields,
+                            &mut self.settings.attributes,
+                            self.info.is_some(),
+                        );
                         if changed {
                             self.settings.save();
                         }
@@ -313,6 +382,11 @@ impl App {
                     .on_hover_text("Follow this role and slot through changes of occupant.")
                     .changed();
             });
+            let default = defaults::settings().by_slot;
+            if defaults::compact(ui, self.settings.by_slot != default, "Restore follow mode") {
+                self.settings.by_slot = default;
+                changed = true;
+            }
             clear = ui.small_button("Clear").clicked();
         });
         if clear {
@@ -341,12 +415,11 @@ impl App {
             if !pose.is_empty() {
                 ui.monospace(pose);
             }
-            if let Some(height) = a.height() {
-                let raw = if height == 0. { 0. } else { -height };
-                ui.colored_label(Color32::from_rgb(97,234,215),if a.role()=="projectile" {format!("Flight height {height}")} else {format!("Height {height}   body_y {raw}")})
-                    .on_hover_text("Signed body_y is relative to ground. Negative values place a character above it.");
+            if let Some(text) = height_readout(a) {
+                ui.colored_label(Color32::from_rgb(97, 234, 215), text)
+                    .on_hover_text("Visual height uses the sprite offset and scale with body height enabled. body_y is the signed physics value from the recording. A dash means unavailable.");
                 if let Some(y) = a.record["body_offset_y"].as_f64()
-                    && (y - raw).abs() > 0.0001
+                    && Some(y) != super::session::property(a.record, "body_y")
                 {
                     ui.weak(format!("Body clip offset {y:.3}"));
                 }
@@ -486,12 +559,13 @@ impl App {
             });
             if let Some(run) = runs.previous {
                 if runs.current.is_some() {
-                    changed |= ui
-                        .checkbox(
-                            &mut self.settings.compare_slot,
-                            format!("Compare with #{} at tick {}", run.uid, run.last),
-                        )
-                        .changed();
+                    changed |= defaults::compact_checkbox(
+                        ui,
+                        &mut self.settings.compare_slot,
+                        defaults::settings().compare_slot,
+                        &format!("Compare with #{} at tick {}", run.uid, run.last),
+                    )
+                    .changed();
                     if self.settings.compare_slot {
                         if let Some((_, _, reference)) = self
                             .reference
@@ -563,7 +637,11 @@ impl App {
                         if cell.is_none() && prior.is_none() {
                             continue;
                         }
-                        let (text, equal) = display_value(cell, prior, comparison.is_some());
+                        let (text, equal) = display_value(
+                            a.readout(field).as_deref(),
+                            comparison.and_then(|old| old.readout(field)).as_deref(),
+                            comparison.is_some(),
+                        );
                         if self.equal_only && comparison.is_some() && !equal {
                             continue;
                         }
@@ -576,7 +654,7 @@ impl App {
                         if field.is_health() {
                             value = value.size(16.).strong().color(color(a));
                         }
-                        let name = short_name(field);
+                        let name = field.pin_name();
                         let render_value = |ui: &mut egui::Ui| {
                             if cell.and_then(super::graphs::numeric).is_some()
                                 && ui
@@ -602,15 +680,16 @@ impl App {
                                     }
                                 });
                         };
-                        if (name.chars().count() + text.chars().count()) as f32 * 9. + 45.
-                            > ui.available_width()
-                        {
-                            changed |= pin_field(ui, field, &mut self.settings.attributes, name);
+                        // Keep space for the reset even before a pin changes, so
+                        // toggling it can't shift the value onto another line.
+                        let text_width = (name.chars().count() + text.chars().count()) as f32 * 9.;
+                        if text_width + 45. + 32. > ui.available_width() {
+                            changed |= pin_field(ui, field, &mut self.settings.attributes);
                             render_value(ui);
                         } else {
                             ui.horizontal(|ui| {
                                 changed |=
-                                    pin_field(ui, field, &mut self.settings.attributes, name);
+                                    pin_field(ui, field, &mut self.settings.attributes);
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     render_value,
@@ -777,7 +856,7 @@ fn draw_table(
                                 continue;
                             }
                             let cell = actor.cell(field);
-                            let text = cell.map(value_text).unwrap_or_else(|| "—".into());
+                            let text = actor.readout(field).as_deref().map(value_text).unwrap_or_else(|| "—".into());
                             let ink = if cell.is_none() {
                                 Color32::GRAY
                             } else if field.is_health() {
@@ -833,8 +912,48 @@ fn cell_text(ui: &egui::Ui, origin: egui::Pos2, width: f32, text: &str, ink: Col
 
 #[cfg(test)]
 mod tests {
-    use super::display_value;
+    use super::*;
+    use castle_telemetry_studio::session::Detail;
     use serde_json::json;
+
+    #[test]
+    fn visual_fall_height_does_not_replace_the_captured_body_y() {
+        let mut d = Detail {
+            context: 1, tick: 5, rng: vec![], state: None, state_phase: String::new(),
+            records: vec![json!({"event":"entity","role":"enemy","child_frames":53,
+                "properties":{"body_y":{"status":"ok","value":-196.5}}})],
+        };
+        let read = |d: &Detail| height_readout(actors(d)[0]).unwrap();
+        assert_eq!(read(&d), "Visual height 0   body_y -196.5");
+        d.records[0]["properties"] = json!({});
+        assert_eq!(read(&d), "Visual height 0   body_y —");
+        d.records[0].as_object_mut().unwrap().remove("child_frames");
+        assert_eq!(read(&d), "Visual height —   body_y —");
+    }
+
+    #[test]
+    fn targeting_search_shows_each_pin_once_and_keeps_mod_properties() {
+        let ctx = egui::Context::default();
+        let mut fields = TARGET_PINS.to_vec();
+        fields.push(Field::Property("prey".into()));
+        fields.push(Field::Property("ai_role".into()));
+        let mut pins = BTreeSet::new();
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(240.);
+                display_pins(ui, "targeting", &fields, &[], &mut pins, true);
+            });
+            labels = out.shapes.iter().filter_map(|shape| {
+                let egui::Shape::Text(t) = &shape.shape else {return None};
+                Some(t.galley.text().to_owned())
+            }).collect();
+        }
+        for name in ["Targeting", "Priority number", "Current prey", "Prey reference (raw)", "AI role (derived)"] {
+            assert_eq!(labels.iter().filter(|s| s.as_str() == name).count(), 1, "{labels:?}");
+        }
+        assert_ne!(fields.last().unwrap().pin_name(), "AI role (derived)");
+    }
 
     #[test]
     fn compares_only_readable_values_and_preserves_both_sides() {

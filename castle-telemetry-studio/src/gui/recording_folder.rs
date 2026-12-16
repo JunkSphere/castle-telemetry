@@ -1,6 +1,6 @@
 //! Folder choices stay local to this computer, outside shareable profiles.
 //! Remember the recording itself only when reopening the previous file is enabled.
-use super::{Deserialize, PathBuf, Serialize, preferences, settings_path};
+use super::{Deserialize, PathBuf, Serialize, defaults, preferences, settings_path};
 use std::path::Path;
 
 const LOGS: &str = "telemetry-logs";
@@ -190,19 +190,12 @@ impl Opening {
         current: Option<&Path>,
     ) {
         let old = *self;
-        ui.checkbox(
+        defaults::checkbox(
+            ui,
             &mut self.reopen,
+            Self::default().reopen,
             "Reopen the previous recording when Studio starts",
         );
-        if ui
-            .add_enabled(
-                self.reopen != Self::default().reopen,
-                super::egui::Button::new("Reset reopen").small(),
-            )
-            .clicked()
-        {
-            self.reopen = Self::default().reopen;
-        }
         self.save_if_changed(old, ui, current);
     }
     pub(super) fn options(
@@ -215,17 +208,13 @@ impl Opening {
         if prompt {
             ui.strong("For future recordings");
         }
-        ui.checkbox(&mut self.artwork, "Use cached artwork when opening recordings");
+        defaults::checkbox(
+            ui,
+            &mut self.artwork,
+            Self::default().artwork,
+            "Use cached artwork when opening recordings",
+        );
         ui.small("Reopen cached recordings without a prompt. Open original skips artwork for that recording.");
-        if !prompt && ui
-            .add_enabled(
-                self.artwork != Self::default().artwork,
-                super::egui::Button::new("Reset artwork").small(),
-            )
-            .clicked()
-        {
-            self.artwork = Self::default().artwork;
-        }
         self.save_if_changed(old, ui, current);
     }
     fn save_if_changed(

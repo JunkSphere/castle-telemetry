@@ -578,3 +578,27 @@ fn rollback_restores_originals_in_reverse_when_a_name_is_reused() {
     assert_eq!(fs::read(&local.studio).unwrap(), b"old studio");
     assert_no_temporary_files(&plan.root);
 }
+
+#[test]
+fn startup_handoff_checks_file_and_game_pair_and_only_opens_the_update_dialog() {
+    use super::startup::prepare;
+    let temp = tempfile::tempdir().unwrap();
+    let install = install(temp.path());
+    let plugins = install.plugins.unwrap();
+    let (_, helper) = plugin_pair(&plugins).unwrap();
+    let (release, _) = fixture();
+    let path = install.studio.with_file_name("castle-telemetry-studio-v9.1.0.exe");
+    fs::write(&path, b"updated studio").unwrap();
+    let studio = prepare(path.clone(), &helper, &release).unwrap();
+    let cmd = studio.command().unwrap();
+    assert_eq!(cmd.get_program(), path.as_os_str());
+    assert_eq!(cmd.get_args().collect::<Vec<_>>(), [
+        std::ffi::OsStr::new("--no-reopen"), std::ffi::OsStr::new("--update-game-plugins"),
+        plugins.as_os_str()
+    ]);
+    assert!(prepare(install.studio, &helper, &release).is_err());
+    assert!(prepare(path.clone(), &plugins.join("unrelated.exe"), &release).is_err());
+    fs::write(&path, b"changed studio").unwrap();
+    assert!(studio.verified_file().is_err());
+    assert!(prepare(path, &helper, &release).is_err());
+}

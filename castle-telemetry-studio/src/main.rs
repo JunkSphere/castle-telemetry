@@ -22,6 +22,9 @@ struct Args {
     #[cfg(feature = "gui")]
     #[arg(long, hide = true)]
     no_reopen: bool,
+    #[cfg(feature = "gui")]
+    #[arg(long, hide = true, conflicts_with = "file")]
+    update_game_plugins: Option<PathBuf>,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -332,7 +335,7 @@ fn run() -> Result<()> {
         }
         None => {
             #[cfg(feature = "gui")]
-            return gui::run(args.file, args.no_reopen);
+            return gui::run(args.file, args.no_reopen, args.update_game_plugins);
             #[cfg(not(feature = "gui"))]
             anyhow::bail!("This build has CLI tools only. Use --help.");
         }
