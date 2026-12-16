@@ -1,0 +1,29 @@
+name: Publish reviewed Castle Telemetry 0.7.7 draft
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-reviewed.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.event.before == 'ca067541bff46042f077e0cb9689ebaa01096993'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify this draft and its updater before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release="repos/$GITHUB_REPOSITORY/releases/484134174"
+          gh api "$release" > draft.json
+          jq -e '.draft and (.prerelease == false) and .tag_name == "v0.7.7" and
+            .name == "Castle Telemetry 0.7.7" and .target_commitish == "ca067541bff46042f077e0cb9689ebaa01096993" and
+            (.assets | length) == 2 and
+            any(.assets[]; .name == "castle-telemetry-windows.zip" and .state == "uploaded" and .size == 1175141502 and .digest == "sha256:94a2856bd8a97678b6514c836d190a9d906b1e09e064b6b332a9a47d5e99be8c") and
+            any(.assets[]; .name == "castle-telemetry-update.json" and .state == "uploaded" and .id == 888098045 and .digest == "sha256:17565ba226556c4e0787a7127a8e1835977139c572a6697c28c7f6ebff7cb740")' draft.json
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/888098045" > update.json
+          echo '17565ba226556c4e0787a7127a8e1835977139c572a6697c28c7f6ebff7cb740  update.json' | sha256sum -c -
+          jq -e '.schema == 1 and .version == "0.7.7" and .zip_size == 1175141502 and .zip_sha256 == "94a2856bd8a97678b6514c836d190a9d906b1e09e064b6b332a9a47d5e99be8c"' update.json
+          gh api -X PATCH "$release" -F draft=false -f make_latest=true --jq '.html_url'
