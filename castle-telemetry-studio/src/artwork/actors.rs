@@ -170,7 +170,6 @@ pub(super) struct Index {
     lives: BTreeMap<Life, LifeInfo>,
     cosmetic_ids: [u32; 2],
     pub motion: motion::Index,
-    frost_candidates: BTreeSet<Life>,
     new_enemy: BTreeMap<Life, String>,
     active: BTreeMap<u32, Vec<Sample>>,
     humans: BTreeMap<Human, usize>,
@@ -583,9 +582,6 @@ impl Index {
                         .insert(id, s.motion.total);
                 }
             }
-            if name == "e_boss" && scene == Some("soulflylevel30") && s.motion.total == 7 {
-                self.frost_candidates.insert(id);
-            }
             if !human && let Some(mut stem) = external_name(name) {
                 // For numbered pool instances only strip the suffix when
                 // the exact asset is absent and its family is unambiguous.
@@ -652,12 +648,21 @@ impl Index {
                 .entry(alias.pak.into())
                 .or_default()
                 .insert(id);
-            self.sources
-                .entry(alias.pak.into())
-                .or_default()
-                .hashes
-                .insert(alias.pak_hash.into());
+            // Keep a verified alias strict when reading the actual movie, but
+            // never count its digest as an extra observation from the recorder.
+            let source = self.sources.entry(alias.pak.into()).or_default();
+            if source.hashes.is_empty() {
+                source.alias_only = true;
+                source.hashes.insert(alias.pak_hash.into());
+            }
             self.unknown.remove(&id);
+        }
+        // e_boss is an instance name. Once every use was resolved, a failed
+        // probe for eboss.pak must not block automatic folder artwork.
+        if self.external.get("eboss").is_some_and(BTreeSet::is_empty)
+            && self.sources.get("eboss").is_some_and(|t| t.unavailable && t.hashes.is_empty())
+        {
+            self.sources.remove("eboss");
         }
         self.external.retain(|_, ids| !ids.is_empty());
         // Only search a level movie whose identity was recorded at capture.
@@ -681,33 +686,6 @@ impl Index {
             );
             true
         });
-        // Both verified revisions of soulflylevel30 attach e_boss, then
-        // load efrost2. Never infer this alias from the scene name alone.
-        if !self.frost_candidates.is_empty()
-            && scenes.get("soulflylevel30").is_some_and(|v| {
-                v.hashes.len() == 1
-                    && [
-                        "82b76c9b4eb975dd644b29d60742ff94f70586db01d789cd5b7cd7775253f602",
-                        "72c2c08eb14d953d5ad4ab4644788c9f3576fc419e1acdbc43f3733863d1d3ad",
-                    ]
-                    .iter()
-                    .any(|&digest| v.hashes.contains(digest))
-            })
-        {
-            if let Some(ids) = self.external.get_mut("eboss") {
-                ids.retain(|id| !self.frost_candidates.contains(id));
-            }
-            self.external.retain(|_, ids| !ids.is_empty());
-            self.external
-                .entry("efrost2".into())
-                .or_default()
-                .extend(&self.frost_candidates);
-            self.sources
-                .entry("efrost2".into())
-                .or_default()
-                .hashes
-                .insert("3b6303430585cbb1baa75bd500f7e8c7f2f226a91971ca78a0397d541e5071fa".into());
-        }
         self.legacy_level5 = scenes.get("soulflylevel5").is_some_and(|v| {
             v.hashes.len() == 1
                 && v.hashes
@@ -737,6 +715,8 @@ impl Index {
         let (bytes, hash) = data.visual(stem, target, automatic)?;
         let verified = if target.substitute {
             "artwork preview, different PAK"
+        } else if target.alias_only {
+            "verified alias SHA-256"
         } else if target.hashes.contains(&hash) {
             "capture SHA-256"
         } else {

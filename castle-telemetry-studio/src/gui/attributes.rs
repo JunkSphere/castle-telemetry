@@ -487,7 +487,7 @@ impl<'a> Actor<'a> {
             Some("Barbarian Boss")
         } else if name == "e_warmach2" || id.starts_with("actor-ewarmach2-") {
             Some("War Machine")
-        } else if id.starts_with("actor-efrost2-") {
+        } else if id.starts_with("actor-efrost2-") || id.starts_with("actor-efrost-") {
             Some("Frost King")
         } else if ["boss_meter", "boss"]
             .iter()

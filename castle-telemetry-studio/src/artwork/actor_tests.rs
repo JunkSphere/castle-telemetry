@@ -119,6 +119,48 @@ fn direct_instance_name_and_explicit_family_cover_untraced_calls() {
     assert_eq!(idx.humans.len(), 1);
 }
 #[test]
+fn frost_king_requires_an_exact_level_and_actor_with_no_named_replacement() {
+    let scene = "soulflylevel30";
+    let level = "ae426275b1f8a51b25f3a63d28529e0946dc215b2ed657c49994c7bd163f9c6a";
+    let resolve = |hash: &str, conflict: Option<&str>| {
+        let mut idx = Index::default();
+        idx.sources.entry("eboss".into()).or_default().unavailable = true;
+        if let Some(name) = conflict {
+            idx.sources.entry(name.into()).or_default().hashes.insert("a".repeat(64));
+        }
+        for (uid, total) in [(11, 7), (12, 7), (13, 6)] {
+            feed(&mut idx, json!({"event":"appearance", "context":4, "uid":uid,
+                "properties":{"instance_name":ok("e_boss")}}));
+            let mut e = active("enemy", uid, uid);
+            e["frame"] = 4.into();
+            e["frames"] = total.into();
+            feed(&mut idx, e);
+            idx.tick(4, uid, Some(scene));
+        }
+        let mut owner = Target::default();
+        owner.hashes.insert(hash.to_owned());
+        idx.complete(&BTreeMap::from([(scene.to_owned(), owner)]));
+        idx
+    };
+    for digest in [
+        level,
+        "82b76c9b4eb975dd644b29d60742ff94f70586db01d789cd5b7cd7775253f602",
+        "72c2c08eb14d953d5ad4ab4644788c9f3576fc419e1acdbc43f3733863d1d3ad",
+    ] {
+        let idx = resolve(digest, None);
+        assert_eq!(idx.external["efrost2"], BTreeSet::from([(4, 11), (4, 12)]));
+        assert_eq!(idx.external["eboss"], BTreeSet::from([(4, 13)]));
+        assert!(idx.sources["efrost2"].alias_only);
+        let other = Library::from_pack(BTreeMap::from([("efrost2".into(), b"other".to_vec())]));
+        assert!(other.read("efrost2", &idx.sources["efrost2"], false).is_err());
+    }
+    for idx in [resolve("unverified", None), resolve(level, Some("eboss")), resolve(level, Some("efrost2"))] {
+        assert!(!idx.external.contains_key("efrost2"));
+        assert_eq!(idx.external["eboss"].len(), 3);
+    }
+}
+
+#[test]
 fn a_similar_scene_and_health_cannot_trigger_legacy_match() {
     let mut idx = Index::default();
     feed(
