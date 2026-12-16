@@ -18,7 +18,9 @@ mod name_tags;
 pub(super) use ownership::prominent;
 use ownership::{ActorKey, Plan, name};
 type Key = (u16, u16, usize);
-type CachedKey = (Key, Vec<artwork::MaskGroup>, [u64; 6], usize);
+// Movie slots are stable within one recording. Scene-local art uses
+// slot zero, so qualify those tiles with a separate per-scene index.
+type CachedKey = (Key, Vec<artwork::MaskGroup>, [u64; 6], (usize, usize));
 
 // Only a recorded allocation and depth together identify a display branch.
 // Keep every entity in the ownership plan so hiding a type cannot turn its
@@ -187,6 +189,8 @@ pub(super) struct Browser {
     audit: Option<audit::Trace>,
     pending: Option<((u32, u64), Result<Option<Tree>, &'static str>)>,
     dictionary: usize,
+    scene_ids: BTreeMap<String, usize>,
+    scene_id: usize,
     scene: String,
     overlays: Option<Overlays>,
     pub(super) map_preview: bool,
@@ -346,12 +350,36 @@ impl Overlays {
 }
 
 impl Browser {
+    pub(super) fn clear_tiles(&mut self) {
+        self.cache.clear();
+        self.queue.clear();
+        self.used = 0;
+        self.scene_ids.clear();
+        self.scene_id = 0;
+        self.sample = None;
+        self.pending = None;
+    }
+
+    fn movie_key(&self) -> (usize, usize) {
+        if self.dictionary == 0 { (0, self.scene_id) } else { (self.dictionary, 0) }
+    }
+
     // A new movie invalidates the scene-local symbol and placement IDs.
     // Keep the user's choice of side panel and tab across that transition.
     fn enter_scene(&mut self, name: &str) {
         if self.scene != name {
+            // Keep the bounded texture cache warm across loading screens.
+            // Preserve both eviction order and cost, without reusing the
+            // previous scene's placements, selections or visibility rules.
+            let next = self.scene_ids.len() + 1;
+            let scene_id = *self.scene_ids.entry(name.to_owned()).or_insert(next);
             *self = Self {
                 scene: name.to_owned(),
+                scene_id,
+                scene_ids: std::mem::take(&mut self.scene_ids),
+                used: self.used,
+                cache: std::mem::take(&mut self.cache),
+                queue: std::mem::take(&mut self.queue),
                 audit: self.audit.take(),
                 open: self.open,
                 sound_tab: self.sound_tab,
@@ -699,7 +727,7 @@ impl Browser {
         if !groups.is_empty() && outside_masks(w, key.0, &groups) {
             return None;
         }
-        let stamp = (key, groups, colour.key(), self.dictionary);
+        let stamp = (key, groups, colour.key(), self.movie_key());
         if let Some(t) = self.cache.get_mut(&stamp) {
             t.reused = true;
             return t.tile.clone();
@@ -1270,9 +1298,35 @@ mod filter_tests {
         assert!(!area.excludes([0.; 4], [1., 0., 0., 1., 500., 0.]));
     }
     #[test]
+    fn shared_art_survives_loading_but_level_symbols_cannot_leak_between_movies() {
+        let mut b = Browser::default();
+        b.enter_scene("level4");
+        let first = b.movie_key();
+        b.dictionary = 1;
+        let player = b.movie_key();
+        for id in [first, player] {
+            let key = ((3,1,0), vec![], [0; 6], id);
+            b.cache.insert(key.clone(), Resident { tile: None, reused: false });
+            b.queue.push_back(key);
+        }
+        b.enter_scene("");
+        b.enter_scene("level5");
+        assert_ne!(b.movie_key(), first);
+        b.dictionary = 1;
+        assert_eq!(b.movie_key(), player);
+        b.enter_scene("level4");
+        assert_eq!(b.movie_key(), first);
+        assert_eq!((b.queue.len(), b.cache.len()), (2, 2));
+        b.trim_tiles(1, usize::MAX);
+        assert_eq!(b.cache.len(), 1);
+        b.clear_tiles();
+        assert!(b.cache.is_empty() && b.queue.is_empty() && b.scene_ids.is_empty());
+    }
+
+    #[test]
     fn scrolling_effects_do_not_flush_frequently_used_scenery() {
         let mut b = Browser::default();
-        let key = |symbol| ((symbol, symbol, 0), vec![], [0; 6], 0);
+        let key = |symbol| ((symbol, symbol, 0), vec![], [0; 6], (0, 0));
         for i in 0..5 {
             b.cache.insert(
                 key(i),

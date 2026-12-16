@@ -1,6 +1,28 @@
 # Castle Telemetry changelog
 
-[0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.8.0 in development](#080-unreleased) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.8.0 (unreleased)
+
+### Playback
+
+- At normal speed or slower, Studio prepares up to four recorded frames ahead. Changing direction or jumping to another tick cancels obsolete work.
+- Studio keeps recently drawn artwork in its bounded cache through loading screens. Separate level dictionaries prevent a symbol in one level from replacing another level’s artwork.
+- Studio prepares nearby audio clips in the background. When a requested clip is still loading, the playback clock waits for it and the window remains interactive.
+- Hover over **Dropped frames** to see the most recent skipped ticks, unusually short recorded intervals, fast playback and outstanding frame reads.
+
+### Analysis
+
+- All nine Analysis entries share **Entire recording**, **Tick range** and **Current scene**. Studio starts on the full recording and remembers the range within the recording tab. Reports show combined totals and separate gameplay sessions where applicable.
+- **Graphs** and **Custom analysis** refresh after a range change. Code edits still need **Run**. **Restore draft** retrieves the custom script after opening a preset.
+- **Critical hits** can copy its results to the clipboard. **Item drops** and **Weapon stats** show filtered totals and the number of matching rows out of the full selection.
+- Only reports that consult the selected mod’s rules show the reference banner. Shortened the RNG coherence explanation without changing verification.
+
+### Lists and visibility
+
+- **Up** and **Down** follow the selected list, including after you untick a row.
+- **Enabled only** and **Disabled only** remember which rows matched when you pressed the button. Press the same filter again to refresh, or choose **Show all**.
+- In **Art → HUD → Screen**, hide the level-start name, shadow and arrow for one player or all players. Item wheels, player sprites and Studio labels remain independent.
 
 ## 0.7.9
 

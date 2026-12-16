@@ -114,13 +114,17 @@ Open **Positions → Art library → Art**. The active tab determines what a sin
 
 For actual pause-menu playback, install the updated recorder and enable **Menus and HUD** before recording. Studio cannot recover a menu selection that the previous recorder skipped.
 
+Choose **Enabled only** or **Disabled only** to take a snapshot of the matching checkboxes. This works in Art, Sounds, Raw fields and the Display and Inspect field lists. Tick or untick rows without losing your place. Click the current filter to refresh or **Show all** to clear the checkbox filter. Your search stays in place. **Up** and **Down** move in the most recently selected list.
+
+In **Art → HUD → Screen**, untick **Player name tags** to hide all level-start names, shadows and arrows, or click a name or arrow and untick its player row. **Display → Guides → Entity labels** controls Studio’s own labels separately.
+
 In **Art → HUD → Screen**, click the visible item wheel in the scene to select it. Untick its row to hide that wheel or untick **Item wheels** to hide them all. For pause menus, use **Art → HUD → Pause menu**. If an older recording contains no pause frames, you’ll need a new recording with the updated plugin.
 
 ## Display and hitboxes
 
 Use the **Display** search field to find an option or attribute. New profiles start with camera bounds and health bars as the visible annotations.
 
-- **Guides → Entity labels** has **Show all**, **Hide all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
+- **Guides → Entity labels** has **Enable all**, **Disable all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
 - **Actors and items** separates players, enemies, bosses, allies, animal orbs, drops and inactive objects. **Animation and height** controls sprites, poses, facing, frame counters and the application of body height.
 - **Combat and effects** separates shots, impacts, explosions, splash magic, magic jumps, auras, trails, dust and damage numbers. Expand **Splash magic** to hide one recorded type. Switch the category off and back on to select all types.
 - **Scenery and HUD** controls the background, foreground, sky, vignettes, game HUD and menus. **HP telemetry overlay** shows internal health separately from the game’s own display.
@@ -143,6 +147,12 @@ Click a marker, label or **Entities** row. In **Inspect**, control rendering for
 
 ## Analysis and diagnostics
 
+Start with **Entire recording** for the full run. **Current scene** chooses the visit under the playhead. **Tick range** lets you choose a visit or set both endpoints, including the first and last ticks. **Whole context** selects all ticks on the active timeline. The range follows you between reports, graphs and scripts in that recording.
+
+Where multiple gameplay sessions have results, Studio shows combined totals and individual breakdowns. Player slots and tick numbers can repeat between sessions. Graphs and custom scripts calculate each timeline independently. RNG coherence checks the shared generator in recording order before filtering the findings. Pauses have their own animation clock and do not add gameplay time.
+
+Changing a range refreshes graphs after a brief pause. Use **Run** after editing code, and **Restore draft** to get back to your custom script after opening a preset. Copy buttons send the results to your clipboard for pasting into a spreadsheet or message.
+
 | Tool | Question it helps answer |
 | --- | --- |
 | **Analysis** | How much damage, healing or DPS occurred in a scene or selected range? What happened at zero HP? |
@@ -154,7 +164,7 @@ Click a marker, label or **Entities** row. In **Inspect**, control rendering for
 | **Session** and **Unscoped / stats** | What did the recorder capture? Which diagnostics or events sit outside gameplay snapshots? |
 | **Custom analysis** | How can I apply my own analysis script to a recording? |
 
-Use **Inspect details** on the timeline to pause and read the capture flags. A missing gameplay world can be normal while loading or viewing a menu. **Dropped frames** counts playback performance separately.
+Use **Inspect details** on the timeline to pause and read the capture flags. A missing gameplay world can be normal while loading or viewing a menu. **Dropped frames** counts recorded ticks skipped on screen. Hover over the counter for details. A short recorded interval can coincide with an unfinished frame read, so the counts can overlap.
 
 ## Music and sound effects
 

@@ -84,6 +84,9 @@ impl Wheels {
                 "Control all recorded item wheels. Each wheel keeps its own checkbox and filter state."
             ).changed() {
                 self.disabled = !show;
+                if !wheels.iter().any(|wheel| self.selected == Some(wheel.key)) {
+                    self.selected = wheels.first().map(|wheel| wheel.key);
+                }
                 list_focus::claim(ui.ctx(), "item-wheels");
             }
         } else if wheels.is_empty() {
@@ -161,6 +164,22 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_master_and_individual_checkboxes_have_independent_filter_keys() {
+        let mut wheels = Wheels::default();
+        wheels.hidden.insert(4);
+        let mut filter = visibility_filter::Filter::default();
+        filter.capture(false, wheels.disabled_keys());
+        wheels.reset();
+        wheels.disabled = true;
+        assert!(filter.includes(&Check::Wheel(4)));
+        assert!(!filter.includes(&Check::ItemWheels));
+        assert!(!filter.includes(&Check::NameTag(4)));
+        filter.capture(false, wheels.disabled_keys());
+        assert!(!filter.includes(&Check::Wheel(4)));
+        assert!(filter.includes(&Check::ItemWheels));
+    }
 
     #[test]
     fn player_wheel_selection_uses_opaque_pixels_and_separate_placement_visibility() {
