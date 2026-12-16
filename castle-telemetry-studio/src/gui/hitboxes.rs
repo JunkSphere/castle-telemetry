@@ -1,6 +1,7 @@
 //! The rectangles are the spatial inputs to collision tests, never a decision
 //! about whether an attack hit. No extrapolation to adjacent ticks.
 use super::*;
+use castle_telemetry_studio::reference::Baseline;
 use overlays::{EXPLOSION, FIRE, MAGIC, MELEE, PROJECTILE};
 
 fn scalar(c: &Value) -> Option<f64> {
@@ -29,6 +30,7 @@ fn shot_flag(c: &Value) -> Option<bool> {
 enum ShotRules {
     Standard,
     Extended,
+    TeamChecked,
     Unverified,
 }
 impl ShotRules {
@@ -44,6 +46,10 @@ impl ShotRules {
             // against enemies. 5063..5125 adds owner.noTargetPlayers.
             Some("7405c34232258d1bd8dd6d1372dec86b0b98596d7618f62663e349512cfe8a75") => {
                 Self::Extended
+            }
+            // Refracted calls f_TeamCheck per candidate in both loops.
+            Some("f4f2c3e9f3775a7c941714ce24f75f3795b279c88abc861b5f50da197bc71d90") => {
+                Self::TeamChecked
             }
             _ => Self::Unverified,
         }
@@ -125,12 +131,65 @@ fn verified_distances(name: &str, digest: Option<&str>) -> bool {
         )
     )
 }
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Distances {
+    Fixed,
+    TargetRadius,
+    Unverified,
+}
+impl Distances {
+    fn for_check(name: &str, digest: Option<&str>, vanilla: bool) -> Self {
+        if name == "f_FireBurnHit"
+            && digest == Some("615a4540755da8c4f46864f61484c4ae39e224f2518b973cd2e385807a3e6442")
+        {
+            Self::TargetRadius
+        } else if vanilla || verified_distances(name, digest) {
+            Self::Fixed
+        } else {
+            Self::Unverified
+        }
+    }
+}
+
+// Refracted f_FireBurnHit, offsets 46..133. A known zero or undefined
+// selects the script default. A failed read or an older log proves neither.
+fn geyser_radius(call: &Value) -> Option<f64> {
+    let state = call.get("hit_state")?;
+    let z = state.get("target")?.get("geyser_z")?;
+    if z.is_null() {
+        return (state.get("absent")?.as_u64()? & (1 << 26) != 0).then_some(10.);
+    }
+    let n = z.as_f64().filter(|n| n.is_finite())?;
+    Some(if n == 0. { 10. } else { n })
+}
+pub(super) fn geometry_note(call: &Value, baseline: Baseline<'_>) -> Option<&'static str> {
+    let name = call.get("name")?.as_str()?;
+    let digest = baseline.rules?.functions.get(name).map(String::as_str);
+    if name == "f_ProjectileHit" && ShotRules::from_digest(digest) == ShotRules::TeamChecked {
+        return Some(
+            "Team checks use the full band for enemies and the upper half for players. A frame with no shape has no measurable width. Individual target decisions were not recorded.",
+        );
+    }
+    if Distances::for_check(name, digest, false) == Distances::TargetRadius {
+        return Some(match geyser_radius(call) {
+            None => {
+                "This target’s geyser_z was not recorded. A line marks the width when available."
+            }
+            Some(z) if z < 0. => "A negative geyser_z makes the distance check impossible.",
+            Some(_) => {
+                "The depth uses the target’s geyser_z, with a default of 10 for zero or undefined. Health, geyser_proof and fire_timer also affect the result."
+            }
+        });
+    }
+    None
+}
+
 fn areas(
     call: &Value,
     d: &Detail,
     m: Option<&assets::Manifest>,
     scene: Option<&assets::Scene>,
-    distances_known: bool,
+    distances: Distances,
     shot_rules: ShotRules,
 ) -> Option<Vec<Area>> {
     if let Some(area) = melee(call) {
@@ -156,9 +215,13 @@ fn areas(
             scalar(&h["range_x"])?,
             scalar(&h["range_y"])?,
         )],
-        "f_MagicExplosionCheckHit" if distances_known => vec![ground(MAGIC, "Magic", 60., 30.)],
-        "f_StompCheckHit" if distances_known => vec![ground(MELEE, "Stomp", 60., 20.)],
-        "f_FireBurnHit" if distances_known => {
+        "f_MagicExplosionCheckHit" if distances == Distances::Fixed => {
+            vec![ground(MAGIC, "Magic", 60., 30.)]
+        }
+        "f_StompCheckHit" if distances == Distances::Fixed => {
+            vec![ground(MELEE, "Stomp", 60., 20.)]
+        }
+        "f_FireBurnHit" if distances != Distances::Unverified => {
             let w = scene?.world.as_ref()?;
             let id = u16::try_from(h["zone_symbol"].as_u64()?).ok()?;
             let tree = tree()?;
@@ -171,13 +234,37 @@ fn areas(
             } else {
                 "Fire"
             };
-            vec![ground(FIRE, label, wide / 2., 10.)]
+            let radius = match distances {
+                Distances::TargetRadius => geyser_radius(call),
+                Distances::Fixed => Some(10.),
+                Distances::Unverified => return None,
+            };
+            match radius {
+                Some(r) if r > 0. => vec![ground(FIRE, label, wide / 2., r)],
+                Some(_) => vec![],
+                None => vec![ground(
+                    FIRE,
+                    if label == "Geyser" {
+                        "Geyser · width only"
+                    } else {
+                        "Fire · width only"
+                    },
+                    wide / 2.,
+                    0.,
+                )],
+            }
         }
         "f_ProjectileHit" => {
             let m = m?;
             let tree = tree()?;
             if m.fx_frames == 0 || m.fx_frames != usize::from(tree.nodes.first()?.total) {
                 return None;
+            }
+            // A complete sample can contain only clips, for example the
+            // blank last frame of a shot. There is no shape to measure.
+            // Never reuse a previous frame or claim that the game read zero.
+            if tree.nodes.iter().all(|n| n.clip) {
+                return Some(Vec::new());
             }
             let hw = width(&tree, |k| m.fx_bounds.get(&k).copied())? / 2.;
             let cy = h["display_y"].as_f64()? + h["body_offset_y"].as_f64()?;
@@ -186,6 +273,23 @@ fn areas(
             let kind = if magic { MAGIC } else { PROJECTILE };
             if hh < 0. || !cy.is_finite() {
                 return None;
+            }
+            if shot_rules == ShotRules::TeamChecked {
+                // Spatial bands at call entry (223..685, 1844..2004). A hit
+                // may move the shot inside the loop. Never project it ahead.
+                // Both labels would have the same top-left anchor.
+                return Some(vec![
+                    Area {
+                        kind,
+                        label: "Shot · team checks",
+                        rect: [x - hw, x + hw, cy - hh, cy + hh],
+                    },
+                    Area {
+                        kind,
+                        label: "",
+                        rect: [x - hw, x + hw, cy - hh, cy],
+                    },
+                ]);
             }
             let human = shot_flag(&h["human"])?;
             let friendly = shot_flag(&h["friendly"]);
@@ -221,7 +325,7 @@ fn areas(
                         Some(false) => Some(true),
                         None => None,
                     },
-                    ShotRules::Unverified => None,
+                    ShotRules::Unverified | ShotRules::TeamChecked => None,
                 }
             };
             if players == Some(true) || (players.is_none() && (extended || !human)) {
@@ -254,6 +358,7 @@ pub(super) fn draw(
     let mut hit = None;
     let mut seen = BTreeSet::new();
     let mut missing = 0;
+    let mut blank_shots = 0;
     let mut count = 0;
 
     let m = info.assets.as_ref().map(|c| &c.manifest);
@@ -273,11 +378,14 @@ pub(super) fn draw(
             .rules
             .and_then(|r| r.functions.get(name))
             .map(String::as_str);
-        let distances_known = vanilla || verified_distances(name, digest);
-        let Some(checks) = areas(call, d, m, scene, distances_known, shot_rules) else {
+        let distances = Distances::for_check(name, digest, vanilla);
+        let Some(checks) = areas(call, d, m, scene, distances, shot_rules) else {
             missing += 1;
             continue;
         };
+        if name == "f_ProjectileHit" && checks.is_empty() {
+            blank_shots += 1;
+        }
         for a in checks {
             let [l, r, t, b] = a.rect;
             if !s.enabled[a.kind - 1]
@@ -298,11 +406,22 @@ pub(super) fn draw(
             }) {
                 hit = call["call_id"].as_u64();
             }
-            style.quad(p, quad, &eligibility::label(call, a.label, vanilla));
+            let caption = if a.label.is_empty() {
+                String::new()
+            } else {
+                eligibility::label(call, a.label, vanilla)
+            };
+            style.quad(p, quad, &caption);
         }
     }
-    let msg = if missing > 0 {
+    let msg = if missing == 1 {
+        "1 check lacks verified bounds".to_owned()
+    } else if missing > 0 {
         format!("{missing} checks lack verified bounds")
+    } else if blank_shots == 1 {
+        "1 projectile check has no shape to measure on this frame".to_owned()
+    } else if blank_shots > 1 {
+        format!("{blank_shots} projectile checks have no shape to measure on this frame")
     } else if count == 0
         && !info
             .metadata
@@ -347,32 +466,119 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn node(parent: u16, symbol: u16, frame: u16, total: u16, flags: u16, scale: f32) -> String {
+        let mut raw = [0_u8; 44];
+        for (offset, value) in [
+            (0, parent),
+            (2, symbol),
+            (8, frame),
+            (10, total),
+            (14, flags),
+        ] {
+            raw[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        raw[16..20].copy_from_slice(&scale.to_le_bytes());
+        raw[20..24].copy_from_slice(&100_f32.to_le_bytes());
+        raw.iter().map(|v| format!("{v:02x}")).collect()
+    }
+
+    #[test]
+    fn fire_width_stays_measured_when_the_target_depth_is_unknown() {
+        let nodes = node(0, 0, 1, 1, 15, 100.) + &node(1, 432, 0, 0, 2, 100.);
+        let d = Detail {
+            context: 1,
+            tick: 2,
+            records: vec![
+                json!({"event":"attack_tree","call_id":3,"first":0,"flags":5,"nodes":nodes}),
+            ],
+            rng: vec![],
+            state: None,
+            state_phase: String::new(),
+        };
+        let mut world = artwork::World::default();
+        world.clips.insert(4, vec![vec![]]);
+        world.shapes.insert(
+            432,
+            serde_json::from_value(json!({"tag":2,"bounds":[-200,-100,200,100],"data":[]}))
+                .unwrap(),
+        );
+        let scene = assets::Scene {
+            world: Some(world),
+            ..Default::default()
+        };
+        let mut c = json!({"name":"f_FireBurnHit","call_id":3,"hazard":{
+            "zone_symbol":4,"geyser":{"status":"ok","value":true},
+            "x":{"status":"ok","value":41},"y":{"status":"ok","value":12}
+        }});
+        let fire = |call: &Value, distances| {
+            areas(
+                call,
+                &d,
+                None,
+                Some(&scene),
+                distances,
+                ShotRules::Unverified,
+            )
+        };
+        assert!(fire(&c, Distances::Unverified).is_none());
+        let partial = fire(&c, Distances::TargetRadius).unwrap()[0];
+        assert_eq!(partial.label, "Geyser · width only");
+        assert_eq!(partial.rect, [31., 51., 12., 12.]);
+        c["hit_state"] = json!({"target":{"geyser_z":14}});
+        assert_eq!(
+            fire(&c, Distances::TargetRadius).unwrap()[0].rect,
+            [31., 51., -2., 26.]
+        );
+        assert_eq!(
+            fire(&c, Distances::Fixed).unwrap()[0].rect,
+            [31., 51., 2., 22.]
+        );
+        c["hit_state"]["target"]["geyser_z"] = json!(-3);
+        assert!(fire(&c, Distances::TargetRadius).unwrap().is_empty());
+    }
+
+    #[test]
+    fn blank_projectile_frame_is_distinct_from_an_incomplete_capture() {
+        let nodes = node(0, 0, 239, 274, 15, -100.) + &node(1, 2430, 35, 35, 3, 100.);
+        let mut d = Detail {
+            context: 11,
+            tick: 3587,
+            records: vec![
+                json!({"event":"attack_tree","call_id":6868,"first":0,"flags":5,"nodes":nodes}),
+            ],
+            rng: vec![],
+            state: None,
+            state_phase: String::new(),
+        };
+        let c = json!({"name":"f_ProjectileHit","call_id":6868,"hazard":{
+            "x":{"status":"ok","value":27.8280563},"y":{"status":"ok","value":500.600769},
+            "h":{"status":"ok","value":8},"display_y":500.600769,"body_offset_y":0
+        }});
+        let m = assets::Manifest {
+            fx_frames: 274,
+            ..Default::default()
+        };
+        let shot = |d: &Detail| {
+            areas(
+                &c,
+                d,
+                Some(&m),
+                None,
+                Distances::Unverified,
+                ShotRules::TeamChecked,
+            )
+        };
+        assert!(shot(&d).unwrap().is_empty());
+        d.records[0]["flags"] = 7.into();
+        assert!(shot(&d).is_none());
+        d.records.clear();
+        assert!(shot(&d).is_none());
+    }
+
     #[test]
     fn arrow_bounds_survive_an_undefined_owner_flag() {
         // Minimal reproduction of tick 13954: an arrow with one unrotated
         // shape under its flipped root. The other child has no leaves.
-        fn node(
-            parent: u16,
-            symbol: u16,
-            frame: u16,
-            total: u16,
-            flags: u16,
-            scale: f32,
-        ) -> String {
-            let mut raw = [0_u8; 44];
-            for (offset, value) in [
-                (0, parent),
-                (2, symbol),
-                (8, frame),
-                (10, total),
-                (14, flags),
-            ] {
-                raw[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-            }
-            raw[16..20].copy_from_slice(&scale.to_le_bytes());
-            raw[20..24].copy_from_slice(&100_f32.to_le_bytes());
-            raw.iter().map(|v| format!("{v:02x}")).collect()
-        }
         let nodes = node(0, 0, 45, 249, 15, -100.)
             + &node(1, 442, 6, 16, 3, 100.)
             + &node(2, 432, 0, 0, 2, 100.)
@@ -401,7 +607,7 @@ mod tests {
         let shot = ShotRules::from_digest(Some(
             "7405c34232258d1bd8dd6d1372dec86b0b98596d7618f62663e349512cfe8a75",
         ));
-        let checks = areas(&c, &d, Some(&m), None, false, shot).unwrap();
+        let checks = areas(&c, &d, Some(&m), None, Distances::Unverified, shot).unwrap();
         assert_eq!(checks.len(), 2);
         assert!(checks[1].label.contains("conditional"));
         for (edge, expected) in
@@ -427,40 +633,172 @@ mod tests {
             let measured = width(&tree, |id| m.fx_bounds.get(&id).copied()).unwrap();
             assert!((measured - expected).abs() < 0.0001);
         }
-        let standard = areas(&c, &d, Some(&m), None, true, ShotRules::Standard).unwrap();
+        let standard = areas(
+            &c,
+            &d,
+            Some(&m),
+            None,
+            Distances::Fixed,
+            ShotRules::Standard,
+        )
+        .unwrap();
         assert_eq!(standard.len(), 1);
         assert_eq!(standard[0].label, "Shot vs players");
         c["hazard"]["h"]["value"] = 0.into();
-        let line = areas(&c, &d, Some(&m), None, true, ShotRules::Standard).unwrap()[0];
+        let line = areas(
+            &c,
+            &d,
+            Some(&m),
+            None,
+            Distances::Fixed,
+            ShotRules::Standard,
+        )
+        .unwrap()[0];
         assert_eq!(line.rect[2], line.rect[3]);
         assert!((line.rect[2] + 513.5421752).abs() < 1e-7);
         let (a, b) = (Pos2::new(10., 20.), Pos2::new(30., 40.));
         assert!(on_segment(a, b, Pos2::new(20., 30.)));
         assert!(!on_segment(a, b, Pos2::new(20., 40.)));
         c["hazard"]["h"] = json!({"status":"missing","type":2147483648_u32});
-        assert!(areas(&c, &d, Some(&m), None, false, shot).is_none());
+        assert!(areas(&c, &d, Some(&m), None, Distances::Unverified, shot).is_none());
         c["hazard"]["h"] = json!({"status":"ok","value":2});
         c["hazard"]["noTargetPlayers"] = json!({"status":"ok","value":true});
-        assert_eq!(areas(&c, &d, Some(&m), None, false, shot).unwrap().len(), 1);
+        assert_eq!(
+            areas(&c, &d, Some(&m), None, Distances::Unverified, shot)
+                .unwrap()
+                .len(),
+            1
+        );
         c["hazard"]["friendly"]["value"] = true.into();
-        assert_eq!(areas(&c, &d, Some(&m), None, false, shot).unwrap().len(), 2);
+        assert_eq!(
+            areas(&c, &d, Some(&m), None, Distances::Unverified, shot)
+                .unwrap()
+                .len(),
+            2
+        );
         c["hazard"]["friendly"]["value"] = false.into();
         c["hazard"]["noTargetPlayers"] = json!({"status":"ok","type":2147483648_u32});
         assert_eq!(
-            areas(&c, &d, Some(&m), None, false, shot).unwrap()[1].label,
+            areas(&c, &d, Some(&m), None, Distances::Unverified, shot).unwrap()[1].label,
             "Shot vs players"
         );
         for status in ["fault", "unsupported"] {
             c["hazard"]["human"]["status"] = status.into();
-            assert!(areas(&c, &d, Some(&m), None, false, shot).is_none());
+            assert!(areas(&c, &d, Some(&m), None, Distances::Unverified, shot).is_none());
+        }
+        let team = ShotRules::from_digest(Some(
+            "f4f2c3e9f3775a7c941714ce24f75f3795b279c88abc861b5f50da197bc71d90",
+        ));
+        for human in [
+            json!({"status":"unsupported"}),
+            json!({"status":"ok","value":true}),
+            json!({"status":"ok","value":false}),
+        ] {
+            c["hazard"]["human"] = human;
+            let bands = areas(&c, &d, Some(&m), None, Distances::Unverified, team).unwrap();
+            assert_eq!(bands.len(), 2);
+            assert_eq!(bands[0].rect, checks[0].rect);
+            assert_eq!(bands[1].rect, checks[1].rect);
         }
         c["hazard"]["human"]["status"] = "missing".into();
         d.records[0]["flags"] = 7.into();
-        assert!(areas(&c, &d, Some(&m), None, false, shot).is_none());
+        assert!(areas(&c, &d, Some(&m), None, Distances::Unverified, shot).is_none());
         d.records[0]["flags"] = 5.into();
         m.fx_bounds.clear();
-        assert!(areas(&c, &d, Some(&m), None, false, shot).is_none());
+        assert!(areas(&c, &d, Some(&m), None, Distances::Unverified, shot).is_none());
     }
+    #[test]
+    fn geyser_depth_requires_a_measured_or_explicitly_absent_target_field() {
+        let digest = Some("615a4540755da8c4f46864f61484c4ae39e224f2518b973cd2e385807a3e6442");
+        assert_eq!(
+            Distances::for_check("f_FireBurnHit", digest, false),
+            Distances::TargetRadius
+        );
+        assert_eq!(
+            Distances::for_check("f_StompCheckHit", digest, false),
+            Distances::Unverified
+        );
+        assert_eq!(
+            Distances::for_check("f_FireBurnHit", None, false),
+            Distances::Unverified
+        );
+        let mut call = json!({"hit_state":{"target":{},"absent":(1_u64<<26)}});
+        assert_eq!(geyser_radius(&call), None);
+        call["hit_state"]["target"]["geyser_z"] = Value::Null;
+        assert_eq!(geyser_radius(&call), Some(10.));
+        call["hit_state"]["absent"] = 0.into();
+        assert_eq!(geyser_radius(&call), None);
+        for (measured, expected) in [(0., 10.), (12.25, 12.25), (-1., -1.)] {
+            call["hit_state"]["target"]["geyser_z"] = json!(measured);
+            assert_eq!(geyser_radius(&call), Some(expected));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the private Refracted artwork recording in CT_REFRACTED_SESSION"]
+    fn refracted_attack_geometry() {
+        let path = std::env::var_os("CT_REFRACTED_SESSION").unwrap();
+        let mut session = Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let baseline = info.references.resolve(Default::default());
+        let rules = baseline.rules.unwrap();
+        let shot =
+            ShotRules::from_digest(rules.functions.get("f_ProjectileHit").map(String::as_str));
+        let manifest = &info.assets.as_ref().unwrap().manifest;
+        let mut counts = BTreeMap::<String, [usize; 5]>::new();
+        eprintln!(
+            "{} · projectile {:?}, fire {:?}",
+            baseline.label(),
+            rules.functions.get("f_ProjectileHit"),
+            rules.functions.get("f_FireBurnHit")
+        );
+        for (index, tick) in info.ticks.iter().enumerate() {
+            if tick.context != 11 {
+                continue;
+            }
+            let scene = manifest.scenes.iter().find(|s| s.name == tick.scene());
+            let d = session.detail(index).unwrap();
+            for call in d.records.iter().filter(|r| {
+                r["event"] == "call_enter"
+                    && (r["name"] == "f_MeleeCheckHit" || r.get("hazard").is_some())
+            }) {
+                let name = call["name"].as_str().unwrap();
+                let distances = Distances::for_check(
+                    name,
+                    rules.functions.get(name).map(String::as_str),
+                    baseline.known_gate(name),
+                );
+                let result = areas(call, &d, Some(manifest), scene, distances, shot);
+                let count = counts.entry(name.to_owned()).or_default();
+                count[0] += 1;
+                match result {
+                    None => {
+                        if count[3] == 0 {
+                            eprintln!("No bounds for {name} at {} / {}", tick.scene(), tick.tick);
+                        }
+                        count[3] += 1
+                    }
+                    Some(v) if v.is_empty() => {
+                        assert_eq!(name, "f_ProjectileHit");
+                        assert!(matches!(tick.tick, 3587 | 3593));
+                        count[4] += 1;
+                    }
+                    Some(v) if v.iter().any(|a| a.label.ends_with("width only")) => count[2] += 1,
+                    Some(v) => {
+                        count[1] += 1;
+                        if name == "f_ProjectileHit" {
+                            assert_eq!(v.len(), 2);
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("checks [total, full, width only, missing, blank] {counts:?}");
+        assert_eq!(counts["f_MeleeCheckHit"], [434, 434, 0, 0, 0]);
+        assert_eq!(counts["f_ProjectileHit"], [998, 996, 0, 0, 2]);
+        assert_eq!(counts["f_FireBurnHit"], [2845, 0, 2845, 0, 0]);
+    }
+
     #[test]
     fn script_bands_require_known_main_but_explicit_ranges_do_not() {
         let magic = Some("13a6bc0a65414b3337c119841580e67896cf8ef2b5badbf30756edd9df513049");
@@ -476,14 +814,33 @@ mod tests {
             state_phase: String::new(),
         };
         let mut c = serde_json::json!({"name":"f_MagicExplosionCheckHit","hazard":{"x":{"status":"ok","value":66},"y":{"status":"ok","value":22},"range_x":{"status":"ok","value":23},"range_y":{"status":"ok","value":19}}});
-        assert!(areas(&c, &d, None, None, false, ShotRules::Unverified).is_none());
+        assert!(
+            areas(
+                &c,
+                &d,
+                None,
+                None,
+                Distances::Unverified,
+                ShotRules::Unverified
+            )
+            .is_none()
+        );
         assert_eq!(
-            areas(&c, &d, None, None, true, ShotRules::Unverified).unwrap()[0].rect,
+            areas(&c, &d, None, None, Distances::Fixed, ShotRules::Unverified).unwrap()[0].rect,
             [6., 126., -8., 52.]
         );
         c["name"] = "f_ExplosionCheckHit".into();
         assert_eq!(
-            areas(&c, &d, None, None, false, ShotRules::Unverified).unwrap()[0].rect,
+            areas(
+                &c,
+                &d,
+                None,
+                None,
+                Distances::Unverified,
+                ShotRules::Unverified
+            )
+            .unwrap()[0]
+                .rect,
             [43., 89., 3., 41.]
         );
     }

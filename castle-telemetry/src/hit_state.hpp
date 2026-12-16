@@ -24,7 +24,9 @@ inline constexpr const char* HitFields[]={
     "punch_group","punch_num","hitnohit","stomping","splashattack","unblockable",
     "invincible_timer","body_y","owner","victim",
     "alive","jumping","nohit","onground","body_y","invincible_timer","toss_clock",
-    "blocking","frozen","uniquehit","health","fire_timer","air_block_odds","full_block_odds","blocks","human"
+    "blocking","frozen","uniquehit","health","fire_timer","air_block_odds","full_block_odds","blocks","human",
+    // Append only. Positions in the absent mask are part of the log format.
+    "geyser_z","geyser_proof"
 };
 constexpr unsigned HitCount=sizeof(HitFields)/sizeof(*HitFields), TargetStart=10;
 static_assert(HitCount<=32);

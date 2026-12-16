@@ -12,7 +12,7 @@ struct Source {
     Source* next;
     XAUDIO2_BUFFER audio;
     XAUDIO2_BUFFER_WMA packets;
-    uint64_t id;
+    uint64_t id,asset;
     float gain,pan;
     unsigned channels;
     bool loop;
@@ -22,6 +22,7 @@ struct Device {
     IXAudio2* engine;
     IXAudio2MasteringVoice* master;
     Source* voices;
+    float playback_rate;
     bool com;
 };
 static void remove_source(Source** at){
@@ -42,6 +43,7 @@ extern "C" void ct_audio_close(Device* d){
 extern "C" Device* ct_audio_open(){
     Device* d=(Device*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Device));
     if(!d)return nullptr;
+    d->playback_rate=1.f;
     d->com=SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
     d->dll=LoadLibraryExW(L"xaudio2_9.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     using Create=HRESULT (WINAPI*)(IXAudio2**,UINT32,XAUDIO2_PROCESSOR);
@@ -58,11 +60,17 @@ static void update_mix(Device* d,Source* s){
     s->voice->SetVolume(s->gain);
     s->voice->SetOutputMatrix(d->master,s->channels,2,s->channels==1?mono:stereo);
 }
-extern "C" void ct_audio_pump(Device* d,float gain){
+extern "C" void ct_audio_pump(Device* d,float gain,float rate){
     if(!d)return;
+    // Change the source sample clock directly. Studio reserves asset 0
+    // for standalone previews, which always use the original sample rate.
+    if(!(rate>=0.25f && rate<=8.f))rate=1.f;
+    const bool changed=rate!=d->playback_rate;
+    d->playback_rate=rate;
     d->master->SetVolume(gain);
     for(Source** at=&d->voices;*at;){
         Source* s=*at;
+        if(changed && s->asset)s->voice->SetFrequencyRatio(rate);
         XAUDIO2_VOICE_STATE state{};
         s->voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
         if(!state.BuffersQueued){
@@ -80,6 +88,13 @@ extern "C" void ct_audio_control(Device* d,uint64_t id,int action,float x){
     for(Source** at=&d->voices;*at;){
         Source* s=*at;
         if(!action){remove_source(at);continue;}
+        // Studio's per-asset mute must include one-shots, even when a
+        // subsequent request has reused this script object for another clip.
+        if(action==4){
+            if(id && id==s->asset){remove_source(at);continue;}
+            at=&s->next;
+            continue;
+        }
         if(id==s->id&&(s->loop||id==0)){
             if(action==1){remove_source(at);continue;}
             if(action==2)s->gain=x;
@@ -90,7 +105,7 @@ extern "C" void ct_audio_control(Device* d,uint64_t id,int action,float x){
     }
 }
 extern "C" int ct_audio_start(Device* d,uint64_t id,const uint8_t* format,const uint8_t* data,
-                           unsigned bytes,const uint32_t* packets,unsigned n,float volume,float pan,int loop){
+                           unsigned bytes,const uint32_t* packets,unsigned n,float volume,float pan,int loop,uint64_t asset){
     if(!d||!bytes||!format||!data||(n&&!packets))return -1;
     WAVEFORMATEX fmt{};
     static_assert(sizeof(fmt)==18,"WAVEFORMATEX packing");
@@ -107,8 +122,10 @@ extern "C" int ct_audio_start(Device* d,uint64_t id,const uint8_t* format,const 
     s->audio.AudioBytes=bytes;s->audio.pAudioData=samples;
     s->audio.Flags=XAUDIO2_END_OF_STREAM;
     s->packets.PacketCount=n;s->packets.pDecodedPacketCumulativeBytes=dp;
-    s->gain=volume;s->pan=pan;s->channels=fmt.nChannels;s->loop=loop!=0;s->id=id;
-    HRESULT hr=d->engine->CreateSourceVoice(&s->voice,&fmt);
+    s->gain=volume;s->pan=pan;s->channels=fmt.nChannels;s->loop=loop!=0;s->id=id;s->asset=asset;
+    HRESULT hr=d->engine->CreateSourceVoice(&s->voice,&fmt,0,asset?8.f:1.f);
+    if(SUCCEEDED(hr) && asset && d->playback_rate!=1.f)
+        hr=s->voice->SetFrequencyRatio(d->playback_rate);
     if(SUCCEEDED(hr)){
         update_mix(d,s);
         hr=s->voice->SubmitSourceBuffer(&s->audio,s->packets.PacketCount?&s->packets:nullptr);

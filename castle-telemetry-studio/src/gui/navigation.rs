@@ -50,17 +50,7 @@ impl App {
         };
         match cmd {
             "recorder" => self.open_recorder(),
-            "open" => {
-                let mut picker = rfd::FileDialog::new()
-                    .set_title("Open recording")
-                    .add_filter("Telemetry", &["cctlog", "cctpart", "jsonl"]);
-                if let Some(folder) = recording_folder::initial(self.updates.game_plugins(), false) {
-                    picker = picker.set_directory(folder);
-                }
-                if let Some(p) = picker.pick_file() {
-                    self.open(p)
-                }
-            }
+            "open" => self.browse_recordings(),
             "recover" => self.start_recovery(),
             "auto" => self.start_artwork(),
             "extract" if self.info.is_some() => {

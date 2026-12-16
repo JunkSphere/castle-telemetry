@@ -59,6 +59,8 @@ impl Outfit {
 }
 #[derive(Default)]
 pub(super) struct Playback {
+    /// Only for the temporary movie assembled by World::coloured_leaf.
+    pub crop_masked_leaf: bool,
     pub popup: u16,
     pub actor_detail: bool,
     pub face: u16,
@@ -659,6 +661,50 @@ fn outfit_side(minimum: u32, extent_twips: f64) -> u32 {
     desired.clamp(minimum.max(160), super::motion::SIDE as u32 - 2)
 }
 
+// Retain the full raster's pixel grid. A moving stencil can extend far
+// beyond the image that it clips. Nested masks intersect and each mask
+// contains a union of parts. Never apply this to an arbitrary display list.
+fn masked_window(plan: &Plan<'_>, canvas: Affine, w: u16, h: u16) -> Option<[u16; 4]> {
+    let bounds = |part: &Instance| {
+        let source = plan.movie.shapes.get(&part.id)?.bounds;
+        let r = (canvas * part.tx).transform_rect_bbox(source);
+        (r.is_finite() && r.width() > 0. && r.height() > 0.).then_some(r)
+    };
+    let count = plan.draws.len() / 2;
+    if count == 0 || plan.draws.len() != count * 2 + 1 || !plan.warnings.is_empty() {
+        return None;
+    }
+    let Command::Shape(leaf) = &plan.draws[count] else {
+        return None;
+    };
+    let mut r = bounds(leaf)?;
+    for i in 0..count {
+        let Command::Mask(parts) = &plan.draws[i] else {
+            return None;
+        };
+        if !matches!(plan.draws[count + 1 + i], Command::End) {
+            return None;
+        }
+        let (first, rest) = parts.split_first()?;
+        let mut mask = bounds(first)?;
+        for part in rest {
+            mask = mask.union(bounds(part)?);
+        }
+        r = r.intersect(mask);
+    }
+    if r.width() <= 0. || r.height() <= 0. {
+        return None;
+    }
+    // Reserve the filter fringe and align to the renderer's 4x4 pixel
+    // tiles. An integer offset moves only the texture origin. Fractional
+    // movement of either the leaf or the stencil remains unchanged.
+    let lo = |x: f64| ((x - 3.).floor() as u16) & !3;
+    let hi = |x: f64| (((x + 3.).ceil() as u16).saturating_add(3)) & !3;
+    let (x, y) = (lo(r.x0), lo(r.y0));
+    let (right, bottom) = (hi(r.x1).min(w), hi(r.y1).min(h));
+    (x < right && y < bottom).then_some([x, y, right, bottom])
+}
+
 pub(super) fn raster(
     movie: &Movie<'_>,
     view: View,
@@ -671,6 +717,7 @@ pub(super) fn raster(
     let actor = longest <= 384;
     let scale_cap: f64 = if actor { 4. } else { 1. / 20. };
     let detail = playback.actor_detail || outfit.is_some();
+    let crop = playback.crop_masked_leaf && !animate && !detail && !actor;
     let plan = make_plan(movie, view, outfit, playback, actor, animate)?;
     // Attack, recovery and death frames can deliberately hide equipment.
     if !animate && let Some(o) = outfit {
@@ -724,6 +771,18 @@ pub(super) fn raster(
     );
     let origin = (b.x0 - 1. / scale, b.y0 - 1. / scale);
     let to_canvas = Affine::scale(scale) * Affine::translate((-origin.0, -origin.1));
+    let (origin, to_canvas, w, h) =
+        if crop && let Some([x, y, right, bottom]) = masked_window(&plan, to_canvas, w, h) {
+            let (dx, dy) = (f64::from(x), f64::from(y));
+            (
+                (origin.0 + dx / scale, origin.1 + dy / scale),
+                Affine::translate((-dx, -dy)) * to_canvas,
+                right - x,
+                bottom - y,
+            )
+        } else {
+            (origin, to_canvas, w, h)
+        };
     let mut renderer = RenderContext::new(w, h);
     renderer.set_fill_rule(Fill::EvenOdd);
     let mut painted = false;

@@ -33,4 +33,15 @@ int main(){
     assert(j.find("\"body_y\":-17.25")!=std::string::npos);
     assert(h.absent==4&&h.value[11]==1&&!(h.known&(1u<<15)));
     assert(j.find("nan")==std::string::npos);
+    hit_field(h,26,{0,Int,19,ReadStatus::Ok},0);
+    hit_field(h,27,{0,Bool,1,ReadStatus::Ok},0);
+    assert(hit_json(h).find("\"geyser_z\":19,\"geyser_proof\":1")!=std::string::npos);
+    HitState unknown;
+    hit_field(unknown,26,{0,Undefined,0,ReadStatus::Fault},0);
+    assert(unknown.known==0&&unknown.absent==0);
+    HitState absent;
+    hit_field(absent,26,Value{},0);
+    hit_field(absent,27,Value{},0);
+    assert(absent.known==0&&absent.absent==((1u<<26)|(1u<<27)));
+    assert(hit_json(absent).find("\"geyser_z\":null,\"geyser_proof\":null")!=std::string::npos);
 }

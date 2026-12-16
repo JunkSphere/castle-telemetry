@@ -357,6 +357,17 @@ pub fn embed(
     root: &Path,
     output: &Path,
     automatic: bool,
+    progress: impl FnMut(&str),
+) -> Result<Report> {
+    embed_impl(input, root, output, automatic, false, progress)
+}
+
+fn embed_impl(
+    input: &Path,
+    root: &Path,
+    output: &Path,
+    automatic: bool,
+    first_open: bool,
     mut progress: impl FnMut(&str),
 ) -> Result<Report> {
     ensure!(
@@ -396,6 +407,24 @@ pub fn embed(
         }
     }
     let data = locate::Library::open(root, &candidates)?;
+    if first_open {
+        progress("Checking recorded game and mod fingerprints…");
+        // A mod estimate alone is insufficient for automatic reconstruction.
+        // Verify all captured hashes, including MAIN and actor libraries.
+        let mut matched = false;
+        for (stem, t) in targets.iter().chain(actors.sources.iter()) {
+            if t.hashes.is_empty() {
+                ensure!(!t.unavailable && !t.ambiguous,
+                    "Could not verify {stem}. Choose the game files used for this recording.");
+                continue;
+            }
+            data.read(stem, t, true).with_context(|| format!(
+                "The current {stem} files could not be matched. Choose the original game or mod folder."
+            ))?;
+            matched = true;
+        }
+        ensure!(matched, "This recording has no game file fingerprints. Choose the data folder used when you recorded it.");
+    }
     let mut builder = Builder::default();
     builder.manifest.version = 1;
     let strings = super::locale::english(root).unwrap_or_default();
@@ -652,6 +681,14 @@ pub fn embed(
 /// Run only for the recording named by the plugin. No directory polling,
 /// background service, game modification or network calls.
 pub fn finish(input: &Path) -> Result<Report> {
+    finish_inner(input, false, |_| {})
+}
+
+pub fn on_first_open(input: &Path, progress: impl FnMut(&str)) -> Result<Report> {
+    finish_inner(input, true, progress)
+}
+
+fn finish_inner(input: &Path, first_open: bool, mut progress: impl FnMut(&str)) -> Result<Report> {
     let dir = input.parent().context("Missing game folder")?;
     ensure!(
         dir.file_name()
@@ -668,6 +705,19 @@ pub fn finish(input: &Path) -> Result<Report> {
     let ready = output.parent().context("Missing artwork directory")?;
     fs::create_dir_all(ready)?;
     ensure!(!output.exists(), "Artwork copy already exists");
+    // Both the helper and Studio can reach this path. Only the owner of the
+    // reservation can remove it. No lock is held on the gameplay recording.
+    let reservation = output.with_extension("working");
+    let guard = tempfile::NamedTempFile::new_in(ready)?
+        .persist_noclobber(&reservation)
+        .context("Artwork may already be in progress. Wait for the helper to finish or use Auto artwork to choose another destination.")?;
+    drop(guard);
+    struct Reservation(PathBuf);
+    impl Drop for Reservation {
+        fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+    }
+    let _guard = Reservation(reservation);
+    ensure!(!output.exists(), "Artwork copy already exists");
     let data = dir
         .parent()
         .context("Missing Castle Crashers folder")?
@@ -675,9 +725,13 @@ pub fn finish(input: &Path) -> Result<Report> {
     assets::room(ready, input.metadata()?.len())?;
     let start = std::time::Instant::now();
     let mut last = String::new();
-    let result = embed(input, &data, &output, true, |s| {
+    let result = embed_impl(input, &data, &output, true, first_open, |s| {
+        progress(s);
         last = s.to_owned();
     });
+    if first_open && result.is_err() {
+        return result;
+    }
     let timing = format!(
         "Auto artwork v{} • {:.2} s • {} workers • {last}",
         env!("CARGO_PKG_VERSION"),

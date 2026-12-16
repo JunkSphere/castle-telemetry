@@ -82,6 +82,7 @@ impl App {
                 self.context,
                 info.ticks[self.indices[self.cursor]].tick,
                 self.settings.audio_gain,
+                &self.settings.muted_sounds,
             );
         }
         // Wake in time for the next deadline. While waiting, a ready worker

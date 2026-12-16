@@ -25,6 +25,15 @@ inline int setting=1;
 inline DWORD tick=1;
 inline unsigned launched_count=0;
 inline DWORD helper_attr=FILE_ATTRIBUTE_NORMAL;
+inline std::wstring local_app_data,update_marker;
+inline DWORD marker_attr=INVALID_FILE_ATTRIBUTES;
+inline DWORD GetEnvironmentVariableW(const wchar_t* name,wchar_t* buf,DWORD size){
+    assert(std::wcscmp(name,L"LOCALAPPDATA")==0);
+    if(local_app_data.empty())return 0;
+    if(size<=local_app_data.size())return local_app_data.size()+1;
+    std::wcscpy(buf,local_app_data.c_str());
+    return local_app_data.size();
+}
 inline std::vector<const wchar_t*> game_args;
 inline bool args_outstanding=false;
 inline const wchar_t* GetCommandLineW(){return L"mock";}
@@ -42,6 +51,7 @@ inline void LocalFree(const wchar_t** list){
 inline DWORD GetPrivateProfileIntW(const wchar_t*,const wchar_t*,int,const wchar_t*){return setting;}
 inline DWORD GetFileAttributesW(const wchar_t* path){
     if(path==helper)return helper_attr;
+    if(path==update_marker)return marker_attr;
     return tree.count(path)?FILE_ATTRIBUTE_DIRECTORY:INVALID_FILE_ATTRIBUTES;
 }
 struct Directory {std::vector<Node> files;size_t cursor=0;};

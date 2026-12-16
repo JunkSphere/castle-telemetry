@@ -1,6 +1,6 @@
 # Castle Telemetry
 
-**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.6 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
+**[Download Castle Telemetry for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip)** · [All releases](https://github.com/JunkSphere/castle-telemetry/releases) · [0.7.7 features](RELEASE_NOTES.md) · [User guide](START_HERE.md) · [Build from source](BUILDING.md)
 
 Analyse a Castle Crashers play session tick by tick.
 
@@ -23,9 +23,33 @@ The Windows ZIP contains Studio, the recorder, the artwork helper and nine resou
 1. Extract the Windows ZIP to a writable folder. Keep `resource_packs` beside Studio.
 2. For recording, close Castle Crashers. With **cc-plugins** installed, copy both files from `plugins` into `CastleCrashers\plugins`. Leave the loader and any other plugins in place.
 3. Play and exit normally. The recorder closes the log and starts the artwork helper. Studio can stay closed. Keep the same mod installed until the helper finishes.
-4. Open `castle-telemetry-studio-v0.7.6.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
+4. Open `castle-telemetry-studio-v0.7.7.exe`. Select **Open recording** and choose the file ending in `-art.cctlog` from `CastleCrashers\telemetry-logs\with-artwork`.
 
 The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. You only need Studio and its packs to inspect an existing artwork recording.
+
+## Startup checks
+
+Under **Check for updates**, tick **Check when Castle Crashers starts**. With both 0.7.7 game plugins installed, no Steam launch option is required. The game only shows a notice. Use Studio to approve and install updates. If you previously set `-cct-check-updates` in Steam, remove it to control checks with the checkbox alone.
+
+## Opening recordings
+
+In the **Sounds** panel, select a sound and use **Up** or **Down** to preview neighbouring sounds while paused. Untick a sound to mute it during playback. **All** changes every sound in the filtered list. Clear the search and filters first to change the whole list.
+
+Enable **Sound playback** and **Match speed and pitch** to play music and effects at the timeline speed. Slow playback lowers the pitch and fast playback raises it. This option is off by default. Previews always play at 1×.
+
+**Fit camera** follows and clips to the recorded camera. Empty margins preserve the aspect ratio. Drag or zoom to return to free movement.
+
+Click an entity label and untick **Show labels for all** for its category. Re-enable the category in **Display → Entity labels**. Expand **Splash magic** or another display category to show or hide individual recorded types. Turning the category off and back on selects every type.
+
+Select **Hitbox targets** to find the previous or next tick with an attack check. Enable **Show attack hitboxes** and turn off **Gameplay only** to see the bounds. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
+
+Use **Maximise** for long settings lists and **Restore** to return to the previous size. **Settings → Defaults** shows current and default values. Tick **Changed only** to review your changes. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
+
+**Open recording** lists the game’s recordings newest first. A matching artwork copy and original share one entry. **Open original** selects the gameplay file. Choose **File Explorer** to browse elsewhere. The estimated mod uses available file fingerprints and installed resource packs. The full check runs when you open the recording.
+
+Use **+** to open another recording in a tab. Switching tabs pauses playback. Use **Ctrl+Tab** to switch tabs, **Ctrl+Shift+Tab** to go back and **Ctrl+W** to close the active tab. Close tabs you no longer need to release their memory.
+
+Under **Settings → Appearance**, **Reopen the previous recording** starts on. **Generate missing artwork on first open** starts off. With it on, Studio checks for an existing copy before generating one for a local game log. If Studio cannot verify the game files, select the matching data folder. You can also change this preference in **File → Auto artwork**.
 
 ## Recording settings
 
@@ -37,7 +61,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Use **Save as** to create a separate file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 
-## Resource packs in 0.7.6
+## Resource packs in 0.7.7
 
 All mod packs reuse matching artwork and audio from Vanilla. The pack builder checks each resource against Vanilla and compares the bytes before omitting a duplicate. Keep Vanilla installed alongside your mod packs.
 

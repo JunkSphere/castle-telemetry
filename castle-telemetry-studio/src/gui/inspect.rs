@@ -336,6 +336,7 @@ impl App {
                     ui.weak("Inactive");
                 }
             });
+            changed |= self.settings.selected_label_option(ui, a);
             let pose = a.motion();
             if !pose.is_empty() {
                 ui.monospace(pose);
@@ -349,6 +350,9 @@ impl App {
                 {
                     ui.weak(format!("Body clip offset {y:.3}"));
                 }
+            }
+            if a.needs_live_bar() && !detail.records.iter().any(|r| r["event"] == "visual_tree" && r["uid"] == a.record["uid"]) {
+                ui.weak("This bar’s fill was not recorded. Enable Health bars in Display to see recorded HP separately.");
             }
             let frame = if self.settings.animations || a.effect() {
                 a.animation

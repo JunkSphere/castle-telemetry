@@ -1,6 +1,8 @@
 mod index;
 mod parallel;
 mod selection;
+mod visuals;
+pub use visuals::{VisualTypes, visual_group, visual_type};
 use crate::{
     container::{Container, u32le, u64le},
     rng::{Model, Record},
@@ -48,6 +50,7 @@ impl Tick {
 pub struct Info {
     pub references: crate::reference::Choices,
     pub analysis: crate::analysis::Index,
+    pub attack_ticks: BTreeMap<u32, Vec<u64>>,
     pub audio: BTreeMap<(u32, u64), Vec<crate::audio::Cue>>,
     pub coherence: crate::rng::coherence::Coherence,
     pub context_details: BTreeMap<u32, ContextDetail>,
@@ -69,6 +72,7 @@ pub struct Info {
     pub rng_bytes: u64,
     pub projectile_samples: u64,
     pub effect_samples: BTreeMap<String, u64>,
+    pub visual_types: VisualTypes,
     pub verified_draws: u64,
     pub verified_ticks: u64,
     pub verified_checkpoints: u64,
@@ -221,6 +225,7 @@ impl Session {
 
         progress("Indexing gameplay records…");
         let mut collector = crate::analysis::Collector::default();
+        let mut visual_types = visuals::Collector::default();
         parallel::scan(&mut container, &mut fields, |offset, length, v| {
             total += 1;
             let event = v["event"].as_str().unwrap_or("unknown");
@@ -257,11 +262,20 @@ impl Session {
             }
             if let (Some(c), Some(t)) = (v["context"].as_u64(), v["tick"].as_u64()) {
                 ensure!(c <= u32::MAX as u64, "Invalid context id");
+                if event == "call_enter" && (v["name"] == "f_MeleeCheckHit" || v.get("hazard").is_some()) {
+                    let ticks = info.attack_ticks.entry(c as u32).or_default();
+                    if ticks.last() != Some(&t) {
+                        ticks.push(t);
+                    }
+                }
                 if event == "sound" {
                     info.audio
                         .entry((c as u32, t))
                         .or_default()
                         .push(crate::audio::Cue::parse(&v));
+                }
+                if matches!(event, "entity" | "appearance") {
+                    visual_types.observe(event, c as u32, t, &v);
                 }
                 let loc = Location { offset, length };
                 let snapshot = (event == "tick_end").then(|| {
@@ -320,6 +334,11 @@ impl Session {
             }
             Ok(())
         })?;
+        info.visual_types = visual_types.finish();
+        for ticks in info.attack_ticks.values_mut() {
+            ticks.sort_unstable();
+            ticks.dedup();
+        }
         progress("Checking and indexing RNG stream…");
         let mut model = Model::default();
         if info.rng_bytes > 0 {

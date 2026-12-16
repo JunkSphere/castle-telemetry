@@ -9,6 +9,10 @@ const ART: &str = "with-artwork";
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 struct History {
+    #[serde(default)]
+    last_file: Option<PathBuf>,
+    #[serde(default)]
+    opening: Opening,
     logs: Option<PathBuf>,
     last_folder: Option<PathBuf>,
 }
@@ -82,6 +86,11 @@ pub(super) fn remember(path: &Path) {
     let previous = History::load();
     let mut history = previous.clone();
     history.observe(path);
+    history.last_file = history
+        .opening
+        .reopen
+        .then(|| std::path::absolute(path).ok())
+        .flatten();
     if history != previous
         && let Ok(data) = serde_json::to_vec(&history)
     {
@@ -165,4 +174,110 @@ mod tests {
             Some(preferred)
         );
     }
+}
+
+// Local file choices must never travel with a shared theme or keyboard profile.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub(super) struct Opening {
+    pub(super) artwork: bool,
+    pub(super) reopen: bool,
+}
+impl Default for Opening {
+    fn default() -> Self {
+        Self {
+            artwork: false,
+            reopen: true,
+        }
+    }
+}
+impl Opening {
+    pub(super) fn load() -> Self {
+        History::load().opening
+    }
+    pub(super) fn options(
+        &mut self,
+        ui: &mut super::egui::Ui,
+        prompt: bool,
+        current: Option<&Path>,
+    ) {
+        let old = *self;
+        if !prompt {
+            ui.checkbox(
+                &mut self.reopen,
+                "Reopen the previous recording when Studio starts",
+            );
+        } else {
+            ui.strong("For future recordings");
+        }
+        ui.checkbox(&mut self.artwork, "Generate missing artwork on first open");
+        ui.small("Studio can open a matching copy or build one in with-artwork for local game logs. This can take a while. The original stays intact.");
+        if !prompt {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.reopen,
+                        super::egui::Button::new("Reset reopen").small(),
+                    )
+                    .clicked()
+                {
+                    self.reopen = true;
+                }
+                if ui
+                    .add_enabled(
+                        self.artwork,
+                        super::egui::Button::new("Reset artwork").small(),
+                    )
+                    .clicked()
+                {
+                    self.artwork = false;
+                }
+            });
+        }
+        if *self != old
+            && let Some(file) = history_file()
+        {
+            let mut history = History::load();
+            history.opening = *self;
+            if !self.reopen {
+                history.last_file = None;
+            } else if let Some(path) = current {
+                history.last_file = std::path::absolute(path).ok();
+            }
+            if let Ok(bytes) = serde_json::to_vec(&history)
+                && preferences::write_json(&file, &bytes).is_err()
+            {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Could not save the opening preferences.",
+                );
+            }
+        }
+    }
+}
+pub(super) fn resume() -> Option<PathBuf> {
+    let history = History::load();
+    history
+        .last_file
+        .filter(|p| history.opening.reopen && p.is_file())
+}
+pub(super) fn clear_previous() {
+    let Some(file) = history_file() else { return };
+    let mut h = History::load();
+    if h.last_file.take().is_some()
+        && let Ok(bytes) = serde_json::to_vec(&h)
+    {
+        let _ = preferences::write_json(&file, &bytes);
+    }
+}
+#[test]
+fn local_defaults_and_history_migration() {
+    let h: History = serde_json::from_str(r#"{"last_folder":"logs"}"#).unwrap();
+    assert!(h.opening.reopen && !h.opening.artwork && h.last_file.is_none());
+    let o = Opening {
+        artwork: true,
+        reopen: false,
+    };
+    let restored: Opening = serde_json::from_slice(&serde_json::to_vec(&o).unwrap()).unwrap();
+    assert!(restored.artwork && !restored.reopen);
 }

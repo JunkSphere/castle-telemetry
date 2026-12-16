@@ -19,6 +19,9 @@ struct Args {
     command: Option<Command>,
     #[arg(value_name = "FILE")]
     file: Option<PathBuf>,
+    #[cfg(feature = "gui")]
+    #[arg(long, hide = true)]
+    no_reopen: bool,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -329,7 +332,7 @@ fn run() -> Result<()> {
         }
         None => {
             #[cfg(feature = "gui")]
-            return gui::run(args.file);
+            return gui::run(args.file, args.no_reopen);
             #[cfg(not(feature = "gui"))]
             anyhow::bail!("This build has CLI tools only. Use --help.");
         }
@@ -351,6 +354,7 @@ fn cli_console() {
     let Some(arg) = first.to_str() else {
         return;
     };
+    if arg == "--no-reopen" { return; }
     if !arg.starts_with('-')
         && !Args::command()
             .get_subcommands()

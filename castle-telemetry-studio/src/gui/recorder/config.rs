@@ -81,6 +81,11 @@ impl Draft {
     pub fn exists(&self) -> bool {
         self.original.is_some()
     }
+    pub fn reset_rule(&mut self, key: &str) {
+        if let (Some(value), Some(default)) = (self.values.get_mut(key), DEFAULTS.get(key)) {
+            value.clone_from(default);
+        }
+    }
     pub fn reset(&mut self) {
         self.values = DEFAULTS.clone();
     }
@@ -188,6 +193,37 @@ mod tests {
         d.reset();
         d.save(&path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    #[test]
+    fn individual_resets_keep_custom_lines_and_other_edits_until_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        let original = "[telemetry]\r\n; keep\r\nEnabled = 0 ; test\r\nflush_ms=700\r\nproperties=x,y\r\ncustom=42\r\n[other]\r\nenabled=0\r\n";
+        fs::write(&path, original).unwrap();
+        let mut d = Draft::new(Some(path.clone())).unwrap();
+        d.values.insert("sounds".into(), "0".into());
+        d.reset_rule("enabled");
+        assert!(d.on("enabled") && !d.on("sounds"));
+        assert_eq!(d.values["flush_ms"], "700");
+        assert_eq!(d.values["properties"], "x,y");
+        d.values.insert("flush_ms".into(), "invalid".into());
+        assert!(d.error().is_some());
+        d.reset_rule("flush_ms");
+        d.reset_rule("properties");
+        d.reset_rule("sounds");
+        d.reset_rule("custom");
+        let expected = original
+            .replace("Enabled = 0", "Enabled = 1")
+            .replace("flush_ms=700", "flush_ms=500")
+            .replace(
+                "properties=x,y",
+                &format!("properties={}", DEFAULTS["properties"]),
+            );
+        assert_eq!(d.preview().unwrap(), expected);
+        assert!(d.dirty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        d.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
     }
     #[test]
     fn invalid_drafts_external_edits_and_unrelated_files_are_safe() {

@@ -11,6 +11,7 @@ pub(super) struct Layout {
     pub timeline: bool,
     pub file_tools: bool,
     pub art: bool,
+    pub art_width: f32,
     pub sound_tab: bool,
     pub values: Option<bool>,
     pub swap: bool,
@@ -39,6 +40,7 @@ impl Default for Layout {
             timeline: true,
             file_tools: true,
             art: false,
+            art_width: 344.,
             sound_tab: false,
             values: None,
             swap: false,
@@ -128,6 +130,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("View", "tab7", "Sounds"),
     ("Playback", "mute_audio", "Toggle sound playback"),
     ("Camera", "camera_home", "Centre on camera"),
+    ("Camera", "fit_camera", "Fit camera"),
     ("Camera", "follow", "Follow camera"),
     ("Camera", "fit", "Fit entities"),
     ("Camera", "zoom_in", "Zoom in"),
@@ -136,12 +139,12 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Camera", "pan_right", "Pan right"),
     ("Camera", "pan_up", "Pan up"),
     ("Camera", "pan_down", "Pan down"),
-    ("Art", "art_up", "Previous symbol"),
-    ("Art", "art_down", "Next symbol"),
-    ("Art", "art_play", "Preview play / pause"),
+    ("Library", "art_up", "Previous symbol or sound"),
+    ("Library", "art_down", "Next symbol or sound"),
+    ("Library", "art_play", "Play or pause artwork, preview a sound"),
     ("Art", "art_back", "Preview previous frame"),
     ("Art", "art_next", "Preview next frame"),
-    ("Art", "art_hide", "Toggle selected artwork"),
+    ("Library", "art_hide", "Toggle selected artwork or sound"),
     ("Analysis", "graphs", "Graphs"),
     ("Analysis", "custom", "Custom analysis"),
     ("Analysis", "damage", "Damage, DPS and healing"),
@@ -164,7 +167,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Files", "mod_pack", "Use Troll Mod 5.1.2 pack"),
     ("Files", "restore", "Make self-contained"),
 ];
-fn commands(fields: &[Field]) -> Vec<(String, String)> {
+pub(super) fn commands(fields: &[Field]) -> Vec<(String, String)> {
     let mut rows = COMMANDS
         .iter()
         .map(|&(group, key, name)| (key.to_owned(), format!("{group}  /  {name}")))
@@ -202,6 +205,8 @@ pub(super) struct Dialog {
     listen: Option<String>,
     search: String,
     applied: Option<Palette>,
+    zoom_preview: Option<f32>,
+    assigned_only: bool,
     pub call: String,
     pending: Option<Settings>,
 }
@@ -280,6 +285,7 @@ impl Settings {
         self.ui.speed = self.ui.speed.clamp(0.25, 8.);
         self.ui.delay_ms = self.ui.delay_ms.clamp(50, 1000);
         self.ui.zoom = self.ui.zoom.clamp(0.75, 1.75);
+        self.ui.art_width = self.ui.art_width.clamp(176., 760.);
         let mut used = BTreeSet::new();
         for (k, v) in &self.ui.bindings {
             ensure!(
@@ -451,10 +457,10 @@ impl App {
         }
         let mut open = true;
         let mut save = false;
-        egui::Window::new("Studio settings").id(egui::Id::unique("studio_preferences"))
-          .open(&mut open).default_width(588.).default_height(500.).resizable(true).vscroll(false)
+        window_size::fit(ctx,"preferences",egui::Window::new("Studio settings").collapsible(false).id(egui::Id::unique("studio_preferences"))
+          .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false))
           .show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{for(i,title)in ["Appearance","Shortcuts","Sharing"].iter().enumerate(){if ui.selectable_value(&mut self.prefs.tab,i,*title).changed(){self.prefs.listen=None;self.prefs.notice.clear();}}});
+            ui.horizontal_wrapped(|ui|{for(i,title)in ["Appearance","Shortcuts","Sharing","Defaults"].iter().enumerate(){if ui.selectable_value(&mut self.prefs.tab,i,*title).changed(){self.prefs.listen=None;self.prefs.notice.clear();}} ui.separator();window_size::button(ui,"preferences");});
             ui.separator();
             let avail=(ui.available_height()-56.).max(180.);
             ui.allocate_ui(Vec2::new(ui.available_width(),avail),|ui|{
@@ -476,8 +482,26 @@ impl App {
                     });
                     if ui.button("Reset colours").clicked(){let z=Layout::default();u.panel=z.panel;u.window=z.window;u.text=z.text;u.accent=z.accent;u.canvas=z.canvas;u.grid=z.grid;u.plot=z.plot;u.inactive=z.inactive;u.custom=false;u.light=false;}
                     ui.separator();ui.strong("Layout and playback");
-                    ui.add(egui::Slider::new(&mut u.zoom,0.75..=1.75).fixed_decimals(2).text("UI scale"));
-                    ui.add(egui::Slider::new(&mut u.delay_ms,50..=1000).text("Hold delay (ms)"));
+                    ui.horizontal_wrapped(|ui| {
+                        let mut value = self.prefs.zoom_preview.unwrap_or(u.zoom);
+                        let response = ui.add(egui::Slider::new(&mut value,0.75..=1.75).step_by(0.05).fixed_decimals(2).text("UI scale"));
+                        // Re-scaling the pointer and slider mid-drag makes them chase each other.
+                        let editing = response.dragged() || (response.is_pointer_button_down_on() && !response.drag_stopped());
+                        if editing {
+                            self.prefs.zoom_preview = Some(value);
+                        } else if response.changed() || self.prefs.zoom_preview.take().is_some() {
+                            self.prefs.zoom_preview = None;
+                            u.zoom = value;
+                        }
+                        if ui.add_enabled(u.zoom != 1., egui::Button::new("Reset").small()).on_hover_text("Restore 100% scale").clicked() {
+                            self.prefs.zoom_preview=None;
+                            u.zoom=1.;
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui|{
+                        ui.add(egui::Slider::new(&mut u.delay_ms,50..=1000).text("Hold delay (ms)"));
+                        if ui.add_enabled(u.delay_ms!=Layout::default().delay_ms, egui::Button::new("Reset").small()).clicked() {u.delay_ms=Layout::default().delay_ms;}
+                    });
                     ui.checkbox(&mut u.compact,"Compact spacing");
                     ui.checkbox(&mut u.swap,"Put the checklist on the right and art on the left");
                     ui.checkbox(&mut u.art_click,"Select artwork by clicking it in Positions");
@@ -485,12 +509,16 @@ impl App {
                     ui.checkbox(&mut u.timeline,"Show timeline");
                     ui.checkbox(&mut u.status,"Show status bar");
                     ui.checkbox(&mut u.file_tools,"Show quick actions");
+                    ui.separator();
+                    ui.strong("Opening recordings");
+                    self.opening.options(ui, false, self.info.as_ref().map(|i|i.path.as_path()));
                     ui.checkbox(&mut self.settings.show_artwork_notice, "Show a reminder when opening a recording without artwork");
-                    self.settings.ui.schemes(ui);
+
             if ui.button("Reset layout").clicked(){self.reset_layout();}
                     ui.small("Use Overlays for per-category line and fill opacity.");
                 });},
                 1=>self.key_editor(ui),
+                3=>self.defaults_tab(ui),
                 _=>{
                     ui.heading("Share a Studio profile");
                     ui.label("Includes layout, colours, shortcuts, playback speed, overlays, pinned fields, display filters and split size. Custom field names may identify a mod.");
@@ -539,7 +567,7 @@ impl App {
         }
     }
     fn key_editor(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.prefs.search)
                     .hint_text("Search commands or attribute names")
@@ -548,6 +576,7 @@ impl App {
             if ui.button("Clear").clicked() {
                 self.prefs.search.clear();
             }
+            ui.checkbox(&mut self.prefs.assigned_only, "Assigned only");
             if ui.button("Reset shortcuts").clicked() {
                 self.settings.ui.bindings = defaults();
                 self.prefs.listen = None;
@@ -557,10 +586,11 @@ impl App {
         let rows = commands(&self.reference_fields);
         let rows: Vec<_> = rows
             .iter()
-            .filter(|(_, name)| attributes::matches_words(&self.prefs.search, name))
+            .filter(|(key, name)| (!self.prefs.assigned_only || self.settings.ui.bindings.contains_key(key)) && attributes::matches_words(&self.prefs.search, name))
             .collect();
+        let bindings = defaults();
         egui::ScrollArea::vertical()
-            .id_salt("commands")
+            .id_salt(("commands", &self.prefs.search, self.prefs.assigned_only))
             .auto_shrink([false; 2])
             .show_rows(ui, 24., rows.len(), |ui, range| {
                 for i in range {
@@ -593,6 +623,15 @@ impl App {
                             }
                             if ui.small_button("Clear").clicked() {
                                 self.settings.ui.bindings.remove(key);
+                                self.prefs.listen = None;
+                            }
+                            let original=bindings.get(key);
+                            if ui.add_enabled(original!=self.settings.ui.bindings.get(key),egui::Button::new("Reset").small())
+                                .on_hover_text(original.map_or("Unassigned", String::as_str)).clicked() {
+                                if let Some(default) = original {
+                                    self.settings.ui.bindings.retain(|_,v| v!=default);
+                                    self.settings.ui.bindings.insert(key.clone(), default.clone());
+                                } else {self.settings.ui.bindings.remove(key);}
                                 self.prefs.listen = None;
                             }
                             ui.add(egui::Label::new(title.as_str()).truncate())
@@ -764,21 +803,28 @@ impl App {
                     self.play_at = Instant::now();
                     self.play_cursor = self.cursor;
                 }
-                "camera_home" => {
+                "camera_home" | "fit_camera" => {
+                    self.fit_camera = cmd == "fit_camera" && !self.fit_camera;
                     self.follow = true;
                     self.fit = true;
                 }
-                "follow" => self.follow ^= true,
+                "follow" => {
+                    self.follow ^= true;
+                    self.fit_camera = false;
+                }
                 "fit" => {
+                    self.fit_camera = false;
                     self.follow = false;
                     self.fit = true;
                 }
                 "zoom_in" | "zoom_out" => {
+                    self.fit_camera = false;
                     self.fit = false;
                     self.span =
                         (self.span * if cmd == "zoom_in" { 0.8 } else { 1.25 }).clamp(50., 100000.);
                 }
                 "pan_left" | "pan_right" | "pan_up" | "pan_down" => {
+                    self.fit_camera = false;
                     self.follow = false;
                     self.fit = false;
                     let axis = usize::from(matches!(cmd.as_str(), "pan_up" | "pan_down"));
@@ -912,6 +958,7 @@ const TOGGLES: &[&str] = &[
 ];
 impl Settings {
     fn toggle(&mut self, action: &str) {
+        self.reset_type_filter(action);
         match action {
             "gameplay_only" => self.gameplay_only ^= true,
             "hide_labels" => self.hide_labels ^= true,
@@ -998,6 +1045,17 @@ mod tests {
 
 struct Scheme(&'static str, bool, [u32; 8]);
 const SCHEMES: &[Scheme] = &[
+    // Panel, window, text, accent, canvas, grid, timeline and inactive segments.
+    Scheme("Oak", false, [0x302219,0x453123,0xffedcc,0xa7da79,0x1e1710,0x463627,0x55753e,0x604533]),
+    Scheme("Arcade", false, [0x170e32,0x301459,0xffedfa,0xff61cc,0x0d0921,0x39205c,0x077781,0x492866]),
+    Scheme("Venom", false, [0x132114,0x243321,0xefffd0,0xc3ff35,0x0a100d,0x28422b,0x674596,0x304c2a]),
+    Scheme("Inferno", false, [0x2b1016,0x471621,0xffedcf,0xffa52c,0x1b080f,0x4c1924,0xb53723,0x672031]),
+    Scheme("Abyss", false, [0x031c30,0x092b44,0xdcfff6,0x34facb,0x030f21,0x0b334a,0x135ab3,0x113c50]),
+    Scheme("Nebula", false, [0x22152c,0x38244b,0xffeffc,0xd598ff,0x130b21,0x3c2056,0xc1346c,0x573465]),
+    Scheme("Voltage", false, [0x101a47,0x162864,0xeef7ff,0xffee40,0x080f2d,0x263975,0x275ad6,0x344074]),
+    Scheme("Lagoon", true, [0xd3f7ed,0xf2fffa,0x0b3442,0x006c71,0x112f41,0x214960,0x037e88,0x24475c]),
+    Scheme("Sorbet", true, [0xffdcd2,0xfff1e5,0x492035,0xa02959,0x30172e,0x61314b,0xa74854,0x553246]),
+    Scheme("Honey", true, [0xffedab,0xfff8dd,0x39230c,0x885107,0x201812,0x4e3824,0x99631b,0x593c22]),
     Scheme(
         "Midnight",
         false,
@@ -1027,7 +1085,7 @@ const SCHEMES: &[Scheme] = &[
         ],
     ),
     Scheme(
-        "High contrast",
+        "Contrast",
         false,
         [
             0x000000, 0x0a0a0a, 0xffffff, 0xffe66a, 0x000000, 0x292929, 0x144f7a, 0x242424,
@@ -1101,19 +1159,24 @@ impl Layout {
         egui::ComboBox::from_label("Colour scheme")
             .selected_text(title)
             .width(230.)
+            .height(310.)
             .show_ui(ui, |ui| {
                 for s in SCHEMES {
-                    ui.horizontal(|ui| {
-                        for i in [0, 3, 2] {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(13.), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 3., rgb(colours(s.2[i])));
-                        }
-                        if ui.selectable_label(title == s.0, s.0).clicked() {
-                            self.scheme(s);
-                            ui.close();
-                        }
-                    });
+                    let width = ui.available_width().max(198.);
+                    let response = ui.add_sized(
+                        [width, 24.],
+                        egui::Button::selectable(title == s.0, "").left_text(s.0),
+                    );
+                    let rect = response.rect;
+                    let selected = response.clicked();
+                    for (n,i) in [0,1,6,3,2].into_iter().enumerate() {
+                        let centre=egui::pos2(rect.right()-81.+16.*n as f32,rect.center().y);
+                        ui.painter().rect_filled(Rect::from_center_size(centre, Vec2::splat(14.)),3.,rgb(colours(s.2[i])));
+                    }
+                    if selected {
+                        self.scheme(s);
+                        ui.close();
+                    }
                 }
             });
     }
@@ -1127,5 +1190,6 @@ fn schemes_retain_controls() {
         assert_eq!(u.grid, colours(s.2[5]));
         assert_eq!(u.bindings, keys);
         assert_ne!(u.panel, u.text);
+        assert_eq!(s.0.split_whitespace().count(),1);
     }
 }

@@ -398,6 +398,13 @@ pub(super) fn styled<'a>(detail: &'a Detail, info: Option<&'a Info>) -> Vec<Acto
             } else {
                 a.appearance()
             };
+            // The bar's outer animation supplies its lifetime. Its fill and
+            // position come from the live display tree. An atlas thumbnail
+            // always shows the first fill, even when the target is nearly dead.
+            if a.needs_live_bar() {
+                a.sprite = None;
+                continue;
+            }
             a.sprite = bundle.sprite_with_record(a.role(), scene, source, a.record);
             if let Some(film) = a
                 .sprite
@@ -416,6 +423,9 @@ pub(super) fn styled<'a>(detail: &'a Detail, info: Option<&'a Info>) -> Vec<Acto
     list
 }
 impl<'a> Actor<'a> {
+    pub fn needs_live_bar(&self) -> bool {
+        self.record["fx_label"] == "enemy_healthbar"
+    }
     // A measured popup subtree wins, including an empty final frame. A
     // numeric value and a critical flag alone do not identify the banner's
     // playhead. Show those readings as text when the art cannot be trusted.
@@ -936,5 +946,130 @@ fn anonymous_appearance_requires_exact_native_pair() {
         let mut bad = a.clone();
         bad[key] = 314.into();
         assert!(paired_appearance(&v, Some(&bad)).is_none());
+    }
+}
+#[cfg(test)]
+mod recorded_bars {
+    use super::*;
+    use crate::gui::{
+        Settings,
+        world::{Browser, Rendered},
+    };
+    use castle_telemetry_studio::{artwork::Placement, container, session::Session};
+    use eframe::egui;
+
+    // Construct a test page in memory from the supplied movie. Only the
+    // independent health selector differs between the two test samples.
+    fn page(world: &World, record: &Value, selector: u16) -> Value {
+        fn children(
+            w: &World,
+            nodes: &mut Vec<u8>,
+            parent: u16,
+            page: &[Placement],
+            selector: u16,
+        ) {
+            for p in page {
+                assert!(nodes.len() < 28 * 44);
+                let clips = w.clips.get(&p.id);
+                let total = clips.map_or(0, Vec::len) as u16;
+                let frame = if p.name == "health" {
+                    assert_eq!(total, 26);
+                    selector
+                } else {
+                    u16::from(total > 0)
+                };
+                let [a, b, c, d, x, y] = p.coefficients();
+                nodes.extend(parent.to_le_bytes());
+                nodes.extend(p.id.to_le_bytes());
+                nodes.extend((i32::from(p.depth) - 16384).to_le_bytes());
+                for v in [frame, total, 0, if total > 0 { 3 } else { 2 }] {
+                    nodes.extend(v.to_le_bytes());
+                }
+                for v in [a * 100., d * 100., b, c, x / 20., y / 20.] {
+                    nodes.extend((v as f32).to_le_bytes());
+                }
+                let index = 1 + (nodes.len() / 44) as u16;
+                nodes.extend(u32::from(index).to_le_bytes());
+                if let Some(pages) = clips {
+                    children(w, nodes, index, &pages[usize::from(frame - 1)], selector);
+                }
+            }
+        }
+        let frame = record["frame"].as_u64().unwrap() as u16;
+        let depth = record["display_depth"].as_i64().unwrap() as i32;
+        let life = record["allocation_cookie"].as_u64().unwrap() as u32;
+        let mut nodes = vec![0u8; 44];
+        nodes[4..8].copy_from_slice(&depth.to_le_bytes());
+        nodes[8..10].copy_from_slice(&frame.to_le_bytes());
+        nodes[10..12].copy_from_slice(&(world.stage.len() as u16).to_le_bytes());
+        nodes[14] = 15;
+        nodes[16..20].copy_from_slice(&100f32.to_le_bytes());
+        nodes[20..24].copy_from_slice(&100f32.to_le_bytes());
+        nodes[40..44].copy_from_slice(&life.to_le_bytes());
+        children(
+            world,
+            &mut nodes,
+            1,
+            &world.stage[usize::from(frame - 1)],
+            selector,
+        );
+        serde_json::json!({"event":"visual_tree","uid":record["uid"],"first":0,"flags":5,"nodes":container::hex(&nodes)})
+    }
+
+    #[test]
+    #[ignore = "requires CT_REFRACTED_SESSION with the original level30 health bar"]
+    fn refracted_healthbar_uses_measured_child() {
+        let path = std::env::var_os("CT_REFRACTED_SESSION").unwrap();
+        let mut session = Session::open(std::path::Path::new(&path), |_| {}).unwrap();
+        let info = session.info.clone();
+        let index = info
+            .ticks
+            .iter()
+            .position(|t| t.context == 11 && t.tick == 9777)
+            .unwrap();
+        let mut detail = session.detail(index).unwrap();
+        let bar = styled(&detail, Some(&info))
+            .into_iter()
+            .find(|a| a.record["fx_label"] == "enemy_healthbar")
+            .unwrap();
+        assert!(
+            bar.sprite.is_none(),
+            "the atlas cannot tell which fill is visible"
+        );
+        let actor = bar.record.clone();
+        assert!(
+            !detail
+                .records
+                .iter()
+                .any(|r| r["event"] == "visual_tree" && r["uid"] == actor["uid"])
+        );
+        let cat = info.assets.as_deref().unwrap();
+        let mut browser = Browser::default();
+        let ctx = egui::Context::default();
+        let mut draw = |sample: &Detail| {
+            let mut view = Rendered::default();
+            browser.draw_visuals(&ctx, sample, cat, &Settings::default(), &mut view);
+            view.actor(&actor).map(|parts| {
+                parts
+                    .iter()
+                    .map(|layer| layer.bounds(&|x, y| egui::pos2(x as f32, y as f32)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        detail.records = vec![actor.clone()];
+        assert!(draw(&detail).is_none());
+        let [full, partial] = [1, 14].map(|selector| {
+            detail.records.truncate(1);
+            detail
+                .records
+                .push(page(&cat.manifest.movies["@pooled"], &actor, selector));
+            draw(&detail).expect("the measured branch must be used")
+        });
+        assert!(
+            full.len() >= 2 && partial.len() >= 2,
+            "outline and fill must both be present"
+        );
+        assert_eq!(full[0], partial[0], "the outline must stay fixed");
+        assert_ne!(full[1], partial[1], "the fill must follow the nested frame");
     }
 }

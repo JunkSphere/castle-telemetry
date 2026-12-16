@@ -127,37 +127,33 @@ impl Panel {
         &mut self,
         ctx: &egui::Context,
         detail: &Detail,
-        selected: Option<Identity>,
+        selected: Option<Actor<'_>>,
         card: Option<Rect>,
         freq: u64,
+        settings: &mut Settings,
     ) {
         if !self.open {
             return;
         }
-        let Some(id) = selected else {
+        let Some(actor) = selected else {
             self.open = false;
             return;
         };
-        let actors = attributes::actors(detail);
-        let Some(actor) = actors.iter().find(|a| a.id == id).copied() else {
-            return;
-        };
-        if actor.world_object() {
-            self.open = false;
-            return;
-        }
+        let id = actor.id;
         if let Some(r) = card {
             self.anchor = Some(r)
         }
         let Some(at) = self.anchor else { return };
         let area = ctx.content_rect().shrink(5.);
-        let width = 400f32.min((area.width() - 25.).max(120.));
+        let preferred: f32 = if actor.world_object() { 270. } else { 400. };
+        let width = preferred.min((area.width() - 25.).max(120.));
         let x = if at.right() + width + 26. <= area.right() {
             at.right() + 8.
         } else {
             (at.left() - width - 26.).max(area.left())
         };
-        let y = at.top().min(area.bottom() - 255.).max(area.top());
+        let height = if actor.world_object() { 90. } else { 255. };
+        let y = at.top().min(area.bottom() - height).max(area.top());
         let mut open = true;
         egui::Window::new(format!("Tick {}   ·   {}", detail.tick, actor.name()))
             .id(egui::Id::unique("tag_write_order"))
@@ -167,6 +163,13 @@ impl Panel {
             .fixed_pos(Pos2::new(x, y))
             .show(ctx, |ui| {
                 ui.set_width(width);
+                if settings.selected_label_option(ui, actor) {
+                    settings.save();
+                }
+                if actor.world_object() {
+                    return;
+                }
+                ui.separator();
                 let log = Log::read(detail);
                 if log.expected.is_none() && log.rows.is_empty() {
                     legacy(ui, actor);
@@ -210,7 +213,7 @@ impl Panel {
                 if filtered.is_empty() {
                     ui.label("No matching changes recorded.");
                 }
-                let names: BTreeMap<_, _> = actors
+                let names: BTreeMap<_, _> = attributes::actors(detail)
                     .iter()
                     .filter_map(|a| match a.id {
                         Identity::Tracked { uid, .. } if !a.world_object() => Some((uid, a.name())),
