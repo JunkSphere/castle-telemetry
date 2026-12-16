@@ -741,7 +741,8 @@ impl App {
         if self.guide.is_some() {
             return;
         }
-        if state.copy.is_none()
+        let may_be_processing = state.auto == Some(true) && !state.interrupted;
+        if state.copy.is_none() && may_be_processing
             && info
                 .path
                 .extension()
@@ -762,23 +763,18 @@ impl App {
             ui.heading("Recording without artwork");
             egui::ScrollArea::vertical().max_height((rect.height()-190.).max(80.)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label("You opened the gameplay log. To see the level and character artwork, open the copy ending in -art.cctlog.");
                 if let Some(p) = &state.copy {
                     ui.strong("Artwork copy found");
                     Guide::path(ui, p);
+                    ui.label("Open that copy to see the level and character artwork.");
                 } else {
-                    ui.strong(r"Look in CastleCrashers\telemetry-logs\with-artwork");
-                    ui.small("For a shared recording, ask the sender for the artwork copy.");
-                }
-                ui.label("After a normal game exit, the recorder closes the log and starts the artwork helper if enabled. The helper reads the game’s data folder and saves a separate copy. Studio can stay closed.");
-                if state.copy.is_none() {
-                    if state.interrupted {
-                        ui.label("An interrupted session may have no automatic copy. Use Auto artwork with the same game or mod files.");
-                    } else if state.auto == Some(false) {
-                        ui.label("Auto artwork was disabled or the helper was unavailable for this session. Use Auto artwork with the matching data folder.");
+                    if may_be_processing {
+                        ui.label("The game requested an artwork copy on exit. If you just quit, leave the mod installed while the helper finishes. Studio checks for the copy automatically.");
                     } else {
-                        ui.label("If you just quit, wait for the helper to finish before changing mods. This window checks for the copy automatically. If it never appears, use Auto artwork with the original game or mod files.");
+                        ui.label("This gameplay recording has no artwork copy. You can still inspect the recording and add artwork later.");
                     }
+                    ui.label("Choose Auto artwork… and select the game data used for this recording. For a shared recording, ask the sender for the artwork copy and use the same packs.");
+                    ui.small("To enable generation on exit for future recordings, open Settings → Appearance → Artwork on game exit.");
                 }
             });
             ui.separator();

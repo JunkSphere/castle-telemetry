@@ -530,6 +530,18 @@ impl App {
                     ui.strong("Opening recordings");
                     self.opening.options(ui, false, self.info.as_ref().map(|i|i.path.as_path()));
                     ui.checkbox(&mut self.settings.show_artwork_notice, "Show a reminder when opening a recording without artwork");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Artwork on game exit…")
+                            .on_hover_text("Open the recorder’s INI setting for generation when the game closes.")
+                            .clicked()
+                        {
+                            self.prefs.open = false;
+                            self.prefs.listen = None;
+                            self.open_recorder();
+                            self.recorder.show_exit_artwork();
+                        }
+                        ui.weak("Separate recorder setting. Off by default.");
+                    });
 
             if ui.button("Reset layout").clicked(){self.reset_layout();}
                     ui.small("Use Overlays for per-category line and fill opacity.");

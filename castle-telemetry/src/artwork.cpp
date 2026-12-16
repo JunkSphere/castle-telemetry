@@ -23,10 +23,10 @@ static std::wstring matching_helper(const std::wstring& plugins) {
     return file;
 }
 void Artwork::configure(const std::wstring& plugins,const std::wstring& game,const std::wstring& ini) {
-    if(!GetPrivateProfileIntW(L"telemetry",L"auto_artwork",1,ini.c_str()))return;
-    helper_=matching_helper(plugins);
-    if(helper_.empty())return;
     root_=game+L"data";
+    // Older installations shipped auto_artwork=1. Only the new key opts in.
+    helper_=GetPrivateProfileIntW(L"telemetry",L"auto_artwork_on_exit",0,ini.c_str())==1
+        ? matching_helper(plugins) : std::wstring{};
 }
 void Artwork::index(const std::wstring& dir,unsigned depth) {
     if(limited_)return;
@@ -51,7 +51,7 @@ void Artwork::index(const std::wstring& dir,unsigned depth) {
     FindClose(h);
 }
 std::string Artwork::observe(const char* scene,const char* level_path,bool (*digest)(const wchar_t*,char*)) {
-    if(!enabled()||!scene[0])return {};
+    if(root_.empty()||!scene[0])return {};
     const auto key=as_name(scene);
     if(!indexed_){index(root_,0);indexed_=true;}
     const auto found=files_.find(key);

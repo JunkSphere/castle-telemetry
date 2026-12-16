@@ -44,10 +44,10 @@ pub(super) const FIELDS: &[Field] = &[
     ),
     field(
         "Recording",
-        "auto_artwork",
+        "auto_artwork_on_exit",
         Toggle,
-        "Add artwork automatically",
-        "After the game closes normally, the artwork helper beside the plugin creates a separate copy with artwork.",
+        "Generate artwork when the game closes",
+        "Off by default, including after upgrading to 0.7.8. With the matching helper installed, a normal game exit creates a separate artwork copy. Studio’s first-open setting is independent.",
     ),
     field(
         "Recording",
