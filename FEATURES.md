@@ -202,7 +202,7 @@ A recording can include player names, text and scripts. Review what you are send
 
 ## Settings and storage
 
-Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
+Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. Use **Up** and **Down** to move the highlight and **Enter** to apply a palette. The list scrolls to keep the highlight visible. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
 
 **Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
 

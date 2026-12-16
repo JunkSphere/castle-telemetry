@@ -1788,50 +1788,103 @@ impl Layout {
         let (name, base) = self.preset_colours();
         let edited = self.swatches() != base;
         let title = if edited { format!("{name} (edited)") } else { name.to_owned() };
-        egui::ComboBox::from_label("Presets")
+        // This cursor belongs only to the open popup. Moving it must not
+        // change the theme, the saved custom palette or the Undo history.
+        let cursor_id = ui.make_persistent_id("preset-cursor");
+        let popup = egui::ComboBox::from_label("Presets")
             .selected_text(title)
             .width(230.)
             .height(310.)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                let mut row = |label: &str, palette: Swatches, active: bool| {
+                let mut choices = vec![("Dark", base_colours(false)), ("Light", base_colours(true))];
+                let custom = if edited { Some(self.swatches()) } else { self.saved_colours.map(|c| c.1) };
+                if let Some(palette) = custom {
+                    choices.push(("Custom", palette));
+                }
+                choices.extend(SCHEMES.iter().map(|s| (s.0, s.2.map(colours))));
+                let applied = if edited { "Custom" } else { name };
+                let active = choices.iter().position(|&(label, _)| label == applied).unwrap_or(0);
+                let pass = ui.ctx().cumulative_pass_nr();
+                let previous = ui.ctx().data(|d| d.get_temp::<(u64, usize)>(cursor_id))
+                    .filter(|&(last, i)| pass.saturating_sub(last) <= 1 && i < choices.len());
+                let mut cursor = previous.map_or(active, |(_, i)| i);
+                let mut reveal = previous.is_none();
+                let mut apply = false;
+                if previous.is_some() && ui.is_enabled() && !ui.ctx().text_edit_focused() {
+                    ui.input_mut(|input| {
+                        if !input.focused { return; }
+                        input.events.retain(|event| {
+                            let egui::Event::Key { key, modifiers, pressed: true, repeat, .. } = event else {
+                                return true;
+                            };
+                            if *modifiers != egui::Modifiers::NONE { return true; }
+                            match key {
+                                egui::Key::ArrowUp => cursor = cursor.saturating_sub(1),
+                                egui::Key::ArrowDown => cursor = (cursor + 1).min(choices.len() - 1),
+                                egui::Key::Enter => apply |= !repeat,
+                                _ => return true,
+                            }
+                            reveal = true;
+                            false
+                        });
+                    });
+                }
+                let mut clicked = None;
+                for (i, &(label, palette)) in choices.iter().enumerate() {
                     let width = ui.available_width().max(198.);
                     let response = ui.add_sized(
                         [width, 24.],
-                        egui::Button::selectable(active, "").left_text(label),
+                        egui::Button::selectable(i == active, "").left_text(label),
                     );
+                    if response.clicked() && !apply {
+                        clicked = Some(i);
+                    }
                     let rect = response.rect;
-                    for (n, i) in [0, 1, 6, 3, 2].into_iter().enumerate() {
+                    for (n, j) in [0, 1, 6, 3, 2].into_iter().enumerate() {
                         let centre = egui::pos2(rect.right() - 81. + 16. * n as f32, rect.center().y);
                         ui.painter().rect_filled(
-                            Rect::from_center_size(centre, Vec2::splat(14.)), 3., rgb(palette[i]),
+                            Rect::from_center_size(centre, Vec2::splat(14.)), 3., rgb(palette[j]),
                         );
                     }
-                    if response.clicked() {
-                        // Keep the list and scroll position for live comparisons.
-                        ui.ctx().request_repaint();
-                        true
-                    } else {
-                        false
-                    }
-                };
-                for (label, light) in [("Dark", false), ("Light", true)] {
-                    if row(label, base_colours(light), !edited && name == label) {
-                        self.base(light);
-                    }
-                }
-                let custom = if edited { Some(self.swatches()) } else { self.saved_colours.map(|c| c.1) };
-                if let Some(colours) = custom
-                    && row("Custom", colours, edited)
-                {
-                    self.use_custom();
-                }
-                for s in SCHEMES {
-                    if row(s.0, s.2.map(colours), !edited && name == s.0) {
-                        self.scheme(s);
+                    if i == cursor {
+                        if reveal {
+                            response.request_focus();
+                            response.scroll_to_me(None);
+                        }
+                        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter {
+                            vertical_arrows: true, ..Default::default()
+                        }));
+                        if cursor != active {
+                            ui.painter().rect_stroke(
+                                rect, 3., ui.visuals().selection.stroke, egui::StrokeKind::Inside,
+                            );
+                        }
                     }
                 }
+                if let Some(index) = clicked {
+                    cursor = index;
+                    apply = true;
+                }
+                if apply {
+                    // Keep the list open for comparisons, just like a mouse click.
+                    match choices[cursor].0 {
+                        "Dark" => self.base(false),
+                        "Light" => self.base(true),
+                        "Custom" => self.use_custom(),
+                        label => {
+                            if let Some(s) = SCHEMES.iter().find(|s| s.0 == label) {
+                                self.scheme(s);
+                            }
+                        }
+                    }
+                    ui.ctx().request_repaint();
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(cursor_id, (pass, cursor)));
             });
+        if popup.inner.is_none() {
+            ui.ctx().data_mut(|d| d.remove::<(u64, usize)>(cursor_id));
+        }
         if reset::button(ui, edited, format!("Restore all eight colours to {name}.")) {
             self.edit_colours(base);
         }

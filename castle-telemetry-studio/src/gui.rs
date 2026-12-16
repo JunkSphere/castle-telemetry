@@ -3812,6 +3812,66 @@ mod tests {
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
     }
     #[test]
+    fn preset_arrows_reveal_offscreen_choices_and_enter_applies_only_the_highlight() {
+        use egui::Key::{ArrowDown, ArrowUp, Enter, Escape};
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.prefs.open = true;
+        let draw = |app: &mut App| {
+            for _ in 0..20 { frame(&ctx, app, vec![]); }
+            frame(&ctx, app, vec![])
+        };
+        let press = |app: &mut App, key, count| {
+            let events = (0..count).map(|i| Event::Key {
+                key, physical_key: None, pressed: true, repeat: i > 0, modifiers: Modifiers::NONE,
+            }).chain(std::iter::once(Event::Key {
+                key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE,
+            })).collect();
+            frame(&ctx, app, events);
+            assert!(egui::Popup::is_any_open(&ctx));
+        };
+        let visible = |out: &egui::FullOutput, label: &str| out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label
+                && s.clip_rect.contains_rect(t.visual_bounding_rect()))
+        });
+        let out = draw(&mut app);
+        click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
+        let out = draw(&mut app);
+        assert!(visible(&out, "Light"));
+        assert!(!visible(&out, "Hominid"));
+        click(&ctx, &mut app, label_pos(&out, "Oak"));
+        let _ = draw(&mut app);
+        let original = app.settings.ui.clone();
+        press(&mut app, ArrowDown, 60);
+        let out = draw(&mut app);
+        assert!(visible(&out, "Hominid"));
+        assert!(!visible(&out, "Light"));
+        assert_eq!(app.settings.ui, original);
+        press(&mut app, ArrowUp, 1);
+        press(&mut app, Enter, 1);
+        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+        press(&mut app, ArrowDown, 1);
+        press(&mut app, Enter, 1);
+        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
+        press(&mut app, ArrowUp, 60);
+        let out = draw(&mut app);
+        assert!(visible(&out, "Light"));
+        assert!(visible(&out, "Dark"));
+        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
+        frame(&ctx, &mut app, vec![Event::Key {
+            key: Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        }]);
+        assert!(app.prefs.open && !egui::Popup::is_any_open(&ctx));
+        let out = draw(&mut app);
+        click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
+        let out = draw(&mut app);
+        assert!(visible(&out, "Afterglow"));
+        press(&mut app, ArrowUp, 1);
+        press(&mut app, Enter, 1);
+        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+    }
+
+    #[test]
     fn plum_to_base_presets_restore_all_eight_appearance_swatches() {
         for light in [false, true] {
             let ctx = egui::Context::default();

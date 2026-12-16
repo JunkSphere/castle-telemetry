@@ -1,6 +1,10 @@
 # Castle Telemetry changelog
 
-[0.8.1](#081-unreleased) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.8.2](#082-unreleased) · [0.8.1](#081-unreleased) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.8.2 (unreleased)
+
+- In **Settings → Appearance → Presets**, press **Up** or **Down** to browse. The list scrolls with the highlight. **Enter** applies the highlighted palette and keeps the list open. **Escape** closes the list.
 
 ## 0.8.1 (unreleased)
 
