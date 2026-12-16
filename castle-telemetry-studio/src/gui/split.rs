@@ -210,9 +210,10 @@ mod tests {
         };
         let pass = |dialog: &mut Dialog, events: Vec<Event>| {
             let mut action = Action::Edit;
-            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 action = dialog.show(ui.ctx());
             });
+            output.textures_delta.clear();
             action
         };
         let key = |key| Event::Key {

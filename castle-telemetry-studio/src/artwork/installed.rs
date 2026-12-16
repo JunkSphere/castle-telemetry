@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
 
 type Fingerprints = BTreeMap<String, String>;
 
@@ -70,25 +71,96 @@ fn choose(indexes: &[(String, bool, MovieIndex)], expected: &Fingerprints) -> Re
     Ok((label, chosen))
 }
 
+/// Offered only when one consistent set of installed resources matches
+/// every recorded digest except MAIN. Bind consent to both the original
+/// fingerprints and the entire pack index, including unrecorded movies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainPreview {
+    pub label: String,
+    pub matched: usize,
+    pub identity: [u8; 32],
+}
+
+impl std::fmt::Display for MainPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} matches {} of {} recorded PAK hashes. Only main.pak differs.",
+            self.label, self.matched, self.matched + 1)
+    }
+}
+
+impl std::error::Error for MainPreview {}
+
+fn select(
+    indexes: &[(String, bool, MovieIndex)],
+    expected: &Fingerprints,
+    approved: Option<&MainPreview>,
+) -> Result<(String, MovieIndex)> {
+    let mismatch = match choose(indexes, expected) {
+        Ok(exact) => {
+            ensure!(approved.is_none(), "Matching packs are now available. Load the verified artwork instead.");
+            return Ok(exact);
+        }
+        Err(error) => error,
+    };
+    let Some(original) = expected.get("main") else { return Err(mismatch) };
+    let mut other = expected.clone();
+    other.remove("main");
+    if other.is_empty() {
+        return Err(mismatch);
+    }
+    let Ok((label, index)) = choose(indexes, &other) else { return Err(mismatch) };
+    if index.movies.get("main").is_none_or(|hash| hash == original)
+        || index.labels.is_none() || index.font.is_none()
+    {
+        return Err(mismatch);
+    }
+    let offer = MainPreview {
+        label,
+        matched: other.len(),
+        identity: Sha256::digest(serde_json::to_vec(&(expected, &index))?).into(),
+    };
+    if approved != Some(&offer) {
+        return Err(offer.into());
+    }
+    Ok((offer.label, index))
+}
+
 pub(super) fn resolve(
     scenes: &BTreeMap<String, Target>,
     sources: &BTreeMap<String, Target>,
+    approved: Option<&MainPreview>,
 ) -> Result<(Inputs<'static>, Linked, String)> {
     let expected = fingerprints(scenes, sources)?;
     let mut pages = Pages::installed();
-    let (label, index) = choose(&pages.indexes(), &expected)?;
+    let (label, index) = select(&pages.indexes(), &expected, approved)?;
     ensure!(index.font.is_some() && index.labels.is_some(), "The playback pack lacks font or English text resources.");
     let (inputs, links) = Playback::from_index(index, &mut pages)
         .with_context(|| format!("Could not verify the installed resources for {label}"))?;
-    let text = format!("{} recorded PAK hashes matched {label}. No game folder was used.", expected.len());
+    let text = match approved {
+        Some(offer) => format!("{offer} Using the pack for visuals only. The recorded gameplay is unchanged."),
+        None => format!("{} recorded PAK hashes matched {label}. No game folder was used.", expected.len()),
+    };
     Ok((inputs, links, text))
 }
 
 pub fn from_packs(c: &mut Container, progress: impl FnMut(&str)) -> Result<(Catalog, auto::Report)> {
+    generate(c, None, progress)
+}
+
+pub(super) fn preview(
+    c: &mut Container, approved: &MainPreview, progress: impl FnMut(&str),
+) -> Result<(Catalog, auto::Report)> {
+    generate(c, Some(approved), progress)
+}
+
+fn generate(
+    c: &mut Container, approved: Option<&MainPreview>, progress: impl FnMut(&str),
+) -> Result<(Catalog, auto::Report)> {
     ensure!(c.clean && c.lengths[2] == 0, "Open a complete gameplay recording.");
-    let builder = auto::prepare(c, Inputs::Installed, true, false, progress)?;
+    let builder = auto::prepare(c, Inputs::Installed(approved), true, false, progress)?;
     let links = builder.installed.context("No matching playback resources")?;
-    let catalog = Catalog::generated(builder.manifest, builder.blobs, links)?;
+    let mut catalog = Catalog::generated(builder.manifest, builder.blobs, links)?;
+    catalog.main_preview.clone_from(&builder.report.main_preview);
     Ok((catalog, builder.report))
 }
 
@@ -123,5 +195,53 @@ mod tests {
         let t = scenes.get_mut("map").unwrap();
         t.hashes.extend(["1".repeat(64),"2".repeat(64)]);
         assert!(fingerprints(&scenes,&BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn main_only_preview_requires_consent_to_the_same_recording_and_pack() {
+        let mut base = index(&[("main","original"),("map","common")]);
+        base.font = Some("font".into());
+        base.labels = Some("english".into());
+        let mut packs = vec![
+            ("Base".to_owned(), true, base),
+            ("Mod".to_owned(), false, index(&[("level","mod-level"),("main","mod-main")])),
+        ];
+        let mut expected = index(&[("map","common"),("level","mod-level"),("main","edited")]).movies;
+        let err = select(&packs, &expected, None).unwrap_err();
+        let offer = err.downcast_ref::<MainPreview>().unwrap();
+        assert_eq!(offer.matched, 2);
+        assert_eq!(offer.label, "Base + Mod");
+        assert_eq!(select(&packs, &expected, Some(offer)).unwrap().1.movies["main"], "mod-main");
+        assert_eq!(expected["main"], "edited");
+        packs[1].2.movies.insert("sky".into(), "different".into());
+        assert!(select(&packs, &expected, Some(offer)).unwrap_err().is::<MainPreview>());
+        packs[1].2.movies.remove("sky");
+        expected.insert("main".into(), "other-edit".into());
+        assert!(select(&packs, &expected, Some(offer)).unwrap_err().is::<MainPreview>());
+        expected.insert("main".into(), "mod-main".into());
+        assert!(select(&packs, &expected, None).is_ok());
+        assert!(select(&packs, &expected, Some(offer)).is_err());
+    }
+
+    #[test]
+    fn main_preview_never_ignores_a_second_mismatch_or_an_ambiguous_pack() {
+        let mut base = index(&[("main","a"),("level","b")]);
+        base.font = Some("font".into());
+        base.labels = Some("text".into());
+        let mut packs = vec![("Base".into(), true, base)];
+        let rejects = |packs: &[_], rows: &[(&str, &str)]| {
+            assert!(!select(packs, &index(rows).movies, None).unwrap_err().is::<MainPreview>());
+        };
+        rejects(&packs, &[("main","changed")]);
+        rejects(&packs, &[("level","other")]);
+        rejects(&packs, &[("level","other"),("main","changed")]);
+        packs.extend([
+            ("A".into(), false, index(&[("level","common"),("main","c")])),
+            ("B".into(), false, index(&[("level","common"),("main","d")])),
+        ]);
+        rejects(&packs, &[("level","common"),("main","changed")]);
+        packs.truncate(1);
+        packs[0].2.movies.remove("main");
+        rejects(&packs, &[("level","b"),("main","changed")]);
     }
 }

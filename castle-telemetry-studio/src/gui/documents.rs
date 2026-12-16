@@ -333,6 +333,10 @@ impl App {
                                         path.map(name).unwrap_or_else(|| "Recording".into());
                                     if doc.skip_artwork_prompt {
                                         title.push_str(" · Original");
+                                    } else if doc.info.as_ref().and_then(|info| info.assets.as_ref())
+                                        .is_some_and(|art| art.main_preview.is_some())
+                                    {
+                                        title.push_str(" · Art preview");
                                     } else if doc.info.as_ref().is_some_and(|info| info.assets.is_some())
                                         && !title.ends_with(" · Art")
                                     {
@@ -440,7 +444,7 @@ mod tests {
         tx.send(Work::Open(path.clone(), false)).unwrap();
         assert!(matches!(receive(), Reply::Loaded(..)));
         assert!(load.begin() && load.cancel());
-        tx.send(Work::PackArt(path)).unwrap();
+        tx.send(Work::PackArt(path, None)).unwrap();
         assert!(matches!(receive(), Reply::Cancelled(_)));
         tx.send(Work::Seek(0)).unwrap();
         assert!(matches!(receive(), Reply::Detail(d, _) if d.tick == 1));

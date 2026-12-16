@@ -343,6 +343,8 @@ impl std::fmt::Debug for Cached {
 /// a single recording and for a reader spanning many split files.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
+    /// A locally approved visual substitute. Never export it as captured art.
+    pub main_preview: Option<String>,
     pub manifest: Manifest,
     pub sources: BTreeMap<String, (u64, usize)>,
     shared: Option<crate::vanilla::Pack>,

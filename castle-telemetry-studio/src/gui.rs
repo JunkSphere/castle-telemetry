@@ -464,7 +464,7 @@ enum Work {
     Compact(PathBuf, PathBuf),
     Convert(PathBuf, PathBuf),
     Extract(PathBuf),
-    PackArt(PathBuf),
+    PackArt(PathBuf, Option<artwork::MainPreview>),
     CheckArt(PathBuf, PathBuf),
     AutoArt(PathBuf, PathBuf, PathBuf, artwork::FolderCheck),
     Bundle(PathBuf, Vec<PathBuf>, PathBuf),
@@ -479,7 +479,7 @@ enum Reply {
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
     Loaded(Arc<Info>, Option<Arc<game_font::Atlas>>, egui::Context),
-    ArtworkNeeded(String),
+    ArtworkNeeded(String, Option<artwork::MainPreview>),
     ArtChecked(artwork::FolderCheck),
     ArtAttached(Arc<Info>, Box<artwork::Report>, Option<Arc<game_font::Atlas>>, egui::Context),
     Interrupted(PathBuf, String),
@@ -491,18 +491,29 @@ enum Reply {
     Done(String),
     Error(String),
 }
+fn attach_catalog(info: &mut Arc<Info>, catalog: assets::Catalog, report: &artwork::Report) {
+    let info = Arc::make_mut(info);
+    if let Some(pack) = &catalog.main_preview {
+        info.warnings.push(format!("Artwork preview from {pack}. Its main.pak differs from the recording. Studio excludes substitute scripts and omits preview art from exports."));
+    }
+    info.assets = Some(Arc::new(catalog));
+    info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
+}
+
 fn attach_packs(
     reader: &mut Session,
     load: &container::LoadControl,
+    preview: Option<&artwork::MainPreview>,
     progress: impl FnMut(&str),
 ) -> anyhow::Result<artwork::Report> {
     // A recording opened by a recovery or export job also needs this tab's control.
     reader.container.load = load.clone();
-    let (catalog, report) = artwork::cache::load(&mut reader.container, &reader.info.path, progress)?;
+    let (catalog, report) = match preview {
+        None => artwork::cache::load(&mut reader.container, &reader.info.path, progress)?,
+        Some(approved) => artwork::cache::load_preview(&mut reader.container, &reader.info.path, approved, progress)?,
+    };
     load.check()?;
-    let info = Arc::make_mut(&mut reader.info);
-    info.assets = Some(Arc::new(catalog));
-    info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
+    attach_catalog(&mut reader.info, catalog, &report);
     Ok(report)
 }
 fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<Work>, mpsc::Receiver<Reply>) {
@@ -551,9 +562,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                 if let Some((catalog, report)) = artwork::cache::lookup(
                                     &mut next.container, &next.info.path,
                                 ) {
-                                    let info = Arc::make_mut(&mut next.info);
-                                    info.assets = Some(Arc::new(catalog));
-                                    info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
+                                    attach_catalog(&mut next.info, catalog, &report);
                                 }
                             }
                             load.check()?;
@@ -696,11 +705,11 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             }
                             Reply::Done(format!("Lossless streams exported to {}", dir.display()))
                         }
-                        Work::PackArt(path) => {
+                        Work::PackArt(path, preview) => {
                             let reader = session.as_mut().ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
                             anyhow::ensure!(reader.info.path == path, "The selected recording changed.");
                             let original = reader.info.clone();
-                            match attach_packs(reader, &load, |progress| {
+                            match attach_packs(reader, &load, preview.as_ref(), |progress| {
                                 let _ = otx.send(Reply::Progress(progress.to_owned()));
                                 ctx.request_repaint();
                             }) {
@@ -713,7 +722,9 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     cache = pages::Cache::default();
                                     Reply::ArtAttached(reader.info.clone(), Box::new(report), font, ctx.clone())
                                 }
-                                Err(e) => Reply::ArtworkNeeded(format!("{e:#}")),
+                                Err(e) => Reply::ArtworkNeeded(
+                                    format!("{e:#}"), e.downcast_ref::<artwork::MainPreview>().cloned(),
+                                ),
                             }
                         }
                         Work::CheckArt(path, data) => {
@@ -998,7 +1009,8 @@ impl App {
         let stage = match job {
             Work::Open(..) => "Checking container and split parts…",
             Work::Convert(..) => "Converting legacy recording…",
-            Work::PackArt(..) => "Checking for cached artwork…",
+            Work::PackArt(_, Some(_)) => "Rechecking preview resources…",
+            Work::PackArt(_, None) => "Checking for cached artwork…",
             _ => "Working…",
         };
         if self.tx.try_send(job).is_ok() {
@@ -1130,11 +1142,15 @@ impl App {
                     self.status = format!("The file could not be opened. {message}");
                     self.guide = Some(file_guide::Guide::recover(path));
                 }
-                Reply::ArtworkNeeded(message) => {
+                Reply::ArtworkNeeded(message, preview) => {
                     self.caching_art = false;
                     self.busy = false;
-                    self.status = "Choose whether to check local game files".into();
-                    self.offer_matching_folder(&message);
+                    self.status = if preview.is_some() {
+                        "Choose a pack preview or check your game files".into()
+                    } else {
+                        "Choose whether to check local game files".into()
+                    };
+                    self.offer_matching_folder(&message, preview);
                 }
                 Reply::ArtChecked(check) => {
                     self.busy = false;
@@ -1157,7 +1173,10 @@ impl App {
                     self.artwork_notice = None;
                     self.status = report.details.iter()
                         .find(|s| s.starts_with("Artwork loaded but could not be cached."))
-                        .cloned().unwrap_or_else(|| "Artwork is cached on this computer. The recording is unchanged.".into());
+                        .cloned().unwrap_or_else(|| match &report.main_preview {
+                            Some(pack) => format!("Artwork preview cached locally. {pack} uses a different main.pak."),
+                            None => "Artwork is cached on this computer. The recording is unchanged.".into(),
+                        });
                     if let Some(guide) = &mut self.guide {
                         guide.attached(report);
                     }
@@ -1177,6 +1196,9 @@ impl App {
                         info.path.file_name().unwrap_or_default().to_string_lossy(),
                         info.ticks.len()
                     );
+                    if info.assets.as_ref().is_some_and(|art| art.main_preview.is_some()) {
+                        self.status.push_str(" • Cached artwork preview (main.pak differs)");
+                    }
                     let context = info.preferred_context();
                     self.mod_choice=Default::default();
                     self.capture_open = false;
@@ -4532,6 +4554,31 @@ mod tests {
     }
 
     #[test]
+    fn main_mismatch_needs_a_click_but_no_game_folder_to_preview() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("shared.cctlog");
+        std::fs::write(&path, b"original").unwrap();
+        Arc::make_mut(app.info.as_mut().unwrap()).path = path.clone();
+        let (tx, jobs) = mpsc::sync_channel(4);
+        app.tx = tx;
+        let offer = artwork::MainPreview {
+            label: "Example pack".into(), matched: 10, identity: [8; 32],
+        };
+        app.documents.pending = Some(Reply::ArtworkNeeded(offer.to_string(), Some(offer.clone())));
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Different main.pak");
+        label_pos(&out, "Check PAK hashes");
+        assert!(jobs.try_recv().is_err());
+        click(&ctx, &mut app, label_pos(&out, "Use pack artwork anyway"));
+        assert!(matches!(jobs.try_recv(), Ok(Work::PackArt(p, Some(x))) if p == path && x == offer));
+        assert!(app.guide.is_none() && app.caching_art && app.busy);
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
     fn cache_prompt_starts_a_single_job_only_after_confirmation() {
         let (ctx, mut app) = fixture();
         let tmp = tempfile::tempdir().unwrap();
@@ -4548,7 +4595,7 @@ mod tests {
         click(&ctx, &mut app, label_pos(&out, "Cache artwork now"));
         assert!(app.artwork_notice.is_none() && app.guide.is_none());
         assert!(app.caching_art && app.busy);
-        assert!(matches!(jobs.try_recv(), Ok(Work::PackArt(p)) if p == path));
+        assert!(matches!(jobs.try_recv(), Ok(Work::PackArt(p, None)) if p == path));
         frame(&ctx, &mut app, vec![]);
         assert!(jobs.try_recv().is_err());
         assert_eq!(app.info.as_ref().unwrap().path, path);

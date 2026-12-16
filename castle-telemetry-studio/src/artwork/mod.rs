@@ -6,7 +6,7 @@ pub(crate) mod locale;
 mod playback;
 mod installed;
 pub mod cache;
-pub use installed::from_packs;
+pub use installed::{MainPreview, from_packs};
 mod folder_check;
 pub use folder_check::{FolderCheck, check_folder, embed_checked};
 pub use playback::Playback;
