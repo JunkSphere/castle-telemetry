@@ -118,12 +118,13 @@ For actual pause-menu playback, install the updated recorder and enable **Menus 
 
 Use the **Display** search field to find an option or attribute. New profiles start with camera bounds and health bars as the visible annotations.
 
-- **Entity labels** has **Show all**, **Hide all** and separate categories. Click a label to change its whole category. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
+- **Entity labels** has **Show all**, **Hide all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
 - **Actors and items** separates players, enemies, bosses, allies, animal orbs, drops and inactive objects. **Animation and height** controls sprites, poses, facing, frame counters, height numbers and guides from the ground to airborne characters.
 - **Combat and effects** separates shots, impacts, explosions, splash magic, magic jumps, auras, trails, dust and damage numbers. Expand **Splash magic** to hide one recorded type. Switch the category off and back on to select all types.
 - **Scenery and HUD** controls the background, foreground, sky, vignettes, game HUD and menus. **HP telemetry overlay** shows internal health separately from the game’s own display.
 - **Camera and guides** includes the world grid, origin, BSP lines, waypoints and camera bounds. Untick **Position markers** to hide the white selection circle. Studio’s **Off-screen arrows** start off and are separate from the game’s hand.
-- **Attack hitboxes** (**H**) shows recorded checks. **Hitbox targets** (**Ctrl+H**) jumps between checks. A check alone does not establish that damage occurred. For a Refracted geyser with an unknown target range, Studio draws only the known width.
+- **Attack hitboxes** (**H**) shows recorded checks. **Hitbox targets** (**Ctrl+H**) jumps between checks. Depth captions distinguish verified ground ranges from unknown ones. A check alone does not establish that damage occurred. For a Refracted geyser with an unknown target range, Studio draws only the known width.
+- **Hurtbox targets** marks a defender’s ground position at the check when captured. Older logs can show a uniquely matched tick sample in a different colour. Click the cross to inspect the check. Its size carries no collision information.
 - **Overlays** previews line patterns, colours and fills. Choose another style in the same menu to edit several guides in sequence.
 
 ## Actors and attributes
@@ -188,6 +189,10 @@ A recording can include player names, text and scripts. Review what you are send
 ## Settings and storage
 
 Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+
+**Randomise colours** creates a palette. Leave **Intelligent randomise** ticked to check text contrast against panels, windows and timeline fills. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
+
+Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio settings changes, including colour and shortcut edits. The history lasts until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 
 - **Appearance** controls the theme, individual colours, UI scale, compact spacing, panel visibility and Art library width. A swatch’s **Default** uses the underlying Dark or Light theme.
 - **Show Studio in Windows Search** under **Settings → Shortcuts** adds a Start menu shortcut for your Windows account. The built-in updater points it to the new executable after installation.

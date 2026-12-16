@@ -134,6 +134,47 @@ fn scan_lines(
 fn scan(c: &mut Container, automatic: bool) -> Result<BTreeMap<String, Target>> {
     scan_with_actors(c, automatic, &mut Index::default())
 }
+
+// Nodes are 44-byte records encoded as hex. A parent index of one means
+// the level root, even on later pages. A sky loader can follow a mask or
+// a placeholder with the same symbol. Placement matching at draw time
+// still has to identify the actual movie.
+fn stage_lengths(line: &[u8], actors: &mut Index) -> Result<()> {
+    const NODES: &[u8] = b"\"nodes\":\"";
+    let row;
+    let (first, data) = if line.starts_with(b"{\"event\":\"display_tree\",\"seq\":")
+        && let Some(pos) = memchr::memmem::find(line, NODES)
+        && let Some(prefix) = line[..pos].strip_suffix(b",")
+        && let Some(field) = prefix.rsplit(|&b| b == b',').next()
+        && let Some(index) = field.strip_prefix(b"\"first\":")
+        && index.iter().all(u8::is_ascii_digit)
+    {
+        let data = &line[pos + NODES.len()..];
+        let end = memchr::memchr(b'"', data).unwrap_or(data.len());
+        (index == b"0", &data[..end])
+    } else {
+        row = serde_json::from_slice::<serde_json::Value>(line)?;
+        let nodes = row["nodes"].as_str().unwrap_or_default().as_bytes();
+        (row["first"] == 0, nodes)
+    };
+    for (i, node) in data.chunks_exact(88).take(28).enumerate() {
+        let legacy = first && i == 1;
+        if !legacy && &node[..4] != b"0100" {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(&node[20..24])
+            && let Ok(total) = u16::from_str_radix(text, 16)
+        {
+            let total = total.swap_bytes();
+            if legacy {
+                actors.first_sky_lengths.insert(total);
+            }
+            actors.sky_lengths.insert(total);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn scan_with_actors(
     c: &mut Container,
     automatic: bool,
@@ -219,31 +260,7 @@ pub(super) fn scan_with_actors(
             return Ok(());
         }
         if event == "display_tree" {
-            // Only inspect the first page. Match a possible sky movie by
-            // length here and verify the actual placement sequence at draw time.
-            const PREFIX: &[u8] = b"\"first\":0,\"nodes\":\"";
-            let raw;
-            let data = if let Some(pos) = memchr::memmem::find(line, PREFIX) {
-                &line[pos + PREFIX.len()..]
-            } else if canonical.is_none()
-                || !line.starts_with(b"{\"event\":\"display_tree\",\"seq\":")
-                || memchr::memmem::find(line, b"\"first\":0").is_some()
-            {
-                raw = serde_json::from_slice::<serde_json::Value>(line)?;
-                if raw["first"] != 0 {
-                    return Ok(());
-                }
-                raw["nodes"].as_str().unwrap_or_default().as_bytes()
-            } else {
-                return Ok(());
-            };
-            if let Some(bytes) = data.get(88 + 20..88 + 24)
-                && let Ok(text) = std::str::from_utf8(bytes)
-                && let Ok(total) = u16::from_str_radix(text, 16)
-            {
-                actors.sky_lengths.insert(total.swap_bytes());
-            }
-            return Ok(());
+            return stage_lengths(line, actors);
         }
         match event {
             "entity" | "appearance" | "identity" | "call_enter" | "call_exit" => {
@@ -592,6 +609,34 @@ mod tests {
         w.frame(1, json.as_bytes()).unwrap();
         Container::from_source(Box::new(Cursor::new(w.finish().unwrap()))).unwrap()
     }
+    #[test]
+    fn sky_can_follow_a_same_symbol_placeholder_or_start_on_a_later_page() {
+        let node = |parent: u16, symbol: u16, total: u16| {
+            let mut bytes = [0u8; 44];
+            bytes[..2].copy_from_slice(&parent.to_le_bytes());
+            bytes[2..4].copy_from_slice(&symbol.to_le_bytes());
+            bytes[8..10].copy_from_slice(&total.to_le_bytes());
+            bytes[10..12].copy_from_slice(&total.to_le_bytes());
+            bytes[14] = if parent == 0 { 11 } else if total == 0 { 2 } else { 3 };
+            hex(&bytes)
+        };
+        // Recorded order in s_level4. The first #14 has a single shape.
+        // The second #14 has a five-frame movie in a different dictionary.
+        let first = node(0, 0, 3) + &node(1, 14, 1) + &node(2, 13, 0) + &node(1, 14, 5);
+        let next = node(4, 2, 516) + &node(1, 17, 11);
+        let mut input = capture(&format!(
+            "{{\"event\":\"display_tree\",\"seq\":1,\"first\":0,\"nodes\":\"{first}\"}}\n\
+             {{\"event\":\"display_tree\",\"seq\":2,\"first\":4,\"nodes\":\"{next}\"}}\n\
+             {{\"first\":6, \"nodes\":\"{}\", \"event\":\"display_tree\"}}\n\
+             {{\"event\":\"tick_end\",\"scene\":\"s_level4\"}}\n",
+            node(1, 20, 300),
+        ));
+        let mut actors = Index::default();
+        scan_with_actors(&mut input, false, &mut actors).unwrap();
+        assert_eq!(actors.first_sky_lengths, BTreeSet::from([1]));
+        assert_eq!(actors.sky_lengths, BTreeSet::from([1, 5, 11, 300]));
+    }
+
     #[test]
     fn mount_libraries_are_optional_in_older_packed_recordings() {
         let legacy = Library::from_pack(BTreeMap::from([("main".into(), vec![1])]));

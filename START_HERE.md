@@ -104,6 +104,10 @@ Under **Display → Label and table values**, expand **Targeting** and tick **Cu
 
 In **Display → Camera and guides**, tick **Camera bounds** or **Attack hitboxes** to show them. Turn off **Gameplay only** to see your selected overlays.
 
+Expand **Entity labels** or **Combat and effects** to choose individual types for the whole recording. A count in brackets shows the number of distinct recorded instances of that type. You can hide the text independently of the artwork.
+
+**Attack hitboxes** (**H**) includes a depth range when Studio can verify it. A separate **Hurtbox targets** cross marks a defender’s ground position. New recordings can show the position at the check. In older logs a uniquely matched sample from the same tick is marked **Target · tick sample**. A cross has no implied size.
+
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
 In **Settings → Shortcuts**, tick **Show Studio in Windows Search**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
@@ -111,6 +115,10 @@ In **Settings → Shortcuts**, tick **Show Studio in Windows Search**. Search fo
 Drag the edge or corner of the settings window to resize it.
 
 Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+
+**Randomise colours** creates a palette. Leave **Intelligent randomise** ticked to check text contrast against panels, windows and timeline fills. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
+
+Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio settings changes, including colour and shortcut edits. The history lasts until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 
 Recording rules have their own controls in the INI editor. Save the INI to apply changes on the next launch.
 
@@ -174,7 +182,7 @@ With both game plugins on version 0.7.9 or later, the helper verifies the regist
 2. **Update game plugins** is ticked by default. Studio tries to detect the game folder. If necessary, select **Choose folder…** and choose `CastleCrashers` or its `plugins` folder. The plugins folder must already contain one matching recorder DLL and helper.
 3. Untick **Update game plugins** to update only the Studio folder. Studio remembers the path and leaves the game startup check unchanged. Without a detected or selected folder, only the Studio folder is updated.
 4. Check the file paths and download size. Even if you chose **Yes** in the game, installation requires **Download and install** in Studio. Choose **Not now** to cancel. Keep Studio open during installation.
-5. Select **Restart Studio**. Untick **Reopen current recording** for a single restart without a recording. If you use a shortcut, point it to the new versioned EXE.
+5. Select **Restart Studio**. Untick **Reopen current recording** for a single restart without a recording. Studio updates its Windows Search shortcut automatically. Repoint any manually created shortcuts to the new EXE.
 
 Checks fetch release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). No recordings, player names, local paths or settings are sent. Studio verifies the file index and changed files using SHA-256. It requests only the changed sections of the ZIP where possible. The server may send the entire ZIP.
 
