@@ -3706,7 +3706,8 @@ mod tests {
         app.attribute_list = ["target_x", "target_y"].map(|name| Field::Property(name.into())).into();
         let mut position = None;
         for (y, offset, x, child) in [
-            (-309., -309., 3., 1),
+            (-307., -307., 3., 1),
+            (-309., -309., 5., 1),
             (-313., -313., 3135.073486328125, 100),
             (-0.1234567, -127.1234567, -12345.0987654321, 2),
             (0., 0., 0., 1),
@@ -3724,6 +3725,9 @@ mod tests {
             e["body_frames"] = 100.into();
             for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
             let out = frame(&ctx, &mut app, vec![]);
+            label_pos(&out, &super::attributes::value_text(&number(x)));
+            let expected = if offset == 0. { 0. } else { -(1.04 * offset) };
+            label_pos(&out, &format!("Visual height {expected}\nbody_y {y}"));
             let current = [label_pos(&out, "target_x").y, label_pos(&out, "target_y").y];
             assert_eq!(current, *position.get_or_insert(current));
             let graphs = out.shapes.iter().filter(|s| matches!(&s.shape,

@@ -205,27 +205,41 @@ pub(super) fn details(ui: &mut egui::Ui, r: &Row) {
             "These values occur in the script. A match alone cannot establish which branch ran.",
         );
     }
-    egui::Grid::new("weapon-table")
-        .striped(true)
-        .min_col_width(32.)
-        .show(ui, |ui| {
-            ui.strong("Stat");
-            ui.strong("Recorded");
-            ui.strong("Base");
-            ui.end_row();
-            for (i, k) in FIELDS.iter().enumerate() {
-                let warn = r.differences.contains(k);
-                let ink = if warn {
-                    ui.visuals().warn_fg_color
-                } else {
-                    ui.visuals().text_color()
-                };
-                ui.colored_label(ink, name(k)).on_hover_text(*k);
-                ui.colored_label(ink, value(r.span.sample.observed[i]));
-                ui.colored_label(ink, value(r.expected.and_then(|stats| stats[i])));
+    // Inspect shares this grid with the report. Allow the recorded float to
+    // grow without wrapping a stat or shifting Base on every change of tick.
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let recorded_width = super::attributes::numeric_width(ui, font);
+    egui::ScrollArea::horizontal().id_salt("weapon-values").show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        egui::Grid::new("weapon-table")
+            .striped(true)
+            .min_col_width(32.)
+            .show(ui, |ui| {
+                ui.strong("Stat");
+                ui.add_sized(
+                    [recorded_width, 0.],
+                    egui::Label::new(egui::RichText::new("Recorded").strong()),
+                );
+                ui.strong("Base");
                 ui.end_row();
-            }
-        });
+                for (i, k) in FIELDS.iter().enumerate() {
+                    let warn = r.differences.contains(k);
+                    let ink = if warn {
+                        ui.visuals().warn_fg_color
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.colored_label(ink, name(k)).on_hover_text(*k);
+                    for text in [
+                        value(r.span.sample.observed[i]),
+                        value(r.expected.and_then(|stats| stats[i])),
+                    ] {
+                        ui.add(egui::Label::new(egui::RichText::new(text).monospace().color(ink)));
+                    }
+                    ui.end_row();
+                }
+            });
+    });
 }
 impl Panel {
     pub(super) fn prepare(

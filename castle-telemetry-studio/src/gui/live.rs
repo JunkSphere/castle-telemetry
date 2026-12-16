@@ -1,5 +1,5 @@
 use super::*;
-use attributes::{actors, value_text};
+use attributes::{actors, numeric_width, value_text};
 #[derive(Default)]
 pub(super) struct Live {
     pub(super) mode: Option<bool>,
@@ -35,11 +35,25 @@ impl App {
                     }
                 });
                 let Some(d) = &self.detail else { return };
-                ui.horizontal_wrapped(|ui| {
+                // Decide the row from the available space, never the current tick.
+                let tick = format!("Tick {}", d.tick);
+                let same_row = ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.live.compare, false, "Focus");
                     ui.selectable_value(&mut self.live.compare, true, "Compare");
-                    ui.weak(format!("Tick {}", d.tick));
-                });
+                    let width = ui.painter().layout_no_wrap(
+                        "Tick 88888888888888888888".into(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    ).size().x;
+                    let fits = ui.available_width() >= width;
+                    if fits {
+                        ui.weak(tick.as_str());
+                    }
+                    fits
+                }).inner;
+                if !same_row {
+                    ui.weak(tick);
+                }
                 let samples = actors(d);
                 let list: Vec<_> = samples
                     .iter()
@@ -110,6 +124,10 @@ impl App {
                 egui::ScrollArea::both()
                     .id_salt("live-table")
                     .show(ui, |ui| {
+                        // Reserve one long value per actor even on empty/short samples.
+                        // Anything wider can scroll horizontally with its header.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        let width = numeric_width(ui, egui::TextStyle::Monospace.resolve(ui.style()));
                         egui::Grid::new("live-fields")
                             .striped(true)
                             .spacing([13., 6.])
@@ -117,7 +135,10 @@ impl App {
                                 ui.weak("Attribute");
                                 for a in &columns {
                                     let selected = current.is_some_and(|c| c.id == a.id);
-                                    let header = ui.selectable_label(selected, a.name());
+                                    let header = ui.add(
+                                        egui::Button::selectable(selected, a.name())
+                                            .min_size(Vec2::new(width, 0.)),
+                                    );
                                     if moved.is_some() && selected {
                                         header.scroll_to_me(None);
                                     }
@@ -149,6 +170,43 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_values_keep_the_grid_in_place_across_long_ticks_and_decimals() {
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx.clone(), None, false);
+        app.info = Some(Arc::new(Info::default()));
+        app.live.mode = Some(true);
+        app.context = 10;
+        app.settings.attributes = [Field::Property("x".into()), Field::Property("y".into())].into();
+        let mut draw = |tick, x: f64| {
+            app.detail = Some(Detail {
+                context: 10, tick,
+                records: vec![serde_json::json!({
+                    "event":"entity","role":"enemy","slot":1,"uid":8,
+                    "properties":{"x":{"value":x},"y":{"value":987}}
+                })],
+                rng: vec![], state: None, state_phase: String::new(),
+            });
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 600.))),
+                ..Default::default()
+            }, |ui| app.live_panel(ui));
+            output.textures_delta.clear();
+            output
+        };
+        let position = |out: &egui::FullOutput, text: &str| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing live value {text}"))
+        };
+        draw(1, 1.);
+        let short = draw(1, 1.);
+        let long = draw(u64::MAX, -3135.073486328125);
+        assert_eq!(position(&short, "1"), position(&long, "-3135.073486328125"));
+        assert_eq!(position(&short, "987"), position(&long, "987"));
+    }
 
     #[test]
     fn changing_follow_mode_keeps_the_displayed_actor_without_inspect() {

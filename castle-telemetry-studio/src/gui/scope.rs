@@ -94,12 +94,21 @@ impl Choice {
                 });
             if ui.button("Whole context").clicked() { (self.start, self.end) = whole; }
         });
+        // Measure the final tick once for both fields, regardless of the selected scene.
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let digits = ui.painter().layout_no_wrap(
+            whole.1.to_string(), font, ui.visuals().text_color(),
+        ).size().x.ceil();
+        let size = egui::vec2(
+            (digits + 2. * ui.spacing().button_padding.x).max(ui.spacing().interact_size.x),
+            ui.spacing().interact_size.y,
+        );
         ui.horizontal_wrapped(|ui| {
             ui.label("From");
-            ui.add(egui::DragValue::new(&mut self.start).range(whole.0..=whole.1));
+            ui.add_sized(size, egui::DragValue::new(&mut self.start).range(whole.0..=whole.1));
             if ui.small_button("Start here").clicked() { self.start = at(cursor); }
             ui.label("To");
-            ui.add(egui::DragValue::new(&mut self.end).range(whole.0..=whole.1));
+            ui.add_sized(size, egui::DragValue::new(&mut self.end).range(whole.0..=whole.1));
             if ui.small_button("End here").clicked() { self.end = at(cursor); }
             ui.weak("Inclusive");
         });
