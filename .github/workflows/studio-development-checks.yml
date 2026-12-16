@@ -101,7 +101,7 @@ jobs:
               let mut world = |stem: &str| -> anyhow::Result<World> {
                   let (_,raw)=pages.find(&index.movies[stem],pak::LIMIT)?;
                   let body=pak::decode(&raw)?;
-                  let m=movie::Movie::for_actors(&body)?;
+                  let m=if stem=="player" {movie::Movie::for_actors(&body)?} else {movie::Movie::parse(&body)?};
                   m.world(movie::View{id:0,frame:0,map:false})
               };
               let w=world("player")?;
