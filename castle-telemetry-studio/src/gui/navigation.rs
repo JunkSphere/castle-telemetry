@@ -4,9 +4,10 @@ use castle_telemetry_studio::vanilla::Edition;
 
 // Only track open toolbar menus. Colour previews, context menus and other
 // popups elsewhere in the app retain their own dismissal rules.
-pub(super) fn toolbar_menu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn toolbar_menu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     let (button, menu) = egui::menu::MenuButton::new(title).ui(ui, content);
     dismiss_on_leave(&button, menu.map(|inner| inner.response.rect));
+    button
 }
 
 pub(super) fn dismiss_on_leave(button: &egui::Response, menu: Option<Rect>) {

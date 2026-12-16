@@ -1,6 +1,8 @@
 //! Both kinds of caching use the same per-user folder. Review a proposed
 //! location before changing the preference or enabling background work.
-use super::{artwork::cache, defaults, egui};
+use super::{artwork::cache, egui};
+#[cfg(windows)]
+use super::defaults;
 use std::path::{Path, PathBuf};
 
 fn display(ui: &mut egui::Ui, dir: &Path) {

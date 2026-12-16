@@ -61,7 +61,11 @@ struct Area {
     label: &'static str,
     rect: [f64; 4],
 }
-fn melee(call: &Value) -> Option<Area> {
+enum Melee {
+    Empty,
+    Bounds(Area),
+}
+fn melee(call: &Value) -> Option<Melee> {
     let a = call["args"].as_array()?;
     if call["name"] != "f_MeleeCheckHit" || a.len() != 10 {
         return None;
@@ -72,12 +76,56 @@ fn melee(call: &Value) -> Option<Area> {
         scalar(&a[6])?,
         scalar(&a[7])?,
     ];
+    // Only four successfully read zeroes establish an empty check.
+    if rect == [0.; 4] {
+        return Some(Melee::Empty);
+    }
     // A measured top equal to the bottom is a segment, including melee
     // checks. Do not swap inverted edges or substitute missing coordinates.
-    (rect[0] < rect[1] && rect[2] <= rect[3]).then_some(Area {
-        kind: MELEE,
-        label: "Melee",
-        rect,
+    if rect[0] >= rect[1] || rect[2] > rect[3] {
+        return None;
+    }
+    let (kind, label) = if eligibility::splash(call) {
+        (MAGIC, "Splash")
+    } else {
+        (MELEE, "Melee")
+    };
+    Some(Melee::Bounds(Area { kind, label, rect }))
+}
+
+// The explosion is checked on the owner, while the jump animation is
+// a separate clip. Its position and lifetime never supply attack bounds.
+pub(super) fn magic_jump(call: &Value, d: &Detail) -> bool {
+    if call["name"] != "f_MagicExplosionCheckHit"
+        || call["tick"] != d.tick
+        || call["context"] != d.context
+    {
+        return false;
+    }
+    let attacker = &call["args"][0];
+    if attacker["status"] != "ok"
+        || attacker["object"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("0x"))
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .unwrap_or(0) == 0
+        || attacker["allocation_cookie"].as_u64().unwrap_or(0) == 0
+    {
+        return false;
+    }
+    d.records.iter().any(|fx| {
+        if fx["role"] != "magic_jump"
+            || fx["event"] != "entity"
+            || fx["tick"] != d.tick
+            || fx["context"] != d.context
+            || fx["inner_frame"] != 1
+        {
+            return false;
+        }
+        let owner = &fx["properties"]["owner"];
+        owner["status"] == "ok"
+            && owner["object"] == attacker["object"]
+            && owner["allocation_cookie"] == attacker["allocation_cookie"]
     })
 }
 fn width(tree: &tree::Tree, mut bounds: impl FnMut(u16) -> Option<[f64; 4]>) -> Option<f64> {
@@ -186,6 +234,14 @@ fn depth_caption(call: &Value, distances: Distances) -> String {
 
 pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
     let name = call["name"].as_str().unwrap_or_default();
+    if name == "f_MeleeCheckHit" {
+        return match melee(call) {
+            Some(Melee::Empty) => "Empty melee check · All four recorded edges are zero.",
+            Some(Melee::Bounds(_)) => "Depth unknown · The rectangle gives no ground range.",
+            None => "Unverified melee bounds · Missing or invalid edges.",
+        }
+        .into();
+    }
     let digest = baseline
         .rules
         .and_then(|r| r.functions.get(name))
@@ -196,7 +252,6 @@ pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
         note.push_str(&format!(" · Ground Y {y}"));
     }
     match (name, distances) {
-        ("f_MeleeCheckHit", _) => note.push_str(" · The rectangle gives no ground range."),
         ("f_ProjectileHit", _) => note.push_str(" · The band shows projectile height."),
         ("f_FireBurnHit", Distances::TargetRadius) => note.push_str(" · Target geyser_z"),
         ("f_ExplosionCheckHit", _) => note.push_str(" · Explosion range_y"),
@@ -236,8 +291,11 @@ fn areas(
     distances: Distances,
     shot_rules: ShotRules,
 ) -> Option<Vec<Area>> {
-    if let Some(area) = melee(call) {
-        return Some(vec![area]);
+    if call["name"] == "f_MeleeCheckHit" {
+        return Some(match melee(call)? {
+            Melee::Empty => Vec::new(),
+            Melee::Bounds(area) => vec![area],
+        });
     }
     let h = call.get("hazard")?;
     let x = scalar(&h["x"])?;
@@ -260,7 +318,12 @@ fn areas(
             depth_radius(call, distances)?,
         )],
         "f_MagicExplosionCheckHit" if distances == Distances::Fixed => {
-            vec![ground(MAGIC, "Magic", 60., depth_radius(call, distances)?)]
+            let label = if magic_jump(call, d) {
+                "Magic jump"
+            } else {
+                "Magic"
+            };
+            vec![ground(MAGIC, label, 60., depth_radius(call, distances)?)]
         }
         "f_StompCheckHit" if distances == Distances::Fixed => {
             vec![ground(MELEE, "Stomp", 60., depth_radius(call, distances)?)]
@@ -383,6 +446,26 @@ fn areas(
         _ => return None,
     })
 }
+fn bounds_summary(missing: usize, empty_melee: usize, blank_shots: usize) -> String {
+    let mut notes = Vec::new();
+    if missing > 0 {
+        notes.push(if missing == 1 {
+            "1 check lacks verified bounds".to_owned()
+        } else {
+            format!("{missing} checks lack verified bounds")
+        });
+    }
+    if empty_melee > 0 {
+        let suffix = if empty_melee == 1 { "" } else { "s" };
+        notes.push(format!("{empty_melee} empty melee check{suffix}"));
+    }
+    if blank_shots > 0 {
+        let suffix = if blank_shots == 1 { "" } else { "s" };
+        notes.push(format!("{blank_shots} projectile check{suffix} without a shape"));
+    }
+    notes.join(" · ")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     p: &egui::Painter,
@@ -397,6 +480,7 @@ pub(super) fn draw(
     let mut hit = None;
     let mut seen = BTreeSet::new();
     let mut missing = 0;
+    let mut empty_melee = 0;
     let mut blank_shots = 0;
     let mut count = 0;
 
@@ -422,8 +506,12 @@ pub(super) fn draw(
             missing += 1;
             continue;
         };
-        if name == "f_ProjectileHit" && checks.is_empty() {
-            blank_shots += 1;
+        if checks.is_empty() {
+            match name {
+                "f_ProjectileHit" => blank_shots += 1,
+                "f_MeleeCheckHit" => empty_melee += 1,
+                _ => {}
+            }
         }
         for a in checks {
             let [l, r, t, b] = a.rect;
@@ -454,14 +542,8 @@ pub(super) fn draw(
             style.quad(p, quad, &caption);
         }
     }
-    let msg = if missing == 1 {
-        "1 check lacks verified bounds".to_owned()
-    } else if missing > 0 {
-        format!("{missing} checks lack verified bounds")
-    } else if blank_shots == 1 {
-        "1 projectile check has no shape to measure on this frame".to_owned()
-    } else if blank_shots > 1 {
-        format!("{blank_shots} projectile checks have no shape to measure on this frame")
+    let msg = if missing + empty_melee + blank_shots > 0 {
+        bounds_summary(missing, empty_melee, blank_shots)
     } else if count == 0
         && !info
             .metadata
@@ -477,7 +559,11 @@ pub(super) fn draw(
         Align2::RIGHT_BOTTOM,
         msg,
         FontId::proportional(12.),
-        Color32::from_rgb(253, 193, 98),
+        if missing == 0 && empty_melee > 0 {
+            Color32::from_gray(195)
+        } else {
+            Color32::from_rgb(253, 193, 98)
+        },
     );
     hit
 }
