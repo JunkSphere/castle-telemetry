@@ -181,9 +181,17 @@ impl App {
         ctx.request_repaint();
     }
     pub(super) fn open_tab(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.open_tab_mode(ctx, path, false);
+    }
+    pub(super) fn open_tab_mode(&mut self, ctx: &egui::Context, path: PathBuf, original: bool) {
+        // A pending load has already chosen whether to consult the cache.
+        // Switching to it can immediately apply a reply and show a prompt,
+        // so match the requested mode before activating any document.
         if let Some(at) = (0..=self.documents.others.len()).find(|&i| {
             let doc = self.document(i);
-            (doc.info.is_some() || doc.indexing()) && doc.doc_path() == Some(path.as_path())
+            (doc.info.is_some() || doc.indexing())
+                && doc.skip_artwork_prompt == original
+                && doc.doc_path() == Some(path.as_path())
         }) {
             self.select_document(ctx, at, false);
             ctx.request_repaint();
@@ -196,7 +204,7 @@ impl App {
             self.documents.slot = self.documents.others.len();
             self.restore_layout();
         }
-        self.open(path);
+        self.open_mode(path, original);
         ctx.request_repaint();
     }
     pub(super) fn document_bar(&mut self, ui: &mut egui::Ui) {
@@ -246,8 +254,15 @@ impl App {
                                 for at in 0..count {
                                     let doc = self.document(at);
                                     let path = doc.doc_path();
-                                    let title =
+                                    let mut title =
                                         path.map(name).unwrap_or_else(|| "Recording".into());
+                                    if doc.skip_artwork_prompt {
+                                        title.push_str(" · Original");
+                                    } else if doc.info.as_ref().is_some_and(|info| info.assets.is_some())
+                                        && !title.ends_with(" · Art")
+                                    {
+                                        title.push_str(" · Art");
+                                    }
                                     let loading = doc.indexing() && doc.documents.pending.is_none();
                                     let closable = !doc.busy || doc.documents.pending.is_some();
                                     ui.push_id(at, |ui| {
@@ -318,7 +333,6 @@ mod tests {
         let (mut app, tx) = indexing_tab(&ctx);
         app.settings.show_artwork_notice = false;
         let mut output = ctx.run_ui(egui::RawInput {
-            modifiers: egui::Modifiers::CTRL,
             events: vec![egui::Event::Key {
                 key: egui::Key::Tab,
                 physical_key: None,
@@ -368,6 +382,55 @@ mod tests {
         app.select_document(&ctx, 1, false);
         assert_eq!(app.cursor, 27);
         assert!(!app.error && app.document(0).error);
+    }
+
+    #[test]
+    fn original_and_normal_openings_of_the_same_path_keep_separate_pending_replies() {
+        let ctx = egui::Context::default();
+        let (mut app, normal) = indexing_tab(&ctx);
+        let mut original = App::create(ctx.clone(), None, false);
+        let (raw, rx) = mpsc::channel();
+        original.rx = rx;
+        original.busy = true;
+        original.skip_artwork_prompt = true;
+        original.documents.loading = app.documents.loading.clone();
+        app.documents.others.push(original);
+        app.select_document(&ctx, 1, false);
+        let path = PathBuf::from("large.cctlog");
+        for tx in [normal, raw] {
+            let info = Arc::new(Info { path: path.clone(), ..Default::default() });
+            tx.send(Reply::Loaded(info, None, ctx.clone())).unwrap();
+        }
+        app.background_progress();
+        app.open_tab_mode(&ctx, path.clone(), true);
+        assert_eq!(app.documents.slot, 2);
+        assert!(app.skip_artwork_prompt && app.artwork_notice.is_none());
+        assert!(app.document(0).documents.pending.is_some());
+        app.open_tab(&ctx, path.clone());
+        assert_eq!(app.documents.slot, 0);
+        assert!(!app.skip_artwork_prompt && app.artwork_notice.is_some());
+        app.artwork_notice = None;
+        app.open_tab_mode(&ctx, path, true);
+        assert_eq!(app.documents.slot, 2);
+        assert!(app.opening.artwork && app.artwork_notice.is_none());
+        assert_eq!(app.documents.others.len(), 2);
+    }
+
+    #[test]
+    fn opening_original_creates_a_new_tab_if_only_the_normal_mode_exists() {
+        let ctx = egui::Context::default();
+        let (mut app, _tx) = indexing_tab(&ctx);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("same.cctlog");
+        app.documents.loading = Some(path.clone());
+        app.open_tab_mode(&ctx, path.clone(), true);
+        assert_eq!(app.documents.slot, 2);
+        assert!(app.skip_artwork_prompt && app.opening.artwork);
+        assert_eq!(app.doc_path(), Some(path.as_path()));
+        assert!(!app.document(0).skip_artwork_prompt);
+        app.open_tab(&ctx, path);
+        assert_eq!(app.documents.slot, 0);
+        assert!(!app.skip_artwork_prompt && app.opening.artwork);
     }
 
     #[test]

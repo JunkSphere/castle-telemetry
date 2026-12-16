@@ -525,7 +525,7 @@ impl Browser {
                 scroll.show_rows(ui,row_height,self.matches.len(),|ui,range|{
                     for pos in range{
                         if let Some(path)=self.paint_row(ui,pos,row_height,wide,hint){
-                            explicit_original=self.filter == Kind::Original && self.rows[self.matches[pos]].paired;
+                            explicit_original=false;
                             choice=Some(path);
                         }
                     }
@@ -540,22 +540,21 @@ impl Browser {
             ui.horizontal_wrapped(|ui|{
                 let title=match selected.map(|e|e.kind){
                     Some(Kind::Art)=>"Open artwork copy",
-                    Some(Kind::Original) if self.filter==Kind::Original && selected.is_some_and(|e|e.paired)=>"Open original",
-                    Some(Kind::Original) if selected.is_some_and(|e|e.paired)=>"Open recording",
+                    Some(Kind::Original)=>"Open recording",
                     Some(Kind::Part)=>"Open split recording",
                     _=>"Open",
                 };
 
                 if ui.add_enabled(selected.is_some(),egui::Button::new(title).fill(ui.visuals().selection.bg_fill)).clicked() || enter {
-                    explicit_original=self.filter == Kind::Original && selected.is_some_and(|e|e.paired);
+                    explicit_original=false;
                     choice=selected.map(|e|e.path.clone());
                 }
-                if let Some(row) = selected.filter(|e| self.filter == Kind::All && e.paired) {
+                if let Some(row) = selected.filter(|e| e.kind == Kind::Original) {
                     if ui.button("Open original").on_hover_text("Skip artwork for this recording").clicked() {
                         explicit_original = true;
                         choice = Some(row.path.clone());
                     }
-                    if let Some(copy) = self.rows.iter().find(|e| e.original.as_ref() == Some(&row.path))
+                    if row.paired && let Some(copy) = self.rows.iter().find(|e| e.original.as_ref() == Some(&row.path))
                         && ui.button("Open artwork copy").on_hover_text(copy.path.display().to_string()).clicked()
                     {
                         choice = Some(copy.path.clone());
