@@ -1,8 +1,8 @@
-Castle Telemetry 0.7.5 for an existing cc-plugins installation
+Castle Telemetry 0.7.6 for an existing cc-plugins installation
 
 1. Close the game. Extract the Windows download outside the game directory.
 2. Move the old telemetry DLL and artwork EXE out of plugins first.
-   Copy castle-telemetry-v0.7.5.dll and castle-telemetry-art-v0.7.5.exe from plugins into
+   Copy castle-telemetry-v0.7.6.dll and castle-telemetry-art-v0.7.6.exe from plugins into
    C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins
    Keep the existing dinput8.dll, ping fix
    and any telemetry INI. No new INI is needed.
@@ -28,3 +28,14 @@ the loader and your other plugins. Save any diagnostic recordings.
 With Studio 0.7, enable Priority number, AI role and Current prey in Display.
 Space toggles playback. Tap an arrow to step or hold to play until release.
 Make a new recording to see new fields. See docs/ATTRIBUTES.md for details.
+
+Optional game startup update check
+
+Open Check for updates in Studio and select Copy launch option. In your Steam
+Library, right-click Castle Crashers and open Properties. Under General, add
+-cct-check-updates to Launch Options. Leave a space after any other options.
+Remove this option to stop checking.
+
+The matching helper checks GitHub for a newer stable release in the background.
+It sends no recordings, player names or game paths. It only displays a notice.
+Close the game and let artwork processing finish before updating in Studio.

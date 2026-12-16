@@ -14,7 +14,7 @@ cargo build --release --locked --bins --manifest-path castle-telemetry-studio/Ca
 python build-dependencies/package_release.py --rust-build-dir castle-telemetry-studio/target/release --without-packs
 ```
 
-The default build directory assumes `CARGO_TARGET_DIR` is unset. Supply the real release directory if you override it. The packager verifies architecture, version, titles and the embedded helper filename before writing a release. The user ZIP works without a custom INI. To configure capture, copy [the sample INI](castle-telemetry/castle-telemetry.ini) beside the installed DLL.
+The default build directory assumes `CARGO_TARGET_DIR` is unset. Supply the real release directory if you override it. The packager verifies architecture, version, titles and the embedded helper filename before writing a release. The user ZIP works without a custom INI. Studio embeds [the default INI](castle-telemetry/castle-telemetry.ini) at compile time. Keep both project folders together. Configure capture in **File → Recording settings (INI)**.
 
 ## Linux to Windows cross-build
 

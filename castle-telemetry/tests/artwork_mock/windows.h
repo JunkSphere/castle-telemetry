@@ -24,9 +24,24 @@ inline std::wstring helper,launched;
 inline int setting=1;
 inline DWORD tick=1;
 inline unsigned launched_count=0;
+inline DWORD helper_attr=FILE_ATTRIBUTE_NORMAL;
+inline std::vector<const wchar_t*> game_args;
+inline bool args_outstanding=false;
+inline const wchar_t* GetCommandLineW(){return L"mock";}
+inline const wchar_t** CommandLineToArgvW(const wchar_t*,int* count){
+    assert(!args_outstanding);
+    if(game_args.empty())return nullptr;
+    *count=static_cast<int>(game_args.size());
+    args_outstanding=true;
+    return game_args.data();
+}
+inline void LocalFree(const wchar_t** list){
+    assert(args_outstanding&&list==game_args.data());
+    args_outstanding=false;
+}
 inline DWORD GetPrivateProfileIntW(const wchar_t*,const wchar_t*,int,const wchar_t*){return setting;}
 inline DWORD GetFileAttributesW(const wchar_t* path){
-    if(path==helper)return FILE_ATTRIBUTE_NORMAL;
+    if(path==helper)return helper_attr;
     return tree.count(path)?FILE_ATTRIBUTE_DIRECTORY:INVALID_FILE_ATTRIBUTES;
 }
 struct Directory {std::vector<Node> files;size_t cursor=0;};

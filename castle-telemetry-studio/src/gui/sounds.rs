@@ -112,6 +112,28 @@ fn cues_between(
         .filter(move |((_, t), _)| Some(*t) != previous)
         .flat_map(|(_, v)| v)
 }
+
+// A music loop is requested once. The log has no playback offset, so link
+// to that exact request without restarting it at an arbitrary later tick.
+fn music_loop_request(info: &Info, context: u32, tick: u64) -> Option<(u64, &Cue)> {
+    let mut removed = BTreeSet::new();
+    for (&(_, t), cues) in info.audio.range((context, 0)..=(context, tick)).rev() {
+        for cue in cues.iter().rev() {
+            match cue.action.as_str() {
+                "music_clear" | "music_stop" => return None,
+                "music_unregister" => {
+                    removed.insert(cue.track?);
+                }
+                "music_start" => {
+                    return (cue.repeat && !removed.contains(&cue.track?)).then_some((t, cue));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 impl Player {
     pub(super) fn active(&self) -> bool {
         self.last.is_some()
@@ -197,7 +219,9 @@ impl App {
     // Check before dispatch and again after the UI, since the speed selector
     // and imported preferences can change the rate after the clock has run.
     pub(super) fn sync_playback_mute(&mut self) -> bool {
-        let audible = self.playing && self.settings.play_sounds && !self.busy && self.speed <= 1.;
+        // An uncached visual frame sets busy while the worker reads it.
+        // The indexed audio timeline can keep playing during that read.
+        let audible = self.playing && self.settings.play_sounds && self.speed <= 1.;
         if !audible && self.audio.active() {
             // Destroy all queued voices and forget the last audible tick.
             // On resuming, only cues on the current tick are eligible.
@@ -283,6 +307,26 @@ impl App {
                 }
             }
         });
+        if let Some((start, cue)) = music_loop_request(info, ctx, tick)
+            && start < tick
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "Music loop requested at tick {start}   ·   Track {}   ·   {}",
+                    cue.track.unwrap_or_default(), cue.asset
+                )).on_hover_text(&cue.id);
+                if let Ok(i) = self.indices.binary_search_by_key(&start, |&i| info.ticks[i].tick)
+                    && ui.button("Go to music start")
+                        .on_hover_text("Seeking past a request skips it. Play from this tick to hear the track.")
+                        .clicked()
+                {
+                    self.audio.stop();
+                    self.cursor = i;
+                    self.held = None;
+                    self.playing = false;
+                }
+            });
+        }
         ui.separator();
         let Some(cues) = info.audio.get(&(ctx, tick)) else {
             ui.weak("No audio requests on this tick.");
@@ -334,6 +378,118 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn music_session() -> Info {
+        let mut info = Info::default();
+        info.ticks = (202..=204)
+            .map(|tick| session::Tick {
+                tick,
+                context: 10,
+                qpc: tick,
+                ..Default::default()
+            })
+            .collect();
+        // Missing digests give a deterministic dispatch signal without a device.
+        info.audio.insert((10,202), vec![Cue::parse(&serde_json::json!({
+            "action":"music_start", "asset":"selected", "track":10, "args":[{"value":10},{"value":true}]
+        }))]);
+        info
+    }
+
+    #[test]
+    fn selected_music_start_is_dispatched_once_before_a_slow_first_paint() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.settings.play_sounds = true;
+        app.speed = 1.;
+        app.context = 10;
+        app.indices = vec![0, 1, 2];
+        let info = Arc::new(music_session());
+        app.info = Some(info.clone());
+        app.toggle_play();
+        assert!(app.audio.notice.contains("selected"));
+        assert_eq!(app.audio.last, Some((10, 202)));
+        app.audio.notice.clear();
+        app.clock(&ctx, &info);
+        app.play_cursor = 2;
+        app.clock(&ctx, &info);
+        assert_eq!(app.audio.last, Some((10, 204)));
+        assert!(app.audio.notice.is_empty());
+        app.toggle_play();
+        assert!(!app.audio.active());
+    }
+
+    #[test]
+    fn loading_visual_frames_neither_cuts_off_music_nor_skips_audio_cues() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.settings.play_sounds = true;
+        app.playing = true;
+        app.speed = 1.;
+        app.context = 10;
+        app.indices = vec![0, 1, 2];
+        let mut info = music_session();
+        info.audio.insert(
+            (10, 203),
+            vec![Cue::parse(&serde_json::json!({
+                "action":"start", "attached":true, "asset":"effect"
+            }))],
+        );
+        app.clock(&ctx, &info);
+        assert!(app.audio.notice.contains("selected"));
+        app.busy = true; // present() queued a visual seek after clock().
+        assert!(app.sync_playback_mute());
+        assert_eq!(app.audio.last, Some((10, 202)));
+        app.play_cursor = 2;
+        app.clock(&ctx, &info);
+        assert_eq!(app.audio.last, Some((10, 204)));
+        assert!(app.audio.notice.contains("effect"));
+        app.audio.notice.clear();
+        app.busy = false;
+        app.clock(&ctx, &info);
+        assert!(app.audio.notice.is_empty());
+        app.playing = false;
+        assert!(!app.sync_playback_mute());
+        assert!(!app.audio.active());
+    }
+
+    #[test]
+    fn loop_request_tracks_context_order_and_replacement() {
+        let mut info = Info::default();
+        for (ctx, tick, action, track, repeat) in [
+            (10, 202, "music_clear", 0, false),
+            (10, 202, "music_start", 10, true),
+            (10, 205, "music_unregister", 9, false),
+            (11, 206, "music_clear", 0, false),
+            (10, 207, "start", 2, false),
+            (10, 220, "music_unregister", 10, false),
+            (10, 309, "music_start", 10, true),
+            (10, 414, "music_start", 50, true),
+            (10, 609, "music_stop", 0, false),
+            (10, 801, "music_start", 10, true),
+            (10, 911, "music_start", 3, false),
+            (10, 1591, "music_start", 10, true),
+            (10, 1591, "music_clear", 0, false),
+        ] {
+            info.audio
+                .entry((ctx, tick))
+                .or_default()
+                .push(Cue::parse(&serde_json::json!({
+                    "action":action,"track":track,"args":[{"value":track},{"value":repeat}]
+                })));
+        }
+        let start = |ctx, t| music_loop_request(&info, ctx, t).map(|(s, _)| s);
+        assert_eq!(start(10, 201), None);
+        assert_eq!(start(10, 219), Some(202));
+        assert_eq!(start(11, 219), None);
+        assert_eq!(start(10, 220), None);
+        assert_eq!(start(10, 413), Some(309));
+        assert_eq!(start(10, 500), Some(414));
+        assert_eq!(start(10, 609), None);
+        assert_eq!(start(10, 912), None);
+        assert_eq!(start(10, 1591), None);
+    }
+
     #[test]
     fn fast_playback_stops_audio_and_resumes_without_replaying_missed_cues() {
         let ctx = egui::Context::default();

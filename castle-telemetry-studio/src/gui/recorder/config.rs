@@ -1,0 +1,221 @@
+//! The shipped example is the single source of defaults and the read-only reference.
+//! An existing file may have only one key. Never expand it just by opening/saving.
+use super::{
+    document::Document,
+    schema::{self, FIELDS},
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+type Values = BTreeMap<String, String>;
+pub(super) const NAME: &str = "castle-telemetry.ini";
+pub(super) const TEMPLATE: &str = include_str!("../../../../castle-telemetry/castle-telemetry.ini");
+pub(super) static DEFAULTS: LazyLock<Values> = LazyLock::new(|| {
+    Document::parse(TEMPLATE.as_bytes())
+        .expect("built-in INI")
+        .values()
+        .clone()
+});
+
+#[derive(Debug)]
+pub(super) struct Draft {
+    pub path: Option<PathBuf>,
+    original: Option<Vec<u8>>,
+    doc: Document,
+    starting: Values,
+    pub values: Values,
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    ensure!(
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("ini")),
+        "Choose an .ini file."
+    );
+    match fs::symlink_metadata(path) {
+        Ok(m) => ensure!(
+            m.is_file(),
+            "Select a regular INI file, not a folder or link."
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(Some(fs::read(path)?))
+}
+
+impl Draft {
+    pub fn new(path: Option<PathBuf>) -> Result<Self> {
+        let original = path.as_deref().map(read).transpose()?.flatten();
+        let example = TEMPLATE.replace("\r\n", "\n").replace('\n', "\r\n");
+        let doc = Document::parse(original.as_deref().unwrap_or(example.as_bytes()))?;
+        let mut starting = DEFAULTS.clone();
+        for (k, v) in doc.values() {
+            if starting.contains_key(k) {
+                starting.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(Self {
+            path,
+            original,
+            doc,
+            values: starting.clone(),
+            starting,
+        })
+    }
+
+    pub fn on(&self, key: &str) -> bool {
+        self.values[key] == "1"
+    }
+    pub fn changed(&self, key: &str) -> bool {
+        self.values[key] != self.starting[key]
+    }
+    pub fn dirty(&self) -> bool {
+        self.values != self.starting
+    }
+    pub fn exists(&self) -> bool {
+        self.original.is_some()
+    }
+    pub fn reset(&mut self) {
+        self.values = DEFAULTS.clone();
+    }
+    pub fn revert(&mut self) {
+        self.values = self.starting.clone();
+    }
+    pub fn validate(&self, key: &str) -> Result<(), String> {
+        let v = &self.values[key];
+        if self.changed(key) && !v.is_ascii() && !self.doc.supports_unicode() {
+            return Err("Use a UTF-16 LE INI with a byte order mark for non-ASCII names.".into());
+        }
+        if self.changed(key) && v.trim_matches([' ', '\t']) != v {
+            return Err("Remove spaces at the start or end of the value.".to_owned());
+        }
+        schema::validate(key, v)
+    }
+    pub fn error(&self) -> Option<String> {
+        FIELDS.iter().find_map(|f| {
+            self.validate(f.key)
+                .err()
+                .map(|e| format!("{} · {e}", f.key))
+        })
+    }
+
+    pub fn bytes(&self) -> Result<Vec<u8>> {
+        if let Some(err) = self.error() {
+            anyhow::bail!("{err}")
+        }
+        let changes: Values = self
+            .values
+            .iter()
+            .filter(|(k, _)| self.changed(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let bytes = self.doc.render(&changes);
+        let verify = Document::parse(&bytes)?;
+        for (key, value) in &changes {
+            ensure!(
+                verify.values().get(key) == Some(value),
+                "Check {key} for quotes, comments or extra whitespace."
+            );
+        }
+        Ok(bytes)
+    }
+    pub fn preview(&self) -> Result<String> {
+        Ok(Document::parse(&self.bytes()?)?.text().to_owned())
+    }
+
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        let data = self.bytes()?;
+        let current = read(path)?;
+        if self.path.as_deref() == Some(path) {
+            ensure!(
+                current == self.original,
+                "This INI changed outside Studio. Reload it or save a separate copy."
+            );
+            if current.as_ref() == Some(&data) {
+                return Ok(());
+            }
+        } else {
+            ensure!(
+                current.is_none(),
+                "An INI already exists there. Open it first to keep any custom settings, or choose a new filename."
+            );
+        }
+        let folder = path.parent().context("Choose a folder for the INI.")?;
+        let mut temp = tempfile::NamedTempFile::new_in(folder).context(
+            "Could not write to this folder. Use Save as and copy the INI to the plugins folder.",
+        )?;
+        temp.write_all(&data)?;
+        temp.as_file().sync_all()?;
+        if let Some(m) = current {
+            ensure!(
+                read(path)?.as_ref() == Some(&m),
+                "The INI changed while saving. Reload it before trying again."
+            );
+            temp.persist(path)?;
+        } else {
+            temp.persist_noclobber(path)?;
+        }
+        *self = Self::new(Some(path.to_owned()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disable_and_reenable_with_no_collateral_edits() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(NAME);
+        let before =
+            "[telemetry]\r\n; custom\r\nEnAbLeD = 1\r\nmy_extra=hello\r\n[other]\r\nhello=1\r\n";
+        fs::write(&path, before).unwrap();
+        let mut d = Draft::new(Some(path.clone())).unwrap();
+        assert!(d.on("scenery"));
+        d.values.insert("enabled".into(), "0".into());
+        assert_eq!(
+            d.preview().unwrap(),
+            before.replace("EnAbLeD = 1", "EnAbLeD = 0")
+        );
+        d.save(&path).unwrap();
+        assert!(!d.dirty() && !d.on("enabled"));
+        d.reset();
+        d.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    #[test]
+    fn invalid_drafts_external_edits_and_unrelated_files_are_safe() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(NAME);
+        let mut d = Draft::new(Some(path.clone())).unwrap();
+        d.values.insert("attribute_depth".into(), "5".into());
+        assert!(d.save(&path).is_err() && !path.exists());
+        d.revert();
+        fs::write(&path, b"[telemetry]\nenabled=0").unwrap();
+        assert!(d.save(&path).is_err());
+        let mut d = Draft::new(Some(path.clone())).unwrap();
+        fs::write(&path, b"[telemetry]\nparanoid=1").unwrap();
+        assert!(d.save(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"[telemetry]\nparanoid=1");
+        assert!(Draft::new(None).unwrap().save(&path).is_err());
+        assert!(d.save(&folder.path().join("castle.exe")).is_err());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn fresh_ini_uses_full_documented_defaults_with_windows_endings() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(NAME);
+        let mut d = Draft::new(None).unwrap();
+        d.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.replace("\r\n", "\n"), TEMPLATE.replace("\r\n", "\n"));
+        assert!(!text.replace("\r\n", "").contains('\n'));
+        assert_eq!(d.values, *DEFAULTS);
+    }
+}

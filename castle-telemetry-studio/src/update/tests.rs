@@ -174,7 +174,9 @@ fn both_download_modes_update_only_selected_files() {
             plan.download_bytes(),
             release.zip_size - release.files[4].compressed
         );
-        let done = plan.apply(&net, &AtomicBool::new(false), |_| {}).unwrap();
+        let done = plan
+            .apply_with_backups(&net, &AtomicBool::new(false), true, |_| {})
+            .unwrap();
         assert_eq!(net.calls.get(), if full { 1 } else { 6 });
         assert_eq!(done.backups.len(), 2);
         let mut saved = 0;
@@ -281,6 +283,8 @@ fn late_conflict_rolls_back_earlier_moves() {
         })
         .unwrap_err();
     assert!(err.to_string().contains("restored"));
+    assert_no_temporary_files(&plan.root);
+    assert_no_temporary_files(local.plugins.as_ref().unwrap().parent().unwrap());
     assert_eq!(fs::read(&late).unwrap(), b"someone else");
     assert_eq!(fs::read(local.studio).unwrap(), b"old studio");
     assert_eq!(fs::read(plan.root.join("NOTICES.txt")).unwrap(), b"notices");
@@ -471,11 +475,106 @@ fn release_repair_and_install_existing_pair() {
         plan.download_bytes()
     );
     let result = plan.apply(&archive, &cancel, |_| {}).unwrap();
-    assert_eq!(result.backups.len(), 1);
+    assert!(result.backups.is_empty() && result.leftovers.is_empty());
     assert_eq!(fs::read(game.join("ping.dll")).unwrap(), b"leave alone");
     assert_eq!(
         fs::read(game.join("castle-telemetry.ini")).unwrap(),
         b"leave alone"
     );
     assert!(Plan::make(release, local).unwrap().changes.is_empty());
+}
+
+fn assert_no_temporary_files(root: &Path) {
+    for entry in fs::read_dir(root).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(!name.to_string_lossy().starts_with(TEMP_PREFIX), "{name:?}");
+        assert!(
+            !name.to_string_lossy().starts_with(".ct-stage-"),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn successful_update_without_backups_preserves_older_backups_and_unrelated_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = install(tmp.path());
+    let root = local.studio.parent().unwrap();
+    let game = local.plugins.as_ref().unwrap();
+    let old = root.join("telemetry-update-backups/older");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("saved.bak"), "keep").unwrap();
+    let (release, net) = fixture();
+    let plan = Plan::make(release, local.clone()).unwrap();
+    let done = plan.apply(&net, &AtomicBool::new(false), |_| {}).unwrap();
+    assert!(done.backups.is_empty() && done.leftovers.is_empty());
+    assert_no_temporary_files(root);
+    assert_no_temporary_files(game.parent().unwrap());
+    assert!(
+        !game
+            .parent()
+            .unwrap()
+            .join("telemetry-update-backups")
+            .exists()
+    );
+    assert_eq!(fs::read(old.join("saved.bak")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(old.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(fs::read(game.join("ping.dll")).unwrap(), b"leave alone");
+    assert_eq!(
+        fs::read(game.join("castle-telemetry.ini")).unwrap(),
+        b"leave alone"
+    );
+    for change in &plan.changes {
+        assert_eq!(file_hash(&change.new).unwrap(), change.entry.sha256);
+    }
+}
+
+#[test]
+fn startup_only_removes_the_old_studio_of_a_completed_matching_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join(".ct-rollback-test");
+    fs::create_dir(&dir).unwrap();
+    let old = dir.join(STUDIO_BACKUP);
+    fs::write(&old, b"locked studio").unwrap();
+    let current = "9.1.0";
+    assert!(cleanup_completed(&dir, current).is_err());
+    assert!(old.exists());
+    let exe = tmp.path().join("castle-telemetry-studio-v9.1.0.exe");
+    defer_studio_cleanup(&dir, &exe).unwrap();
+    assert!(cleanup_completed(&dir, "9.1.1").is_err());
+    assert!(old.exists());
+    fs::write(&old, b"replaced by another file").unwrap();
+    assert!(cleanup_completed(&dir, current).is_err());
+    assert_eq!(fs::read(&old).unwrap(), b"replaced by another file");
+    fs::write(&old, b"locked studio").unwrap();
+    fs::write(dir.join("unexpected"), b"keep").unwrap();
+    assert!(cleanup_completed(&dir, current).is_err());
+    assert!(old.exists());
+    fs::remove_file(dir.join("unexpected")).unwrap();
+    cleanup_completed(&dir, current).unwrap();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn rollback_restores_originals_in_reverse_when_a_name_is_reused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = install(tmp.path());
+    let (release, _) = fixture();
+    let plan = Plan::make(release, local.clone()).unwrap();
+    let first = plan.changes[0].clone();
+    let mut second = plan.changes[1].clone();
+    assert_eq!(first.entry.kind, Kind::Studio);
+    // The second file occupies the first filename. On a late conflict
+    // rollback has to remove that file before restoring the original.
+    second.new = local.studio.clone();
+    second.old = None;
+    let mut conflict = plan.changes[2].clone();
+    conflict.new = plan.root.join("NOTICES.txt");
+    conflict.old = None;
+    let a = temp(&plan.root).unwrap();
+    let b = temp(&plan.root).unwrap();
+    let c = temp(&plan.root).unwrap();
+    assert!(commit(vec![(first, a), (second, b), (conflict, c)], false).is_err());
+    assert_eq!(fs::read(&local.studio).unwrap(), b"old studio");
+    assert_no_temporary_files(&plan.root);
 }

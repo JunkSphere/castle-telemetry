@@ -1087,7 +1087,7 @@ impl Index {
                         }
                     }
                     b.report.details.push(format!(
-                        "Effects  {} of {} samples mapped",
+                        "Effects  {} of {} samples mapped to animation sheets",
                         bake.matched,
                         counts.values().sum::<u64>()
                     ));
@@ -1123,7 +1123,7 @@ impl Index {
             .and_then(|_| bake.sheets.drain(b))
             .context("Could not finish the animation sheet")?;
         b.report.details.push(format!(
-            "Motion  {} of {} active samples mapped, {} unique images on {} sheets",
+            "Motion  {} of {} active samples mapped to animation sheets, {} unique images on {} sheets",
             bake.matched,
             self.samples,
             bake.sheets.cached.len(),
@@ -1139,12 +1139,12 @@ impl Index {
             b.report.details.push(format!("{} samples show the recorded root pose only. Multiple nested timelines have no individual counters.",bake.root_only));
         }
         if bake.matched < self.samples {
-            b.report.details.push(format!("{} samples keep the static pose or marker (unsupported artwork, missing source or incompatible counters). {} empty/unsupported poses.",self.samples.saturating_sub(bake.matched),bake.failed));
+            b.report.details.push(format!("{} samples have no pre-rendered image ({} poses). Studio can still draw them from recorded placements and matching artwork.",self.samples.saturating_sub(bake.matched),bake.failed));
         }
         for (msg, n) in bake.errors.iter().take(6) {
             b.report
                 .details
-                .push(format!("Animation fallback ×{n}  {msg}"));
+                .push(format!("Animation sheet omissions ×{n}  {msg}"));
         }
         Ok(())
     }

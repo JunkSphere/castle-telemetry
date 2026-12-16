@@ -5,6 +5,10 @@
 #include <vector>
 
 namespace ct {
+// Called by the single startup worker. The optional check runs in a
+// separate process with no recording path or other game arguments.
+void check_updates_at_start(const std::wstring& plugins,const std::wstring& host);
+
 // The worker owns this for one recording. No file lookup in game callbacks.
 class Artwork {
     std::wstring helper_, root_;

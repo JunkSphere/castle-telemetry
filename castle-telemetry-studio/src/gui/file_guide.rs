@@ -226,12 +226,14 @@ impl Guide {
             Step::Finished => None,
         }
     }
-    fn select_input(&mut self) {
+    fn select_input(&mut self, plugins: Option<&Path>) {
         let mut picker = rfd::FileDialog::new()
             .set_title("Choose the interrupted .cctlog from telemetry-logs")
             .add_filter("Telemetry", &["cctlog"]);
-        if let Some(parent) = self.input.parent() {
-            picker = picker.set_directory(parent);
+        if let Some(folder) = recording_folder::initial(plugins, true)
+            .or_else(|| self.input.parent().map(Path::to_owned))
+        {
+            picker = picker.set_directory(folder);
         }
         if let Some(file) = picker.pick_file() {
             self.output = suggested(&file, "-recovered");
@@ -299,7 +301,7 @@ impl Guide {
         Self::path(ui, &self.output);
         ui.weak("Studio opens the new copy and keeps the original unchanged.");
     }
-    fn content(&mut self, ui: &mut egui::Ui) {
+    fn content(&mut self, ui: &mut egui::Ui, plugins: Option<&Path>) {
         if self.step == Step::Recover {
             ui.label("Wait for Castle Crashers to exit. Studio verifies the saved data and creates a new copy. The last complete tick may be earlier than the crash.");
             ui.add_space(8.);
@@ -313,7 +315,7 @@ impl Guide {
                 })
                 .clicked()
             {
-                self.select_input();
+                self.select_input(plugins);
             }
             Self::path(ui, &self.input);
             self.output_row(ui, "2   Recovered copy");
@@ -406,6 +408,7 @@ impl App {
         }
     }
     pub(super) fn after_file_open(&mut self, info: &Info, result: Option<Box<artwork::Report>>) {
+        recording_folder::remember(&info.path);
         self.guide = Guide::after_open(self.guide.take(), info, result);
         self.artwork_notice = (self.guide.is_none()
             && self.settings.show_artwork_notice
@@ -448,7 +451,7 @@ impl App {
                 .max_height((rect.height() - 170.).max(90.))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    guide.content(ui);
+                    guide.content(ui, self.updates.game_plugins());
                     if let Some(err) = &guide.error {
                         ui.colored_label(
                             ui.visuals().error_fg_color,

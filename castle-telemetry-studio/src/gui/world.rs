@@ -556,6 +556,10 @@ impl Browser {
                     };
                     (t, false, msg)
                 }
+                Ok(None) if tree_expected && d.records.iter().any(|v|
+                    v["event"] == "tick_end" && super::capture_details::loading(v)) => {
+                    (Tree::default(), false, "Scene loading")
+                }
                 Ok(None) if tree_expected => {
                     (Tree::default(), false, "No placement sample for this tick")
                 }

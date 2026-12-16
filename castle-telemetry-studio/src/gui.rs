@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 mod analysis;
 mod attributes;
+mod capture_details;
 mod changes;
 mod coherence;
 mod eligibility;
@@ -27,6 +28,8 @@ mod pages;
 mod playback;
 mod preferences;
 mod random_view;
+mod recorder;
+mod recording_folder;
 mod selection;
 mod sounds;
 mod mods;
@@ -47,7 +50,7 @@ use std::{
 };
 pub(crate) use world::audit::run as audit;
 #[derive(Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default = "Settings::profile_defaults")]
 struct Settings {
     play_sounds:bool,
     show_artwork_notice: bool,
@@ -73,6 +76,9 @@ struct Settings {
     player_inputs: bool,
     motion: bool,
     origin: bool,
+    world_grid: bool,
+    position_markers: bool,
+    view_legend: bool,
     artwork: bool,
     sky: bool,
     background: bool,
@@ -130,9 +136,12 @@ impl Default for Settings {
             impacts: true,
             other_fx: true,
             damage_numbers: true,
-            player_inputs: true,
+            player_inputs: false,
             motion: true,
-            origin: true,
+            origin: false,
+            world_grid: false,
+            position_markers: false,
+            view_legend: false,
             artwork: true,
             sky: true,
             background: true,
@@ -143,15 +152,15 @@ impl Default for Settings {
             hud_values: false,
             characters: true,
             bosses: true,
-            geometry: true,
-            waypoints: true,
+            geometry: false,
+            waypoints: false,
             frame2_other: false,
             screen_shake: false,
             orb_shadows: true,
             inactive: false,
             health: true,
             labels: true,
-            hide_labels: false,
+            hide_labels: true,
             gameplay_only: false,
             hidden_labels: BTreeSet::new(),
             attributes: health_fields(),
@@ -161,7 +170,7 @@ impl Default for Settings {
             hitboxes: false,
             styles: Default::default(),
             body_height: true,
-            height_guides: true,
+            height_guides: false,
             height_values: false,
             animations: true,
         }
@@ -372,6 +381,15 @@ fn settings_path() -> Option<PathBuf> {
         .map(|d| d.config_dir().join("settings.json"))
 }
 impl Settings {
+    // Older profiles had a permanent grid, actor markers and a legend.
+    // Keep their layout when opening a saved or shared profile.
+    fn profile_defaults() -> Self {
+        Self {
+            world_grid: true, position_markers: true, view_legend: true,
+            player_inputs: true, origin: true, geometry: true, waypoints: true,
+            height_guides: true, hide_labels: false, ..Self::default()
+        }
+    }
     fn load() -> Self {
         if cfg!(test) {
             return Self::default();
@@ -670,6 +688,7 @@ pub struct App {
     analysis: analysis::Window,
     targets: eligibility::Panel,
     prefs: preferences::Dialog,
+    recorder: recorder::Editor,
     guide: Option<file_guide::Guide>,
     artwork_notice: Option<file_guide::Notice>,
     random: random_view::Panel,
@@ -725,6 +744,7 @@ pub struct App {
     updates: update_view::Panel,
     pack_form: Option<(PathBuf,String)>,
     show_help: bool,
+    capture_open: bool,
     home_icon: egui::TextureHandle,
     textures: BTreeMap<String, egui::TextureHandle>,
 }
@@ -787,6 +807,7 @@ impl App {
             mod_choice:Default::default(),
             targets: Default::default(),
             prefs: Default::default(),
+            recorder: Default::default(),
             guide: None,
             artwork_notice: None,
             random: Default::default(),
@@ -796,6 +817,7 @@ impl App {
             updates: update_view::Panel::new(&ctx),
             pack_form: None,
             show_help: false,
+            capture_open: false,
             // The welcome mark stays resident when recording textures are cleared.
             home_icon: ctx.load_texture(
                 "studio-icon",
@@ -920,6 +942,7 @@ impl App {
                     );
                     let context = info.preferred_context();
                     self.mod_choice=Default::default();
+                    self.capture_open = false;
                     self.info = Some(info);
                     self.global_requested = None;
                     self.global.clear();
@@ -979,6 +1002,13 @@ impl App {
         self.playing = !self.playing;
         if self.playing && self.cursor + 1 >= self.indices.len() {
             self.cursor = 0;
+        }
+        // Play the selected tick before a slow first paint advances the clock.
+        if self.sync_playback_mute()
+            && let Some(info) = self.info.as_ref()
+            && let Some(t) = self.indices.get(self.cursor).and_then(|&i| info.ticks.get(i))
+        {
+            self.audio.play(info, self.context, t.tick, self.settings.audio_gain);
         }
         self.play_at = Instant::now();
         self.play_cursor = self.cursor;
@@ -1252,12 +1282,7 @@ impl App {
                             && s.world.as_ref().and_then(artwork::World::map_id).is_some()
                     })
                 });
-            if t.flags() != 0 && !map_without_level {
-                ui.colored_label(
-                    Color32::YELLOW,
-                    "Snapshot has capture flags; inspect details",
-                );
-            }
+            self.capture_button(ui, t, map_without_level);
         });
     }
     fn display_controls(&mut self, ui: &mut egui::Ui) -> bool {
@@ -1300,11 +1325,14 @@ impl App {
             ("Scenery and HUD",&mut s.menus,"Lobby and menus","Show captured lobby and menu screens in the absence of a gameplay world."),
             ("Camera and guides",&mut s.camera,"Camera bounds","Change fill, line pattern and colour under Overlays."),
             ("Camera and guides",&mut s.screen_shake,"Screen shake","Apply recorded camera rotation around its stage pivot. No generated shake."),
+            ("Camera and guides",&mut s.world_grid,"World grid","Draw the coordinate grid behind the scene."),
+            ("Camera and guides",&mut s.position_markers,"Position markers","Mark ground positions and point towards actors outside the view."),
             ("Camera and guides",&mut s.origin,"World origin (0, 0)","Mark world zero. When outside the view an arrow points toward it."),
             ("Camera and guides",&mut s.geometry,"BSP lines","Show the BSP symbols placed on frame 2 of game."),
             ("Camera and guides",&mut s.waypoints,"Waypoints","Show the authored trailnode symbols independently."),
             ("Camera and guides",&mut s.frame2_other,"Other frame 2 guides","Show other shapes added or changed on the second game frame."),
             ("Camera and guides",&mut s.hitboxes,"Attack hitboxes","Recorded melee, projectile, spell, blast and fire checks. Adjust colours and lines under Overlays."),
+            ("Readouts",&mut s.view_legend,"View legend","Show the actor key and view width at the bottom of the scene."),
             ("Readouts",&mut s.health,"Health bars",""),
             ("Readouts",&mut s.labels,"Entity IDs",""),
             ("Readouts",&mut s.player_inputs,"Player inputs","Buttons the game read from each player on this tick."),
@@ -1431,6 +1459,7 @@ impl App {
         });
         let clean = self.settings.gameplay_only;
         let cards = !clean && !self.settings.hide_labels;
+        let positions = !clean && self.settings.position_markers;
         let bounds = detail.records.iter().find_map(session::camera);
         let scene_name = self
             .info
@@ -1639,7 +1668,7 @@ impl App {
             }
         };
         painter.rect_filled(rect, 0, preferences::rgb(self.settings.ui.canvas));
-        if !clean {
+        if !clean && self.settings.world_grid {
             // Keep the grid behind the illustration and all vector overlays.
             // Choose a regular world distance with about 60–120 px between lines.
             let target_step = 55. / scale;
@@ -1818,7 +1847,7 @@ impl App {
             if !on_screen && actor.effect() {
                 continue;
             }
-            let p = if on_screen || clean {
+            let p = if on_screen || !positions {
                 if shot { elevated } else { ground }
             } else {
                 let delta = elevated - rect.center();
@@ -1827,7 +1856,7 @@ impl App {
                 rect.center() + delta * factor
             };
             let mut body = Rect::from_center_size(p, Vec2::splat(14.));
-            if !clean && !on_screen {
+            if positions && !on_screen {
                 let dir = (elevated - p).normalized();
                 painter.arrow(p - dir * 12., dir * 12., Stroke::new(2., color));
             } else {
@@ -1854,7 +1883,7 @@ impl App {
                             (shake.0, ground),
                         );
                     }
-                } else if !clean && !shot {
+                } else if positions && !shot {
                     painter.circle_filled(
                         ground,
                         6.,
@@ -1914,7 +1943,7 @@ impl App {
                         body = mesh.calc_bounds();
                         painter.add(egui::Shape::mesh(mesh));
                     } else {
-                        if !clean && actor.role() != "animal" {
+                        if positions && actor.role() != "animal" {
                             painter.circle_stroke(ground, 6., Stroke::new(1.6, color));
                         }
                         if let Some(rect) = layered_sprite(
@@ -1937,6 +1966,10 @@ impl App {
                             );
                         }
                     }
+                } else if !positions && !clean && !actor.effect() {
+                    // A missing sprite must not hide an independently enabled
+                    // health bar or label. Keep its pick area without a marker.
+                    body = Rect::from_center_size(sprite, Vec2::splat(14.));
                 } else if clean || actor.effect() {
                     // Missing art cannot supply a sprite in gameplay-only mode.
                     // Position and identity remain available in Entities.
@@ -1987,7 +2020,7 @@ impl App {
                     painter.circle_filled(sprite - Vec2::new(0., 19.), 5., color);
                 }
             }
-            if !clean && selected == Some(actor.id) {
+            if positions && selected == Some(actor.id) {
                 painter.circle_stroke(p, 16., Stroke::new(2., Color32::WHITE));
             }
             if cards && prominent && actor.effect() && body.is_finite() && rect.intersects(body) {
@@ -2139,7 +2172,7 @@ impl App {
             self.changes
                 .draw(ui.ctx(), detail, selected, card, frequency);
         }
-        if clean {
+        if clean || !self.settings.view_legend {
             return;
         }
         painter.text(
@@ -2406,7 +2439,7 @@ impl App {
     fn render(&mut self, ui: &mut egui::Ui) {
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
-        if self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
+        if !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
             self.shortcuts(ui.ctx());
         } else {
             self.prefs.call.clear();
@@ -2477,11 +2510,13 @@ impl App {
         self.graph_window(ui.ctx());
         self.target_panel(ui.ctx());
         self.preferences(ui.ctx());
+        self.recorder.show(ui.ctx(), self.info.as_deref());
         self.sync_playback_mute();
         self.file_guide(ui.ctx());
         self.artwork_prompt(ui.ctx());
         self.pack_editor(ui.ctx());
         self.updates.show(ui.ctx(),self.busy||self.playing||self.guide.is_some()||self.artwork_notice.is_some());
+        self.capture_details(ui.ctx());
         if self.show_help {
             egui::Window::new("Using Telemetry Studio")
                 .open(&mut self.show_help)
@@ -3032,7 +3067,7 @@ mod tests {
     fn fixture() -> (egui::Context, App) {
         let ctx = egui::Context::default();
         let mut app = App::from_context(ctx.clone(), None);
-        app.settings = Settings::default();
+        app.settings = Settings::profile_defaults();
         let p = |v: f64| serde_json::json!({"status":"ok","value":v});
         let camera = serde_json::json!({"event":"camera_state","frame_valid":true,"properties":{"left":p(-424.),"right":p(424.),"top":p(-480.),"bottom":p(0.)}});
         let mut records = vec![camera];
@@ -3199,6 +3234,32 @@ mod tests {
         }
         assert_eq!(tick_center(rect, 0, 5), 16.);
         assert_eq!(tick_center(rect, 4, 5), 760.);
+    }
+    #[test]
+    fn recorder_ini_is_available_before_loading_a_session() {
+        let (ctx,mut app) = fixture();
+        app.info = None;
+        app.detail = None;
+        let action = |app: &mut App, label: &str| {
+            for _ in 0..3 {frame(&ctx,app,vec![]);}
+            let out=frame(&ctx,app,vec![]);
+            click(&ctx,app,label_pos(&out,label));
+        };
+        action(&mut app,"File");
+        action(&mut app,"Recording settings (INI)…");
+        assert!(app.recorder.open);
+        action(&mut app,"Enable recording");
+        label_pos(&frame(&ctx,&mut app,vec![]),"Recording off");
+        action(&mut app,"Default INI");
+        action(&mut app,"Copy default INI");
+        action(&mut app,"Custom rules");
+        action(&mut app,"wander_timer");
+        action(&mut app,"INI preview");
+        action(&mut app,"Copy INI");
+        label_pos(&frame(&ctx,&mut app,vec![]),"Recording off");
+        action(&mut app,"Close");
+        action(&mut app,"Discard changes");
+        assert!(!app.recorder.open);
     }
     #[test]
     fn graphs_and_palette_panels_open() {
@@ -3425,6 +3486,45 @@ mod tests {
             }],
         );
     }
+    #[test]
+    fn first_run_has_camera_and_health_bars_without_annotation_boxes() {
+        let (ctx, mut app) = fixture();
+        app.settings = Settings::default();
+        let s = &app.settings;
+        assert!(s.health && s.camera && s.hide_labels && !s.gameplay_only);
+        assert!(!(s.player_inputs || s.origin || s.world_grid || s.position_markers || s.view_legend ||
+              s.height_guides || s.geometry || s.waypoints || s.hitboxes || s.frame2_other || s.hud_values));
+        let saved: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert!(saved.hide_labels && !saved.position_markers && !saved.view_legend);
+        let old: Settings = serde_json::from_str(r#"{"camera":false,"hide_labels":false}"#).unwrap();
+        assert!(!old.camera && !old.hide_labels && old.world_grid && old.view_legend && old.position_markers);
+        frame(&ctx,&mut app,vec![]);
+        let out=frame(&ctx,&mut app,vec![]);
+        assert!(!out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if
+            ["HP 60 / 100", "(0, 0)"].contains(&t.galley.text()) || t.galley.text().contains("units across"))));
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+            if r.fill==Color32::DARK_GRAY && r.rect.size()==Vec2::new(32.,3.))));
+    }
+
+    #[test]
+    fn inspect_details_explains_loading_and_follows_the_selected_tick() {
+        let (ctx,mut app) = fixture();
+        let info=Arc::make_mut(app.info.as_mut().unwrap());
+        Arc::make_mut(info.ticks[0].snapshot.as_mut().unwrap()).flags=2;
+        app.detail.as_mut().unwrap().records.push(serde_json::json!({"event":"tick_end","scene_status":"loading","location":"loading","players":0}));
+        frame(&ctx,&mut app,vec![]);
+        let out=frame(&ctx,&mut app,vec![]);
+        label_pos(&out,"Loading");
+        click(&ctx,&mut app,label_pos(&out,"Inspect details"));
+        assert!(app.capture_open && !app.playing);
+        let out=frame(&ctx,&mut app,vec![]);
+        label_pos(&out,"Capture details");
+        label_pos(&out,"Raw tick record");
+        app.cursor=1;
+        let out=frame(&ctx,&mut app,vec![]);
+        label_pos(&out,"No capture flags on this tick.");
+    }
+
     #[test]
     fn quick_view_switches_preserve_individual_display_choices() {
         let (ctx, mut app) = fixture();
@@ -3769,6 +3869,7 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-slot-demo.cctlog");
         let mut app = App::from_context(ctx.clone(), Some(demo));
         app.settings = Settings::default();
+        app.settings.hide_labels = false; // This test clicks an HP label.
         let ready = |app: &mut App, tick| {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
@@ -4179,6 +4280,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (ctx, mut app) = fixture();
         if let Ok(path) = std::env::var("CT_UI_SESSION") {
+            app.settings=Settings::default();
             let mut session = Session::open(std::path::Path::new(&path), |_| {}).unwrap();
             let context = std::env::var("CT_UI_CONTEXT")
                 .ok()
@@ -4264,6 +4366,8 @@ mod tests {
             app=App::from_context(ctx.clone(),None);
         }
         if std::env::var_os("CT_UI_UPDATES").is_some(){app.updates.preview()}
+        app.capture_open=std::env::var_os("CT_UI_CAPTURE").is_some();
+        if std::env::var_os("CT_UI_RECORDER").is_some(){app.recorder.launch(None);}
         let width=std::env::var("CT_UI_WIDTH").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(1360);
         let height=std::env::var("CT_UI_HEIGHT").ok().and_then(|v|v.parse::<usize>().ok()).unwrap_or(860);
         let menu=std::env::var("CT_UI_MENU").ok();
