@@ -1,0 +1,74 @@
+name: Studio playback checks
+on:
+  push:
+    branches: [development/0.8.2]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      MANIFEST: castle-telemetry-studio/Cargo.toml
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify release playback inputs
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/ct.zip" https://github.com/JunkSphere/castle-telemetry/releases/download/v0.8.1/castle-telemetry-windows.zip
+          echo "1a3460007fd1bae71773f4e2b650d608ecf1afddf1b7919118d5c31947d869ed  $RUNNER_TEMP/ct.zip" | sha256sum -c -
+          python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/ct.zip"
+          python3 - <<'PY'
+          import json,struct,hashlib,os,pathlib
+          folder=pathlib.Path(os.environ['RUNNER_TEMP'])/'movies'
+          folder.mkdir()
+          for p in sorted(pathlib.Path('resource_packs').glob('castle-playback-*.cctpack')):
+              with p.open('rb') as f:
+                  magic,n=struct.unpack('<8sI',f.read(12))
+                  assert magic==b'CCTVAN01' and n<5000
+                  index=list(struct.iter_unpack('<32sI',f.read(36*n)))
+                  cat=json.loads(f.read(index[0][1])[8:])
+                  for key in ['soulflylevel30','efrost2','efrost','eboss']:
+                      if key in cat['movies']:
+                          print('MOVIE',p.name,key,cat['movies'][key])
+                  for h,length in index[1:]:
+                      if any(h.hex()==cat['movies'].get(k) for k in ('efrost2','soulflylevel30','eboss')):
+                          data=f.read(length)
+                          assert hashlib.sha256(data).digest()==h
+                          (folder/(p.stem+'-'+h.hex())).write_bytes(data)
+                      else:
+                          f.seek(length,1)
+          PY
+      - name: Check public level and actor movie signatures
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cat >> castle-telemetry-studio/src/artwork/mod.rs <<'RS'
+
+          #[test]
+          fn check_public_movie_signatures() {
+              let folder = std::path::PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap()).join("movies");
+              for path in std::fs::read_dir(folder).unwrap() {
+                  let path = path.unwrap().path();
+                  let swf = pak::decode(&std::fs::read(&path).unwrap()).unwrap();
+                  let actions = scripts::actions(&swf).unwrap().1;
+                  let mut names=vec![];
+                  for token in ["e_boss","efrost2","efrost.","loadMovie","attachMovie"] {
+                      if memchr::memmem::find(&actions, token.as_bytes()).is_some() { names.push(token); }
+                  }
+                  println!("BINDING {:?} {:?}",path.file_name().unwrap(), names);
+                  let m=movie::Movie::for_actors(&swf).unwrap();
+                  if m.count(0)==7 {
+                      for i in 0..7 {
+                          let ids:Vec<_>=m.frame(0,i).unwrap().iter().map(|(depth,p)|(*depth,p.id,m.count(p.id))).collect();
+                          println!("POSE {} {:?}",i+1,ids);
+                      }
+                  }
+              }
+          }
+          RS
+          cargo test --locked --manifest-path "$MANIFEST" --lib --no-default-features check_public_movie_signatures -- --nocapture
