@@ -102,7 +102,7 @@ mod tests {
             &["--finish", "My Run.cctlog", "--check-updates"],
             &["--finish"],
             &["--finish", ""],
-            &["-cct-check-updates"],
+            &["--unknown"],
         ] {
             assert_eq!(parse(args), None);
         }

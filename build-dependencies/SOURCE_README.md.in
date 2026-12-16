@@ -52,7 +52,7 @@ To stop recording by hand, close the game and set `enabled=0` in the `[telemetry
 enabled=0
 ```
 
-Set `enabled=1` to record again on the next launch. This does not change existing recordings or the optional Steam update check.
+Set `enabled=1` to record again on the next launch. This does not change existing recordings or the optional game startup check.
 
 - `telemetry-logs\*.cctlog` contains the recorded events.
 - `telemetry-logs\with-artwork\*-art.cctlog` contains the same gameplay with the available artwork. Open this copy for playback.
@@ -104,11 +104,9 @@ Recordings can include player names, text and script data. Check the contents be
 Select **Check for updates** in Studio. Both startup checks are off by default. You can enable either one independently.
 
 - In Studio, tick **Check when Studio starts and ask before updating** to see a prompt when updates are available.
-- To check when the game starts, install both 0.7.7 game plugins and tick **Check when Castle Crashers starts**. This setting applies to the current Windows account. No Steam launch option is needed.
+- To check when the game starts, install both game plugins from 0.7.7 or later and tick **Check when Castle Crashers starts**. This setting applies to your Windows account.
 
-If you already use `-cct-check-updates`, it still enables checks even when the box is unticked. To remove it, right-click **Castle Crashers** in your Steam Library and choose **Properties > General > Launch Options**. Leave other arguments in place. Studio still provides **Copy launch option** under **Optional Steam launch option**.
-
-The game continues to launch while the helper checks for a newer release. If one is available, the helper displays a notice. No update is installed while you play.
+The helper checks for a newer release in the background, even when Studio is closed or recording is disabled. If it finds one, it displays a notice. No update is installed while you play.
 
 1. Close Castle Crashers and wait for the artwork helper to finish. Pause Studio playback and finish any file operations.
 2. Select **Check for updates**. To include the installed plugins, select **Choose game plugins folder…** and choose `CastleCrashers\plugins` beside `castle.exe`. The folder must already contain one matching recorder DLL and helper. Studio remembers it until you select **Stop updating the game folder**.

@@ -55,63 +55,47 @@ int main(){
     assert(launched==L"\""+helper+L"\" --finish \""+log+L"\"");
     ct::Artwork disabled;setting=0;disabled.configure(plugins,root,L"unused");assert(!disabled.enabled());
     ct::Artwork absent;setting=1;helper.clear();absent.configure(plugins,root,L"unused");assert(!absent.enabled());
-    const auto option=L"-cct-check-updates";
     const auto game=L"castle.exe";
     auto check=[&](const wchar_t* host,unsigned expected){
         ct::check_updates_at_start(plugins,host);
-        assert(!args_outstanding&&launched_count==expected);
+        assert(launched_count==expected);
     };
-    // A missing or old helper does not launch. Auto artwork is independent.
+    // Only the Studio preference opts in. Recording and artwork can be off.
     setting=0;
-    game_args={game,option};
-    check(game,1);
-    helper=plugins+L"castle-telemetry-art-v0.0.1.exe";
-    check(game,1);
     helper=plugins+CT_ARTWORK_HELPER;
-    check(L"other.exe",1);
-    helper_attr=FILE_ATTRIBUTE_REPARSE_POINT;
     check(game,1);
-    helper_attr=FILE_ATTRIBUTE_DIRECTORY;
-    check(game,1);
-    helper_attr=FILE_ATTRIBUTE_NORMAL;
-    game_args.clear();
-    check(game,1);
-    game_args={option};
-    check(game,1);
-    game_args={game,L"--check-updates",L"-cct-check-updates=1",L"x-cct-check-updates",L"-cct-check-updates extra"};
-    check(game,1);
-    game_args={game,L"--other",option,L"sample path",option};
-    check(L"CASTLE.EXE",2);
-    assert(launched==L"\""+helper+L"\" --check-updates");
-    // An opt-in marker is a second way to request the same single check.
-    game_args={game};
     marker_attr=FILE_ATTRIBUTE_NORMAL;
     const auto suffix=L"\\CastleTelemetryStudio\\game-update-check.enabled";
     for(auto invalid : {L"relative",L"C:relative",L"\\rooted",L"\\\\server\\user",L"1:\\invalid",L"C:\\dir:stream"}){
         local_app_data=invalid;
         update_marker=local_app_data+suffix;
-        check(game,2);
+        check(game,1);
     }
     local_app_data=L"d:\\Users\\Test User\\AppData\\Local";
     update_marker=local_app_data+suffix;
     for(auto attr : {INVALID_FILE_ATTRIBUTES,FILE_ATTRIBUTE_REPARSE_POINT,FILE_ATTRIBUTE_DIRECTORY}){
         marker_attr=attr;
-        check(game,2);
+        check(game,1);
     }
     marker_attr=FILE_ATTRIBUTE_NORMAL;
-    check(L"other.exe",2);
+    check(L"other.exe",1);
     helper.clear();
-    check(game,2);
+    check(game,1);
     helper=plugins+L"castle-telemetry-art-v0.0.1.exe";
-    check(game,2);
+    check(game,1);
     helper=plugins+CT_ARTWORK_HELPER;
-    check(game,3);
+    for(auto attr : {FILE_ATTRIBUTE_REPARSE_POINT,FILE_ATTRIBUTE_DIRECTORY}){
+        helper_attr=attr;
+        check(game,1);
+    }
+    helper_attr=FILE_ATTRIBUTE_NORMAL;
+    check(L"CASTLE.EXE",2);
     assert(launched==L"\""+helper+L"\" --check-updates");
-    game_args={game,option};
-    check(game,4);
-    game_args.clear();
     local_app_data+=L"\\";
-    check(game,5);
+    check(game,3);
+    // Removing the marker stops checks on the next game launch.
+    marker_attr=INVALID_FILE_ATTRIBUTES;
+    check(game,3);
     std::cout<<"Native artwork and startup update worker mock checks passed.\n";
 }
 

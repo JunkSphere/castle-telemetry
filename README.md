@@ -29,7 +29,7 @@ The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\
 
 ## Startup checks
 
-Under **Check for updates**, tick **Check when Castle Crashers starts**. With both 0.7.7 game plugins installed, no Steam launch option is required. The game only shows a notice. Use Studio to approve and install updates. If you previously set `-cct-check-updates` in Steam, remove it to control checks with the checkbox alone.
+In Studio, open **Check for updates** and tick **Check when Castle Crashers starts**. With both game plugins from 0.7.7 or later installed, the helper checks in the background even when Studio is closed or recording is disabled. It shows a notice if a newer release is available. Close the game and use Studio to approve and install updates.
 
 ## Opening recordings
 

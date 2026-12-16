@@ -9,7 +9,7 @@ description = "Record, replay and analyse Castle Crashers play sessions tick by 
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:rfd", "dep:directories", "dep:image", "dep:clipboard-win"]
+gui = ["dep:eframe", "dep:rfd", "dep:directories", "dep:image"]
 
 [dependencies]
 memchr = "2"
@@ -39,5 +39,4 @@ name = "recording_audit"
 path = "tools/recording_audit.rs"
 
 [target.'cfg(windows)'.dependencies]
-clipboard-win = { version = "=5.5.0", optional = true }
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }

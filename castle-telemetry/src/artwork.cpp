@@ -1,11 +1,7 @@
 #include "artwork.hpp"
 #include "ct_release.h"
-#ifdef _WIN32
-#include <shellapi.h>
-#endif
 #include <algorithm>
 #include <cstdio>
-#include <cwchar>
 
 namespace ct {
 static std::wstring folded(std::wstring s) {
@@ -140,20 +136,9 @@ static bool startup_preference() {
     const DWORD attr=GetFileAttributesW(path.c_str());
     return attr!=INVALID_FILE_ATTRIBUTES&&!(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
 }
-static bool startup_option() {
-    int count=0;
-    auto args=CommandLineToArgvW(GetCommandLineW(),&count);
-    if(!args)return false;
-    bool requested=false;
-    for(int i=1;i<count;++i){
-        if(std::wcscmp(args[i],L"-cct-check-updates")==0){requested=true;break;}
-    }
-    LocalFree(args);
-    return requested;
-}
 void check_updates_at_start(const std::wstring& plugins,const std::wstring& host) {
     if(folded(host)!=L"castle.exe")return;
-    if(!startup_option()&&!startup_preference())return;
+    if(!startup_preference())return;
     const auto exe=matching_helper(plugins);
     if(exe.empty())return;
     auto command=L"\""+exe+L"\" --check-updates";
