@@ -482,8 +482,12 @@ impl App {
             return;
         }
         if let Some(info) = &self.info
-            && info.assets.is_some()
+            && let Some(art) = &info.assets
         {
+            if art.main_preview.is_some() {
+                self.status = "A preview stays local. Use File → Auto artwork with matching game files to build a shareable copy.".into();
+                return;
+            }
             let stem = info.path.file_stem().unwrap_or_default().to_string_lossy();
             if let Some(path) = rfd::FileDialog::new()
                 .set_title("Save a new artwork recording")

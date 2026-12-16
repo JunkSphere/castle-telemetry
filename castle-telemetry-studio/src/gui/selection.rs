@@ -160,7 +160,7 @@ impl App {
                 !self.busy && !self.indices.is_empty(),
                 egui::Button::new("Export selection").selected(active),
             )
-            .on_hover_text("Save an inclusive range. The copy includes embedded MAIN and scripts for scenes in the selection.")
+            .on_hover_text("Save an inclusive range. The copy keeps recorded events and available verified artwork.")
             .clicked()
         {
             if in_menu{ui.close()}
@@ -230,6 +230,9 @@ impl App {
                 "{count} {} · inclusive",
                 if count == 1 { "tick" } else { "ticks" }
             ));
+            if info.assets.as_ref().is_some_and(|art| art.main_preview.is_some()) {
+                ui.weak("The local artwork preview stays out of the exported selection.");
+            }
             save = ui
                 .add_enabled(!self.busy, egui::Button::new("Save selection…"))
                 .clicked();

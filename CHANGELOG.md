@@ -7,6 +7,7 @@
 ### Sharing and artwork
 
 - **Export → Split for sharing** accepts typed or pasted sizes in MB. It remembers the limit, defaults to 19 MB and shows the number of parts before saving.
+- When only `main.pak` differs, **Use pack artwork anyway** loads an optional local preview. Studio remembers it for this recording, marks the tab **Art preview** and keeps the substitute scripts and preview artwork out of exports.
 
 ### Playback
 

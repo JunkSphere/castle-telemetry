@@ -496,6 +496,7 @@ fn attach_catalog(info: &mut Arc<Info>, catalog: assets::Catalog, report: &artwo
     if let Some(pack) = &catalog.main_preview {
         info.warnings.push(format!("Artwork preview from {pack}. Its main.pak differs from the recording. Studio excludes substitute scripts and omits preview art from exports."));
     }
+    info.preview_offer = None;
     info.assets = Some(Arc::new(catalog));
     info.warnings.extend(report.skipped.iter().map(|s| format!("Skipped art for {s}")));
 }
@@ -563,6 +564,11 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     &mut next.container, &next.info.path,
                                 ) {
                                     attach_catalog(&mut next.info, catalog, &report);
+                                } else {
+                                    load.check()?;
+                                    if let Some(offer) = artwork::MainPreview::for_open(&next.info) {
+                                        Arc::make_mut(&mut next.info).preview_offer = Some(offer);
+                                    }
                                 }
                             }
                             load.check()?;
@@ -2674,7 +2680,8 @@ impl App {
                     if let Some(bundle) = &info.assets {
                         ui.collapsing(
                             format!(
-                                "Embedded artwork · {} scenes · {} images · {} character rules",
+                                "{} · {} scenes · {} images · {} character rules",
+                                if bundle.main_preview.is_some() { "Local artwork preview" } else { "Artwork" },
                                 bundle.manifest.scenes.len(),
                                 bundle.sources.len(),
                                 bundle.manifest.sprites.len()
@@ -2682,7 +2689,7 @@ impl App {
                             |ui| {
                                 let sets=&bundle.manifest.animations;
                                 let count=sets.iter().flat_map(|a|a.poses.values()).map(|p|p.tiles.len()).sum::<usize>();
-                                ui.label(format!("{count} embedded animation frames across {} sets",sets.len()));
+                                ui.label(format!("{count} animation frames across {} sets",sets.len()));
                                 for scene in &bundle.manifest.scenes {
                                     ui.strong(format!(
                                         "{}  ·  {} layers  ·  {} BSP lines  ·  {} waypoints",
@@ -4551,6 +4558,32 @@ mod tests {
         app.poll();
         assert!(!app.busy && !app.error && app.documents.loading.is_none());
         assert!(app.info.is_none() && app.guide.is_none() && app.artwork_notice.is_none());
+    }
+
+    #[test]
+    fn opening_with_a_known_main_mismatch_offers_preview_before_any_build() {
+        let (ctx, mut app) = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("recording.cctlog");
+        let (tx, jobs) = mpsc::sync_channel(4);
+        app.tx = tx;
+        let offer = artwork::MainPreview {
+            label: "Example pack".into(), matched: 10, identity: [1; 32],
+        };
+        let mut info = app.info.clone().unwrap();
+        Arc::make_mut(&mut info).preview_offer = Some(offer.clone());
+        Arc::make_mut(&mut info).path = path.clone();
+        app.info = Some(info.clone());
+        app.after_file_open(&info, None);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Different main.pak");
+        label_pos(&out, "Check game files…");
+        assert!(jobs.try_recv().is_err());
+        click(&ctx, &mut app, label_pos(&out, "Use pack artwork anyway"));
+        assert!(matches!(jobs.try_recv(), Ok(Work::PackArt(p, Some(x))) if p == path && x == offer));
+        assert!(app.artwork_notice.is_none() && app.caching_art && app.busy);
+        assert!(jobs.try_recv().is_err());
     }
 
     #[test]

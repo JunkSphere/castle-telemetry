@@ -93,6 +93,8 @@ After a normal exit, the helper processes only successfully completed recordings
 3. If no installed set matches, choose the game’s `data` folder for that run and select **Check PAK hashes**. Review any files matched only by name, especially for older logs.
 4. Choose **Use this folder and build copy** to save a separate file. Studio can link matching resources and include missing artwork. It blocks a copy when a recorded hash conflicts or a required file with a recorded hash is absent.
 
+If a single pack set matches every recorded hash except `main.pak`, **Use pack artwork anyway** offers a local **Art preview**. A killbind or other script edit can change a file’s hash. Studio cannot tell whether its artwork also changed. It keeps the preview separate from verified artwork, excludes substitute scripts and leaves preview art out of exports. Automatic caching on game exit still requires matching hashes.
+
 **Resource packs** lists installed packs and shows what the current recording uses. Modders can choose **Build resource pack from data folder** to make a local pack. **File → Embed artwork** accepts existing JSON artwork manifests.
 
 ## Art library

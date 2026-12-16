@@ -102,9 +102,6 @@ jobs:
               let edition = &editions.iter().find(|(label,_,_)| label.starts_with("Crusades playback")).unwrap().2;
               let mut movies=base.movies.clone();
               movies.extend(edition.movies.clone());
-              for (name,hash) in &movies {
-                  println!("PUBLIC_INDEX|{name}|{hash}");
-              }
               let mut json=String::new();
               for (source,hash) in &movies {
                   let hash = if source=="main" { "f".repeat(64) } else { hash.clone() };
@@ -116,6 +113,10 @@ jobs:
                   serde_json::json!({"event":"art_source","scene":"map","sha256":movies["map"]}),
                   serde_json::json!({"event":"tick_end","scene":"map","tick":1,"context":1}),
               ] {json.push_str(&row.to_string());json.push('\n');}
+              let mut info=crate::session::Info::default();
+              info.metadata=json.lines().map(serde_json::from_str).collect::<Result<_,_>>()?;
+              info.references=crate::reference::Choices::inspect(&info);
+              let first=MainPreview::for_open(&info).expect("Expected a preview offer before artwork generation");
               let mut writer=crate::container::Writer::new(Vec::new())?;
               writer.frame(1,json.as_bytes())?;
               let mut c=crate::container::Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
@@ -123,6 +124,7 @@ jobs:
               println!("Preview choice: {err:#}");
               let offer=err.downcast_ref::<MainPreview>().unwrap();
               assert!(offer.label.contains("Crusades"));
+              assert_eq!(&first,offer);
               let (cat,report)=installed::preview(&mut c,offer,|_|{})?;
               assert_eq!(cat.main_preview.as_deref(),Some(offer.label.as_str()));
               assert!(!cat.manifest.scripts.contains_key("main"));
