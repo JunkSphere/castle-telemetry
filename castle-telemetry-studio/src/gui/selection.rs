@@ -7,6 +7,16 @@ enum Side {
     Left,
     Right,
 }
+// Keep the grips and their text in sync. Light surfaces need deeper versions
+// of the same cyan and amber used on the dark timeline.
+fn endpoint_colours(dark: bool) -> [Color32; 2] {
+    if dark {
+        [Color32::from_rgb(92, 210, 232), Color32::from_rgb(254, 183, 88)]
+    } else {
+        [Color32::from_rgb(0, 81, 102), Color32::from_rgb(120, 58, 0)]
+    }
+}
+
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Selection {
     lo: usize,
@@ -71,9 +81,13 @@ impl Selection {
             Color32::from_rgb(43, 135, 170),
         );
         // Outward grips keep both ends accessible even at a one-tick selection.
+        let dark = ui.visuals().dark_mode;
+        let [left, right] = endpoint_colours(dark);
+        let cursor_ink = if dark { Color32::WHITE } else { Color32::BLACK };
+        let grip_ink = if dark { Color32::BLACK } else { Color32::WHITE };
         for (x, dir, side, col) in [
-            (a, -1., Side::Left, Color32::from_rgb(92, 210, 232)),
-            (b, 1., Side::Right, Color32::from_rgb(254, 183, 88)),
+            (a, -1., Side::Left, left),
+            (b, 1., Side::Right, right),
         ] {
             let x2 = x + dir * 7.;
             let grip = Rect::from_two_pos(Pos2::new(x, mid - 10.), Pos2::new(x2, mid + 10.));
@@ -81,7 +95,7 @@ impl Selection {
                 grip,
                 2.,
                 if self.drag == Some(side) {
-                    Color32::WHITE
+                    cursor_ink
                 } else {
                     col
                 },
@@ -89,13 +103,13 @@ impl Selection {
             paint.vline(
                 grip.center().x,
                 mid - 5.0..=mid + 5.,
-                Stroke::new(1., Color32::from_black_alpha(156)),
+                Stroke::new(1., grip_ink),
             );
         }
         paint.vline(
             at(cursor),
             mid - 7.0..=mid + 7.,
-            Stroke::new(1., Color32::WHITE),
+            Stroke::new(1., cursor_ink),
         );
         jump
     }
@@ -183,9 +197,10 @@ impl App {
         let mut save = false;
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
+            let [left, right] = endpoint_colours(ui.visuals().dark_mode);
             for (side, name, i, color) in [
-                (Side::Left, "Left", s.lo, Color32::from_rgb(70, 192, 223)),
-                (Side::Right, "Right", s.hi, Color32::from_rgb(239, 168, 70)),
+                (Side::Left, "Left", s.lo, left),
+                (Side::Right, "Right", s.hi, right),
             ] {
                 let mut v = tick(i);
                 ui.colored_label(color, name);

@@ -50,6 +50,8 @@ For the optional reference checks, put the four packs in `resource_packs` next t
 
 ## Prepare a release
 
+The packager checks the supplied cc-plugins loader against its pinned SHA-256. The ZIP includes it and the instructions under `cc-plugins` for manual installation. These two files are covered by the archive digest. The updater never writes either file to the game directory.
+
 To reuse existing packs locally, run `python3 build-dependencies/restore_packs.py path/to/castle-telemetry-windows.zip` from the repository root. This requires an empty destination path. It checks each SHA-256 against `packs.json`. The Windows release workflow performs this step automatically.
 
 For a release with packs, put the exact `.cctpack` files listed in [packs.json](build-dependencies/packs.json) in an untracked `resource_packs` directory at the repository root. You can also pass `--resource-packs PATH`. Run the packaging command above with `--without-packs` removed. On Linux the optional `--max-compression` switch uses the system libdeflate shared library to write a smaller, standard Deflate ZIP.

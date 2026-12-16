@@ -373,7 +373,7 @@ impl App {
         let m = &mut self.playback.meter;
         let text = egui::RichText::new(format!("Dropped frames  {}", m.dropped)).monospace();
         let text = if m.dropped > 0 {
-            text.color(Color32::from_rgb(255, 197, 110))
+            text.color(ui.visuals().warn_fg_color)
         } else {
             text
         };

@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-The Windows ZIP includes Studio, the recorder and its matching helper. Close Castle Crashers before updating both game plugins. Keep your INI, loader and other plugins.
+The Windows ZIP includes Studio, the recorder and its matching helper. Close Castle Crashers before updating both game plugins. Keep your INI, loader and other plugins. If your game has no loader, follow the first-install instructions in `cc-plugins/README.txt`.
 
 Keep the included `resource_packs` folder beside Studio. Open your original gameplay log and select **Cache artwork now** if prompted. You can share the original recording with anyone who has matching packs.
 

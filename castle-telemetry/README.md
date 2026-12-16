@@ -60,7 +60,7 @@ The optional `tools/emulate_native.py` additionally needs `pefile`, `unicorn`, t
 
 `tools/emulate_rng_hooks.py` executes the compiled RNG hooks and supplied native routines together, including scoped calls. Its synthetic Windows/TLS/I/O setup is documented in [RNG.md](docs/RNG.md). It is not a live game test.
 
-`tools/emulate_loader.py` exercises the supplied cc-plugins loader against the compiled DLL with stubbed OS APIs. The exact loader file is required locally and is not redistributed. Reproduction instructions are in [LOADER_FIX.md](docs/LOADER_FIX.md).
+`tools/emulate_loader.py` exercises the supplied cc-plugins loader against the compiled DLL with stubbed OS APIs. Use the exact loader at `../build-dependencies/cc-plugins/dinput8.dll`. Reproduction instructions are in [LOADER_FIX.md](docs/LOADER_FIX.md).
 
 `tools/emulate_shutdown.py` executes the compiled shutdown hook and the supplied game's exit tail at two bases. It checks completion signalling, bounded waits, failure paths, exit-code forwarding and cdecl stack/register preservation. Its worker, waits and hook installation are stubbed. See [NORMAL_EXIT.md](docs/NORMAL_EXIT.md) for scope and local acceptance steps.
 

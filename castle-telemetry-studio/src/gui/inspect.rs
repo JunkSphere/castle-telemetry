@@ -518,7 +518,8 @@ impl App {
         }
         if let Some(a) = actor {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(color(a), RichText::new(a.name()).strong().size(16.));
+                let ink = if ui.visuals().dark_mode { color(a) } else { ui.visuals().hyperlink_color };
+                ui.colored_label(ink, RichText::new(a.name()).strong().size(16.));
                 ui.weak(format!("Tick {}", detail.tick));
                 if !a.active() {
                     ui.weak("Inactive");
@@ -534,7 +535,7 @@ impl App {
                 ui.monospace(pose);
             }
             if let Some(text) = height_readout(a) {
-                ui.colored_label(Color32::from_rgb(97, 234, 215), text)
+                ui.colored_label(ui.visuals().hyperlink_color, text)
                     .on_hover_text("Visual height uses the sprite offset and scale with body height enabled. body_y is the signed physics value from the recording. A dash means unavailable.");
                 if let Some(y) = a.record["body_offset_y"].as_f64()
                     && Some(y) != super::session::property(a.record, "body_y")
@@ -723,7 +724,7 @@ impl App {
                 let flags = a.record["attribute_flags"].as_u64().unwrap_or_default() as u32;
                 if flags != 0 {
                     ui.colored_label(
-                        Color32::YELLOW,
+                        ui.visuals().warn_fg_color,
                         format!(
                             "Partial scan · {total} fields · {}",
                             castle_telemetry_studio::attributes::issue_text(flags)
@@ -777,9 +778,10 @@ impl App {
                         ui.separator();
                         ui.strong(group);
                     }
-                    let mut value = RichText::new(&text).monospace().color(Color32::WHITE);
+                    let mut value = RichText::new(&text).monospace();
                     if field.is_health() {
-                        value = value.size(16.).strong().color(color(a));
+                        let ink = if ui.visuals().dark_mode { color(a) } else { ui.visuals().hyperlink_color };
+                        value = value.size(16.).strong().color(ink);
                     }
                     let name = field.pin_name();
                     let render_value = |ui: &mut egui::Ui| {

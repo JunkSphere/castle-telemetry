@@ -16,8 +16,10 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 ## Installation
 
+On Windows, Studio first tries OpenGL 2.0 or newer. If that fails during startup, it retries once using Direct3D 12. To skip OpenGL, start the Studio EXE with `--direct3d`. Recording works with Studio closed.
+
 1. Extract the Windows ZIP to a writable folder. Keep the included `resource_packs` folder beside Studio. It contains regular and playback packs for Vanilla and all eight supported mods.
-2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
+2. To record, close Castle Crashers. If you already have `CastleCrashers\dinput8.dll`, keep it. Otherwise copy `cc-plugins\dinput8.dll` from the Windows ZIP next to `castle.exe`. Copy the matching recorder DLL and helper EXE from `plugins` into `CastleCrashers\plugins`. Replace the previous telemetry pair together and keep all other plugins. The helper handles startup update checks and optional artwork caching.
 3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. Caching artwork on exit is off by default.
 4. Open `castle-telemetry-studio-v@VERSION@.exe` and select **Open recording**. Choose the original `.cctlog`. Studio reuses cached artwork or asks if you want to prepare it.
 
@@ -43,9 +45,9 @@ You can switch tabs while Studio indexes a recording or prepares its artwork.
 
 ### Missing artwork
 
-**If only `main.pak` differs**, Studio can offer **Use pack artwork anyway**. A script change can alter the entire file’s hash even when the pictures stay the same. Studio shows which pack matches the other recorded hashes. Its pictures could differ from your session.
+**If some PAKs differ**, Studio lists the changed files and can offer **Use pack artwork anyway**. For example, item restocks can change `map.pak` while a killbind changes `main.pak`. The pictures can differ from your session. Studio requires at least one matching recorded hash, a unique closest set of packs and a file for each recorded PAK. For missing files or an ambiguous match, check the original game folder.
 
-Choosing this option caches an **Art preview** locally for this recording and pack set. When you reopen the log, Studio prefers verified artwork and can reuse the preview if needed. The preview leaves the original recording unchanged. Studio excludes substitute MAIN scripts from the recording and leaves preview artwork out of exports. To share an exact copy, use **Check game files…** or **File → Auto artwork** with the matching game files.
+Choosing this option caches an **Art preview** locally for this recording and pack set. When you reopen the log, Studio prefers verified artwork and can reuse the preview if needed. The preview leaves the original recording unchanged. Studio excludes scripts from the changed PAKs, hides unverified level guides and leaves preview artwork out of exports. To share an exact copy, use **Check game files…** or **File → Auto artwork** with the matching game files.
 
 1. Choose **File → Auto artwork** to try your installed packs. If you already see **Check game files**, continue to the next step.
 2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.
@@ -122,9 +124,9 @@ In **Settings → Shortcuts**, tick **Show Studio in Windows Search**. Search fo
 
 Drag the edge or corner of the settings window to resize it.
 
-Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
 
-**Randomise colours** creates a palette. Leave **Intelligent randomise** ticked to check text contrast against panels, windows and timeline fills. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
+**Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
 
 Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio settings changes, including colour and shortcut edits. The history lasts until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 
@@ -153,7 +155,7 @@ Above the Positions view, **Gameplay only** hides Studio annotations while keepi
 
 The item wheel and HUD counters use values captured from the game’s text fields on that tick. Missing readings leave those counters blank. Some menu labels can use English text from the matching resources. You can check inventory and other internal attributes in **Inspect**. The optional **HP telemetry overlay** shows internal health separately.
 
-Open **Overlays** and choose a style, such as **Melee**. Adjust its colours, line pattern and fill using the preview. Select another style to keep editing, or click outside the menu to close it.
+**Overlays** opens on **Camera bounds**. Choose another style, such as **Melee**, to edit it. Adjust its colours, line pattern and fill using the preview. Select another style to keep editing, or click outside the menu to close it.
 
 ## Artwork controls
 
