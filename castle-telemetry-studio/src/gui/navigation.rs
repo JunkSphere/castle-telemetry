@@ -1,6 +1,6 @@
 //! Main menu, navigation between session views and the empty workspace.
 use super::*;
-use castle_telemetry_studio::{pack_info, vanilla::Edition};
+use castle_telemetry_studio::vanilla::Edition;
 
 // Pin the base pack by identity, even if it is missing or renamed.
 // This key is only for display. Lookup and mod detection retain their own order.
@@ -282,7 +282,7 @@ impl App {
         ui.menu_button("Resource packs", |ui| {
             ui.set_min_width(308.);
             ui.set_max_width(370.);
-            let mut packs = pack_info::installed();
+            let mut packs = castle_telemetry_studio::mod_pack::regular_packs();
             packs.sort_by_cached_key(|row| pack_menu_key(row.id, &row.label));
             let playback = castle_telemetry_studio::playback_pages::supplements();
             ui.strong("Installed packs");
@@ -327,7 +327,7 @@ impl App {
             ui.add_space(4.);
             ui.separator();
             ui.add(egui::Label::new("Hover over a pack to see its file path.").wrap());
-            ui.weak("For smaller artwork recordings, put playback packs in resource_packs/playback beside Studio.");
+            ui.weak("Keep the regular and playback packs together in resource_packs beside Studio.");
             ui.separator();
             if ui
                 .add_enabled(

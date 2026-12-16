@@ -3,7 +3,8 @@
 use crate::{
     artwork,
     container::hex,
-    playback_pages::MovieIndex,
+    pack_info,
+    playback_pages::{MovieIndex, supplement_key},
     vanilla::{Edition, Pack},
 };
 use anyhow::{Context, Result, ensure};
@@ -49,15 +50,25 @@ pub(crate) fn legacy_identity(path: &Path) -> Option<(Edition, String)> {
     };
     Some((Edition::Mod(crate::pack_info::digest(h)?), label.into()))
 }
+/// The mod selector, audio and compact-copy targets all use regular packs.
+/// Playback supplements are listed independently, including flat installs.
+pub fn regular_packs() -> Vec<pack_info::Item> {
+    folder().map_or_else(|_| Vec::new(), |dir| regular_in(&dir))
+}
+fn regular_in(dir: &Path) -> Vec<pack_info::Item> {
+    let mut items = pack_info::scan(dir);
+    items.retain(|item| supplement_key(item).is_none());
+    items
+}
 pub(crate) fn discover(dir: &Path) -> BTreeMap<Edition, PathBuf> {
-    crate::pack_info::scan(dir)
+    regular_in(dir)
         .into_iter()
         .filter(|r| matches!(r.id, Edition::Mod(_)))
         .map(|r| (r.id, r.path))
         .collect()
 }
 pub fn available() -> Vec<(Edition, String)> {
-    crate::pack_info::installed()
+    regular_packs()
         .into_iter()
         .filter(|r| matches!(r.id, Edition::Mod(_)))
         .map(|r| (r.id, r.label))
@@ -334,6 +345,34 @@ mod tests {
     fn reject_inequality_even_when_lookup_matches() {
         assert!(same(b"first", b"other").is_err());
         assert!(same(b"same", b"same").is_ok());
+    }
+    #[test]
+    fn mod_selection_uses_metadata_even_for_renamed_playback_packs() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        for (filename, key, id) in [
+            ("castle-playback-mod-1.cctpack", "custom-abc", 1u8),
+            ("renamed.cctpack", "playback-mod", 2),
+            ("castle-playback-vanilla-3.3.cctpack", "playback-vanilla", 3),
+        ] {
+            pack_info::Meta {
+                key: key.into(),
+                name: "Example".into(),
+                version: "1".into(),
+                index: hex(&[id; 32]),
+            }
+            .write(fs::File::create(dir.join(filename))?)?;
+        }
+        let actual = discover(dir);
+        assert_eq!(actual.len(), 1);
+        assert_eq!(
+            actual[&Edition::Mod([1; 32])],
+            dir.join("castle-playback-mod-1.cctpack")
+        );
+        let regular = regular_in(dir);
+        assert_eq!(regular.iter().filter(|item| item.present).count(), 1);
+        assert!(regular.iter().any(|item| item.id == Edition::Vanilla0614));
+        Ok(())
     }
     #[test]
     fn published_names_pin_the_index_and_prefer_the_short_path() {
