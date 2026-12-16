@@ -100,6 +100,7 @@ jobs:
           cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_repair_and_install_existing_pair --nocapture
           python3 build-dependencies/release_notes.py "$VERSION" > "$RUNNER_TEMP/release-notes.md"
           grep -q 'Afterglow' "$RUNNER_TEMP/release-notes.md"
+          grep -q 'Hominid' "$RUNNER_TEMP/release-notes.md"
           cd "$CT_RELEASE_DIR"
           sha256sum castle-telemetry-windows.zip castle-telemetry-update.json
           python3 - <<'PY'
@@ -111,13 +112,13 @@ jobs:
           sha256sum studio/*.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Studio-0.8.1-graphics-test
+          name: Studio-0.8.1-preview
           path: releases/0.8.1/studio/
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Castle-Telemetry-0.8.1-Windows-test
+          name: Castle-Telemetry-0.8.1-Windows-preview
           path: |
             releases/0.8.1/castle-telemetry-windows.zip
             releases/0.8.1/castle-telemetry-update.json
@@ -134,7 +135,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: Studio-0.8.1-graphics-test
+          name: Studio-0.8.1-preview
           path: portable
       - name: Test Windows taskbar properties
         working-directory: castle-telemetry-studio/windows

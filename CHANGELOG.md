@@ -21,7 +21,7 @@
 
 - **Overlays** opens on Camera bounds each time. Each style keeps its own settings. Removing the style selector’s Default button prevents it from unexpectedly selecting Melee.
 - **Settings → Appearance → Presets** includes Dark, Light and the named palettes. Reset a single colour or restore the palette you started editing, even after randomising or restarting.
-- Added **Afterglow**, a deep purple preset with coral accents and pale lilac text.
+- Added two presets. **Afterglow** pairs coral with deep purple. **Hominid** uses neon green on violet.
 - **Intelligent randomise** now generates both light and dark palettes from any preset. It checks text contrast on panels, windows, buttons and selected rows. Timeline labels adapt to each segment.
 - Changed checklist options such as Screen shake use a readable **Default** button. Narrow Inspect controls use a drawn arrow with a tooltip.
 - Use the X to close Settings and save changes. Removed the duplicate button at the bottom.

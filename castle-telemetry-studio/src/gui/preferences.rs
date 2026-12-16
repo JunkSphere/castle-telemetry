@@ -1478,6 +1478,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Lilac", true, [0xe9e3fb, 0xf9f7ff, 0x2f2050, 0x6137a7, 0xf4f0ff, 0xd0c4e7, 0x584197, 0x504a6c]),
     Scheme("Peach", true, [0xffe6d6, 0xfff6ee, 0x472016, 0x8a3921, 0xfff0e7, 0xe2c2b1, 0x984528, 0x68463c]),
     Scheme("Afterglow", false, [0x332734, 0x473748, 0xfaecfc, 0xff8079, 0x221923, 0x4a3c4c, 0xc55049, 0x564357]),
+    Scheme("Hominid", false, [0x271935, 0x382449, 0xf4edfd, 0x64fe68, 0x1a1023, 0x3c2c4b, 0x338734, 0x4c4157]),
 ];
 fn colours(n: u32) -> [u8; 3] {
     [(n >> 16) as u8, (n >> 8) as u8, n as u8]
@@ -1837,13 +1838,15 @@ impl Layout {
     }
 }
 #[test]
-fn afterglow_keeps_coral_and_lilac_legible_on_both_purples() {
-    let mut layout = Layout::default();
-    layout.scheme(SCHEMES.iter().find(|s| s.0 == "Afterglow").unwrap());
-    assert_eq!(layout.accent, [255, 128, 121]);
-    for bg in [layout.panel, layout.window] {
-        assert!(contrast(layout.text, bg) >= 4.5);
-        assert!(contrast(layout.accent, bg) >= 4.5);
+fn sampled_presets_keep_both_text_and_accent_legible() {
+    for (name, accent) in [("Afterglow", [255, 128, 121]), ("Hominid", [100, 254, 104])] {
+        let mut layout = Layout::default();
+        layout.scheme(SCHEMES.iter().find(|s| s.0 == name).unwrap());
+        assert_eq!(layout.accent, accent);
+        for bg in [layout.panel, layout.window] {
+            assert!(contrast(layout.text, bg) >= 4.5);
+            assert!(contrast(layout.accent, bg) >= 4.5);
+        }
     }
 }
 
@@ -1912,7 +1915,7 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
 
 #[test]
 fn inline_panel_default_preserves_other_swatches_and_profile() {
-    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.)] {
+    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.), ("Hominid", 640.)] {
         let mut settings = Settings::default();
         let u = &mut settings.ui;
         if let Some(s) = SCHEMES.iter().find(|s| s.0 == name) {
