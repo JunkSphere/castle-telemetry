@@ -84,6 +84,10 @@ The Windows ZIP includes nine regular packs and nine playback packs. Keep them t
 
 **Regular packs** supply sounds, mod reference data and resources used by older art copies. **Playback packs** provide the movie, font and text data Studio needs to rebuild artwork. An estimated mod name helps identify the run. Studio checks the recorded file fingerprints before choosing artwork.
 
+To prepare artwork before you open a log, update both game plugins to 0.7.9 or later and tick **Settings → Recordings → Cache artwork when the game closes**. This is off by default.
+
+After a normal exit, the helper processes only successfully completed recordings, even with Studio closed. It reads packs from Studio’s `resource_packs` folder and writes to the shared cache. Confirm the suggested folder or choose another in **Settings → Recordings**. The default is `%LOCALAPPDATA%\CastleTelemetryStudio\artwork-cache`. The original log stays unchanged and no separate artwork copy is created. If the packs are insufficient, Studio can still prompt you when you open the log.
+
 1. Open the original `.cctlog`. Studio reuses valid cached art. Choose **Cache artwork now** when prompted to prepare missing art.
 2. To start without art, choose **Continue without artwork**. Use **File → Auto artwork** later. **Open artwork copy** opens a matching older `-art.cctlog` when available.
 3. If no installed set matches, choose the game’s `data` folder for that run and select **Check PAK hashes**. Review any files matched only by name, especially for older logs.
@@ -189,7 +193,7 @@ Use **Default** beside a setting to restore just that value. In compact lists, *
 - **Show Studio in Windows Search** under **Settings → Shortcuts** adds a Start menu shortcut for your Windows account. The built-in updater points it to the new executable after installation.
 - **Shortcuts** lets you reassign controls and bind individual display options.
 - **Sharing** exports and imports Studio settings as a JSON profile. Profiles can include pinned fields, filters, overlays, colours and shortcuts. Recordings, artwork and the recorder INI stay separate.
-- **Recordings** controls reopening the previous log, using cached artwork and asking to cache missing artwork. The cache holds up to **512 MiB** for up to **30 days**.
+- **Recordings** controls reopening the previous log, caching artwork on game exit, reusing the cache and prompting for missing artwork. The cache holds up to **512 MiB** for up to **30 days**.
 - **Maximise window** gives long lists more space. **Restore window size** returns to the previous dimensions without resetting your choices.
 
 **Clear artwork cache** frees space while preserving recordings, installed packs and open tabs. **Clear telemetry logs** permanently deletes every file and subfolder inside the selected `telemetry-logs` folder, including unrelated files. Check the path, back up what you need and close the game first. Both controls require a two-second hold.

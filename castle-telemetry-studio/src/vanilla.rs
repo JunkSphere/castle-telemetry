@@ -33,8 +33,7 @@ impl Edition {
     /// Shared by the viewer, save dialog and command-line tools. Only a
     /// compiled-in edition can supply the filename, never the recording.
     pub fn location(self) -> Result<PathBuf> {
-        let exe = std::env::current_exe().context("Cannot locate the Studio executable")?;
-        Ok(self.location_in(exe.parent().context("Cannot locate the Studio folder")?))
+        Ok(self.location_in(&crate::mod_pack::studio_dir()?))
     }
     pub(crate) fn location_in(self, dir: &Path) -> PathBuf {
         if let Self::Mod(id) = self {

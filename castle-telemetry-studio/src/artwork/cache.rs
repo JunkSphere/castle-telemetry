@@ -1,4 +1,9 @@
 //! Disposable local art for complete raw logs. No gameplay frames are copied.
+mod exit;
+mod location;
+pub use exit::{after_exit, on_exit_enabled, set_on_exit};
+pub use location::{default_folder, folder, set_folder};
+
 use super::Report;
 use crate::{
     assets::{self, Catalog, Linked},
@@ -20,40 +25,17 @@ const PREFIX: &str = "studio-art-";
 const EXT: &str = ".ctcache";
 
 fn check_directory(path: &Path) -> Result<()> {
-    let meta = path.symlink_metadata()?;
+    let meta = location::metadata(path)?.context("Missing artwork cache folder")?;
     ensure!(meta.is_dir(), "Invalid artwork cache folder");
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        ensure!(meta.file_attributes() & 0x400 == 0, "Cannot use a redirected cache folder");
-    }
     Ok(())
-}
-
-fn folder() -> Result<PathBuf> {
-    #[cfg(windows)]
-    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let root = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")));
-    let root = root.filter(|p| p.is_absolute()).context("Missing local cache folder")?;
-    let app = root.join("CastleTelemetryStudio");
-    let dir = app.join("artwork-cache");
-    for part in [&app, &dir] {
-        if part.try_exists()? {
-            check_directory(part)?;
-        }
-    }
-    Ok(dir)
 }
 
 // Only our exact filenames directly in the cache folder. Never recurse or
 // follow links. Open tabs keep their original read handles across eviction.
 fn prune(dir: &Path, budget: u64) -> Result<usize> {
-    if !dir.try_exists()? {
+    if !location::directory(dir, false)? {
         return Ok(0);
     }
-    check_directory(dir)?;
     let mut entries = vec![];
     for item in fs::read_dir(dir)? {
         let item = item?;
@@ -65,7 +47,8 @@ fn prune(dir: &Path, budget: u64) -> Result<usize> {
         {
             continue;
         }
-        let metadata = item.metadata()?;
+        let Some(metadata) = location::metadata(&item.path())? else { continue };
+        if !metadata.is_file() { continue; }
         entries.push((metadata.modified()?, metadata.len(), item.path()));
     }
     entries.sort_unstable();
@@ -106,7 +89,7 @@ fn key(c: &mut Container) -> Result<String> {
 }
 
 fn read(path: &Path, key: &str) -> Result<(Catalog, Report)> {
-    let meta = path.symlink_metadata()?;
+    let meta = location::metadata(path)?.context("Missing artwork cache entry")?;
     ensure!(meta.is_file() && meta.len() <= BUDGET && meta.modified()?.elapsed().unwrap_or_default() <= MAX_AGE,
         "Invalid cache entry");
     // Open just this file. A cache entry cannot reference split parts.
@@ -146,14 +129,7 @@ fn save(path: &Path, key: &str, catalog: &Catalog, report: &Report, load: &LoadC
     let dir = path.parent().context("Missing cache directory")?;
     let header = serde_json::to_vec(&(key, &catalog.linked, report))?;
     ensure!(header.len() as u64 <= HEADER_LIMIT, "Cache header is too large");
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent)?;
-        check_directory(parent)?;
-    }
-    if !dir.try_exists()? {
-        fs::create_dir(dir)?;
-    }
-    check_directory(dir)?;
+    location::directory(dir, true)?;
     assets::room(dir, BUDGET)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     {

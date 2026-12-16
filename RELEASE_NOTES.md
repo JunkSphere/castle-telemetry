@@ -6,7 +6,9 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 The Windows ZIP includes Studio, the recorder and its matching helper. Close Castle Crashers before updating both game plugins. Keep your INI, loader and other plugins.
 
-Keep the included `resource_packs` folder beside Studio. Open your original gameplay log and select **Cache artwork now**. You can share the original recording with anyone who has matching packs.
+Keep the included `resource_packs` folder beside Studio. Open your original gameplay log and select **Cache artwork now** if prompted. You can share the original recording with anyone who has matching packs.
+
+To prepare artwork with Studio closed, update both game plugins to 0.7.9 and tick **Settings → Recordings → Cache artwork when the game closes**. Confirm the suggested cache folder or choose another. This is off by default. After a normal exit the helper caches artwork for successfully completed logs without creating separate copies.
 
 <!-- version-history -->
 

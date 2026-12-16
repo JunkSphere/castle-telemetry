@@ -422,6 +422,7 @@ impl Guide {
         if self.step == Step::Artwork {
             ui.strong("Installed resource packs");
             ui.label("The first load can take a while. Studio caches artwork on this computer so the recording opens faster next time.");
+            cache_location::show_destination(ui);
             ui.label("This adds 0 bytes to your .cctlog. Share the original recording with anyone who has the same packs.");
             ui.small("If artwork is missing from the packs, you can check the original game files before deciding whether to make a separate copy.");
             Self::path(ui, &self.input);
@@ -971,7 +972,8 @@ impl App {
                 ui.set_min_width(ui.available_width());
                 ui.label("Studio can prepare the artwork from your installed packs and keep it on this computer for faster reopening.");
                 ui.label("The first load can take a while. You can switch tabs while it runs. Your .cctlog stays unchanged.");
-                ui.small("You can also do this later in File → Auto artwork. Manage the cache in Settings → Recordings.");
+                cache_location::show_destination(ui);
+                ui.small("Change the folder in Settings → Recordings. You can also prepare artwork later in File → Auto artwork.");
                 if let Some(p) = &state.copy {
                     ui.strong("Existing artwork copy");
                     Guide::path(ui, p);

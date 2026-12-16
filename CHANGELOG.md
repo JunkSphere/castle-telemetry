@@ -8,6 +8,7 @@
 
 ### Opening and inspecting recordings
 
+- **Settings → Recordings → Cache artwork when the game closes** is off by default. Confirm the suggested cache folder or choose another. With both 0.7.9 game plugins installed, the helper can use Studio’s packs to cache artwork for completed logs after a normal exit, even with Studio closed. It leaves the original recording unchanged and creates no separate artwork copy.
 - Each loading tab explains what Studio is doing. **Cancel** stops that load without interrupting other tabs. Cancelling artwork preparation keeps the original recording open.
 - **Targeting** now collapses. **Current prey** identifies the targeted player by name and slot when available. Other actor references use the same matching rules. **Inspect** keeps the raw prey reference and now shows the recorded `body_y` separately from the displayed height.
 - The guides explain where visual fallbacks and music timing can differ from the original session.

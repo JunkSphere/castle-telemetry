@@ -940,10 +940,11 @@ mod tests {
         let mut pins = BTreeSet::new();
         let mut labels = Vec::new();
         for _ in 0..3 {
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(240.);
                 display_pins(ui, "targeting", &fields, &[], &mut pins, true);
             });
+            out.textures_delta.clear();
             labels = out.shapes.iter().filter_map(|shape| {
                 let egui::Shape::Text(t) = &shape.shape else {return None};
                 Some(t.galley.text().to_owned())

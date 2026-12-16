@@ -92,9 +92,48 @@ int main(){
     assert(launched==L"\""+helper+L"\" --check-updates");
     local_app_data+=L"\\";
     check(game,2);
+    // Startup notifications alone must never opt anyone into exit caching.
+    closed_log=root+L"telemetry-logs\\telemetry-20261216T104500-1-2.cctlog";
+    auto cache=[&](const wchar_t* host,unsigned expected){
+        ct::cache_art_on_exit(plugins,host,closed_log);
+        assert(launched_count==expected&&handles_closed==expected*2);
+    };
+    cache(game,2);
     // Removing the marker stops checks on the next game launch.
     marker_attr=INVALID_FILE_ATTRIBUTES;
     check(game,2);
-    std::cout<<"Native fingerprint and startup update worker mock checks passed.\n";
+    cache_marker=local_app_data+L"CastleTelemetryStudio\\cache-art-on-exit.json";
+    for(auto attr : {INVALID_FILE_ATTRIBUTES,FILE_ATTRIBUTE_DIRECTORY,FILE_ATTRIBUTE_REPARSE_POINT}){
+        cache_attr=attr;
+        cache(game,2);
+    }
+    cache_attr=FILE_ATTRIBUTE_NORMAL;
+    check(game,2);
+    cache(L"other.exe",2);
+    for(auto attr : {INVALID_FILE_ATTRIBUTES,FILE_ATTRIBUTE_DIRECTORY,FILE_ATTRIBUTE_REPARSE_POINT}){
+        log_attr=attr;
+        cache(game,2);
+        log_attr=FILE_ATTRIBUTE_NORMAL;
+        helper_attr=attr;
+        cache(game,2);
+        helper_attr=FILE_ATTRIBUTE_NORMAL;
+    }
+    helper=plugins+L"castle-telemetry-art-v0.0.1.exe";
+    cache(game,2);
+    helper=plugins+CT_ARTWORK_HELPER;
+    const auto good=closed_log;
+    for(auto invalid : {L"relative.cctlog",L"C:relative.cctlog",L"C:\\run.txt",L"C:\\run\" --bad \"x.cctlog"}){
+        closed_log=invalid;
+        cache(game,2);
+    }
+    closed_log=good;
+    launch_ok=false;
+    cache(game,2);
+    launch_ok=true;
+    cache(L"CASTLE.EXE",3);
+    assert(launched==L"\""+helper+L"\" --cache-on-exit \""+good+L"\"");
+    cache_attr=INVALID_FILE_ATTRIBUTES;
+    cache(game,3);
+    std::cout<<"Native fingerprint, startup update and opt-in cache checks passed.\n";
 }
 
