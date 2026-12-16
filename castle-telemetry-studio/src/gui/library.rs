@@ -986,8 +986,9 @@ impl Browser {
                         .truncate()
                         .selected_text(current)
                         .show_ui(ui, |ui| {
+                            let mut nav = dropdown::Cursor::new(ui);
                             for (id, label) in &lib.tracks {
-                                ui.selectable_value(&mut track, *id, label);
+                                nav.select_value(ui, &mut track, *id, label);
                             }
                         });
                     if track != lib.player.track {
@@ -1047,11 +1048,9 @@ impl Browser {
                     .width(50.)
                     .selected_text(format!("{}×", p.speed))
                     .show_ui(ui, |ui| {
+                        let mut nav = dropdown::Cursor::new(ui);
                         for speed in [0.25, 0.5, 1., 2.] {
-                            if ui
-                                .selectable_value(&mut p.speed, speed, format!("{speed}×"))
-                                .changed()
-                            {
+                            if nav.select_value(ui, &mut p.speed, speed, format!("{speed}×")) {
                                 p.since = now;
                             }
                         }

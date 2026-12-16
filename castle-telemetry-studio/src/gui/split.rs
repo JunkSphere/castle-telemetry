@@ -89,7 +89,8 @@ impl Dialog {
                 }
                 edit.response
             }).inner;
-            let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let submit = edit.lost_focus() && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let preview = parse_mb(&self.text).and_then(|limit| {
                 parts::part_count(self.size, limit)
                     .map(|count| (limit, count))

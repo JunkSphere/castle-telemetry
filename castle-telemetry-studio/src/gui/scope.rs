@@ -81,9 +81,13 @@ impl Choice {
             egui::ComboBox::from_id_salt("analysis-visit")
                 .selected_text(selected.map_or_else(|| "Custom range".to_owned(), title))
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     for s in scenes {
                         let span = visit(s);
-                        if ui.selectable_label((self.start, self.end) == span, title(s)).clicked() {
+                        let active = (self.start, self.end) == span;
+                        let row = ui.selectable_label(active, title(s));
+                        if nav.activate(ui, &row, active) {
+                            ui.close();
                             (self.start, self.end) = span;
                         }
                     }

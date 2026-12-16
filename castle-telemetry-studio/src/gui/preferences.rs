@@ -1788,10 +1788,7 @@ impl Layout {
         let (name, base) = self.preset_colours();
         let edited = self.swatches() != base;
         let title = if edited { format!("{name} (edited)") } else { name.to_owned() };
-        // This cursor belongs only to the open popup. Moving it must not
-        // change the theme, the saved custom palette or the Undo history.
-        let cursor_id = ui.make_persistent_id("preset-cursor");
-        let popup = egui::ComboBox::from_label("Presets")
+        egui::ComboBox::from_label("Presets")
             .selected_text(title)
             .width(230.)
             .height(310.)
@@ -1804,41 +1801,17 @@ impl Layout {
                 }
                 choices.extend(SCHEMES.iter().map(|s| (s.0, s.2.map(colours))));
                 let applied = if edited { "Custom" } else { name };
-                let active = choices.iter().position(|&(label, _)| label == applied).unwrap_or(0);
-                let pass = ui.ctx().cumulative_pass_nr();
-                let previous = ui.ctx().data(|d| d.get_temp::<(u64, usize)>(cursor_id))
-                    .filter(|&(last, i)| pass.saturating_sub(last) <= 1 && i < choices.len());
-                let mut cursor = previous.map_or(active, |(_, i)| i);
-                let mut reveal = previous.is_none();
-                let mut apply = false;
-                if previous.is_some() && ui.is_enabled() && !ui.ctx().text_edit_focused() {
-                    ui.input_mut(|input| {
-                        if !input.focused { return; }
-                        input.events.retain(|event| {
-                            let egui::Event::Key { key, modifiers, pressed: true, repeat, .. } = event else {
-                                return true;
-                            };
-                            if *modifiers != egui::Modifiers::NONE { return true; }
-                            match key {
-                                egui::Key::ArrowUp => cursor = cursor.saturating_sub(1),
-                                egui::Key::ArrowDown => cursor = (cursor + 1).min(choices.len() - 1),
-                                egui::Key::Enter => apply |= !repeat,
-                                _ => return true,
-                            }
-                            reveal = true;
-                            false
-                        });
-                    });
-                }
-                let mut clicked = None;
-                for (i, &(label, palette)) in choices.iter().enumerate() {
+                let mut nav = dropdown::Cursor::new(ui);
+                let mut picked = None;
+                for (label, palette) in choices {
+                    let active = label == applied;
                     let width = ui.available_width().max(198.);
                     let response = ui.add_sized(
                         [width, 24.],
-                        egui::Button::selectable(i == active, "").left_text(label),
+                        egui::Button::selectable(active, "").left_text(label),
                     );
-                    if response.clicked() && !apply {
-                        clicked = Some(i);
+                    if nav.activate(ui, &response, active) {
+                        picked = Some(label);
                     }
                     let rect = response.rect;
                     for (n, j) in [0, 1, 6, 3, 2].into_iter().enumerate() {
@@ -1847,28 +1820,10 @@ impl Layout {
                             Rect::from_center_size(centre, Vec2::splat(14.)), 3., rgb(palette[j]),
                         );
                     }
-                    if i == cursor {
-                        if reveal {
-                            response.request_focus();
-                            response.scroll_to_me(None);
-                        }
-                        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter {
-                            vertical_arrows: true, ..Default::default()
-                        }));
-                        if cursor != active {
-                            ui.painter().rect_stroke(
-                                rect, 3., ui.visuals().selection.stroke, egui::StrokeKind::Inside,
-                            );
-                        }
-                    }
                 }
-                if let Some(index) = clicked {
-                    cursor = index;
-                    apply = true;
-                }
-                if apply {
+                if let Some(choice) = picked {
                     // Keep the list open for comparisons, just like a mouse click.
-                    match choices[cursor].0 {
+                    match choice {
                         "Dark" => self.base(false),
                         "Light" => self.base(true),
                         "Custom" => self.use_custom(),
@@ -1880,11 +1835,7 @@ impl Layout {
                     }
                     ui.ctx().request_repaint();
                 }
-                ui.ctx().data_mut(|d| d.insert_temp(cursor_id, (pass, cursor)));
             });
-        if popup.inner.is_none() {
-            ui.ctx().data_mut(|d| d.remove::<(u64, usize)>(cursor_id));
-        }
         if reset::button(ui, edited, format!("Restore all eight colours to {name}.")) {
             self.edit_colours(base);
         }

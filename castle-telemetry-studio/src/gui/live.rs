@@ -64,11 +64,12 @@ impl App {
                             current.map_or_else(|| "Select actor".to_owned(), |a| a.name()),
                         )
                         .show_ui(ui, |ui| {
+                            let mut nav = dropdown::Cursor::new(ui);
                             for a in &list {
-                                if ui
-                                    .selectable_label(current.is_some_and(|c| c.id == a.id), a.name())
-                                    .clicked()
-                                {
+                                let active = current.is_some_and(|c| c.id == a.id);
+                                let row = ui.selectable_label(active, a.name());
+                                if nav.activate(ui, &row, active) {
+                                    ui.close();
                                     list_focus::claim(ui.ctx(), LIST);
                                     choose = Some(a.id);
                                 }
