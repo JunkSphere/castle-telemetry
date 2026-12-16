@@ -566,7 +566,8 @@ impl Screen {
     ) -> Option<usize> {
         let [l, r, t, b] = self.bounds?;
         let rect = Rect::from_two_pos(view(l, t), view(r, b));
-        if !rect.is_finite() || !rect.intersect(painter.clip_rect()).contains(pos) {
+        let visible = rect.intersect(painter.clip_rect());
+        if !rect.is_finite() || !visible.is_positive() || !visible.contains(pos) {
             return None;
         }
         let project = |x, y| self.project([l, r, t, b], view, x, y);
@@ -1077,11 +1078,27 @@ impl Caption {
             style: Some((anchor, colour)),
         }
     }
+    fn clip_bounds(
+        p: &egui::Painter,
+        [l, t, r, b]: [f64; 4],
+        view: &impl Fn(f64, f64) -> Pos2,
+    ) -> Option<Rect> {
+        let a = view(l, t);
+        let next = view(r, t);
+        let c = view(r, b);
+        // Unsupported rotated stencils must suppress both drawing and picking.
+        if !((a.y == next.y && next.x == c.x) || (a.x == next.x && next.y == c.y)) {
+            return None;
+        }
+        let bounds = Rect::from_two_pos(a, c).intersect(p.clip_rect());
+        (bounds.is_finite() && bounds.is_positive()).then_some(bounds)
+    }
     fn hit(&self, p: &egui::Painter, pos: Pos2, view: &impl Fn(f64, f64) -> Pos2) -> bool {
+        let opacity = self.style.map_or(255, |(_, colour)| colour.a());
         if self.text.is_empty()
-            || self.style.is_some_and(|(_, colour)| colour.a() <= 8)
-            || self.clip.is_some_and(|[l, t, r, b]| {
-                !Rect::from_two_pos(view(l, t), view(r, b)).contains(pos)
+            || opacity <= 8
+            || self.clip.is_some_and(|clip| {
+                Self::clip_bounds(p, clip, view).is_none_or(|bounds| !bounds.contains(pos))
             })
         {
             return false;
@@ -1097,7 +1114,7 @@ impl Caption {
         let (at, align) = self.style.map_or((start, Align2::LEFT_TOP), |(a, _)| {
             (start + Vec2::new(0., height * 0.5), Align2([a.x(), egui::Align::Center]))
         });
-        game_font::hit(p, at, align, &self.text, em, pos).unwrap_or_else(|| {
+        game_font::hit(p, at, align, &self.text, em, pos, opacity).unwrap_or_else(|| {
             let font = FontId::proportional(height.clamp(5., 72.));
             let galley = p.layout_no_wrap(self.text.clone(), font, Color32::WHITE);
             let anchor = self.style.map_or(Align2::LEFT_TOP, |(a, _)| a);
@@ -1110,19 +1127,10 @@ impl Caption {
             return;
         }
         let clipped;
-        let p = if let Some([l, t, r, b]) = self.clip {
-            let a = view(l, t);
-            let next = view(r, t);
-            let c = view(r, b);
-            // A rotated camera cannot express the stencil as a scissor.
-            // Suppress unsupported clips rather than spill text outside them.
-            if !((a.y == next.y && next.x == c.x) || (a.x == next.x && next.y == c.y)) {
+        let p = if let Some(clip) = self.clip {
+            let Some(bounds) = Self::clip_bounds(p, clip, view) else {
                 return;
-            }
-            let bounds = Rect::from_two_pos(a, c).intersect(p.clip_rect());
-            if !bounds.is_finite() || !bounds.is_positive() {
-                return;
-            }
+            };
             clipped = p.with_clip_rect(bounds);
             &clipped
         } else {
@@ -1304,21 +1312,38 @@ mod capture_tests {
                 },
                 matrix: [1., 0., 0., 1., 0., 0.], opacity,
             };
-            let screen = Screen {
+            let mut screen = Screen {
                 bounds: Some([25., 225., 40., 120.]),
                 size: [100., 80.],
                 layers: vec![
-                    layer(2, [255, 255], 0.22),
-                    layer(9, [255, 0], 1.),
+                    layer(2, [255, 255], 0.22), // insane_overlay
+                    layer(4, [255, 0], 1.),     // hud1
                     layer(10, [255, 255], 0.),
                 ],
                 ..Default::default()
             };
             let view = |x: f64, y: f64| Pos2::new(x as f32, y as f32);
-            let pick = |x| screen.clicked(ui.painter(), Pos2::new(x, 60.), &view);
-            assert_eq!(pick(50.), Some(9));
-            assert_eq!(pick(175.), Some(2));
-            assert_eq!(pick(23.), None);
+            let pick = |s: &Screen, x| s.clicked(ui.painter(), Pos2::new(x, 60.), &view);
+            assert_eq!(pick(&screen, 50.), Some(4));
+            assert_eq!(pick(&screen, 170.), Some(2)); // idle go_arrow is empty
+            assert_eq!(pick(&screen, 23.), None);
+
+            // The hand is drawn only at x=165..185, y=50..70. Its transparent
+            // half must pass through to the filter while the opaque half wins.
+            let mut hand = layer(6, [255, 0], 1.);
+            hand.matrix = [0.1, 0., 0., 0.25, 70., 10.];
+            screen.layers.push(hand);
+            assert_eq!(pick(&screen, 170.), Some(6));
+            assert_eq!(pick(&screen, 180.), Some(2));
+            assert_eq!(pick(&screen, 200.), Some(2));
+            let clipped = ui.painter().with_clip_rect(Rect::from_min_max(
+                Pos2::new(25., 40.), Pos2::new(160., 120.),
+            ));
+            assert_eq!(screen.clicked(&clipped, Pos2::new(170., 60.), &view), None);
+            screen.layers[0].opacity = 0.;
+            assert_eq!(pick(&screen, 180.), None);
+            assert_eq!(pick(&screen, 200.), None);
+            assert_eq!(screen.clicked(ui.painter(), Pos2::new(170., 75.), &view), None);
         });
         out.textures_delta.clear();
     }

@@ -20,6 +20,7 @@ struct Metrics {
 pub(super) struct Atlas {
     metrics: Metrics,
     texture: egui::TextureHandle,
+    alpha: Box<[u8]>,
 }
 
 fn word(b: &[u8], at: usize) -> u16 {
@@ -200,9 +201,10 @@ pub(super) fn install(ctx: &egui::Context, metrics: &[u8], dds: &[u8]) -> bool {
     let Some(page) = image(dds, metrics.page) else {
         return false;
     };
+    let alpha = page.pixels().iter().map(|p| p.a()).collect();
     let texture = ctx.load_texture("screen-font", page, egui::TextureOptions::LINEAR);
     ctx.data_mut(|data| {
-        data.insert_temp(id(), Arc::new(Atlas { metrics, texture }));
+        data.insert_temp(id(), Arc::new(Atlas { metrics, texture, alpha }));
     });
     true
 }
@@ -242,11 +244,22 @@ pub(super) fn hit(
     text: &str,
     em: Vec2,
     point: Pos2,
+    opacity: u8,
 ) -> Option<bool> {
     let (atlas, origin, scale) = layout(p, pos, align, text, em)?;
+    let [width, height] = atlas.metrics.page;
     let mut found = false;
     atlas.metrics.layout(text, |at, glyph| {
-        found |= Rect::from_min_size(origin + at * scale, glyph.size * scale).contains(point);
+        let local = point - (origin + at * scale);
+        if found || !(0.0..glyph.size.x * scale.x).contains(&local.x)
+            || !(0.0..glyph.size.y * scale.y).contains(&local.y)
+        {
+            return;
+        }
+        let x = (glyph.uv.min.x * width as f32).round() as usize + (local.x / scale.x) as usize;
+        let y = (glyph.uv.min.y * height as f32).round() as usize + (local.y / scale.y) as usize;
+        found = atlas.alpha.get(y * width + x)
+            .is_some_and(|&a| u16::from(a) * u16::from(opacity) > 8 * 255);
     })?;
     Some(found)
 }
@@ -333,6 +346,14 @@ mod tests {
                 ui.painter(), Pos2::new(50., 50.), Align2::CENTER_CENTER,
                 "AA", Vec2::new(4., 8.), Color32::WHITE,
             ));
+            let pick = |x, opacity| hit(
+                ui.painter(), Pos2::new(50., 50.), Align2::CENTER_CENTER,
+                "AA", Vec2::new(4., 8.), Pos2::new(x, 48.5), opacity,
+            );
+            assert_eq!(pick(47.75, 255), Some(false)); // transparent half
+            assert_eq!(pick(48.25, 255), Some(true));
+            assert_eq!(pick(48.25, 10), Some(false));
+            assert_eq!(pick(48.75, 255), Some(false)); // between glyphs
         });
         out.textures_delta.clear();
         let mesh = out.shapes.iter().find_map(|shape| match &shape.shape {

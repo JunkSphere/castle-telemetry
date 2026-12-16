@@ -284,6 +284,7 @@ impl App {
             ui.set_max_width(370.);
             let mut packs = pack_info::installed();
             packs.sort_by_cached_key(|row| pack_menu_key(row.id, &row.label));
+            let playback = castle_telemetry_studio::playback_pages::supplements();
             ui.strong("Installed packs");
             ui.add_space(3.);
             egui::ScrollArea::vertical()
@@ -295,7 +296,7 @@ impl App {
                         .spacing([14., 6.])
                         .min_col_width(68.)
                         .show(ui, |ui| {
-                            for row in &packs {
+                            for row in packs.iter().chain(&playback) {
                                 let hint = row.path.display().to_string();
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(199., 20.),
@@ -326,6 +327,7 @@ impl App {
             ui.add_space(4.);
             ui.separator();
             ui.add(egui::Label::new("Hover over a pack to see its file path.").wrap());
+            ui.weak("For smaller artwork recordings, put playback packs in resource_packs/playback beside Studio.");
             ui.separator();
             if ui
                 .add_enabled(

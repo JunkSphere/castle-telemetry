@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
@@ -68,44 +68,73 @@ pub fn remember_studio_folder() -> Result<()> {
     Ok(())
 }
 
-// Playback supplements keep existing pack identities and old recordings valid.
-fn folders() -> impl Iterator<Item = PathBuf> {
-    crate::mod_pack::folder().ok().into_iter()
-        .chain(hint_file().as_deref().and_then(remembered))
-        .filter(|root| root.is_dir())
+// A helper can have an empty or partial local install. Search its own packs
+// first, then Studio's. scan() also handles legacy packs beside the EXE when
+// the resource_packs directory itself doesn't exist.
+fn scan(roots: impl IntoIterator<Item = PathBuf>) -> Vec<pack_info::Item> {
+    let mut seen = BTreeSet::new();
+    let mut files = Vec::new();
+    for root in roots {
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        files.extend(pack_info::scan(&root));
+        let extra = root.join("playback");
+        if extra.is_dir() {
+            // Ignore the legacy fallback paths in the parent: those were
+            // already handled by the regular scan above.
+            files.extend(pack_info::scan(&extra).into_iter().filter(|item| {
+                item.path.parent() == Some(extra.as_path())
+            }));
+        }
+    }
+    files.retain(|item| item.present);
+    files
 }
 
-pub(crate) fn supplemental() -> Vec<pack_info::Item> {
-    folders().next().map_or_else(Vec::new, |root| {
-        pack_info::scan(&root.join("playback")).into_iter().filter(|item| item.present).collect()
-    })
+pub(crate) fn available() -> Vec<pack_info::Item> {
+    let local = crate::mod_pack::folder().ok();
+    let studio = hint_file().as_deref().and_then(remembered);
+    scan(local.into_iter().chain(studio))
+}
+
+/// Playback-only supplements have no independent mod profile or sound bank.
+/// Display them with the installed packs but omit them from mod selection.
+pub fn supplements() -> Vec<pack_info::Item> {
+    available().into_iter()
+        .filter(|item| item.path.parent().is_some_and(|dir| dir.ends_with("playback")))
+        .collect()
 }
 
 pub(crate) struct Pages {
     files: Vec<(Edition, PathBuf)>,
-    // A failed index is also cached. A damaged unrelated pack must not block
-    // playback when a different installed pack has an identical, valid page.
-    opened: BTreeMap<Edition, Option<Pack>>,
+    // Cache per file, not per edition: a damaged local copy and a verified
+    // Studio copy can advertise the same index.
+    opened: BTreeMap<usize, Option<Pack>>,
 }
 
 impl Pages {
     pub(crate) fn installed() -> Self {
-        let mut files = folders().next().map_or_else(Vec::new, |root| {
-            let mut files = pack_info::scan(&root);
-            files.extend(pack_info::scan(&root.join("playback")));
-            files
+        Self::new(available())
+    }
+
+    // Only the shared base can replace a page in a newly built mod. Never
+    // create a dependency on whichever unrelated mods happen to be present.
+    pub(crate) fn vanilla_sources() -> Self {
+        Self::base_only(available())
+    }
+
+    fn base_only(mut files: Vec<pack_info::Item>) -> Self {
+        files.retain(|item| {
+            item.path.parent().is_some_and(|dir| dir.ends_with("playback"))
+                && matches!(pack_info::Meta::open(&item.path), Ok(Some(meta)) if meta.key == "playback-vanilla")
         });
-        files.retain(|item| item.present);
         Self::new(files)
     }
 
     fn new(files: Vec<pack_info::Item>) -> Self {
         Self {
-            files: files
-                .into_iter()
-                .filter(|item| item.present)
-                .map(|item| (item.id, item.path))
-                .collect(),
+            files: files.into_iter().map(|item| (item.id, item.path)).collect(),
             opened: BTreeMap::new(),
         }
     }
@@ -114,7 +143,7 @@ impl Pages {
     pub(crate) fn from_pack(id: Edition, pack: Pack) -> Self {
         Self {
             files: vec![(id, PathBuf::new())],
-            opened: BTreeMap::from([(id, Some(pack))]),
+            opened: BTreeMap::from([(0, Some(pack))]),
         }
     }
 
@@ -135,10 +164,22 @@ impl Pages {
 
     // A missing optional page is normal when comparing a large shape library.
     pub(crate) fn lookup(&mut self, digest: &str, limit: usize) -> Option<(Edition, Vec<u8>)> {
-        for (id, path) in &self.files {
+        self.lookup_in(None, digest, limit)
+    }
+
+    pub(crate) fn lookup_in(
+        &mut self,
+        edition: Option<Edition>,
+        digest: &str,
+        limit: usize,
+    ) -> Option<(Edition, Vec<u8>)> {
+        for (index, (id, path)) in self.files.iter().enumerate() {
+            if edition.is_some_and(|required| required != *id) {
+                continue;
+            }
             let pack = self
                 .opened
-                .entry(*id)
+                .entry(index)
                 .or_insert_with(|| Pack::open_edition(path, *id).ok());
             if let Some(pack) = pack
                 && let Some(len) = pack.size(digest)
@@ -157,6 +198,63 @@ mod tests {
     use super::*;
     use crate::container::hex;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn helper_and_studio_packs_combine_without_hiding_a_good_copy() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let helper = root.path().join("plugins/resource_packs");
+        let studio = root.path().join("Studio/resource_packs");
+        let hint = root.path().join("settings/resource-packs.json");
+        fs::create_dir_all(&helper)?;
+        fs::create_dir_all(studio.join("playback"))?;
+        remember(&hint, &studio)?;
+        let inventory = || scan([helper.clone(), remembered(&hint).unwrap(), studio.clone()]);
+        let write = |path: &Path, name: &str, page: &[u8]| -> Result<Edition> {
+            let mut bytes = b"CCTVAN01".to_vec();
+            bytes.extend(1u32.to_le_bytes());
+            bytes.extend(Sha256::digest(page));
+            bytes.extend((page.len() as u32).to_le_bytes());
+            let index = Sha256::digest(&bytes);
+            bytes.extend_from_slice(page);
+            pack_info::Meta {
+                key: format!("playback-{name}"),
+                name: name.to_string(),
+                version: String::new(),
+                index: hex(&index),
+            }
+            .write(&mut bytes)?;
+            fs::write(path, bytes)?;
+            Ok(Edition::Mod(index.into()))
+        };
+        let page = b"verified base labels";
+        let hash = hex(&Sha256::digest(page));
+        let shared = studio.join("playback/base.cctpack");
+        let edition = write(&shared, "vanilla", page)?;
+        assert_eq!(inventory().len(), 1);
+        assert_eq!(Pages::new(inventory()).find(&hash, 100)?.1, page);
+
+        let other = b"mod-specific movie";
+        let other_hash = hex(&Sha256::digest(other));
+        let id = write(&helper.join("mod.cctpack"), "custom", other)?;
+        let mut damaged = fs::read(&shared)?;
+        damaged[48] ^= 1;
+        fs::write(helper.join("damaged.cctpack"), damaged)?;
+        let mut pages = Pages::new(inventory());
+        assert_eq!(pages.find(&other_hash, 100)?.0, id);
+        assert!(pages.lookup_in(Some(id), &hash, 100).is_none());
+        assert_eq!(pages.lookup_in(Some(edition), &hash, 100).unwrap().1, page);
+        let mut base = Pages::base_only(inventory());
+        assert!(base.find(&other_hash, 100).is_err());
+        assert_eq!(base.find(&hash, 100)?.1, page);
+
+        // Older installations put Vanilla beside the executable.
+        let legacy = root.path().join(Edition::Vanilla0614.name());
+        fs::write(&legacy, b"old")?;
+        let old = scan([root.path().join("resource_packs")]);
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].path, legacy);
+        Ok(())
+    }
 
     #[test]
     fn only_local_pack_folders_are_remembered() {
