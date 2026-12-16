@@ -731,6 +731,7 @@ impl App {
             scroll.show(ui, |ui| {
                 let mut nav = CheckRows::default();
                 let mut group = "";
+                let reset_space = defaults::compact_space(ui);
                 for field in &self.attribute_list {
                     if !self.inspect_pin_filter.includes(field) || !field.matches_search(&query) {
                         continue;
@@ -786,7 +787,7 @@ impl App {
                     // Keep space for the reset even before a pin changes, so
                     // toggling it can't shift the value onto another line.
                     let text_width = (name.chars().count() + text.chars().count()) as f32 * 9.;
-                    if text_width + 45. + 32. > ui.available_width() {
+                    if text_width + 45. + reset_space > ui.available_width() {
                         changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
                         render_value(ui);
                     } else {

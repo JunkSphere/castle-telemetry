@@ -195,7 +195,7 @@ pub(super) fn row(
         let edited = *on != default || partial;
         let result = ui.scope(|ui| {
             if edited {
-                let reserve = 24. + ui.spacing().item_spacing.x;
+                let reserve = defaults::compact_space(ui);
                 ui.set_max_width((ui.available_width() - reserve).max(20.));
             }
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -306,10 +306,10 @@ mod tests {
         assert!(settings.hidden_types["impact"].contains("FX · impact1"));
         click(&mut settings, "Show all impact1 (2)");
         assert_eq!(visible(&settings), [false, true, true]);
-        click(&mut settings, "↺");
+        click(&mut settings, "Default");
         assert_eq!(visible(&settings), [true, true, true]);
         click(&mut settings, "Show all impact1 (2)");
-        click(&mut settings, "↺");
+        click(&mut settings, "Default");
         assert!(settings == original);
         settings.hidden_placements.insert((10, 7));
         detail.tick += 1;
@@ -342,7 +342,7 @@ mod tests {
         // Fire is already visible. Only the partially hidden parent needs a reset.
         let pos = out.shapes.iter().find_map(|shape| {
             let egui::Shape::Text(t) = &shape.shape else { return None };
-            (t.galley.text() == "↺").then(|| t.visual_bounding_rect().center())
+            (t.galley.text() == "Default").then(|| t.visual_bounding_rect().center())
         }).expect("partial group default");
         let event = |pressed| egui::Event::PointerButton {
             pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,

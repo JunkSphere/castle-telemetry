@@ -58,7 +58,7 @@ pub struct Info {
     pub attributes: crate::attributes::Index,
     pub entity_metadata: BTreeMap<(u32, u64, u8), Vec<(u64, Location)>>,
     pub assets: Option<Arc<crate::assets::Catalog>>,
-    pub preview_offer: Option<crate::artwork::MainPreview>,
+    pub preview_offer: Option<crate::artwork::PackPreview>,
     pub path: PathBuf,
     pub ticks: Vec<Tick>,
     pub extra_ranges: Vec<Span>,

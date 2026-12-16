@@ -29,20 +29,29 @@ fn fingerprints(scenes: &BTreeMap<String, Target>, sources: &BTreeMap<String, Ta
 
 // Never combine unrelated mods to make a set appear compatible. A mod inherits
 // only the files its own index does not replace in the matching Vanilla base.
-fn choose(indexes: &[(String, bool, MovieIndex)], expected: &Fingerprints) -> Result<(String, MovieIndex)> {
-    let mut candidates = Vec::new();
-    let mut closest = Vec::new();
-    let mut best = 0;
+fn select(
+    indexes: &[(String, bool, MovieIndex)],
+    expected: &Fingerprints,
+    approved: Option<&PackPreview>,
+) -> Result<(String, MovieIndex)> {
+    // Score a complete set at a time. Never fill gaps with a different mod
+    // or silently pick one of two equally plausible but different packs.
+    ensure!(!expected.is_empty(), "No PAK hashes were recorded.");
+    let mut best: Option<(String, MovieIndex, Vec<String>)> = None;
+    let mut ambiguous = false;
     let mut consider = |label: String, index: MovieIndex| {
-        let failed: Vec<_> = expected.iter().filter(|(name, digest)| {
-            index.movies.get(*name) != Some(*digest)
-        }).map(|(name, _)| format!("{name}.pak")).collect();
-        if failed.is_empty() {
-            candidates.push((label, index));
-        } else if closest.is_empty() || best < expected.len() - failed.len() {
-            best = expected.len() - failed.len();
-            closest = failed;
+        let differing: Vec<String> = expected.iter()
+            .filter(|(name, digest)| index.movies.get(*name) != Some(*digest))
+            .map(|(name, _)| name.clone()).collect();
+        if let Some((_, prior, files)) = &best {
+            if differing.len() > files.len() { return; }
+            if differing.len() == files.len() {
+                ambiguous |= prior.movies != index.movies || prior.font != index.font || prior.labels != index.labels;
+                return;
+            }
         }
+        ambiguous = false;
+        best = Some((label, index, differing));
     };
     for (base_name, _, base) in indexes.iter().filter(|(_, vanilla, _)| *vanilla) {
         consider(base_name.clone(), base.clone());
@@ -59,44 +68,66 @@ fn choose(indexes: &[(String, bool, MovieIndex)], expected: &Fingerprints) -> Re
             consider(format!("{base_name} + {label}"), merged);
         }
     }
-    let Some((label, chosen)) = candidates.pop() else {
-        ensure!(!closest.is_empty(), "No indexed Vanilla playback pack is installed.");
-        closest.truncate(8);
-        bail!("Installed packs matched {best} of {} recorded PAK hashes. No full match for {}.", expected.len(), closest.join(", "));
-    };
-    for (_, other) in candidates {
-        ensure!(chosen.movies == other.movies && chosen.font == other.font && chosen.labels == other.labels,
-            "Several different installed pack versions match these hashes. Choose the data folder used for this session.");
+    let (label, index, differing) = best.context("No indexed Vanilla playback pack is installed.")?;
+    let matched = expected.len() - differing.len();
+    ensure!(matched > 0, "No recorded PAK hashes match. Choose the original game data folder.");
+    ensure!(!ambiguous,
+        "Several different installed packs match {matched} of {} recorded PAK hashes. Choose the data folder used for this session.", expected.len());
+    if differing.is_empty() {
+        ensure!(approved.is_none(), "Matching packs are now available. Load the verified artwork instead.");
+        return Ok((label, index));
     }
-    Ok((label, chosen))
+    // A different hash can still be previewed. A missing file cannot.
+    if let Some(stem) = differing.iter().find(|stem| !index.movies.contains_key(*stem)) {
+        bail!("{label} matches {matched} of {} recorded PAK hashes but lacks {stem}.pak. Choose the original game data folder.", expected.len());
+    }
+    ensure!(index.labels.is_some() && index.font.is_some(), "The playback pack lacks font or English text resources.");
+    let offer = PackPreview {
+        label, matched, differing,
+        identity: Sha256::digest(serde_json::to_vec(&(expected, &index))?).into(),
+    };
+    if approved != Some(&offer) {
+        return Err(offer.into());
+    }
+    Ok((offer.label, index))
 }
 
-/// Offered only when one consistent set of installed resources matches
-/// every recorded digest except MAIN. Bind consent to both the original
-/// fingerprints and the entire pack index, including unrecorded movies.
+#[cfg(test)]
+fn choose(indexes: &[(String, bool, MovieIndex)], expected: &Fingerprints) -> Result<(String, MovieIndex)> {
+    select(indexes, expected, None)
+}
+
+/// A preview always requires explicit consent for this recording and this
+/// complete pack index, including assets absent from the fingerprints.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MainPreview {
+pub struct PackPreview {
     pub label: String,
     pub matched: usize,
+    pub differing: Vec<String>,
     pub identity: [u8; 32],
 }
 
-impl std::fmt::Display for MainPreview {
+impl std::fmt::Display for PackPreview {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} matches {} of {} recorded PAK hashes. Only main.pak differs.",
-            self.label, self.matched, self.matched + 1)
+        write!(f, "{} matches {} of {} recorded PAK hashes. Different files include ",
+            self.label, self.matched, self.matched + self.differing.len())?;
+        for (i, stem) in self.differing.iter().enumerate() {
+            if i != 0 { write!(f, ", ")?; }
+            write!(f, "{stem}.pak")?;
+        }
+        write!(f, ".")
     }
 }
 
-impl std::error::Error for MainPreview {}
+impl std::error::Error for PackPreview {}
 
-impl MainPreview {
+impl PackPreview {
     /// The indexer already collected these fingerprints. Offer the choice
     /// without scanning every frame again. The artwork worker always checks
     /// the complete source set and the selected pack again after consent.
     pub fn for_open(info: &crate::session::Info) -> Option<Self> {
         let recorded = info.references.recorded_sources();
-        if !recorded.contains_key("main") || !(2..=1024).contains(&recorded.len())
+        if !(2..=1024).contains(&recorded.len())
             || info.assets.is_some() || info.incomplete_container
         {
             return None;
@@ -113,45 +144,10 @@ impl MainPreview {
     }
 }
 
-fn select(
-    indexes: &[(String, bool, MovieIndex)],
-    expected: &Fingerprints,
-    approved: Option<&MainPreview>,
-) -> Result<(String, MovieIndex)> {
-    let mismatch = match choose(indexes, expected) {
-        Ok(exact) => {
-            ensure!(approved.is_none(), "Matching packs are now available. Load the verified artwork instead.");
-            return Ok(exact);
-        }
-        Err(error) => error,
-    };
-    let Some(original) = expected.get("main") else { return Err(mismatch) };
-    let mut other = expected.clone();
-    other.remove("main");
-    if other.is_empty() {
-        return Err(mismatch);
-    }
-    let Ok((label, index)) = choose(indexes, &other) else { return Err(mismatch) };
-    if index.movies.get("main").is_none_or(|hash| hash == original)
-        || index.labels.is_none() || index.font.is_none()
-    {
-        return Err(mismatch);
-    }
-    let offer = MainPreview {
-        label,
-        matched: other.len(),
-        identity: Sha256::digest(serde_json::to_vec(&(expected, &index))?).into(),
-    };
-    if approved != Some(&offer) {
-        return Err(offer.into());
-    }
-    Ok((offer.label, index))
-}
-
 pub(super) fn resolve(
     scenes: &BTreeMap<String, Target>,
     sources: &BTreeMap<String, Target>,
-    approved: Option<&MainPreview>,
+    approved: Option<&PackPreview>,
 ) -> Result<(Inputs<'static>, Linked, String)> {
     let expected = fingerprints(scenes, sources)?;
     let mut pages = Pages::installed();
@@ -171,19 +167,19 @@ pub fn from_packs(c: &mut Container, progress: impl FnMut(&str)) -> Result<(Cata
 }
 
 pub(super) fn preview(
-    c: &mut Container, approved: &MainPreview, progress: impl FnMut(&str),
+    c: &mut Container, approved: &PackPreview, progress: impl FnMut(&str),
 ) -> Result<(Catalog, auto::Report)> {
     generate(c, Some(approved), progress)
 }
 
 fn generate(
-    c: &mut Container, approved: Option<&MainPreview>, progress: impl FnMut(&str),
+    c: &mut Container, approved: Option<&PackPreview>, progress: impl FnMut(&str),
 ) -> Result<(Catalog, auto::Report)> {
     ensure!(c.clean && c.lengths[2] == 0, "Open a complete gameplay recording.");
     let builder = auto::prepare(c, Inputs::Installed(approved), true, false, progress)?;
     let links = builder.installed.context("No matching playback resources")?;
     let mut catalog = Catalog::generated(builder.manifest, builder.blobs, links)?;
-    catalog.main_preview.clone_from(&builder.report.main_preview);
+    catalog.pack_preview.clone_from(&builder.report.pack_preview);
     Ok((catalog, builder.report))
 }
 
@@ -231,29 +227,29 @@ mod tests {
         ];
         let mut expected = index(&[("map","common"),("level","mod-level"),("main","edited")]).movies;
         let err = select(&packs, &expected, None).unwrap_err();
-        let offer = err.downcast_ref::<MainPreview>().unwrap();
+        let offer = err.downcast_ref::<PackPreview>().unwrap();
         assert_eq!(offer.matched, 2);
         assert_eq!(offer.label, "Base + Mod");
         assert_eq!(select(&packs, &expected, Some(offer)).unwrap().1.movies["main"], "mod-main");
         assert_eq!(expected["main"], "edited");
         packs[1].2.movies.insert("sky".into(), "different".into());
-        assert!(select(&packs, &expected, Some(offer)).unwrap_err().is::<MainPreview>());
+        assert!(select(&packs, &expected, Some(offer)).unwrap_err().is::<PackPreview>());
         packs[1].2.movies.remove("sky");
         expected.insert("main".into(), "other-edit".into());
-        assert!(select(&packs, &expected, Some(offer)).unwrap_err().is::<MainPreview>());
+        assert!(select(&packs, &expected, Some(offer)).unwrap_err().is::<PackPreview>());
         expected.insert("main".into(), "mod-main".into());
         assert!(select(&packs, &expected, None).is_ok());
         assert!(select(&packs, &expected, Some(offer)).is_err());
     }
 
     #[test]
-    fn main_preview_never_ignores_a_second_mismatch_or_an_ambiguous_pack() {
+    fn preview_rejects_missing_ambiguous_or_entirely_unmatched_sets() {
         let mut base = index(&[("main","a"),("level","b")]);
         base.font = Some("font".into());
         base.labels = Some("text".into());
         let mut packs = vec![("Base".into(), true, base)];
         let rejects = |packs: &[_], rows: &[(&str, &str)]| {
-            assert!(!select(packs, &index(rows).movies, None).unwrap_err().is::<MainPreview>());
+            assert!(!select(packs, &index(rows).movies, None).unwrap_err().is::<PackPreview>());
         };
         rejects(&packs, &[("main","changed")]);
         rejects(&packs, &[("level","other")]);
@@ -266,5 +262,43 @@ mod tests {
         packs.truncate(1);
         packs[0].2.movies.remove("main");
         rejects(&packs, &[("level","b"),("main","changed")]);
+    }
+
+    #[test]
+    fn map_restocks_and_other_edits_are_listed_and_require_fresh_consent() {
+        let mut base = index(&[("main","a"),("map","b"),("player","p"),("stage","s")]);
+        base.font = Some("font".into());
+        base.labels = Some("text".into());
+        let packs = vec![("Base".into(), true, base.clone())];
+        let mut expected = base.movies.clone();
+        expected.insert("map".into(), "restock".into());
+        let first = select(&packs, &expected, None).unwrap_err().downcast::<PackPreview>().unwrap();
+        assert_eq!(first.differing, ["map"]);
+        assert!(first.to_string().contains("map.pak"));
+        assert!(select(&packs, &expected, Some(&first)).is_ok());
+        expected.insert("main".into(), "killbind".into());
+        expected.insert("player".into(), "changed".into());
+        let changed = select(&packs, &expected, Some(&first)).unwrap_err().downcast::<PackPreview>().unwrap();
+        assert_eq!(changed.matched, 1);
+        assert_eq!(changed.differing, ["main","map","player"]);
+        assert!(select(&packs, &expected, None).is_err());
+        assert!(select(&packs, &expected, Some(&changed)).is_ok());
+        expected.remove("main");
+        assert!(select(&packs, &expected, None).unwrap_err().is::<PackPreview>());
+        expected.insert("missing".into(), "no-movie".into());
+        assert!(!select(&packs, &expected, None).unwrap_err().is::<PackPreview>());
+    }
+
+    #[test]
+    fn an_exact_mod_takes_priority_over_an_approved_preview() {
+        let mut base = index(&[("main","a"),("map","b")]);
+        base.font = Some("font".into());
+        base.labels = Some("text".into());
+        let mut packs = vec![("Base".into(), true, base)];
+        let expected = index(&[("main","a"),("map","edited")]).movies;
+        let approved = select(&packs, &expected, None).unwrap_err().downcast::<PackPreview>().unwrap();
+        packs.push(("Restock".into(), false, index(&[("map","edited")])));
+        assert_eq!(select(&packs, &expected, None).unwrap().0, "Base + Restock");
+        assert!(select(&packs, &expected, Some(&approved)).is_err());
     }
 }

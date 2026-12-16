@@ -7,13 +7,31 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shlguid.h>
+#include <propsys.h>
+#include <shellapi.h>
 #include <knownfolders.h>
 #include <wchar.h>
 
 namespace {
 constexpr wchar_t Name[] = L"\\Castle Telemetry Studio.lnk";
 constexpr wchar_t Marker[] = L"Open Castle Telemetry Studio (managed by Castle Telemetry)";
-enum Action { Query, Install, Remove, Refresh };
+enum Action { Query, Install, Remove, Refresh, RefreshIcon };
+
+constexpr wchar_t AppID[] = L"CastleCrashersCommunity.CastleTelemetryStudio";
+// System.AppUserModel property IDs. Use the same explicit ID for the window
+// and the shortcut even when a new Studio executable has a different name.
+enum AppProperty : DWORD { Command = 2, Icon = 3, DisplayName = 4, ID = 5 };
+bool property(IPropertyStore* store, AppProperty id, const wchar_t* text) {
+    const PROPERTYKEY key = {
+        {0x9f4c2855, 0x9f79, 0x4b39, {0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3}}, id
+    };
+    PROPVARIANT value = {};
+    if (text) {
+        value.vt = VT_LPWSTR;
+        value.pwszVal = const_cast<wchar_t*>(text);
+    }
+    return SUCCEEDED(store->SetValue(key, value));
+}
 
 struct Link {
     IShellLinkW* shell = nullptr;
@@ -53,7 +71,8 @@ bool studio(const wchar_t* path, wchar_t* folder) {
     return true;
 }
 
-int inspect(const wchar_t* path, wchar_t* old, wchar_t* folder) {
+int inspect(const wchar_t* path, wchar_t* old, wchar_t* folder,
+            const wchar_t* icon = nullptr, bool* matches = nullptr) {
     DWORD flags = GetFileAttributesW(path);
     if (flags == INVALID_FILE_ATTRIBUTES)
         return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
@@ -65,15 +84,23 @@ int inspect(const wchar_t* path, wchar_t* old, wchar_t* folder) {
         FAILED(link.shell->GetArguments(args, MAX_PATH)) || args[0] ||
         link.shell->GetPath(old, MAX_PATH, nullptr, SLGP_RAWPATH) != S_OK ||
         wcslen(old) == MAX_PATH - 1 || !studio(old, folder)) return -1;
+    if (matches && icon) {
+        wchar_t existing[MAX_PATH] = {};
+        int index = 0;
+        *matches = link.shell->GetIconLocation(existing, MAX_PATH, &index) == S_OK &&
+                   !index && !_wcsicmp(existing, icon);
+    }
     return 1;
 }
 
-int manage(const wchar_t* programs, const wchar_t* target, int action) {
+int manage(const wchar_t* programs, const wchar_t* target, int action, const wchar_t* icon) {
     wchar_t path[MAX_PATH], old[MAX_PATH] = {}, owner[MAX_PATH] = {};
     if (wcslen(programs) + ARRAYSIZE(Name) > MAX_PATH) return -1;
     lstrcpyW(path, programs);
     lstrcatW(path, Name);
-    int state = inspect(path, old, owner);
+    bool currentIcon = false;
+    if (icon && wcslen(icon) >= MAX_PATH) icon = nullptr;
+    int state = inspect(path, old, owner, icon, &currentIcon);
     if (state < 0 || action == Query || (!state && action != Install)) return state;
     if (action == Remove) {
         if (!DeleteFileW(path)) return -1;
@@ -87,13 +114,25 @@ int manage(const wchar_t* programs, const wchar_t* target, int action) {
     DWORD flags = GetFileAttributesW(target);
     if (flags == INVALID_FILE_ATTRIBUTES ||
         flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return -1;
-    if (state && !_wcsicmp(old, target)) return 1;
+    // A theme change can refresh only this executable's managed entry.
+    // Never create a link here or retarget a newer Studio installation.
+    if (action == RefreshIcon && _wcsicmp(old, target)) return 0;
+    if (state && !_wcsicmp(old, target) && (!icon || currentIcon)) {
+        if (action == RefreshIcon)
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path, nullptr);
+        return 1;
+    }
 
     Link link;
     if (!link.create() || FAILED(link.shell->SetPath(target)) ||
         FAILED(link.shell->SetWorkingDirectory(folder)) ||
-        FAILED(link.shell->SetIconLocation(target, 0)) ||
+        FAILED(link.shell->SetIconLocation(icon ? icon : target, 0)) ||
         FAILED(link.shell->SetDescription(Marker))) return -1;
+    IPropertyStore* store = nullptr;
+    if (SUCCEEDED(link.shell->QueryInterface(IID_PPV_ARGS(&store)))) {
+        if (property(store, ID, AppID)) store->Commit();
+        store->Release();
+    }
     // Save first. A failed save cannot truncate the user's previous link.
     wchar_t reservation[MAX_PATH], tmp[MAX_PATH];
     if (!GetTempFileNameW(programs, L"ctS", 0, reservation)) return -1;
@@ -118,15 +157,52 @@ int manage(const wchar_t* programs, const wchar_t* target, int action) {
 }
 } // namespace
 
-extern "C" int ct_studio_shortcut(const wchar_t* target, int action) {
+extern "C" int ct_studio_shortcut(const wchar_t* target, int action, const wchar_t* icon) {
     if (action < Query || action > Refresh) return -1;
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
     PWSTR programs = nullptr;
     int result = -1;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, KF_FLAG_DEFAULT, nullptr, &programs)))
-        result = manage(programs, target, action);
+        result = manage(programs, target, action, icon);
     CoTaskMemFree(programs);
     if (SUCCEEDED(init)) CoUninitialize();
     return result;
+}
+
+// Explorer can show the taskbar group's relaunch icon instead of WM_SETICON.
+// Refresh only Studio's resources. A null icon clears the properties on exit.
+extern "C" void ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int changed) {
+    wchar_t exe[MAX_PATH] = {}, command[MAX_PATH + 3] = {}, resource[MAX_PATH + 3] = {};
+    if (icon) {
+        DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (!n || n >= MAX_PATH || wcslen(icon) >= MAX_PATH) return;
+        lstrcpyW(command, L"\"");
+        lstrcatW(command, exe);
+        lstrcatW(command, L"\"");
+        lstrcpyW(resource, icon);
+        lstrcatW(resource, L",0");
+    }
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return;
+    if (icon) {
+        if (changed)
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, icon, nullptr);
+        PWSTR programs = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, KF_FLAG_DEFAULT, nullptr, &programs)))
+            manage(programs, exe, RefreshIcon, icon);
+        CoTaskMemFree(programs);
+    }
+    IPropertyStore* store = nullptr;
+    if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store)))) {
+        // Set the ID last as it tells the taskbar to refresh this group.
+        if (!icon || !property(store, Command, command) ||
+            !property(store, DisplayName, L"Castle Telemetry Studio") ||
+            !property(store, Icon, resource) || !property(store, ID, AppID)) {
+            constexpr AppProperty keys[] = {ID, Icon, DisplayName, Command};
+            for (auto id : keys) property(store, id, nullptr);
+        }
+        store->Release();
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
 }

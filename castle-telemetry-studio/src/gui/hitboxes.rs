@@ -343,7 +343,7 @@ fn areas(
             vec![ground(MELEE, "Stomp", 60., depth_radius(call, distances)?)]
         }
         "f_FireBurnHit" if distances != Distances::Unverified => {
-            let w = scene?.world.as_ref()?;
+            let w = scene.filter(|s| !s.substitute)?.world.as_ref()?;
             let id = u16::try_from(h["zone_symbol"].as_u64()?).ok()?;
             let tree = tree()?;
             if w.clips.get(&id)?.len() != usize::from(tree.nodes.first()?.total) {
@@ -674,6 +674,10 @@ mod tests {
             fire(&c, Distances::Fixed).unwrap()[0].rect,
             [31., 51., 2., 22.]
         );
+        let substitute = assets::Scene { substitute: true, ..scene.clone() };
+        assert!(areas(
+            &c, &d, None, Some(&substitute), Distances::Fixed, ShotRules::Unverified,
+        ).is_none());
         c["hit_state"]["target"]["geyser_z"] = json!(-3);
         assert!(fire(&c, Distances::TargetRadius).unwrap().is_empty());
     }

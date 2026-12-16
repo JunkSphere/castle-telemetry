@@ -84,15 +84,24 @@ pub(super) fn collect(
     lib: &Library,
     names: &BTreeMap<String, Target>,
     matched: &BTreeMap<String, String>,
+    differing: &[String],
     report: &mut Report,
     manifest: &mut assets::Manifest,
 ) {
     for (stem, evidence) in matched {
+        // Even the extra movie candidates from a paranoid recording must not
+        // reintroduce scripts belonging to a substitute visual.
+        if differing.contains(stem) {
+            manifest.script_gaps.push(format!(
+                "The recorded {stem}.pak differs. Its scripts are unavailable in this preview."
+            ));
+            continue;
+        }
         let empty = Target::default();
         let target = names.get(stem).unwrap_or(&empty);
         let read = || -> Result<Archive> {
             ensure!(
-                full || target.hashes.len() == 1,
+                (full && report.pack_preview.is_none()) || target.hashes.len() == 1,
                 "No single recorded PAK hash. Skipped script attachment"
             );
             let (pak, hash) = lib.read(stem, target, true)?;
@@ -233,6 +242,22 @@ pub fn export(input: &Path, dir: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_omits_all_substitutions_and_unverified_action_archives() {
+        let sources = BTreeMap::from(["main", "map", "player", "sky"].map(|s| (s.to_owned(), "scene".to_owned())));
+        let differing = ["main", "map", "player"].map(str::to_owned);
+        let mut report = Report { pack_preview: Some("Preview".into()), ..Default::default() };
+        let mut manifest = assets::Manifest::default();
+        collect(true, &Library::from_pack(BTreeMap::new()), &BTreeMap::new(),
+            &sources, &differing, &mut report, &mut manifest);
+        assert!(manifest.scripts.is_empty());
+        assert_eq!(manifest.script_gaps.len(), 4);
+        for stem in differing {
+            assert!(manifest.script_gaps.iter().any(|s| s.contains(&format!("{stem}.pak differs"))));
+        }
+        assert_eq!(report.skipped.len(), 1);
+        assert!(report.skipped[0].contains("sky") && report.skipped[0].contains("No single recorded"));
+    }
     #[test]
     fn retains_unknown_actions_clip_events_and_button_payloads() {
         fn tag(code: u16, body: &[u8]) -> Vec<u8> {

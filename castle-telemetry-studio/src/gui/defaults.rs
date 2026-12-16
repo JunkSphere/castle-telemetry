@@ -15,12 +15,17 @@ pub(super) fn button(ui: &mut egui::Ui, changed: bool, hint: impl Into<egui::Wid
         .clicked()
 }
 
-// Leave room for the name in narrow checklists. Unchanged rows need no icon.
+// The bundled fonts do not all have a reset arrow. Use the same readable
+// label as Settings, but only allocate the button on changed checklist rows.
 pub(super) fn compact(ui: &mut egui::Ui, changed: bool, hint: impl Into<egui::WidgetText>) -> bool {
-    changed && ui.small_button("↺").on_hover_ui(|ui| {
-        ui.strong("Default");
-        ui.label(hint);
-    }).clicked()
+    changed && button(ui, true, hint)
+}
+
+pub(super) fn compact_space(ui: &egui::Ui) -> f32 {
+    let text = ui.painter().layout_no_wrap(
+        "Default".into(), egui::TextStyle::Small.resolve(ui.style()), ui.visuals().text_color(),
+    );
+    text.size().x.ceil() + 2. * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
 }
 
 fn description(default: bool) -> &'static str {
@@ -45,7 +50,7 @@ pub(super) fn compact_checkbox(
 ) -> egui::Response {
     ui.horizontal(|ui| {
         let changed = *value != default;
-        let reserve = if changed { 24. + ui.spacing().item_spacing.x } else { 0. };
+        let reserve = if changed { compact_space(ui) } else { 0. };
         let mut response = ui.scope(|ui| {
             ui.set_max_width((ui.available_width() - reserve).max(20.));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -57,4 +62,40 @@ pub(super) fn compact_checkbox(
         }
         response
     }).inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_screen_shake_has_a_readable_reset_in_a_narrow_checklist() {
+        let ctx = egui::Context::default();
+        let default = settings().screen_shake;
+        let mut value = !default;
+        let frame = |value: &mut bool, events| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                ui.set_width(165.);
+                compact_checkbox(ui, value, default, "Screen shake");
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Default" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        let pos = frame(&mut value, vec![]).expect("Default button");
+        for pressed in [true, false] {
+            frame(&mut value, vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert_eq!(value, default);
+        assert!(frame(&mut value, vec![]).is_none());
+    }
 }

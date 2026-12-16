@@ -334,7 +334,7 @@ impl App {
                                     if doc.skip_artwork_prompt {
                                         title.push_str(" · Original");
                                     } else if doc.info.as_ref().and_then(|info| info.assets.as_ref())
-                                        .is_some_and(|art| art.main_preview.is_some())
+                                        .is_some_and(|art| art.pack_preview.is_some())
                                     {
                                         title.push_str(" · Art preview");
                                     } else if doc.info.as_ref().is_some_and(|info| info.assets.is_some())

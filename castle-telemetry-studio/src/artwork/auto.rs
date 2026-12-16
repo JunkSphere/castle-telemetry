@@ -21,7 +21,7 @@ use std::{
 #[derive(Debug, Default, Serialize, serde::Deserialize)]
 pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main_preview: Option<String>,
+    pub pack_preview: Option<String>,
     pub scenes: usize,
     pub images: usize,
     pub sprite_rules: usize,
@@ -214,7 +214,13 @@ impl Builder {
         let mut movie = Movie::localised(&body, strings)?;
         let view = movie.view()?;
         let name = target.names.first().context("No scene name")?;
-        let mut scene = movie.geometry(view, name)?;
+        let mut scene = if target.substitute {
+            // The artwork can still be drawn. BSP lines and waypoints in an
+            // edited level may no longer describe the recorded game.
+            assets::Scene { name: name.clone(), substitute: true, ..Default::default() }
+        } else {
+            movie.geometry(view, name)?
+        };
         if let Some(names) = self.dynamic.get(&name.to_ascii_lowercase()) {
             movie.omit_actors(view, names);
         }
@@ -237,7 +243,9 @@ impl Builder {
             Err(e) => return Err(e),
         };
         let symbol = if view.map { "map" } else { "game" };
-        let matched = if target.hashes.contains(hash) {
+        let matched = if target.substitute {
+            "artwork preview, different PAK"
+        } else if target.hashes.contains(hash) {
             "matched capture fingerprint"
         } else {
             "unverified local PAK (no recorded fingerprint)"
@@ -440,15 +448,19 @@ pub(super) fn prepare(
     }
     c.load.check()?;
     let mut builder = Builder { load: c.load.clone(), ..Default::default() };
+    let mut differing: &[String] = &[];
     let inputs = if let Inputs::Installed(approved) = &inputs {
         progress("Checking installed packs against recorded SHA-256 hashes…");
         let (resolved, links, summary) = super::installed::resolve(&targets, &actors.sources, *approved)?;
-        if let Some(offer) = approved {
-            builder.report.main_preview = Some(offer.label.clone());
-            // Keep the original fingerprints in candidates for script validation.
-            // Only the transient visual readers may use the approved substitute.
-            for target in [targets.get_mut("main"), actors.sources.get_mut("main")].into_iter().flatten() {
-                target.hashes.clear();
+        if let Some(offer) = *approved {
+            builder.report.pack_preview = Some(offer.to_string());
+            differing = &offer.differing;
+            // A level can also be the source of a placed actor. Preserve both
+            // sets of original fingerprints and keep script candidates strict.
+            for stem in differing {
+                for target in [targets.get_mut(stem), actors.sources.get_mut(stem)].into_iter().flatten() {
+                    target.substitute = true;
+                }
             }
         }
         builder.installed = Some(links);
@@ -644,7 +656,7 @@ pub(super) fn prepare(
         c.load.check()?;
         progress(&format!("Preparing {stem} ({}/{count})…", i + 1));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-            let (bytes, hash) = data.read(&stem, &target, automatic)?;
+            let (bytes, hash) = data.visual(&stem, &target, automatic)?;
             builder.add(&bytes, &hash, &target, &strings)
         }))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Could not extract the level symbols")));
@@ -719,16 +731,12 @@ pub(super) fn prepare(
     }
     {
         builder.manifest.script_gaps.clear();
-        if builder.report.main_preview.is_some() {
-            // Never infer gameplay or analysis rules from substitute visuals.
-            evidence.remove("main");
-            builder.manifest.script_gaps.push("The recorded main.pak differs. Its scripts are unavailable in this preview.".into());
-        }
         super::scripts::collect(
             actors.paranoid,
             &data,
             &candidates,
             &evidence,
+            differing,
             &mut builder.report,
             &mut builder.manifest,
         );
@@ -843,6 +851,36 @@ fn finish_inner(input: &Path, first_open: bool, mut progress: impl FnMut(&str)) 
 mod regeneration_tests {
     use super::*;
     use crate::animation::{Animation, Pose, Tile, popup_key, tile_key};
+
+    #[test]
+    #[ignore = "Set CT_PACK_DIR to the official resource_packs directory"]
+    fn installed_map_preview_keeps_verified_main_and_excludes_substitute_scripts() -> Result<()> {
+        use crate::{artwork, container::Writer, playback_pages::Pages};
+        use std::io::Cursor;
+        let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
+        crate::mod_pack::use_helper_installation(packs.parent().context("Invalid pack folder")?.into())?;
+        let (_, _, index) = Pages::installed().indexes().into_iter()
+            .find(|(_, vanilla, _)| *vanilla).context("Missing Vanilla playback index")?;
+        let main = &index.movies["main"];
+        let edited = hex(&Sha256::digest(b"synthetic map with item restocks"));
+        let mut writer = Writer::new(Vec::new())?;
+        writer.frame(1, format!(
+            "{{\"event\":\"actor_source\",\"pak\":\"main\",\"sha256\":\"{main}\"}}\n\
+             {{\"event\":\"art_source\",\"scene\":\"map\",\"sha256\":\"{edited}\"}}\n\
+             {{\"event\":\"tick_end\",\"scene\":\"map\",\"tick\":1}}\n"
+        ).as_bytes())?;
+        let mut recording = Container::from_source(Box::new(Cursor::new(writer.finish()?)))?;
+        let offer = artwork::from_packs(&mut recording, |_| {}).err()
+            .context("Unapproved map substitution")?.downcast::<artwork::PackPreview>()?;
+        assert_eq!(offer.differing, ["map"]);
+        let (art, report) = artwork::installed::preview(&mut recording, &offer, |_| {})?;
+        assert_eq!(report.pack_preview, Some(offer.to_string()));
+        let map = art.manifest.scenes.iter().find(|s| s.name == "map").context("Map missing")?;
+        assert!(map.substitute && map.world.is_some());
+        assert!(!art.manifest.scripts.contains_key("map"));
+        assert_eq!(&art.manifest.scripts["main"].pak_sha256, main);
+        Ok(())
+    }
 
     fn fx(root: u16) -> Sprite {
         Sprite {

@@ -734,8 +734,10 @@ impl Index {
     fn read(&self, data: &Library, stem: &str, automatic: bool) -> Result<(Vec<u8>, String)> {
         let fallback = Target::default();
         let target = self.sources.get(stem).unwrap_or(&fallback);
-        let (bytes, hash) = data.read(stem, target, automatic)?;
-        let verified = if target.hashes.contains(&hash) {
+        let (bytes, hash) = data.visual(stem, target, automatic)?;
+        let verified = if target.substitute {
+            "artwork preview, different PAK"
+        } else if target.hashes.contains(&hash) {
             "capture SHA-256"
         } else {
             "local name only"
@@ -861,7 +863,7 @@ impl Index {
                             .push(format!("fx.pak pickup and effect placements  {err}")),
                     }
                 }
-                if self.attack_trees {
+                if self.attack_trees && !self.sources.get("fx").is_some_and(|src| src.substitute) {
                     b.manifest.fx_frames = movie.count(0);
                     b.manifest.fx_bounds = movie
                         .shapes

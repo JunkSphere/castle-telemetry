@@ -60,6 +60,9 @@ pub struct Image {
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     pub name: String,
+    // A local pack preview can supply visuals but cannot establish recorded hitbox geometry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub substitute: bool,
     #[serde(default)]
     pub source: String,
     #[serde(default)]
@@ -344,7 +347,7 @@ impl std::fmt::Debug for Cached {
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     /// A locally approved visual substitute. Never export it as captured art.
-    pub main_preview: Option<String>,
+    pub pack_preview: Option<String>,
     pub manifest: Manifest,
     pub sources: BTreeMap<String, (u64, usize)>,
     shared: Option<crate::vanilla::Pack>,

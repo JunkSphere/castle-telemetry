@@ -230,7 +230,7 @@ impl App {
                 "{count} {} · inclusive",
                 if count == 1 { "tick" } else { "ticks" }
             ));
-            if info.assets.as_ref().is_some_and(|art| art.main_preview.is_some()) {
+            if info.assets.as_ref().is_some_and(|art| art.pack_preview.is_some()) {
                 ui.weak("The local artwork preview stays out of the exported selection.");
             }
             save = ui
