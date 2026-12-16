@@ -6,12 +6,11 @@
 #include <map>
 #include <string>
 #include <vector>
-#define __declspec(x)
 using DWORD=unsigned long;
 using HANDLE=void*;
 constexpr DWORD INVALID_FILE_ATTRIBUTES=0xffffffffu, FILE_ATTRIBUTE_DIRECTORY=16, FILE_ATTRIBUTE_REPARSE_POINT=1024,
 FILE_ATTRIBUTE_NORMAL=128, FALSE=0, CREATE_NO_WINDOW=0x08000000, BELOW_NORMAL_PRIORITY_CLASS=0x4000,
-ERROR_SUCCESS=0, GetFileExInfoStandard=0, GENERIC_WRITE=1,FILE_SHARE_READ=1,CREATE_NEW=1;
+GetFileExInfoStandard=0;
 constexpr HANDLE INVALID_HANDLE_VALUE=nullptr;
 struct FILETIME {DWORD tick=0;};
 struct WIN32_FILE_ATTRIBUTE_DATA {DWORD dwFileAttributes,nFileSizeHigh,nFileSizeLow;FILETIME ftLastWriteTime;};
@@ -21,7 +20,6 @@ struct PROCESS_INFORMATION {HANDLE hProcess,hThread;};
 using Node=std::pair<std::wstring,DWORD>;
 inline std::map<std::wstring,std::vector<Node>> tree;
 inline std::wstring helper,launched;
-inline std::map<std::wstring,DWORD> settings;
 inline DWORD tick=1;
 inline unsigned launched_count=0;
 inline DWORD helper_attr=FILE_ATTRIBUTE_NORMAL;
@@ -33,11 +31,6 @@ inline DWORD GetEnvironmentVariableW(const wchar_t* name,wchar_t* buf,DWORD size
     if(size<=local_app_data.size())return local_app_data.size()+1;
     std::wcscpy(buf,local_app_data.c_str());
     return local_app_data.size();
-}
-inline DWORD GetPrivateProfileIntW(const wchar_t* section,const wchar_t* key,int fallback,const wchar_t*){
-    assert(std::wcscmp(section,L"telemetry")==0);
-    const auto it=settings.find(key);
-    return it==settings.end()?DWORD(fallback):it->second;
 }
 inline DWORD GetFileAttributesW(const wchar_t* path){
     if(path==helper)return helper_attr;
@@ -67,10 +60,8 @@ inline int CompareFileTime(const FILETIME* a,const FILETIME* b){return a->tick!=
 inline bool CreateProcessW(const wchar_t* file,const wchar_t* line,void*,void*,int inherit,DWORD flags,
                     void*,void*,STARTUPINFOW*,PROCESS_INFORMATION*) {
     assert(helper==file&&inherit==0&&flags==(CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS));
+    assert(line==L"\""+helper+L"\" --check-updates");
     launched=line;++launched_count;return true;
 }
-inline DWORD GetLastError(){return 2;}
 inline void CloseHandle(HANDLE){}
-inline HANDLE CreateFileW(const wchar_t*,DWORD,int,void*,int,DWORD,void*){return nullptr;}
-inline void WriteFile(HANDLE,const char*,DWORD,DWORD*,void*){}
 

@@ -1,6 +1,6 @@
 //! The file paths displayed in this dialog are the ones passed to the reader.
-//! Pack loading and hash checks are read-only. Only recovery and a confirmed
-//! folder build create a new recording.
+//! Pack artwork can be cached locally without changing the recording.
+//! Only recovery and a confirmed folder build create a new recording.
 use super::*;
 use std::path::Path;
 
@@ -379,7 +379,10 @@ impl Guide {
         }
         if self.step == Step::Finished {
             if self.attached {
-                ui.label("The artwork is available for this session. Studio added 0 bytes to the recording and saved no extra copy.");
+                ui.label("Your original .cctlog is unchanged. Share it with anyone who has the same packs.");
+                ui.small("Studio caches artwork locally for faster reopening. Use Settings → Recordings → Clear artwork cache to free that space.");
+            } else if self.result.is_some() {
+                ui.label("The new copy is open. Share this file with anyone who has the matching packs. The original is unchanged.");
             } else {
                 ui.label("The new recording is open.");
             }
@@ -418,15 +421,16 @@ impl Guide {
         }
         if self.step == Step::Artwork {
             ui.strong("Installed resource packs");
-            ui.label("Studio checks your packs for the artwork used in this recording. Loading can take a while, especially for long sessions.");
-            ui.label("Artwork loads into this session only. It adds 0 bytes to the recording and creates no extra copy.");
-            ui.small("If the packs cannot supply the artwork, you can choose whether to check the original game files.");
+            ui.label("The first load can take a while. Studio caches artwork on this computer so the recording opens faster next time.");
+            ui.label("This adds 0 bytes to your .cctlog. Share the original recording with anyone who has the same packs.");
+            ui.small("If artwork is missing from the packs, you can check the original game files before deciding whether to make a separate copy.");
             Self::path(ui, &self.input);
             return;
         }
         if let Some(message) = &self.pack_issue {
             ui.strong("Artwork unavailable from packs");
             ui.add(egui::Label::new(message).wrap().selectable(true));
+            ui.label("You can keep using the original recording without artwork or check the game files for missing resources.");
         } else {
             ui.label("Refresh the artwork in a separate copy using the game files from this recording.");
         }
@@ -461,8 +465,8 @@ impl Guide {
             }
         }
         if self.approved() {
-            self.output_row(ui, "Copy with artwork");
-            ui.small("If Studio links matching resources, anyone opening this copy will need the same packs.");
+            self.output_row(ui, "Shareable copy with artwork");
+            ui.small("Where possible, Studio uses the installed packs and adds only missing resources to this copy. Anyone opening it will need the same packs.");
         } else {
             ui.weak("Checking files does not create or change a recording.");
         }
@@ -535,7 +539,7 @@ impl App {
                 });
                 match guide.step {
                     Step::Artwork => {
-                        ui.weak("Loading from installed packs. No copy will be saved.");
+                        ui.weak("Loading artwork from packs. The original recording stays unchanged.");
                     }
                     Step::Folder if !guide.approved() => {
                         ui.weak("Comparing PAK hashes. No copy will be saved.");
@@ -759,6 +763,7 @@ mod tests {
                     },
                     |ui| app.file_guide(ui.ctx()),
                 );
+                out.textures_delta.clear();
             }
             out.shapes.into_iter().filter_map(|s| match s.shape {
                 egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
@@ -882,9 +887,6 @@ mod tests {
 
 pub(super) struct Notice {
     copy: Option<PathBuf>,
-    checked: Instant,
-    auto: Option<bool>,
-    interrupted: bool,
 }
 
 // Auto artwork preserves compressed telemetry frames and appends stream 3.
@@ -942,36 +944,16 @@ impl Notice {
     fn new(info: &Info) -> Self {
         Self {
             copy: find_artwork(&info.path),
-            checked: Instant::now(),
-            auto: info
-                .metadata
-                .iter()
-                .find_map(|v| v["auto_artwork"].as_bool()),
-            interrupted: info.closed && !info.normal_exit || recovery_note(info).is_some(),
         }
     }
 }
 impl App {
     pub(super) fn artwork_prompt(&mut self, ctx: &egui::Context) {
-        let Some(mut state) = self.artwork_notice.take() else {
+        let Some(state) = self.artwork_notice.take() else {
             return;
         };
-        let Some(info) = &self.info else { return };
-        if self.guide.is_some() {
+        if self.info.is_none() || self.guide.is_some() {
             return;
-        }
-        let may_be_processing = state.auto == Some(true) && !state.interrupted;
-        if state.copy.is_none() && may_be_processing
-            && info
-                .path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("cctlog"))
-        {
-            if state.checked.elapsed() >= Duration::from_secs(2) {
-                state.copy = find_artwork(&info.path);
-                state.checked = Instant::now();
-            }
-            ctx.request_repaint_after(Duration::from_secs(2));
         }
         let (mut open, mut build, mut dismiss) = (false, false, false);
         let mut hide = !self.settings.show_artwork_notice;
@@ -987,14 +969,8 @@ impl App {
                     Guide::path(ui, p);
                     ui.label("Open that copy to see the level and character artwork.");
                 } else {
-                    if may_be_processing {
-                        ui.label("The game requested an artwork copy on exit. If you just quit, leave the mod installed while the helper finishes. Studio checks for the copy automatically.");
-                    } else {
-                        ui.label("This gameplay recording has no artwork copy. You can still inspect the recording and add artwork later.");
-                    }
-                    ui.label("Choose Auto artwork… to load the scenery and characters from installed packs. This may take a while and adds 0 bytes to the recording.");
-                    ui.small("If the packs do not match, Studio can check a game data folder you choose. You decide whether to build a separate copy.");
-                    ui.small("To enable generation on exit for future recordings, open Settings → Appearance → Artwork on game exit.");
+                    ui.label("Choose Auto artwork… to load scenery and characters from your installed packs, or continue with gameplay data only.");
+                    ui.small("Studio caches artwork locally for faster reopening. Your .cctlog stays unchanged. Manage automatic loading and clear the cache in Settings → Recordings.");
                 }
             });
             ui.separator();
@@ -1044,7 +1020,6 @@ fn artwork_match_checks_stream_and_old_and_new_folders() {
     fs::write(&raw, &src).unwrap();
     assert_eq!(prepare_open(&raw, |_| {}).unwrap(), None);
     assert!(!art.exists() && !art.with_extension("txt").exists());
-    fs::write(art.with_extension("working"), b"helper").unwrap();
     let mut copy = container::Writer::with_assets(Vec::new()).unwrap();
     copy.frame(1, b"gameplay").unwrap();
     copy.frame(3, b"art").unwrap();
@@ -1052,7 +1027,7 @@ fn artwork_match_checks_stream_and_old_and_new_folders() {
     fs::write(&art, &bytes[..bytes.len() - 32]).unwrap();
     assert_eq!(find_artwork(&raw), None);
     assert_eq!(prepare_open(&raw, |_| {}).unwrap(), None);
-    assert_eq!(fs::read(art.with_extension("working")).unwrap(), b"helper");
+    assert_eq!(fs::read(&art).unwrap(), &bytes[..bytes.len() - 32]);
     for file in [side, old, art] {
         fs::write(&file, &bytes).unwrap();
         assert_eq!(artwork::default_data(&file), Some(data.clone()));
@@ -1115,8 +1090,8 @@ pub(super) fn prepare_open(
         );
         return Ok(Some(copy));
     }
-    // The reader can try packs without racing an in-progress helper or
-    // consulting a game folder. A new copy always requires confirmation.
+    // The reader can try packs without consulting a game folder.
+    // A new copy always requires confirmation.
     Ok(None)
 }
 impl App {

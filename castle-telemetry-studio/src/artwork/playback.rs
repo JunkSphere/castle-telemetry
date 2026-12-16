@@ -32,6 +32,9 @@ pub struct Playback {
     // Older installations may not have the verified English table in a pack.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     labels_inline: BTreeMap<u16, String>,
+    // Only missing input pages, in stream order. Locations are never paths.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    attached: BTreeMap<String, u32>,
     result: String,
 }
 
@@ -55,22 +58,38 @@ impl Playback {
     pub(super) fn from_index(index: crate::playback_pages::MovieIndex, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
         Self {
             revision: 1, automatic: true, movies: index.movies, font: index.font,
-            labels: index.labels, labels_inline: BTreeMap::new(), result: String::new(),
+            labels: index.labels, labels_inline: BTreeMap::new(), attached: BTreeMap::new(), result: String::new(),
         }.inputs(pages)
     }
 
     fn inputs(&self, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
+        self.with_attached(pages, &BTreeMap::new())
+    }
+
+    fn with_attached(&self, pages: &mut Pages, extra: &BTreeMap<String, Vec<u8>>) -> Result<(Inputs<'static>, Linked)> {
+        ensure!(extra.len() == self.attached.len() && extra.iter().all(|(digest, bytes)| {
+            self.attached.get(digest).is_some_and(|len| *len as usize == bytes.len())
+                && hex(&Sha256::digest(bytes)) == *digest
+        }), "Missing or corrupt supplemental artwork");
         ensure!(self.revision == 1 && (1..=1024).contains(&self.movies.len()),
             "Unsupported playback resource list");
         ensure!(self.labels_inline.len() <= 1214 && (self.labels.is_none() || self.labels_inline.is_empty()),
             "Invalid playback text table");
         let mut linked = Linked::default();
+        let mut total = 0usize;
         let mut read = |hash: &str, limit| -> Result<Vec<u8>> {
-            let (pack, bytes) = pages.find(hash, limit)?;
-            linked.packs.insert(pack);
-            linked.playback_inputs += 1;
-            linked.bytes += bytes.len();
-            ensure!(linked.bytes <= 512 * 1024 * 1024, "Playback resources exceed the session limit");
+            let bytes = if let Some(bytes) = extra.get(hash) {
+                ensure!(bytes.len() <= limit, "Oversized supplemental page");
+                bytes.clone()
+            } else {
+                let (pack, bytes) = pages.find(hash, limit)?;
+                linked.packs.insert(pack);
+                linked.playback_inputs += 1;
+                linked.bytes += bytes.len();
+                bytes
+            };
+            total += bytes.len();
+            ensure!(total <= 512 * 1024 * 1024, "Playback resources exceed the session limit");
             Ok(bytes)
         };
         let mut movies = BTreeMap::new();
@@ -97,7 +116,7 @@ impl Playback {
         strings: &BTreeMap<u16, String>,
         automatic: bool,
         pages: &mut Pages,
-    ) -> Result<(Self, Linked)> {
+    ) -> Result<(Self, Linked, assets::Blobs)> {
         let hash = |bytes: Vec<u8>| hex(&Sha256::digest(bytes));
         let mut playback = Self {
             revision: 1,
@@ -106,7 +125,7 @@ impl Playback {
             font: builder.manifest.screen_font.as_ref().map(serde_json::to_vec).transpose()?.map(hash),
             labels: None,
             labels_inline: BTreeMap::new(),
-            result: String::new(),
+            attached: BTreeMap::new(), result: String::new(),
         };
         if !strings.is_empty() {
             let key = hash(serde_json::to_vec(strings)?);
@@ -116,12 +135,38 @@ impl Playback {
                 playback.labels_inline = strings.clone();
             }
         }
-        // Check the same pack indexes, sizes, digests and bounds as a reader.
-        // A missing movie, ambiguous source or unavailable font means fallback.
-        let (_, linked) = playback.inputs(pages)?;
+        // Missing pages must be the very bytes used during generation. Resolve
+        // duplicate names by captured digest, never from a path supplied by a log.
+        let mut extra = BTreeMap::new();
+        let mut size = 0usize;
+        for (stem, digest) in &playback.movies {
+            if !extra.contains_key(digest) && pages.lookup(digest, pak::LIMIT).is_none() {
+                let mut target = locate::Target::default();
+                target.hashes.insert(digest.clone());
+                let (bytes, actual) = data.read(stem, &target, false)?;
+                ensure!(actual == *digest, "Movie changed during generation");
+                size += bytes.len();
+                ensure!(size <= 512 * 1024 * 1024, "Supplemental resources exceed the session limit");
+                extra.insert(digest.clone(), bytes);
+            }
+        }
+        if let Some(key) = &playback.font
+            && pages.lookup(key, 12 * 1024 * 1024).is_none()
+        {
+            let font = builder.manifest.screen_font.as_ref().context("Missing screen font")?;
+            extra.insert(key.clone(), serde_json::to_vec(font)?);
+        }
+        let mut blobs = assets::Blobs::default();
+        for (key, bytes) in &extra {
+            playback.attached.insert(key.clone(), u32::try_from(bytes.len())?);
+            blobs.push(bytes)?;
+        }
+        // Also verify the exact pack indexes, sizes, digests and bounds as a reader.
+        let (_, linked) = playback.with_attached(pages, &extra)?;
+        ensure!(linked.playback_inputs > 0, "No matching playback resources");
         playback.result = signature(&builder.manifest)?;
         ensure!(serde_json::to_vec(&playback)?.len() < 1000 * 1024, "Playback resource list too large");
-        Ok((playback, linked))
+        Ok((playback, linked, blobs))
     }
 
     pub(super) fn compact(
@@ -133,14 +178,14 @@ impl Playback {
         let mut pages = Pages::installed();
         builder.manifest.validate()?;
         if !pages.is_empty()
-            && let Ok((playback, linked)) = Self::match_pages(builder, data, strings, automatic, &mut pages)
+            && let Ok((playback, linked, blobs)) = Self::match_pages(builder, data, strings, automatic, &mut pages)
         {
             builder.report.details.push(format!(
-                "Rebuild artwork on open from {} verified pack resources. Keep matching packs installed.",
-                linked.playback_inputs
+                "Linked {} verified pack resources and included {} missing resources. Share this copy with people who have the same packs.",
+                linked.playback_inputs, playback.attached.len() + usize::from(!playback.labels_inline.is_empty())
             ));
             builder.manifest = Manifest { version: 1, playback: Some(playback), ..Default::default() };
-            builder.blobs = assets::Blobs::default();
+            builder.blobs = blobs;
         } else {
             let links = crate::vanilla::link_available_shapes(&mut builder.manifest, &mut pages);
             builder.report.details.push(if links.count > 0 {
@@ -152,8 +197,20 @@ impl Playback {
         Ok(())
     }
 
-    pub(crate) fn open(self, c: &mut Container) -> Result<Catalog> {
-        let (inputs, linked) = self.inputs(&mut Pages::installed())
+    pub(crate) fn open(self, c: &mut Container, start: u64) -> Result<Catalog> {
+        let mut at = start;
+        let mut extra = BTreeMap::new();
+        let required = self.movies.values().chain(self.font.iter()).collect::<std::collections::BTreeSet<_>>();
+        for (digest, &len) in &self.attached {
+            ensure!(required.contains(digest) && len > 0 && (len as usize) <= pak::LIMIT.max(12 << 20),
+                "Unexpected supplemental resource");
+            let end = at.checked_add(u64::from(len)).context("Supplemental range overflow")?;
+            ensure!(end <= c.lengths[2] && end - start <= 512 << 20, "Invalid supplemental artwork range");
+            extra.insert(digest.clone(), assets::read_asset(c, at, len as usize)?);
+            at = end;
+        }
+        ensure!(at == c.lengths[2], "Unreferenced supplemental data");
+        let (inputs, linked) = self.with_attached(&mut Pages::installed(), &extra)
             .context("This recording requires matching resource packs with playback data")?;
         let rebuilt = auto::prepare(c, inputs, self.automatic, false, |_| {})?;
         ensure!(signature(&rebuilt.manifest)? == self.result,
@@ -193,9 +250,22 @@ mod tests {
         pixels.extend([1, 0, 1, 0, 4]);
         pixels.extend(zstd::bulk::compress(&[10, 20, 30, 255], 5)?);
         builder.sheet("motion-0".into(), pixels.clone())?;
-        let (recipe, linked) = Playback::match_pages(&builder, &library, &BTreeMap::new(), true, &mut pages)?;
+        let (recipe, linked, _) = Playback::match_pages(&builder, &library, &BTreeMap::new(), true, &mut pages)?;
         assert_eq!(linked.playback_inputs, 1);
         assert_eq!(recipe.movies["map"], key);
+        let unique = b"extra mod movie".to_vec();
+        fs::write(data.join("levels/level1.pak"), &unique)?;
+        let both = locate::Library::open(&data, &targets)?;
+        both.read("map", &targets["map"], false)?;
+        let (_, hash) = both.read("level1", &locate::Target::default(), false)?;
+        let (mixed, links, _) = Playback::match_pages(&builder, &both, &BTreeMap::new(), true, &mut pages)?;
+        assert_eq!(links.playback_inputs, 1);
+        assert_eq!(mixed.attached, BTreeMap::from([(hash.clone(), unique.len() as u32)]));
+        assert!(mixed.inputs(&mut pages).is_err());
+        let mut supplied = BTreeMap::from([(hash.clone(), unique)]);
+        assert!(mixed.with_attached(&mut pages, &supplied).is_ok());
+        supplied.get_mut(&hash).unwrap()[0] ^= 1;
+        assert!(mixed.with_attached(&mut pages, &supplied).is_err());
         fs::remove_dir_all(data)?;
         let (Inputs::Packed { movies, .. }, _) = recipe.inputs(&mut pages)? else { panic!() };
         let restored = locate::Library::from_pack(movies);

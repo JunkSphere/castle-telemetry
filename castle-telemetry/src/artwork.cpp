@@ -1,7 +1,6 @@
 #include "artwork.hpp"
 #include "ct_release.h"
 #include <algorithm>
-#include <cstdio>
 
 namespace ct {
 static std::wstring folded(std::wstring s) {
@@ -21,12 +20,6 @@ static std::wstring matching_helper(const std::wstring& plugins) {
     const DWORD a=GetFileAttributesW(file.c_str());
     if(a==INVALID_FILE_ATTRIBUTES||(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return {};
     return file;
-}
-void Artwork::configure(const std::wstring& plugins,const std::wstring& game,const std::wstring& ini) {
-    root_=game+L"data";
-    // Older installations shipped auto_artwork=1. Only the new key opts in.
-    helper_=GetPrivateProfileIntW(L"telemetry",L"auto_artwork_on_exit",0,ini.c_str())==1
-        ? matching_helper(plugins) : std::wstring{};
 }
 void Artwork::index(const std::wstring& dir,unsigned depth) {
     if(limited_)return;
@@ -51,7 +44,7 @@ void Artwork::index(const std::wstring& dir,unsigned depth) {
     FindClose(h);
 }
 std::string Artwork::observe(const char* scene,const char* level_path,bool (*digest)(const wchar_t*,char*)) {
-    if(root_.empty()||!scene[0])return {};
+    if(!scene[0])return {};
     const auto key=as_name(scene);
     if(!indexed_){index(root_,0);indexed_=true;}
     const auto found=files_.find(key);
@@ -109,15 +102,6 @@ std::string Artwork::observe(const char* scene,const char* level_path,bool (*dig
     return report(old.hash);
 }
 
-// No shell expansion, handle inheritance or wait for the helper.
-static DWORD launch(const wchar_t* exe,wchar_t* line) {
-    STARTUPINFOW startup{};startup.cb=sizeof(startup);
-    PROCESS_INFORMATION proc{};
-    if(!CreateProcessW(exe,line,nullptr,nullptr,FALSE,CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,
-                       nullptr,nullptr,&startup,&proc))return GetLastError();
-    CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
-    return ERROR_SUCCESS;
-}
 // Studio controls this per-user preference. Read only the file attributes.
 // Its contents and location never select the helper or its arguments.
 static bool startup_preference() {
@@ -142,31 +126,12 @@ void check_updates_at_start(const std::wstring& plugins,const std::wstring& host
     const auto exe=matching_helper(plugins);
     if(exe.empty())return;
     auto command=L"\""+exe+L"\" --check-updates";
-    // Optional notices are independent of the recording and its log.
-    launch(exe.c_str(),command.data());
-}
-
-// Internal, non-exported ABI used by the compiled launch regression test.
-// Only the final, closed session is passed. No shell or inherited handles.
-extern "C" __declspec(noinline) DWORD ct_finish_artwork(const wchar_t* exe,wchar_t* line,
-                                                      bool normal,bool complete) {
-    if(!normal||!complete||!exe||!*exe)return ERROR_SUCCESS;
-    return launch(exe,line);
-}
-void Artwork::finish(const std::wstring& capture,bool normal,bool complete) const {
-    if(!enabled()||!normal||!complete)return;
-    auto command=L"\""+helper_+L"\" --finish \""+capture+L"\"";
-    const DWORD error=ct_finish_artwork(helper_.c_str(),command.data(),normal,complete);
-    if(error){
-        auto name=capture+L".artwork-error.txt";
-        HANDLE file=CreateFileW(name.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file!=INVALID_HANDLE_VALUE) {
-            char message[256];
-            int size=snprintf(message,sizeof(message),"Artwork helper could not start (Windows error %lu). Open the raw recording in Studio and choose Auto artwork.\r\n",error);
-            DWORD written=0;
-            if(size>0&&size<int(sizeof(message)))WriteFile(file,message,DWORD(size),&written,nullptr);
-            CloseHandle(file);
-        }
-    }
+    // No recording path, shell expansion, handle inheritance or wait.
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);
+    PROCESS_INFORMATION proc{};
+    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,
+                       CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,
+                       nullptr,nullptr,&startup,&proc))return;
+    CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
 }
 }

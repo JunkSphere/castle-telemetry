@@ -11,7 +11,7 @@ void check_updates_at_start(const std::wstring& plugins,const std::wstring& host
 
 // The worker owns this for one recording. No file lookup in game callbacks.
 class Artwork {
-    std::wstring helper_, root_;
+    std::wstring root_;
     std::map<std::wstring, std::vector<std::wstring>> files_;
     struct Stamp { FILETIME time{}; DWORD size=0; std::string hash; };
     std::map<std::wstring, Stamp> stamps_;
@@ -20,11 +20,8 @@ class Artwork {
     bool indexed_=false, limited_=false;
     void index(const std::wstring& dir,unsigned depth);
 public:
-    void configure(const std::wstring& plugins,const std::wstring& game,const std::wstring& ini);
-    // Only controls the exit helper. Studio also needs fingerprints for raw recordings.
-    bool enabled() const {return !helper_.empty();}
+    explicit Artwork(const std::wstring& game):root_(game+L"data") {}
     // Returns a SHA-256 or a status word, empty if unchanged since last report.
     std::string observe(const char* scene,const char* level_path,bool (*digest)(const wchar_t*,char*));
-    void finish(const std::wstring& capture,bool normal,bool complete) const;
 };
 }

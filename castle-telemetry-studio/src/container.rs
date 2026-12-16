@@ -38,6 +38,23 @@ pub struct Container {
     pub clean: bool,
 }
 impl Container {
+    /// Hash the joined, compressed bytes through the open handle. This also
+    /// covers split recordings and avoids reopening a potentially renamed log.
+    pub(crate) fn recording_sha256(&mut self) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        ensure!(self.clean && self.lengths[2] == 0, "Expected a complete raw recording");
+        let mut left = self.recording_size().context("Invalid recording length")?;
+        let mut hash = Sha256::new();
+        let mut block = vec![0; CHUNK];
+        self.source.rewind()?;
+        while left > 0 {
+            let n = left.min(CHUNK as u64) as usize;
+            self.source.read_exact(&mut block[..n])?;
+            hash.update(&block[..n]);
+            left -= n as u64;
+        }
+        Ok(hash.finalize().into())
+    }
     /// Both the recorder and Studio put artwork after gameplay and RNG.
     /// Never truncate an unusual file with art interleaved between records.
     pub(crate) fn recording_size(&self) -> Option<u64> {

@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
 pub struct Report {
     pub scenes: usize,
     pub images: usize,

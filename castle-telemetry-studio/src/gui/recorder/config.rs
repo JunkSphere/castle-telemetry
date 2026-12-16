@@ -175,26 +175,30 @@ impl Draft {
 mod tests {
     use super::*;
     #[test]
-    fn exit_artwork_requires_fresh_opt_in_without_rewriting_legacy_settings() {
-        let key = "auto_artwork_on_exit";
+    fn legacy_artwork_keys_are_ignored_and_preserved_verbatim() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(NAME);
-        assert!(!Draft::new(None).unwrap().on(key));
-        for old in ["", "auto_artwork=0\r\n", "auto_artwork=1\r\n"] {
-            let original = format!("[telemetry]\r\n{old}enabled=1\r\ncustom=keep\r\n");
-            fs::write(&path, &original).unwrap();
-            let mut draft = Draft::new(Some(path.clone())).unwrap();
-            assert!(!draft.on(key) && !draft.dirty());
-            assert_eq!(draft.preview().unwrap(), original);
-            draft.values.insert(key.into(), "1".into());
-            draft.save(&path).unwrap();
-            assert!(Draft::new(Some(path.clone())).unwrap().on(key));
-            assert_eq!(draft.preview().unwrap(), format!("{original}{key}=1\r\n"));
+        let original = "[telemetry]\r\nauto_artwork=1\r\nenabled=1\r\nauto_artwork_on_exit=1\r\n";
+        fs::write(&path, original).unwrap();
+        let mut draft = Draft::new(Some(path.clone())).unwrap();
+        for key in ["auto_artwork", "auto_artwork_on_exit"] {
+            assert!(!DEFAULTS.contains_key(key));
+            assert!(!FIELDS.iter().any(|field| field.key == key));
+            assert!(!draft.values.contains_key(key));
             draft.reset_rule(key);
-            draft.save(&path).unwrap();
-            assert!(!draft.on(key));
-            assert_eq!(draft.preview().unwrap(), format!("{original}{key}=0\r\n"));
         }
+        assert!(!draft.dirty());
+        assert_eq!(draft.preview().unwrap(), original);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        draft.values.insert("enabled".into(), "0".into());
+        draft.save(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            original.replace("enabled=1", "enabled=0")
+        );
+        draft.reset();
+        draft.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
     #[test]
     fn disable_and_reenable_with_no_collateral_edits() {

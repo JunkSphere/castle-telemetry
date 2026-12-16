@@ -322,7 +322,7 @@ pub fn copy(
     let mut c = Container::open(input)?;
     let catalog = match assets::catalog(&mut c)? {
         Some(existing) => existing,
-        None if restore => crate::artwork::from_packs(&mut c, &mut progress)?.0,
+        None if restore => crate::artwork::cache::load(&mut c, input, &mut progress)?.0,
         None => anyhow::bail!("Open an artwork recording first"),
     };
     let mut packs = Vec::new();
