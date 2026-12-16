@@ -124,6 +124,29 @@ pub(super) fn mark_checkbox(ui: &egui::Ui, r: &egui::Response, moved: bool) {
     );
 }
 
+// Inline Inspect rows also need room for the comparison value and Graph.
+// Draw the return arrow ourselves so it works with every UI font.
+const RESET_WIDTH: f32 = 22.;
+
+fn inline_reset(ui: &mut egui::Ui, changed: bool, hint: &str) -> bool {
+    if !changed {
+        return false;
+    }
+    let response = ui.add_sized([RESET_WIDTH, 18.], egui::Button::new("").small())
+        .on_hover_text(hint);
+    let center = response.rect.center();
+    let point = |x, y| center + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.5, ui.visuals().text_color());
+    ui.painter().add(egui::Shape::line(vec![
+        point(-2., -5.), point(-5., -2.), point(-2., 1.),
+    ], stroke));
+    ui.painter().add(egui::Shape::line(vec![
+        point(-5., -2.), point(2., -2.), point(4., 0.),
+        point(4., 2.), point(2., 4.), point(-2., 4.),
+    ], stroke));
+    response.clicked()
+}
+
 fn pin_field(
     ui: &mut egui::Ui, field: &Field, pins: &mut BTreeSet<Field>, nav: &mut CheckRows,
 ) -> bool {
@@ -133,7 +156,7 @@ fn pin_field(
     let toggle = if ui.layout().main_dir == egui::Direction::LeftToRight {
         // A short pin can share its row with the graph button and its value.
         let mut toggle = ui.checkbox(&mut enabled, text);
-        if defaults::compact(ui, enabled != default, "Restore this field’s pin") {
+        if inline_reset(ui, enabled != default, "Restore this field’s default pin setting") {
             enabled = default;
             toggle.mark_changed();
         }
@@ -471,7 +494,7 @@ impl App {
                     .changed();
             });
             let default = defaults::settings().by_slot;
-            if defaults::compact(ui, self.settings.by_slot != default, "Restore follow mode") {
+            if inline_reset(ui, self.settings.by_slot != default, "Restore the default follow mode") {
                 self.settings.by_slot = default;
                 changed = true;
             }
@@ -731,7 +754,7 @@ impl App {
             scroll.show(ui, |ui| {
                 let mut nav = CheckRows::default();
                 let mut group = "";
-                let reset_space = defaults::compact_space(ui);
+                let reset_space = RESET_WIDTH + ui.spacing().item_spacing.x;
                 for field in &self.attribute_list {
                     if !self.inspect_pin_filter.includes(field) || !field.matches_search(&query) {
                         continue;

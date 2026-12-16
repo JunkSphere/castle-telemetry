@@ -2,6 +2,18 @@
 from pathlib import Path
 import hashlib,json,re,struct,sys,zipfile
 
+# First-install only. Existing updater clients must never install a loader
+# into the game directory, or overwrite a loader from a different plugin.
+LOADER_SHA256 = "d3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab"
+OPTIONAL = {"cc-plugins/dinput8.dll", "cc-plugins/README.txt"}
+
+def verify_optional(z, entry):
+    if entry.filename.endswith(".dll"):
+        if entry.file_size != 7168 or hashlib.sha256(z.read(entry)).hexdigest() != LOADER_SHA256:
+            raise ValueError("Unexpected cc-plugins loader")
+    elif entry.file_size > 4096 or z.read(entry) != (Path(__file__).parent / entry.filename).read_bytes():
+        raise ValueError("Unexpected loader instructions")
+
 def read_pack(f):
     f.seek(-12,2)
     n,magic=struct.unpack('<I8s',f.read(12))
@@ -24,10 +36,15 @@ def write_index(archive,version):
                   f'plugins/castle-telemetry-art-v{version}.exe':'helper',
                   f'plugins/castle-telemetry-v{version}.dll':'dll','NOTICES.txt':'notices'}
         keys=set()
+        optional=set(OPTIONAL)
         for e in z.infolist():
             if e.compress_type!=8 or e.flag_bits&1:
                 raise ValueError('Use unencrypted ZIP Deflate entries')
             name=e.filename
+            if name in optional:
+                verify_optional(z, e)
+                optional.remove(name)
+                continue
             kind=expected.pop(name,None)
             if kind is None:
                 if not re.fullmatch(r'resource_packs/castle-[A-Za-z0-9_.-]+\.cctpack',name):
@@ -49,7 +66,7 @@ def write_index(archive,version):
                     keys.add(meta['key'])
                     item['pack']=meta
             output['files'].append(item)
-        if expected or 'vanilla' not in keys:raise ValueError('Incomplete player archive')
+        if expected or optional or 'vanilla' not in keys:raise ValueError('Incomplete player archive')
     target.write_text(json.dumps(output,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     print(f'Upload {archive.name} and {target.name} together on v{version}.')
     return target
