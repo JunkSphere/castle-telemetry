@@ -23,6 +23,7 @@ mod inspect;
 mod label_options;
 mod labels;
 mod list_focus;
+mod dropdown;
 mod live;
 mod logo;
 mod overlays;
@@ -1334,6 +1335,7 @@ impl App {
             egui::ComboBox::from_id_salt("context")
                 .selected_text(format!("{title} {}", self.context)).width(123.)
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     ui.set_min_width(260.);
                     ui.strong("Gameplay contexts");
                     if playable==0{ui.weak("No world snapshots. Showing all contexts.");}
@@ -1343,16 +1345,22 @@ impl App {
                         let text=if d.levels.len()==1 && d.levels.contains("pause") {
                             format!("Pause menu {id} · {} frames", d.snapshots)
                         } else if levels.is_empty(){format!("Context {id} · {} snapshots",d.snapshots)}else{format!("Context {id} · {levels}")};
-                        ui.selectable_value(&mut self.context,id,text).on_hover_text(format!("{} snapshots · {} ticks with entities",d.snapshots,d.entity_ticks));
+                        let active = self.context == id;
+                        let row = ui.selectable_label(active, text)
+                            .on_hover_text(format!("{} snapshots · {} ticks with entities", d.snapshots, d.entity_ticks));
+                        if nav.activate(ui, &row, active) {
+                            self.context = id;
+                            ui.close();
+                        }
                     }
                     if aux>0 && playable>0 {
                         ui.separator();
-                        if ui.checkbox(&mut self.show_auxiliary,format!("Show {aux} auxiliary contexts")).changed()
+                        if nav.checkbox(ui, &mut self.show_auxiliary,format!("Show {aux} auxiliary contexts")).changed()
                            && !self.show_auxiliary && !is_world(self.context){self.context=info.preferred_context();}
                     }
                     if self.show_auxiliary || playable==0 {
                         for &id in &info.contexts {
-                            if !is_world(id){ui.selectable_value(&mut self.context,id,format!("Auxiliary {id} · no world snapshots"));}
+                            if !is_world(id){nav.select_value(ui, &mut self.context,id,format!("Auxiliary {id} · no world snapshots"));}
                         }
                     }
                 }).response.on_hover_text("A context is one ActionScript runtime and root lifetime. It can span several scenes. Auxiliary contexts have no world snapshots.");
@@ -1376,11 +1384,9 @@ impl App {
             egui::ComboBox::from_id_salt("speed")
                 .selected_text(format!("{}×", self.speed))
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     for speed in [0.25, 0.5, 1., 2., 4., 8.] {
-                        if ui
-                            .selectable_value(&mut self.speed, speed, format!("{speed}×"))
-                            .changed()
-                        {
+                        if nav.select_value(ui, &mut self.speed, speed, format!("{speed}×")) {
                             self.play_at = Instant::now();
                             self.play_cursor = self.cursor;
                         }
@@ -1500,24 +1506,19 @@ impl App {
             egui::ComboBox::from_id_salt("scene_visit")
                 .selected_text(format!("Scene visit {} / {}", visit + 1, self.scenes.len()))
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     for (i, s) in self.scenes.iter().enumerate() {
                         let name = if s.name.is_empty() {
                             "Unknown scene"
                         } else {
                             &s.name
                         };
-                        if ui
-                            .selectable_label(
-                                i == visit,
-                                format!(
-                                    "{} · {} · tick {}",
-                                    i + 1,
-                                    name,
-                                    info.ticks[self.indices[s.start]].tick
-                                ),
-                            )
-                            .clicked()
-                        {
+                        let row = ui.selectable_label(
+                            i == visit,
+                            format!("{} · {} · tick {}", i + 1, name, info.ticks[self.indices[s.start]].tick),
+                        );
+                        if nav.activate(ui, &row, i == visit) {
+                            ui.close();
                             self.cursor = s.start;
                             self.playing = false;
                         }
@@ -3869,6 +3870,49 @@ mod tests {
         press(&mut app, ArrowUp, 1);
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+    }
+
+    #[test]
+    fn playback_speed_dropdown_owns_arrows_until_enter_or_escape() {
+        use egui::Key::{ArrowDown, ArrowUp, Enter, Escape};
+        let (ctx, mut app) = fixture();
+        app.settings.ui.timeline = true;
+        app.world.open = false;
+        app.tab = 1;
+        app.speed = 1.;
+        app.play_cursor = 1;
+        let click_label = |app: &mut App, label: &str| {
+            frame(&ctx, app, vec![]);
+            let out = frame(&ctx, app, vec![]);
+            click(&ctx, app, label_pos(&out, label));
+            frame(&ctx, app, vec![]);
+        };
+        let press = |app: &mut App, key| {
+            let events = [true, false].map(|pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+            });
+            frame(&ctx, app, events.into());
+            frame(&ctx, app, vec![]);
+        };
+        click_label(&mut app, "E2  #2");
+        let actor = Some(Identity::Tracked { context: 10, uid: 2 });
+        assert_eq!(app.selected, actor);
+        click_label(&mut app, "1×");
+        assert!(egui::Popup::is_any_open(&ctx));
+        press(&mut app, ArrowDown);
+        assert_eq!(app.selected, actor);
+        assert_eq!((app.speed, app.play_cursor), (1., 1));
+        press(&mut app, Enter);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!((app.speed, app.play_cursor), (2., app.cursor));
+
+        click_label(&mut app, "2×");
+        assert!(egui::Popup::is_any_open(&ctx));
+        press(&mut app, ArrowUp);
+        press(&mut app, Escape);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!(app.speed, 2.);
+        assert_eq!(app.selected, actor);
     }
 
     #[test]

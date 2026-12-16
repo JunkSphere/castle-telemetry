@@ -1131,10 +1131,14 @@ impl App {
                         )
                         .width(190.)
                         .show_ui(ui, |ui| {
+                            let mut nav = dropdown::Cursor::new(ui);
                             for (name, src) in script::PRESETS {
-                                if ui.selectable_label(g.src == src, name).clicked() {
+                                let selected = g.src == src;
+                                let row = ui.selectable_label(selected, name);
+                                if nav.activate(ui, &row, selected) {
                                     g.src = src.into();
                                     launch = true;
+                                    ui.close();
                                 }
                             }
                         });
@@ -1165,6 +1169,7 @@ impl App {
                             .hint_text("Search health, magic, wander…"),
                     );
                     ui.menu_button("Choose field", |ui| {
+                        let mut nav = dropdown::Cursor::new(ui);
                         egui::ScrollArea::vertical()
                             .max_height(270.)
                             .show(ui, |ui| {
@@ -1174,23 +1179,22 @@ impl App {
                                     }
                                     let token = field_token(field);
                                     ui.horizontal(|ui| {
-                                        if ui.small_button("Players").clicked() {
-                                            g.src = format!("on players\nplot value = {token}");
-                                            ui.close();
-                                            launch = true;
+                                        for (label, prefix) in [
+                                            ("Players", "on players\nplot value = "),
+                                            ("Enemies", "on enemies\nplot value = "),
+                                        ] {
+                                            let selected = g.src.strip_prefix(prefix) == Some(token.as_str());
+                                            let button = ui.small_button(label);
+                                            if nav.activate(ui, &button, selected) {
+                                                g.src = format!("{prefix}{token}");
+                                                ui.close();
+                                                launch = true;
+                                            }
                                         }
-                                        if ui.small_button("Enemies").clicked() {
-                                            g.src = format!("on enemies\nplot value = {token}");
-                                            ui.close();
-                                            launch = true;
-                                        }
-                                        if ui
+                                        let copy = ui
                                             .small_button("Copy")
-                                            .on_hover_text(
-                                                "Copy field name for use in an expression",
-                                            )
-                                            .clicked()
-                                        {
+                                            .on_hover_text("Copy field name for use in an expression");
+                                        if nav.activate(ui, &copy, false) {
                                             ui.ctx().copy_text(token.clone());
                                             ui.close();
                                         }
