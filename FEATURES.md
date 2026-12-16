@@ -1,4 +1,4 @@
-# Castle Telemetry 0.8.0 features
+# Castle Telemetry 0.8.1 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,14 +16,14 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
-## What changed in 0.8.0
+## What changed in 0.8.1
 
-- Studio prepares upcoming frames and audio in the background. Hover over **Dropped frames** to investigate skips.
-- Analysis reports share your selected range. Graphs and custom scripts refresh after a range change.
-- Filter lists by checkbox state, move with the arrow keys and hide level-start name tags independently.
-- Set the part size in MB when sharing, or preview pack artwork locally when only `main.pak` differs.
+- Start Studio with OpenGL and retry automatically with Direct3D 12 if graphics initialisation fails on Windows.
+- Check regular and playback pack availability together and preview artwork after edits to one or more PAK files.
+- Restore colours from the selected preset, update the taskbar icon and open Overlays on Camera bounds.
+- Use the optional cc-plugins loader for first-time recording installations.
 
-See the [0.8.0 changelog](CHANGELOG.md#080) for details and earlier versions.
+See the [0.8.1 changelog](CHANGELOG.md#081-unreleased) for fixes and earlier versions.
 
 ## Recordings and tabs
 
@@ -93,9 +93,9 @@ After a normal exit, the helper processes only successfully completed recordings
 3. If no installed set matches, choose the game’s `data` folder for that run and select **Check PAK hashes**. Review any files matched only by name, especially for older logs.
 4. Choose **Use this folder and build copy** to save a separate file. Studio can link matching resources and include missing artwork. It blocks a copy when a recorded hash conflicts or a required file with a recorded hash is absent.
 
-If a single pack set matches every recorded hash except `main.pak`, **Use pack artwork anyway** offers a local **Art preview**. A killbind or other script edit can change a file’s hash. Studio cannot tell whether its artwork also changed. It keeps the preview separate from verified artwork, excludes substitute scripts and leaves preview art out of exports. Automatic caching on game exit still requires matching hashes.
+**Use pack artwork anyway** offers a local **Art preview** when recorded PAKs differ. A killbind in `main.pak` and item restocks in `map.pak` can both change hashes. Studio lists every differing PAK and asks before substituting artwork. Preview art stays out of exports and substitute scripts stay out of analysis. Studio still requires matching hashes for automatic caching on game exit.
 
-**Resource packs** lists installed packs and shows what the current recording uses. Modders can choose **Build resource pack from data folder** to make a local pack. **File → Embed artwork** accepts existing JSON artwork manifests.
+**Resource packs** lists regular and playback availability side by side for each mod. Hover over a row to see both paths. Modders can choose **Build resource pack from data folder** to make a local pack. **File → Embed artwork** accepts existing JSON artwork manifests.
 
 ## Art library
 
@@ -202,13 +202,13 @@ A recording can include player names, text and scripts. Review what you are send
 
 ## Settings and storage
 
-Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
 
-**Randomise colours** creates a palette. Leave **Intelligent randomise** ticked to check text contrast against panels, windows and timeline fills. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
+**Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
 
 Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio settings changes, including colour and shortcut edits. The history lasts until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 
-- **Appearance** controls the theme, individual colours, UI scale, compact spacing, panel visibility and Art library width. A swatch’s **Default** uses the underlying Dark or Light theme.
+- **Appearance** controls the theme, individual colours, UI scale, compact spacing, panel visibility and Art library width. A swatch’s **Default** uses the selected preset.
 - **Show Studio in Windows Search** under **Settings → Shortcuts** adds a Start menu shortcut for your Windows account. The built-in updater points it to the new executable after installation.
 - **Shortcuts** lets you reassign controls and bind individual display options.
 - **Sharing** exports and imports Studio settings as a JSON profile. Profiles can include pinned fields, filters, overlays, colours and shortcuts. Recordings, artwork and the recorder INI stay separate.
@@ -221,7 +221,7 @@ Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio s
 
 In **Check for updates**, the Studio and Castle Crashers startup checks are independent and both are off by default. Open Studio 0.7.9 or later once with **Check when Castle Crashers starts** ticked to register its location. The helper can check while Studio is closed or recording is disabled.
 
-With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. If the helper can’t verify Studio or open it, use **Check for updates** manually.
+With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. The 0.8.1 helper uses Windows Explorer to open Studio separately from the Steam game session. If it cannot verify Studio or reach the desktop, use **Check for updates** in Studio.
 
 **Update game plugins** is ticked by default. Studio looks for an installed recorder DLL and matching helper. If needed, use **Choose folder…** to select `CastleCrashers` or its `plugins` folder. Untick **Update game plugins** to update only the Studio folder and keep the saved path.
 

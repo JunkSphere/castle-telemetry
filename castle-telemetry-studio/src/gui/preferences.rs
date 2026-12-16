@@ -14,8 +14,6 @@ fn base_visuals(light: bool) -> egui::Visuals {
 fn base_colours(light: bool) -> Swatches {
     let v = base_visuals(light);
     let rgb = |c: Color32| [c.r(), c.g(), c.b()];
-    // The canvas and timeline are painted directly. Timeline text and the
-    // playhead stay white in both themes, so both tracks need a dark fill.
     let [canvas, grid, plot, inactive] = if light {
         [[239, 244, 250], [204, 215, 226], [37, 92, 135], [75, 89, 106]]
     } else {
@@ -414,20 +412,7 @@ impl App {
             ctx.set_zoom_factor(u.zoom)
         }
         self.prefs.applied = Some(palette);
-        let mut v = base_visuals(u.light);
-        if u.custom {
-            v.panel_fill = rgb(u.panel);
-            v.window_fill = rgb(u.window);
-            v.extreme_bg_color = rgb(u.window).gamma_multiply(0.84);
-            v.override_text_color = Some(rgb(u.text));
-            v.hyperlink_color = rgb(u.accent);
-            v.selection.bg_fill = rgb(u.accent).gamma_multiply(0.42);
-            v.selection.stroke.color = rgb(u.accent);
-            v.widgets.hovered.bg_stroke.color = rgb(u.accent);
-            v.widgets.active.fg_stroke.color = rgb(u.accent);
-            v.widgets.inactive.weak_bg_fill = rgb(u.panel).lerp_to_gamma(rgb(u.text), 0.09);
-            v.widgets.open.weak_bg_fill = rgb(u.accent).gamma_multiply(0.36);
-        }
+        let v = u.visuals();
         self.home_icon.refresh(ctx, v.hyperlink_color, v.panel_fill);
         ctx.set_visuals(v);
         ctx.global_style_mut(|style| {
@@ -641,13 +626,12 @@ impl App {
             ui.separator();
             ui.horizontal_wrapped(|ui|{
                 self.prefs.history.button(ui, !self.updates.working());
-                if ui.button("Save and close").clicked(){save=true;}
                 if ui.button("Recording settings (INI)…").on_hover_text("Edit what the game plugin records.").clicked(){
                     self.prefs.open=false;
                     self.prefs.listen=None;
                     self.open_recorder();
                 }
-                if !self.prefs.notice.is_empty(){ui.label(&self.prefs.notice);}else{ui.weak("Changes apply immediately and persist when Studio closes.");}
+                if !self.prefs.notice.is_empty(){ui.label(&self.prefs.notice);}else{ui.weak("Changes apply immediately and save when you close Settings.");}
             });
         });
         if !open || save || !self.prefs.open {
@@ -1282,7 +1266,7 @@ mod tests {
         app.prefs.tab = 2;
         app.prefs.open = true;
         app.prefs.pending = Some(PendingProfile::Defaults);
-        let _ = ctx.run_ui(egui::RawInput {
+        ctx.run_ui(egui::RawInput {
             focused: true,
             events: vec![egui::Event::Key {
                 key: egui::Key::Escape, pressed: true, physical_key: None, repeat: false,
@@ -1292,7 +1276,7 @@ mod tests {
         }, |ui| {
             app.shortcuts(ui.ctx());
             app.preferences(ui.ctx());
-        });
+        }).textures_delta.clear();
         assert!(!app.prefs.open);
         assert!(app.prefs.pending.is_none());
         assert_eq!(app.settings.ui.zoom, 1.25);
@@ -1317,10 +1301,10 @@ mod tests {
             },
             egui::Event::Text("s".into()),
         ];
-        let _ = ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| {
+        ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| {
             app.shortcuts(ui.ctx());
             assert!(ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(text) if text == "s"))));
-        });
+        }).textures_delta.clear();
         assert!(app.prefs.listen.is_none());
         assert_eq!(app.settings.ui.bindings, previous);
     }
@@ -1339,24 +1323,59 @@ mod tests {
         assert!(contrast([119; 3], [255; 3]) < 4.5);
         let mut layout: Layout = serde_json::from_str("{}").unwrap();
         assert!(layout.intelligent_randomise);
+        let bytes = |c: Color32| [c.r(), c.g(), c.b()];
         for light in [false, true] {
             layout.base(light);
+            let origin = layout.clone();
+            let mut dark_text = false;
+            let mut light_text = false;
             for hue in 0_u8..=255 {
                 for tint in [0, 128, 255] {
-                    layout.randomise_colours([[hue, hue.wrapping_mul(17), tint]; 8]);
+                    let mut samples = [[hue, hue.wrapping_mul(17), tint]; 8];
+                    samples[1][0] = tint;
+                    layout.randomise_colours(samples);
                     assert!(layout.custom && layout.light == light);
+                    let v = layout.visuals();
+                    let dark = dark_ink(&[layout.panel, layout.window]);
+                    assert_eq!(dark, !v.dark_mode);
+                    assert_eq!(v.override_text_color, Some(rgb(layout.text)));
+                    assert_ne!(layout.text, [255; 3]);
+                    dark_text |= dark && contrast(layout.text, [255; 3]) >= 4.5;
+                    light_text |= !dark && contrast(layout.text, [0; 3]) >= 4.5;
                     for bg in [layout.panel, layout.window] {
-                        assert!(contrast(layout.text, bg) >= 4.5);
-                        assert!(contrast(layout.accent, bg) >= 4.5);
+                        for fg in [layout.text, layout.accent, bytes(v.warn_fg_color), bytes(v.error_fg_color)] {
+                            assert!(contrast(fg, bg) >= 4.5);
+                        }
                     }
-                    for track in [layout.plot, layout.inactive] {
-                        assert!(contrast([255; 3], track) >= 4.5);
+                    assert!(contrast(layout.text, bytes(v.selection.bg_fill)) >= 4.5);
+                    for state in [v.widgets.inactive, v.widgets.hovered, v.widgets.active, v.widgets.open] {
+                        for bg in [state.bg_fill, state.weak_bg_fill] {
+                            assert!(contrast(layout.text, bytes(bg)) >= 4.5);
+                            assert!(contrast(bytes(state.fg_stroke.color), bytes(bg)) >= 4.5);
+                        }
+                    }
+                    for (track, ink) in layout.timeline_colours() {
+                        assert!(contrast(bytes(ink), bytes(track)) >= 4.5);
                     }
                     assert_ne!(layout.canvas, layout.grid);
                     assert_ne!(layout.plot, layout.inactive);
                 }
             }
+            assert!(dark_text && light_text);
+            layout.edit_colours(layout.preset_colours().1);
+            assert_eq!(layout, origin);
         }
+    }
+
+    #[test]
+    fn timeline_labels_follow_each_track_independently() {
+        let mut layout = Layout::default();
+        layout.plot = [255; 3];
+        layout.inactive = [0; 3];
+        layout.text = [123; 3];
+        let [(_, first), (_, second)] = layout.timeline_colours();
+        assert_eq!(first, Color32::BLACK);
+        assert_ne!(second, Color32::BLACK);
     }
 
     #[test]
@@ -1458,6 +1477,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Sage", true, [0xe0efe0, 0xf6fcf4, 0x1b372d, 0x16664d, 0xeff6ec, 0xbed4bf, 0x20614e, 0x415b50]),
     Scheme("Lilac", true, [0xe9e3fb, 0xf9f7ff, 0x2f2050, 0x6137a7, 0xf4f0ff, 0xd0c4e7, 0x584197, 0x504a6c]),
     Scheme("Peach", true, [0xffe6d6, 0xfff6ee, 0x472016, 0x8a3921, 0xfff0e7, 0xe2c2b1, 0x984528, 0x68463c]),
+    Scheme("Afterglow", false, [0x332734, 0x473748, 0xfaecfc, 0xff8079, 0x221923, 0x4a3c4c, 0xc55049, 0x564357]),
 ];
 fn colours(n: u32) -> [u8; 3] {
     [(n >> 16) as u8, (n >> 8) as u8, n as u8]
@@ -1483,48 +1503,123 @@ fn random_swatches() -> Swatches {
     std::array::from_fn(|i| colours(random.hash_one(i) as u32))
 }
 
-fn readable_palette(light: bool, seed: [u8; 3]) -> Swatches {
-    // Use one hue for the surfaces and a related or contrasting hue for highlights.
-    // egui's HSV value is linear. Keep both surfaces consistently light or dark.
+// Pick the direction that gives the better worst-case contrast across the
+// actual surfaces. This is independent of the preset used for Default.
+fn dark_ink(surfaces: &[[u8; 3]]) -> bool {
+    let worst = |ink| surfaces.iter().map(|&bg| contrast(ink, bg)).fold(f64::INFINITY, f64::min);
+    worst([0; 3]) >= worst([255; 3])
+}
+
+fn readable_ink(tint: [u8; 3], surfaces: &[[u8; 3]]) -> [u8; 3] {
+    let end = if dark_ink(surfaces) { 0_u16 } else { 255 };
+    for step in 0..32 {
+        let ink = tint.map(|c| ((u16::from(c) * (32 - step) + end * step) / 32) as u8);
+        if surfaces.iter().all(|&bg| contrast(ink, bg) >= 4.5) {
+            return ink;
+        }
+    }
+    [end as u8; 3]
+}
+
+fn readable_palette(samples: Swatches) -> Swatches {
+    // Randomise surface brightness separately from hue. Starting with a dark
+    // preset must still allow a light palette and dark, coloured lettering.
     let unit = |n: u8| f32::from(n) / 255.;
-    let [hue, offset, tint] = seed.map(unit);
+    let [hue, offset, tint] = samples[0].map(unit);
+    let [tone, depth, saturation] = samples[1].map(unit);
     let highlight = (hue + 0.09 + 0.82 * offset).fract();
     let hsv = |h, s, v| egui::ecolor::Hsva::new(h, s, v, 1.).to_srgb();
-    let (panel, window, text, accent, canvas, grid) = if light {
-        let s = 0.08 + 0.22 * tint;
+    let (panel, window, canvas, grid) = if tone >= 0.5 {
+        let s = 0.08 + 0.29 * tint;
         (
-            hsv(hue, s, 0.86), hsv(hue, s * 0.5, 1.),
-            hsv(hue, 0.54, 0.036), hsv(highlight, 0.93, 0.38),
+            hsv(hue, s, 0.76 + 0.16 * depth), hsv(hue, s * 0.5, 1.),
             hsv(hue, s * 0.65, 0.94), hsv(hue, s, 0.69),
         )
     } else {
         let s = 0.35 + 0.55 * tint;
         (
-            hsv(hue, s, 0.035), hsv(hue, s, 0.067),
-            hsv(hue, 0.14, 0.98), hsv(highlight, 0.88, 1.),
+            hsv(hue, s, 0.015 + 0.034 * depth), hsv(hue, s, 0.052 + 0.039 * depth),
             hsv(hue, s, 0.017), hsv(hue, s * 0.9, 0.073),
         )
     };
-    // Move only the foreground towards black or white until both backgrounds
-    // pass. Timeline text is always white, so adjust the two fills instead.
-    let adjust = |rgb: [u8; 3], backgrounds: &[[u8; 3]], end: u8| {
-        for step in 0..32 {
-            let mix = rgb.map(|c| ((u16::from(c) * (32 - step) + u16::from(end) * step) / 32) as u8);
-            if backgrounds.iter().all(|&bg| contrast(mix, bg) >= 4.5) {
-                return mix;
-            }
-        }
-        [end; 3]
+    let surfaces = [panel, window];
+    let (text, accent, plot, inactive) = if dark_ink(&surfaces) {
+        (
+            hsv(hue, 0.48 + 0.48 * saturation, 0.025 + 0.095 * depth),
+            hsv(highlight, 0.93, 0.33),
+            hsv(highlight, 0.66, 0.90), hsv(hue, 0.32, 0.69),
+        )
+    } else {
+        (
+            hsv(hue, 0.12 + 0.48 * saturation, 0.96),
+            hsv(highlight, 0.88, 1.),
+            hsv(highlight, 0.88, 0.35), hsv(hue, 0.42, 0.095),
+        )
     };
-    let ink = |rgb| adjust(rgb, &[panel, window], if light { 0 } else { 255 });
-    let track = |rgb| adjust(rgb, &[[255; 3]], 0);
     [
-        panel, window, ink(text), ink(accent), canvas, grid,
-        track(hsv(highlight, 0.88, 0.55)), track(hsv(hue, 0.42, 0.095)),
+        panel, window, readable_ink(text, &surfaces), readable_ink(accent, &surfaces),
+        canvas, grid, plot, inactive,
     ]
 }
 
 impl Layout {
+    pub(super) fn timeline_colours(&self) -> [(Color32, Color32); 2] {
+        [self.plot, self.inactive].map(|fill| {
+            let ink = if contrast(self.text, fill) >= 4.5 {
+                self.text
+            } else if dark_ink(&[fill]) {
+                [0; 3]
+            } else {
+                [255; 3]
+            };
+            (rgb(fill), rgb(ink))
+        })
+    }
+
+    fn visuals(&self) -> egui::Visuals {
+        if !self.custom {
+            return base_visuals(self.light);
+        }
+        let surfaces = [self.panel, self.window];
+        let mut v = base_visuals(dark_ink(&surfaces));
+        let text = rgb(self.text);
+        let accent = rgb(self.accent);
+        v.panel_fill = rgb(self.panel);
+        v.window_fill = rgb(self.window);
+        v.extreme_bg_color = v.window_fill;
+        v.override_text_color = Some(text);
+        v.hyperlink_color = accent;
+        v.warn_fg_color = rgb(readable_ink([255, 181, 32], &surfaces));
+        v.error_fg_color = rgb(readable_ink([255, 86, 86], &surfaces));
+
+        // Opaque fills give the same contrast on a panel, window or popup.
+        // Keep the user's text colour and limit the amount of highlighting.
+        let fill = |tint, amount: f32| {
+            for step in (1..=16).rev() {
+                let c = rgb(self.panel).lerp_to_gamma(tint, amount * step as f32 / 16.);
+                if contrast(self.text, [c.r(), c.g(), c.b()]) >= 4.5 {
+                    return c;
+                }
+            }
+            rgb(self.panel)
+        };
+        v.selection.bg_fill = fill(accent, 0.42);
+        v.selection.stroke.color = text;
+        v.widgets.noninteractive.fg_stroke.color = text;
+        v.widgets.hovered.bg_stroke.color = accent;
+        for (widget, background) in [
+            (&mut v.widgets.inactive, fill(text, 0.09)),
+            (&mut v.widgets.hovered, fill(accent, 0.22)),
+            (&mut v.widgets.active, fill(accent, 0.32)),
+            (&mut v.widgets.open, fill(accent, 0.36)),
+        ] {
+            widget.weak_bg_fill = background;
+            widget.bg_fill = background;
+            widget.fg_stroke.color = text;
+        }
+        v
+    }
+
     fn swatches(&self) -> Swatches {
         [
             self.panel, self.window, self.text, self.accent,
@@ -1629,7 +1724,7 @@ impl Layout {
     }
     fn randomise_colours(&mut self, samples: Swatches) {
         let palette = if self.intelligent_randomise {
-            readable_palette(self.light, samples[0])
+            readable_palette(samples)
         } else {
             samples
         };
@@ -1675,7 +1770,7 @@ impl Layout {
                 self.edit_colours(base);
             }
             if ui.button("Randomise colours")
-                .on_hover_text("Generate a new custom palette for the current theme.")
+                .on_hover_text("Generate a new palette. Reset colours returns to the original preset.")
                 .clicked()
             {
                 self.randomise_colours(random_swatches());
@@ -1684,7 +1779,7 @@ impl Layout {
             reset::checkbox(
                 ui, &mut self.intelligent_randomise,
                 reset::settings().ui.intelligent_randomise, "Intelligent randomise",
-            ).on_hover_text("Coordinate colours and keep text, accents and timeline labels readable. Untick to randomise every colour freely.");
+            ).on_hover_text("Try light and dark palettes with contrasting text, buttons and timeline labels. Untick to randomise every colour freely.");
         });
     }
 
@@ -1741,6 +1836,17 @@ impl Layout {
         }
     }
 }
+#[test]
+fn afterglow_keeps_coral_and_lilac_legible_on_both_purples() {
+    let mut layout = Layout::default();
+    layout.scheme(SCHEMES.iter().find(|s| s.0 == "Afterglow").unwrap());
+    assert_eq!(layout.accent, [255, 128, 121]);
+    for bg in [layout.panel, layout.window] {
+        assert!(contrast(layout.text, bg) >= 4.5);
+        assert!(contrast(layout.accent, bg) >= 4.5);
+    }
+}
+
 #[test]
 fn schemes_retain_controls() {
     let mut u = Layout::default();
@@ -1806,7 +1912,7 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
 
 #[test]
 fn inline_panel_default_preserves_other_swatches_and_profile() {
-    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.)] {
+    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.)] {
         let mut settings = Settings::default();
         let u = &mut settings.ui;
         if let Some(s) = SCHEMES.iter().find(|s| s.0 == name) {

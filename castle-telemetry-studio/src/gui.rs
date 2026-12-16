@@ -1431,26 +1431,17 @@ impl App {
         let (bar, painter) =
             ui.allocate_painter(Vec2::new(track.width(), 26.), egui::Sense::click());
         let n = self.indices.len();
+        let tracks = self.settings.ui.timeline_colours();
         for (i, scene) in self.scenes.iter().enumerate() {
+            let (fill, ink) = tracks[i % 2];
             let x = scene_edge(track, scene.start, n);
             let right = scene_edge(track, scene.end, n);
             let r = Rect::from_min_max(
                 Pos2::new(x, bar.rect.top()),
                 Pos2::new(right, bar.rect.bottom()),
             );
-            painter.rect_filled(
-                r,
-                0,
-                if i % 2 == 0 {
-                    preferences::rgb(self.settings.ui.plot)
-                } else {
-                    preferences::rgb(self.settings.ui.inactive)
-                },
-            );
-            painter.line_segment(
-                [r.left_top(), r.left_bottom()],
-                Stroke::new(1., Color32::LIGHT_BLUE),
-            );
+            painter.rect_filled(r, 0, fill);
+            painter.line_segment([r.left_top(), r.left_bottom()], Stroke::new(1., ink));
             let name = if scene.name.is_empty() {
                 "Unknown scene"
             } else {
@@ -1462,7 +1453,7 @@ impl App {
                     Align2::LEFT_CENTER,
                     name,
                     FontId::proportional(12.),
-                    Color32::WHITE,
+                    ink,
                 );
             }
             if bar.hover_pos().is_some_and(|p| r.contains(p)) {
@@ -1480,13 +1471,10 @@ impl App {
             }
         }
         let x = tick_center(track, self.cursor, n);
-        painter.line_segment(
-            [
-                Pos2::new(x, bar.rect.top()),
-                Pos2::new(x, bar.rect.bottom()),
-            ],
-            Stroke::new(2., Color32::WHITE),
-        );
+        // The playhead crosses both light and dark scenes.
+        let marker = [Pos2::new(x, bar.rect.top()), Pos2::new(x, bar.rect.bottom())];
+        painter.line_segment(marker, Stroke::new(4., Color32::BLACK));
+        painter.line_segment(marker, Stroke::new(2., Color32::WHITE));
         ui.horizontal_wrapped(|ui| {
             let visit = self
                 .scenes
@@ -1909,7 +1897,7 @@ impl App {
                     egui::RichText::new(
                         "Camera not recorded or invalid for this tick. Showing world positions.",
                     )
-                    .color(Color32::YELLOW),
+                    .color(ui.visuals().warn_fg_color),
                 )
                 .truncate(),
             );
@@ -1927,7 +1915,7 @@ impl App {
             ui.add_visible(
                 !clean,
                 egui::Label::new(
-                    egui::RichText::new(&message).color(Color32::from_rgb(110, 222, 247)),
+                    egui::RichText::new(&message).color(ui.visuals().hyperlink_color),
                 )
                 .truncate(),
             )
@@ -2633,7 +2621,7 @@ impl App {
                     ui.weak("A context follows one ActionScript runtime and root movie. It can include several scenes. Auxiliary contexts contain no world snapshots and may retain timing or RNG evidence.");
                     if let Some(header)=info.metadata.iter().find(|m|m["event"]=="session"){
                         if header["paranoid"]==true{
-                            ui.colored_label(Color32::YELLOW,"Paranoid capture. Check private text and embedded scripts before sharing.");
+                            ui.colored_label(ui.visuals().warn_fg_color,"Paranoid capture. Check private text and embedded scripts before sharing.");
                         }
                         {
                             if let Some(cat)=info.assets.as_deref().filter(|c|!c.manifest.scripts.is_empty() || !c.manifest.script_gaps.is_empty()){
@@ -2642,7 +2630,7 @@ impl App {
                                     for (key,m) in &cat.manifest.scripts{
                                         ui.monospace(format!("{key}   {} tags   {} bytes   {}   {}",m.tags,m.bytes,m.evidence,m.scope.as_deref().unwrap_or("all action tags")));
                                     }
-                                    for line in &cat.manifest.script_gaps{ui.colored_label(Color32::YELLOW,line);}
+                                    for line in &cat.manifest.script_gaps{ui.colored_label(ui.visuals().warn_fg_color,line);}
                                 });
                             }else{ui.label("No script archive embedded. Use Auto artwork on the full recording with the matching data folder.");}
                         }
@@ -2673,7 +2661,7 @@ impl App {
                         ui.strong("Actor attributes");
                         ui.label(format!("{} recorded names · {} snapshots · up to {} fields on one actor",info.attributes.observed.len(),info.attributes.samples,info.attributes.max_per_actor));
                         if info.attributes.partial!=0{
-                            ui.colored_label(Color32::YELLOW,format!("{} partial snapshots · {}",info.attributes.partial,castle_telemetry_studio::attributes::issue_text(info.attributes.issues)));
+                            ui.colored_label(ui.visuals().warn_fg_color,format!("{} partial snapshots · {}",info.attributes.partial,castle_telemetry_studio::attributes::issue_text(info.attributes.issues)));
                         }else{ui.label("No partial attribute snapshots reported.");}
                     }else if info.counts.contains_key("entity"){
                         ui.weak("No dynamic attribute snapshots. Only fields present in this recording have values.");
@@ -2707,7 +2695,7 @@ impl App {
                         );
                     }
                     for warning in &info.warnings {
-                        ui.colored_label(Color32::YELLOW, warning);
+                        ui.colored_label(ui.visuals().warn_fg_color, warning);
                     }
                     ui.monospace(serde_json::to_string_pretty(&info.summary()).unwrap_or_default());
                     record_list(ui, "session-records", info.metadata.iter().enumerate(), &self.settings.hidden);
@@ -2918,9 +2906,9 @@ impl App {
                         ui.add(
                             egui::Label::new(egui::RichText::new(&self.status).color(
                                 if self.error {
-                                    Color32::LIGHT_RED
+                                    ui.visuals().error_fg_color
                                 } else {
-                                    Color32::GRAY
+                                    ui.visuals().text_color()
                                 },
                             ))
                             .truncate(),
@@ -3799,7 +3787,7 @@ mod tests {
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
         click(&ctx,&mut app,label_pos(&out,"Shortcuts"));
         let out=draw(&mut app);
-        let footer=label_pos(&out,"Save and close");
+        let footer=label_pos(&out,"Recording settings (INI)…");
         let id = egui::Id::unique("studio_preferences");
         let bounds = || ctx.memory(|m| m.area_rect(id)).expect("settings window");
         let before = bounds();
@@ -3814,10 +3802,13 @@ mod tests {
         frame(&ctx, &mut app, vec![pointer(end, false)]);
         let out = draw(&mut app);
         assert!(bounds().height() < before.height() - 40.);
-        assert!(label_pos(&out, "Save and close").y < footer.y - 40.);
+        assert!(label_pos(&out, "Recording settings (INI)…").y < footer.y - 40.);
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape,
-            egui::Shape::Text(t) if t.galley.text() == "Defaults"
+            egui::Shape::Text(t) if matches!(t.galley.text(), "Defaults" | "Save and close" | "Close settings")
         )));
+        let cross = Pos2::new(bounds().right() - 15., label_pos(&out, "Studio settings").y);
+        click(&ctx, &mut app, cross);
+        assert!(!app.prefs.open);
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
     }
     #[test]

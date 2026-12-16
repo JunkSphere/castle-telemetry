@@ -275,8 +275,9 @@ mod tests {
                     "", query, true, Scope::Artwork, &mut inspect::CheckRows::default(),
                 );
             });
-            let _ = draw(0.);
-            let out = draw(0.5);
+            draw(0.).textures_delta.clear();
+            let mut out = draw(0.5);
+            out.textures_delta.clear();
             let visible = |label: &str| out.shapes.iter().any(|s| {
                 matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label)
             });

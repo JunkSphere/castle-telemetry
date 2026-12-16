@@ -15,7 +15,7 @@ Open [Draft a new release](https://github.com/JunkSphere/castle-telemetry/releas
 
 | Asset | Used by |
 | --- | --- |
-| `castle-telemetry-windows.zip` | Players and Studio. Includes the two plugin files, Studio, four resource packs and notices. |
+| `castle-telemetry-windows.zip` | Players and Studio. Includes the two plugin files, Studio, the regular and playback packs, the optional cc-plugins loader and notices. |
 | `castle-telemetry-update.json` | Studio. Describes the contents, sizes, offsets and checksums of this exact ZIP. |
 
 GitHub also provides its own source archives. Players should use the [Windows download](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-windows.zip). Keep this link for future versions. Filenames inside the ZIP and the release tag carry the version.

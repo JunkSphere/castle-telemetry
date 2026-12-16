@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What’s new in 0.8.0](CHANGELOG.md#080)** · Studio prepares frames and audio ahead of playback. Analysis reports share your range, starting with the entire recording. You can also filter lists by checkbox state and preview artwork when only `main.pak` differs.
+**[0.8.1 development notes](CHANGELOG.md#081-unreleased)** · Studio can retry with Direct3D 12 when OpenGL fails, preview artwork after PAK edits and restore the colours of the preset you chose. The download above points to the latest stable release.
 
 ## Features
 
@@ -20,8 +20,10 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 ## Installation
 
+On Windows, Studio first tries OpenGL 2.0 or newer. If that fails during startup, it retries once using Direct3D 12. To skip OpenGL, start the Studio EXE with `--direct3d`. Recording works with Studio closed.
+
 1. Extract the Windows ZIP to a writable folder. Keep the included `resource_packs` folder beside Studio. It contains regular and playback packs for Vanilla and all eight supported mods.
-2. To record, close Castle Crashers. With **cc-plugins** installed, copy the recorder DLL and matching helper EXE from `plugins` into `CastleCrashers\plugins`. Keep the loader and other plugins in place. The recorder uses the helper for optional game startup update checks.
+2. To record, close Castle Crashers. If you already have `CastleCrashers\dinput8.dll`, keep it. Otherwise copy `cc-plugins\dinput8.dll` from the Windows ZIP next to `castle.exe`. Copy the matching recorder DLL and helper EXE from `plugins` into `CastleCrashers\plugins`. Replace the previous telemetry pair together and keep all other plugins. The helper handles startup update checks and optional artwork caching.
 3. Play and exit normally. Studio can stay closed. The recorder saves the original gameplay log in `CastleCrashers\telemetry-logs`. Caching artwork on exit is off by default.
 4. Open Studio and select **Open recording**. Choose the original `.cctlog`. Studio reuses cached artwork or asks if you want to prepare it.
 
@@ -31,7 +33,7 @@ The usual Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\
 
 In **Check for updates**, the Studio and Castle Crashers startup checks are independent and both are off by default. Open Studio 0.7.9 or later once with **Check when Castle Crashers starts** ticked to register its location. The helper can check while Studio is closed or recording is disabled.
 
-With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. If the helper can’t verify Studio or open it, use **Check for updates** manually.
+With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. The 0.8.1 helper uses Windows Explorer to open Studio separately from the Steam game session. If it cannot verify Studio or reach the desktop, use **Check for updates** in Studio.
 
 **Update game plugins** is ticked by default. Studio looks for an installed recorder DLL and matching helper. If needed, use **Choose folder…** to select `CastleCrashers` or its `plugins` folder. Untick **Update game plugins** to update only the Studio folder and keep the saved path. Review the files and download size. Installation requires a separate click on **Download and install**.
 
@@ -55,9 +57,9 @@ You can switch tabs while Studio indexes a recording or prepares its artwork.
 
 ### Missing artwork
 
-**If only `main.pak` differs**, Studio can offer **Use pack artwork anyway**. A script change can alter the entire file’s hash even when the pictures stay the same. Studio shows which pack matches the other recorded hashes. Its pictures could differ from your session.
+**If some PAKs differ**, Studio lists the changed files and can offer **Use pack artwork anyway**. For example, item restocks can change `map.pak` while a killbind changes `main.pak`. The pictures can differ from your session. Studio requires at least one matching recorded hash, a unique closest set of packs and a file for each recorded PAK. For missing files or an ambiguous match, check the original game folder.
 
-Choosing this option caches an **Art preview** locally for this recording and pack set. When you reopen the log, Studio prefers verified artwork and can reuse the preview if needed. The preview leaves the original recording unchanged. Studio excludes substitute MAIN scripts from the recording and leaves preview artwork out of exports. To share an exact copy, use **Check game files…** or **File → Auto artwork** with the matching game files.
+Choosing this option caches an **Art preview** locally for this recording and pack set. When you reopen the log, Studio prefers verified artwork and can reuse the preview if needed. The preview leaves the original recording unchanged. Studio excludes scripts from the changed PAKs, hides unverified level guides and leaves preview artwork out of exports. To share an exact copy, use **Check game files…** or **File → Auto artwork** with the matching game files.
 
 1. Choose **File → Auto artwork** to try your installed packs. If you already see **Check game files**, continue to the next step.
 2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.
@@ -111,9 +113,9 @@ At startup, choose **Create shortcut** or tick **Don’t ask again** to skip fut
 
 Drag the edge or corner of the settings window to resize it.
 
-Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
 
-**Randomise colours** creates a palette. Leave **Intelligent randomise** ticked to check text contrast against panels, windows and timeline fills. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
+**Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
 
 Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio settings changes, including colour and shortcut edits. The history lasts until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 
@@ -129,7 +131,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 
-## Resource packs in 0.8.0
+## Resource packs in 0.8.1
 
 Keep both Vanilla packs installed alongside the packs for your mod.
 
@@ -145,7 +147,7 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 | Troll Mod 5.1.2 | Additional artwork, 62 sound effects, 33 music tracks, 145 level fingerprints and MAIN reference data |
 | Vanilla+ 2.6.6.2 | Additional artwork, audio and mod reference data |
 
-## Sharing recordings in 0.8.0
+## Sharing recordings in 0.8.1
 
 - If Studio loaded all the artwork from packs, share the original gameplay log with anyone who has those same packs.
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
@@ -157,7 +159,7 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 
 Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
 
-## Artwork controls in 0.8.0
+## Artwork controls in 0.8.1
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 

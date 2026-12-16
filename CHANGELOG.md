@@ -1,6 +1,34 @@
 # Castle Telemetry changelog
 
-[0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.8.1](#081-unreleased) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.8.1 (unreleased)
+
+### Windows
+
+- If OpenGL fails before the Studio window opens, Studio retries once with Direct3D 12. It keeps the recording path and update options. Use `--direct3d` to start with Direct3D 12.
+- The optional **cc-plugins** loader comes in its own folder for first-time installations. The updater leaves the game’s existing loader alone.
+- After you agree to close the game for an update, the new helper asks Windows Explorer to open Studio. This keeps Studio separate from Steam’s game session. Install the matching recorder and helper to use the new behaviour.
+- Studio applies the selected accent to the running window, taskbar group and Studio-managed Start menu shortcut. Windows can retain older pinned icons.
+
+### Artwork and packs
+
+- **Use pack artwork anyway** can preview a changed `map.pak`, `main.pak`, character or level PAK, including several changed files together. Studio lists the mismatches and requires a unique closest installed pack set with matching evidence and every required file.
+- Preview artwork stays in the local cache. Studio omits substituted scripts and unverified level guides from the preview, and leaves preview artwork out of shared files. Automatic caching on game exit still requires a match.
+- **Resource packs** shows each game or mod once with regular and playback availability side by side. Hover over a row to see its paths. Missing files, mismatched versions and custom packs stay visible.
+
+### Studio controls
+
+- **Overlays** opens on Camera bounds each time. Each style keeps its own settings. Removing the style selector’s Default button prevents it from unexpectedly selecting Melee.
+- **Settings → Appearance → Presets** includes Dark, Light and the named palettes. Reset a single colour or restore the palette you started editing, even after randomising or restarting.
+- Added **Afterglow**, a deep purple preset with coral accents and pale lilac text.
+- **Intelligent randomise** now generates both light and dark palettes from any preset. It checks text contrast on panels, windows, buttons and selected rows. Timeline labels adapt to each segment.
+- Changed checklist options such as Screen shake use a readable **Default** button. Narrow Inspect controls use a drawn arrow with a tooltip.
+- Use the X to close Settings and save changes. Removed the duplicate button at the bottom.
+- Fixed shortcut capture while searching, pending confirmations after changing tabs, and imports clearing recording-specific visibility choices.
+- Fixed repeated tab closes when holding Ctrl+W and tab shortcuts acting through open dialogs. Live values keeps the current actor when switching from slot tracking to ID tracking.
+- Improved search for effects and paired artwork recordings. Fixed stale art shortcuts, keyboard preview looping, sound selections across contexts, and keyboard navigation after closing Updates.
+- Empty reports and hidden graph series no longer overwrite the clipboard with an empty table. Slot inheritance clears stale row selections when filters change.
 
 ## 0.8.0
 

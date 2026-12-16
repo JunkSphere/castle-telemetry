@@ -80,7 +80,7 @@ python3 tools/emulate_loader.py \
   --nm /path/to/llvm-mingw/bin/llvm-nm
 ```
 
-Optionally add `--old-dll /path/to/previous/castle-telemetry.dll` to exercise the old unsafe startup. The loader and old binary are not redistributed. The test invokes the user-defined DllMain directly, not Windows' complete PE/CRT/TLS initialization. Neither it nor the build checks run Castle Crashers, exercise real Windows loader scheduling, install MinHook in the game, or demonstrate valid gameplay telemetry. Those remain local acceptance tests in TESTING.md.
+Optionally add `--old-dll /path/to/previous/castle-telemetry.dll` to exercise the old unsafe startup. Starting with 0.8.1, the supplied loader is included under `cc-plugins` in the Windows ZIP. The old recorder binary is excluded. The test invokes the user-defined DllMain directly, not Windows' complete PE/CRT/TLS initialization. Neither it nor the build checks run Castle Crashers, exercise real Windows loader scheduling, install MinHook in the game, or demonstrate valid gameplay telemetry. Those remain local acceptance tests in TESTING.md.
 
 ## Install this correction
 
