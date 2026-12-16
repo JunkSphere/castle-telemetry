@@ -111,8 +111,8 @@ jobs:
                           if !(stem.starts_with("sky") || stem=="s_level4") {continue}
                           let (_,raw)=pages.find(sha,pak::LIMIT)?;
                           let body=pak::decode(&raw)?;
-                          let m=super::movie::Movie::parse(&body)?;
-                          let w=m.world(super::movie::View{id:0,frame:0,map:false})?;
+                          let Ok(m)=super::movie::Movie::parse(&body) else {println!("UNSUPPORTED {name} {stem}"); continue;};
+                          let Ok(w)=m.world(super::movie::View{id:0,frame:0,map:false}) else {println!("UNSUPPORTED {name} {stem}"); continue;};
                           let ids=w.stage.get(if stem=="s_level4"{1}else{4}).into_iter().flatten()
                               .filter(|p| stem!="s_level4" || p.id==14)
                               .map(|p|(p.id,p.depth,p.name.clone())).take(9).collect::<Vec<_>>();

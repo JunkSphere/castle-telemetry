@@ -91,6 +91,10 @@ Under **Display → Label and table values**, expand **Targeting** and tick **Cu
 
 In **Display → Camera and guides**, tick **Camera bounds** or **Attack hitboxes** to show them. Turn off **Gameplay only** to see your selected overlays. In **Overlays**, choose a style such as **Melee** to customise its colours, line pattern and fill.
 
+Expand **Entity labels** or **Combat and effects** to choose individual types for the whole recording. A count in brackets shows the number of distinct recorded instances of that type. You can hide the text independently of the artwork.
+
+**Attack hitboxes** (**H**) includes a depth range when Studio can verify it. A separate **Hurtbox targets** cross marks a defender’s ground position. New recordings can show the position at the check. In older logs a uniquely matched sample from the same tick is marked **Target · tick sample**. A cross has no implied size.
+
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
 At startup, choose **Create shortcut** or tick **Don’t ask again** to skip future prompts. You can also tick **Show Studio in Windows Search** under **Settings → Shortcuts**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
@@ -98,6 +102,10 @@ At startup, choose **Create shortcut** or tick **Don’t ask again** to skip fut
 Drag the edge or corner of the settings window to resize it.
 
 Use **Default** beside a setting to restore just that value. In compact lists, **↺** appears beside changed items. In **Settings → Appearance**, select several colour schemes in turn to compare them live. Click outside the list or press **Escape** to keep the last selection and close the list.
+
+**Randomise colours** creates a palette. Leave **Intelligent randomise** ticked to check text contrast against panels, windows and timeline fills. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
+
+Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio settings changes, including colour and shortcut edits. The history lasts until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 
 Recording rules have their own controls in the INI editor. Save the INI to apply changes on the next launch.
 

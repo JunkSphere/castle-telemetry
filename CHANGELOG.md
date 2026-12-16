@@ -13,10 +13,19 @@
 - **Targeting** now collapses. **Current prey** identifies the targeted player by name and slot when available. Other actor references use the same matching rules. **Inspect** keeps the raw prey reference and now shows the recorded `body_y` separately from the displayed height.
 - The guides explain where visual fallbacks and music timing can differ from the original session.
 
+### Display and hitboxes
+
+- **Entity labels** expands by recorded type. You can hide labels for a single effect while keeping its artwork. Counts show how many distinct instances of each type appeared across the recording.
+- **Attack hitboxes** shows depth when the recorded check or a verified script establishes the range. Studio recognises Chaos Unleashed magic jump checks and labels splash checks that use the melee routine. Empty melee checks have their own count.
+- **Hurtbox targets** marks the recorded ground position of each checked defender. With the new recorder, Studio can mark the position at the check. Older logs may show a labelled tick sample. The cross does not imply a collision radius.
+- Fixed duplicated map captions when the same text field was captured in the level and HUD. Artwork caching now finds skies behind placeholder clips, including the sky in `s_level4`.
+
 ### Settings and updates
 
-- Toolbar menus close when you move the pointer away. A short delay lets you reach submenus. Drag a window edge or corner to resize it. The separate maximise and restore buttons have been removed.
+- **Undo** in Settings and **Ctrl+Z** reverse up to 48 recent Studio settings changes, including colours, key bindings, update and cache preferences.
+- **Randomise colours** creates a new palette. **Intelligent randomise** checks text contrast by default. The running taskbar icon follows the Studio theme.
 
+- Toolbar menus close when you move the pointer away. A short delay lets you reach submenus. Drag a window edge or corner to resize it. The separate maximise and restore buttons have been removed.
 - Studio offers to create a Start menu shortcut for Windows Search at startup. Tick **Don’t ask again** to skip future prompts. **Settings → Shortcuts → Show Studio in Windows Search** lets you add or remove the shortcut. It follows in-app updates.
 - **Default** buttons beside individual settings replace the Defaults tab. Compact lists show **↺** beside changed items.
 - **Colour scheme** stays open while you try different palettes. Click outside or press **Escape** to keep your choice.

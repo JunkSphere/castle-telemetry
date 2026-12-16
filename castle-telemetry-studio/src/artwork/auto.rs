@@ -75,6 +75,7 @@ pub(super) struct Builder {
     hashes: BTreeMap<String, String>,
     pub(super) report: Report,
     pub(super) installed: Option<assets::Linked>,
+    pub(super) needs_stage_scan: bool,
     // Source mapping is independent of identical thumbnail pixels.
     pub(super) movies: BTreeMap<(u32, u64), (String, u16)>,
     pub(super) dynamic: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -403,6 +404,11 @@ pub(super) fn prepare(
     progress("Finding recorded scene visits…");
     let mut actors = Index::default();
     let mut targets = locate::scan_with_actors(c, automatic && !rebuilding, &mut actors)?;
+    // Linked recordings verify the entire generated manifest. Reproduce
+    // the old movie selection exactly for existing revision 1 recipes.
+    if matches!(&inputs, Inputs::Packed { revision: 1, .. }) {
+        actors.sky_lengths.clone_from(&actors.first_sky_lengths);
+    }
     let scan = clock.elapsed();
     // Retain the scene set before the artwork path prunes reused scenes.
     let mut candidates = targets.clone();
@@ -448,7 +454,7 @@ pub(super) fn prepare(
             super::locale::english(root).unwrap_or_default(),
             super::ScreenFont::load(root),
         ),
-        Inputs::Packed { movies, strings, font } => (
+        Inputs::Packed { movies, strings, font, .. } => (
             locate::Library::from_pack(movies), strings, font,
         ),
     };
@@ -603,6 +609,9 @@ pub(super) fn prepare(
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Stage decode failed")));
         match stage {
             Ok(Some(w)) => {
+                if sky && !actors.first_sky_lengths.contains(&(w.stage.len() as u16)) {
+                    builder.needs_stage_scan = true;
+                }
                 builder.report.details.push(format!(
                     "{stem}   {} stage frames, {} shapes, {} clips",
                     w.stage.len(),

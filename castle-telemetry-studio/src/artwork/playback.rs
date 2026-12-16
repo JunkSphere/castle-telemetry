@@ -15,6 +15,7 @@ pub(super) enum Inputs<'a> {
     Folder(&'a Path),
     Installed,
     Packed {
+        revision: u8,
         movies: BTreeMap<String, Vec<u8>>,
         strings: BTreeMap<u16, String>,
         font: Option<ScreenFont>,
@@ -57,7 +58,7 @@ fn signature(manifest: &Manifest) -> Result<String> {
 impl Playback {
     pub(super) fn from_index(index: crate::playback_pages::MovieIndex, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
         Self {
-            revision: 1, automatic: true, movies: index.movies, font: index.font,
+            revision: 2, automatic: true, movies: index.movies, font: index.font,
             labels: index.labels, labels_inline: BTreeMap::new(), attached: BTreeMap::new(), result: String::new(),
         }.inputs(pages)
     }
@@ -71,7 +72,7 @@ impl Playback {
             self.attached.get(digest).is_some_and(|len| *len as usize == bytes.len())
                 && hex(&Sha256::digest(bytes)) == *digest
         }), "Missing or corrupt supplemental artwork");
-        ensure!(self.revision == 1 && (1..=1024).contains(&self.movies.len()),
+        ensure!(matches!(self.revision, 1 | 2) && (1..=1024).contains(&self.movies.len()),
             "Unsupported playback resource list");
         ensure!(self.labels_inline.len() <= 1214 && (self.labels.is_none() || self.labels_inline.is_empty()),
             "Invalid playback text table");
@@ -107,7 +108,7 @@ impl Playback {
         } else {
             self.labels_inline.clone()
         };
-        Ok((Inputs::Packed { movies, strings, font }, linked))
+        Ok((Inputs::Packed { revision: self.revision, movies, strings, font }, linked))
     }
 
     fn match_pages(
@@ -119,7 +120,7 @@ impl Playback {
     ) -> Result<(Self, Linked, assets::Blobs)> {
         let hash = |bytes: Vec<u8>| hex(&Sha256::digest(bytes));
         let mut playback = Self {
-            revision: 1,
+            revision: if builder.needs_stage_scan { 2 } else { 1 },
             automatic,
             movies: data.inputs()?,
             font: builder.manifest.screen_font.as_ref().map(serde_json::to_vec).transpose()?.map(hash),
@@ -253,6 +254,13 @@ mod tests {
         let (recipe, linked, _) = Playback::match_pages(&builder, &library, &BTreeMap::new(), true, &mut pages)?;
         assert_eq!(linked.playback_inputs, 1);
         assert_eq!(recipe.movies["map"], key);
+        assert_eq!(recipe.revision, 1);
+        builder.needs_stage_scan = true;
+        let (mut expanded, _, _) = Playback::match_pages(&builder, &library, &BTreeMap::new(), true, &mut pages)?;
+        assert!(matches!(expanded.inputs(&mut pages)?.0, Inputs::Packed { revision: 2, .. }));
+        expanded.revision = 3;
+        assert!(expanded.inputs(&mut pages).is_err());
+        builder.needs_stage_scan = false;
         let unique = b"extra mod movie".to_vec();
         fs::write(data.join("levels/level1.pak"), &unique)?;
         let mut targets = targets;
