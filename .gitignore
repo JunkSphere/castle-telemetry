@@ -8,6 +8,7 @@
 /castle-telemetry/build/
 *.exe
 *.dll
+!/build-dependencies/cc-plugins/dinput8.dll
 *.o
 *.obj
 *.pdb

@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse, hashlib, json, re, tomllib, zipfile
 import pefile
 from prepare_pack import check_vanilla_overlap
+from update_index import LOADER_SHA256, OPTIONAL, write_index
 
 root=Path(__file__).resolve().parent.parent
 studio=root/'castle-telemetry-studio'
@@ -30,6 +31,10 @@ rust=args.rust_build_dir
 def sha_file(p):
     with p.open('rb') as fp:
         return hashlib.file_digest(fp,'sha256').hexdigest()
+
+optional = [(root/'build-dependencies'/n, n) for n in sorted(OPTIONAL)]
+if sha_file(root/'build-dependencies/cc-plugins/dinput8.dll') != LOADER_SHA256:
+    raise ValueError('Expected the pinned cc-plugins loader')
 
 # Immutable filenames belong to the pack format, not the current program version.
 # Never enumerate the folder or copy unrelated data into a distribution.
@@ -143,14 +148,16 @@ def windows_files():
     with notices.open('wb') as f:
         f.write(f'Castle Telemetry {version}\n\n'.encode())
         f.write(b'These licenses cover the software components. Game and mod assets remain subject to their own terms.\n')
+        f.write(b'The optional third-party cc-plugins loader is supplied separately from the project code. See cc-plugins/README.txt.\n')
         f.write(b'The listed license files are reproduced below. Search this document for a filename to read it.\n')
         for path,title in texts:
             f.write(('\n\n---- '+title+' ----\n\n').encode())
             f.write(path.read_bytes())
-    return [(p,name) for p,name,_ in bins]+packs+[(notices,'NOTICES.txt')]
+    return [(p,name) for p,name,_ in bins]+packs+[(notices,'NOTICES.txt')]+optional
 
 def source_files():
     result=[(out/'START_HERE.md','START_HERE.md'),(out/'build-manifest.json','BUILD_MANIFEST.json')]
+    result.extend((p,'build-dependencies/'+name) for p,name in optional)
     for n in ['README.md','BUILDING.md','PUBLISHING.md','FEATURES.md','CHANGELOG.md','RELEASE_NOTES.md','LICENSE','.gitignore','.gitattributes']:
         result.append((root/n,n))
     for name in ['package_release.py','release_notes.py','packs.json','update_index.py','prepare_pack.py','build_playback.py','make_examples.py','restore_packs.py','tight_zip.py','START_HERE.md.in','SOURCE_README.md.in','Rebuild-artwork.cmd.in']:
@@ -172,7 +179,6 @@ if not args.source_only:
     if args.base_only: filename=f'castle-telemetry-windows-{version}-base.zip'
     report.append(make(filename,windows_files(),software=True))
     if not args.without_packs and not args.base_only:
-        from update_index import write_index
         write_index(out/filename,version)
 if not args.essentials_only:
     report.append(make(f'castle-telemetry-community-source-{version}.zip',source_files()))
