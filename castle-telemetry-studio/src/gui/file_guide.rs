@@ -383,7 +383,7 @@ impl Guide {
         if let Some(p) = &self.data {
             Self::path(ui, p);
         }
-        ui.small("For one scene you can also choose its mod level folder. The resource_packs folder is only for linked recordings.");
+        ui.small("For one scene you can also choose its mod level folder. Studio uses matching playback packs automatically to keep the copy small. Everyone opening it needs those packs.");
         self.output_row(ui, "2   Copy with artwork");
     }
 }

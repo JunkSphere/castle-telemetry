@@ -71,9 +71,8 @@ impl Edition {
         }
     }
     pub fn display_name(self) -> String {
-        crate::pack_info::installed()
+        crate::playback_pages::available()
             .into_iter()
-            .chain(crate::playback_pages::supplemental())
             .find(|x| x.id == self)
             .map(|x| x.label)
             .unwrap_or_else(|| crate::pack_info::fallback(self))
@@ -259,7 +258,7 @@ pub(crate) fn link_available_shapes(
 
 pub(crate) fn resolve(m: &mut assets::Manifest) -> Result<assets::Linked> {
     let mut counts = assets::Linked::default();
-    let mut packs = BTreeMap::new();
+    let mut packs = None;
     let mut resolved = BTreeMap::new();
     for w in worlds(m) {
         for (symbol, ShapeRef(id, key, len, prefix)) in std::mem::take(&mut w.shared_shapes) {
@@ -268,16 +267,20 @@ pub(crate) fn resolve(m: &mut assets::Manifest) -> Result<assets::Linked> {
                 shape.data.is_empty() && key.len() == 64 && (96..=16 * 1024 * 1024).contains(&len),
                 "Invalid linked shape"
             );
-            if let std::collections::btree_map::Entry::Vacant(e) = packs.entry(id) {
-                e.insert(Pack::installed(id)?);
-            }
             // Aliases and revisited levels may share a page. Cache only
             // by verified edition, digest, length and restored symbol prefix.
             let k = (id, key.clone(), len, prefix.then_some(symbol));
             let blob = match resolved.entry(k) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
-                    let mut bytes = packs[&id].read(&key, len)?;
+                    let (_, mut bytes) = packs
+                        .get_or_insert_with(crate::playback_pages::Pages::installed)
+                        .lookup_in(Some(id), &key, len)
+                        .filter(|(_, bytes)| bytes.len() == len)
+                        .with_context(|| format!(
+                            "Missing or damaged artwork in {}. Install the matching pack or ask for a self-contained copy.",
+                            id.display_name()
+                        ))?;
                     if prefix {
                         bytes.splice(..0, symbol.to_le_bytes());
                     }
@@ -387,6 +390,13 @@ pub fn copy(
     }
     progress("Writing verified streams and retained artwork…");
     assets::write_embedded(&mut c, &m, &mut blobs, output)?;
+    if restore && catalog.linked.playback_inputs > 0 {
+        return Ok(format!(
+            "Self-contained. Embedded artwork rebuilt from {} pack resources. Saved {}",
+            catalog.linked.playback_inputs,
+            output.display()
+        ));
+    }
     let needs = if required.is_empty() {
         "Self-contained".to_owned()
     } else {

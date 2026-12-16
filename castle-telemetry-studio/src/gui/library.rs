@@ -984,12 +984,19 @@ mod tests {
             placement(408, 13, "hud1"),
             placement(26, 525, "go_arrow"),
         ]);
-        for id in [15, 408, 26] {
+        for id in [15, 408] {
             main.clips.insert(id, vec![vec![placement(14, 1, "")]]);
         }
-        main.shapes.insert(14, serde_json::from_value(serde_json::json!({
-            "tag":2, "bounds":[0,0,400,200], "data":"r0100000000001015400001e064384c8e09c3873800"
-        })).unwrap());
+        // The hand's idle frame is empty. Frame 2 shows its own shape,
+        // independently of both the translucent filter and the player's HUD.
+        let mut hand = vec![vec![]; 50];
+        hand[1].push(placement(22, 1, ""));
+        main.clips.insert(26, hand);
+        for id in [14, 22] {
+            main.shapes.insert(id, serde_json::from_value(serde_json::json!({
+                "tag":2, "bounds":[0,0,400,200], "data":"r0100000000001015400001e064384c8e09c3873800"
+            })).unwrap());
+        }
         let mut sky = World::default();
         sky.stage.push(vec![placement(15, 1, "cloud")]);
         sky.clips.insert(15, vec![vec![]]);
@@ -1011,11 +1018,13 @@ mod tests {
             node(408, Some(0), 1, 13, true, 3),
             node(14, Some(3), 2, 1, false, 4),
             node(26, Some(0), 1, 525, true, 5),
-            node(14, Some(5), 2, 1, false, 6),
+            node(22, Some(5), 2, 1, false, 6),
         ];
+        tree.nodes[5].frame = 2;
+        tree.nodes[5].total = 50;
         browser.screen_sample = Some((at, Some(Arc::new(tree))));
         browser.blocked.insert(15);
-        for (index, leaf, id) in [(2, false, 15), (4, false, 408), (6, false, 26), (6, true, 14)] {
+        for (index, leaf, id) in [(2, false, 15), (4, false, 408), (6, false, 26), (6, true, 22)] {
             assert!(browser.reveal_hud(&cat, &d, index, leaf, 0.));
             assert!(browser.hud_tab && browser.open && !browser.sound_tab);
             assert_eq!(browser.hud.library.selected.unwrap().id, id);
@@ -1026,6 +1035,9 @@ mod tests {
             assert!(browser.hud.library.instances.iter().any(|r| r.search.contains(word)));
             assert!(browser.hud.library.symbols.iter().any(|r| r.search.contains(word)));
         }
+        assert!(browser.hud.library.instances.iter().any(|r| {
+            r.selection.id == 26 && r.search.contains("2/50")
+        }));
         assert!(browser.hud.blocked.is_empty());
         browser.hud.blocked.insert(15);
 

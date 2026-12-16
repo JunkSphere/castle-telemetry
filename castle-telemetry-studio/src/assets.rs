@@ -148,6 +148,17 @@ pub fn field_id(row: &Value) -> Option<u16> {
 impl Manifest {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported asset manifest version");
+        if self.playback.is_some() {
+            ensure!(
+                self.art_pack.is_none() && self.field_strings.is_empty()
+                    && self.screen_font.is_none() && self.scripts.is_empty()
+                    && self.script_gaps.is_empty() && self.fx_bounds.is_empty()
+                    && self.fx_frames == 0 && self.movies.is_empty()
+                    && self.images.is_empty() && self.scenes.is_empty()
+                    && self.sprites.is_empty() && self.animations.is_empty(),
+                "Cannot mix pack playback instructions with embedded artwork"
+            );
+        }
         for (name, movie) in &self.movies {
             ensure!(
                 !name.is_empty() && name.len() <= 128,
@@ -463,12 +474,11 @@ pub fn catalog(c: &mut Container) -> Result<Option<Catalog>> {
             remaining: n,
         },
     ))?;
+    if manifest.playback.is_some() {
+        ensure!(start == len && n <= 1024 * 1024, "Invalid pack-backed artwork manifest");
+        manifest.validate()?;
+    }
     if let Some(playback) = manifest.playback.take() {
-        ensure!(manifest.version == 1 && start == len && n <= 1024 * 1024
-            && manifest.images.is_empty() && manifest.movies.is_empty() && manifest.scenes.is_empty()
-            && manifest.art_pack.is_none() && manifest.animations.is_empty()
-            && manifest.scripts.is_empty() && manifest.sprites.is_empty(),
-            "Invalid pack-backed artwork manifest");
         return playback.open(c).map(Some);
     }
     let counters = crate::vanilla::resolve(&mut manifest)?;
@@ -720,18 +730,12 @@ pub fn bundle_many(input: &Path, manifests: &[&Path], output: &Path) -> Result<(
     let mut container = Container::open(input)?;
     if combined.scenes.is_empty()
         && !combined.sprites.is_empty()
-        && let Some(existing) = catalog(&mut container)?
+        && let Some(mut existing) = catalog(&mut container)?
     {
         // A sprite-only import replaces sprite rules while preserving all
         // embedded backgrounds and geometry, including automated imports.
-        let Catalog {
-            manifest,
-            sources,
-            shared,
-            ..
-        } = existing;
-        combined.scenes = manifest.scenes;
-        let ids: BTreeMap<_, _> = manifest
+        combined.scenes = std::mem::take(&mut existing.manifest.scenes);
+        let ids: BTreeMap<_, _> = existing.manifest
             .images
             .iter()
             .map(|i| (i.id.as_str(), i.sha256.as_str()))
@@ -739,18 +743,11 @@ pub fn bundle_many(input: &Path, manifests: &[&Path], output: &Path) -> Result<(
         for scene in &mut combined.scenes {
             for layer in &mut scene.layers {
                 let hash = ids[layer.image.as_str()];
-                let &(source, length) = sources.get(hash).context("Missing embedded layer")?;
+                let &(_, length) = existing.sources.get(hash).context("Missing embedded layer")?;
                 let offset = if let Some(&pos) = unique.get(hash) {
                     pos
                 } else {
-                    let image = if source == crate::vanilla::SHARED {
-                        shared
-                            .as_ref()
-                            .context("Missing vanilla pack")?
-                            .read(hash, length)?
-                    } else {
-                        checked_image(&mut container, hash, source, length)?
-                    };
+                    let image = existing.load(&mut container, hash)?;
                     let pos = blobs.push(&image)?;
                     unique.insert(hash.to_owned(), pos);
                     pos

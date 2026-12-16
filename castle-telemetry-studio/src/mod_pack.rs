@@ -69,7 +69,12 @@ fn same(actual: &[u8], candidate: &[u8]) -> Result<()> {
     );
     Ok(())
 }
-fn add(pages: &mut BTreeMap<[u8; 32], Vec<u8>>, base: &Pack, bytes: &[u8]) -> Result<bool> {
+fn add(
+    pages: &mut BTreeMap<[u8; 32], Vec<u8>>,
+    base: &Pack,
+    sources: Option<&mut crate::playback_pages::Pages>,
+    bytes: &[u8],
+) -> Result<bool> {
     let id: [u8; 32] = Sha256::digest(bytes).into();
     if let Some(old) = pages.get(&id) {
         same(old, bytes)?;
@@ -78,6 +83,12 @@ fn add(pages: &mut BTreeMap<[u8; 32], Vec<u8>>, base: &Pack, bytes: &[u8]) -> Re
     let key = hex(&id);
     if let Some(size) = base.size(&key) {
         same(&base.read(&key, size)?, bytes)?;
+        return Ok(false);
+    }
+    if let Some(sources) = sources
+        && let Some((_, page)) = sources.lookup(&key, bytes.len())
+    {
+        same(&page, bytes)?;
         return Ok(false);
     }
     pages.insert(id, bytes.to_vec());
@@ -122,8 +133,9 @@ pub fn build(
     let mut identical = 0;
     let mut sources = 0;
     let mut shape_count = 0;
-    let mut insert = |bytes: &[u8], count: &mut usize| -> Result<()> {
-        if add(&mut pages, &base, bytes)? {
+    let mut shared = crate::playback_pages::Pages::vanilla_sources();
+    let mut insert = |bytes: &[u8], count: &mut usize, source: bool| -> Result<()> {
+        if add(&mut pages, &base, source.then_some(&mut shared), bytes)? {
             *count += 1;
         } else {
             identical += 1;
@@ -131,13 +143,13 @@ pub fn build(
         Ok(())
     };
     if let Some(font) = artwork::ScreenFont::load(dir) {
-        insert(&serde_json::to_vec(&font)?, &mut sources)?;
+        insert(&serde_json::to_vec(&font)?, &mut sources, true)?;
     }
     // Only the parsed labels from a verified game build, never the executable.
     if let Some(strings) = artwork::locale::english(dir)
         && !strings.is_empty()
     {
-        insert(&serde_json::to_vec(&strings)?, &mut sources)?;
+        insert(&serde_json::to_vec(&strings)?, &mut sources, true)?;
     }
     files.sort();
     for (i, path) in files.iter().enumerate() {
@@ -161,7 +173,7 @@ pub fn build(
                 skipped += 1;
                 continue;
             }
-            insert(&b, &mut audio)?;
+            insert(&b, &mut audio, false)?;
         } else {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 profile.add(stem, &b);
@@ -177,9 +189,9 @@ pub fn build(
             // Keep the exact input only after the bounded movie decoder accepted
             // it. The capture fingerprint can then recover timelines, scripts
             // and character poses which individual shape pages cannot supply.
-            insert(&b, &mut sources)?;
+            insert(&b, &mut sources, true)?;
             for bytes in shapes {
-                insert(&bytes, &mut shape_count)?;
+                insert(&bytes, &mut shape_count, false)?;
             }
         }
     }
