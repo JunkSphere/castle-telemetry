@@ -15,6 +15,16 @@ pub(in crate::gui) struct Screen {
     pub(super) captions: Vec<Caption>,
 }
 
+// MAIN can contain the whole active level, including its EditText leaves.
+// The two trees have different indices and coordinate spaces. Only the
+// recorded parent allocation and depth plus the field's slot identify it.
+fn field_key(tree: &Tree, index: usize) -> Option<(ActorKey, i32, u16)> {
+    let field = tree.nodes.get(index)?;
+    let parent = tree.nodes.get(field.parent?)?;
+    (parent.life != 0 && !field.clip)
+        .then_some(((parent.life, parent.depth), field.depth, field.symbol))
+}
+
 // Compare only placements recorded directly beneath this loader. A
 // dynamic depth contributes no evidence. A conflicting authored one vetoes it.
 fn stage_score(tree: &Tree, base: usize, stage: &[artwork::Placement]) -> usize {
@@ -615,6 +625,26 @@ impl Browser {
                     Some(&mut text),
                 );
             }
+        }
+        // A nested level is excluded from screen artwork above, but its raw
+        // screen captions can survive an unresolved loader. Leave those
+        // fields to the level pass, with its own layout, visibility and masks.
+        // Keep screen-only observations, including older menu recordings.
+        if has_level && !lines.is_empty()
+            && let Some(level) = self.sample.as_deref()
+            && level.at == (d.context, d.tick) && !level.legacy
+        {
+            let owned: BTreeSet<_> = d.records.iter()
+                .filter(|v| v["event"] == "display_text" && v["tree"] == "display_tree")
+                .filter_map(|v| {
+                    let i = usize::try_from(v["node"].as_u64()?).ok()?;
+                    if level.plan.info.get(i)?.external {
+                        return None;
+                    }
+                    field_key(&level.tree, i)
+                })
+                .collect();
+            lines.retain(|&i, _| field_key(&tree, i).is_none_or(|key| !owned.contains(&key)));
         }
         screen.captions = lines.into_values().collect();
         if screen.bounds.is_none() && !screen.layers.is_empty() {
@@ -1390,6 +1420,68 @@ mod capture_tests {
             key: 0,
             level: 0,
         }
+    }
+
+    #[test]
+    fn nested_map_fields_draw_once_and_do_not_hide_separate_hud_text() {
+        let clip = |parent, life, level| Node {
+            parent, life, level, clip: true, frame: 1, total: 1, ..sample_node()
+        };
+        let field = |parent, depth, symbol| Node {
+            parent: Some(parent), depth, symbol, level: 2, ..sample_node()
+        };
+        let labels = ["Stats", "Return Home", "Celebration"];
+        let mut level = Tree::default();
+        level.nodes.push(clip(None, 71, 0));
+        let mut screen = Tree::default();
+        screen.nodes.extend([clip(None, 0, 0), clip(Some(0), 71, 1)]);
+        let mut records = Vec::new();
+        let row = |tree: &str, node: usize, text: &str| serde_json::json!({
+            "event": "display_text", "tree": tree, "node": node, "native_text": text
+        });
+        for (i, text) in labels.iter().enumerate() {
+            level.nodes.push(Node { level: 1, ..field(0, i as i32, 24) });
+            screen.nodes.push(field(1, i as i32, 24));
+            records.push(row("display_tree", i + 1, text));
+            records.push(row("screen_tree", i + 2, text));
+        }
+        // Same label and symbol in another slot, and in another clip.
+        screen.nodes.extend([field(1, 5, 24), clip(Some(0), 72, 1), field(6, 0, 24)]);
+        records.extend([row("screen_tree", 5, "Stats"), row("screen_tree", 7, "Stats")]);
+        let mut d = Detail {
+            context: 1, tick: 42, records, rng: vec![], state: None, state_phase: String::new(),
+        };
+        let ctx = egui::Context::default();
+        let mut manifest = assets::Manifest::default();
+        manifest.movies.insert("main".into(), World::default());
+        let cat = assets::Catalog::new(manifest);
+        let scene = assets::Scene { world: Some(World::default()), ..Default::default() };
+        let mut settings = Settings::default();
+        settings.artwork = true;
+        settings.hud = true;
+        let mut browser = Browser::default();
+        let at = (d.context, d.tick);
+        browser.screen_sample = Some((at, Some(Arc::new(screen))));
+        let draw = |b: &mut Browser, d: &Detail| {
+            b.screen(&ctx, d, Some(&cat), &settings, None, true)
+                .captions.into_iter().map(|line| line.placement).collect::<Vec<_>>()
+        };
+        // Without a level sample the screen is the only source.
+        assert_eq!(draw(&mut browser, &d), [2, 3, 4, 5, 7]);
+        browser.sample = Some(Arc::new(Sample {
+            at, plan: Plan::build(scene.world.as_ref().unwrap(), &level, &d.records),
+            tree: level, legacy: false, status: "",
+        }));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rendered = browser.view(
+                ui, &scene, &d, &Info::default(), &settings, None, &HiddenActors::default(),
+            );
+            assert_eq!(rendered.captions.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), labels);
+        });
+        assert_eq!(draw(&mut browser, &d), [5, 7]);
+        // Legacy screen-only fields must survive even with a level tree.
+        d.records.retain(|v| v["tree"] == "screen_tree");
+        assert_eq!(draw(&mut browser, &d), [2, 3, 4, 5, 7]);
     }
 
     #[test]

@@ -74,7 +74,7 @@ impl App {
                 }
             }
             ui.small("This choice applies to this recording. Changing packs never replaces recorded events, pictures or sounds.");
-        }).response.on_hover_text(&current);
+        }).on_hover_text(&current);
     }
 }
 

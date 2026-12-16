@@ -54,8 +54,13 @@ fn bool_at(call: &Value, key: &str, bit: u32) -> Option<bool> {
         v.as_bool()
     }
 }
+pub(super) fn splash(call: &Value) -> bool {
+    call["name"] == "f_MeleeCheckHit" && bool_at(call, "splashattack", 4) == Some(true)
+}
 pub(super) fn label(call: &Value, base: &str, rules: bool) -> String {
-    let mut name = if call["name"] == "f_MeleeCheckHit"
+    let mut name = if splash(call) {
+        "Splash".to_owned()
+    } else if call["name"] == "f_MeleeCheckHit"
         && let Some(pair) = attack(call)
     {
         let (g, n) = pair;
@@ -341,7 +346,12 @@ impl App {
                 let id=c["call_id"].as_u64().unwrap_or_default();
                 let selected=focus==Some((d.context,d.tick,id));
                 let vanilla=reference.known_gate(c["name"].as_str().unwrap_or(""));
-                let title=label(c,c["name"].as_str().unwrap_or("Attack"),vanilla);
+                let base = if hitboxes::magic_jump(c, d) {
+                    "Magic jump"
+                } else {
+                    c["name"].as_str().unwrap_or("Attack")
+                };
+                let title = label(c, base, vanilla);
                 let (verdict,reason)=if !vanilla{(Unknown,hitboxes::geometry_note(c,reference).unwrap_or("Rule set unverified"))}else{check(c).unwrap_or((Unknown,"Required dispatch values were not captured"))};
                 let (badge,colour)=verdict.badge();
                 ui.separator();

@@ -55,8 +55,41 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sed -i '/if let Ok(hash) = fingerprint(p, code, \&pool) {/a\                if matches!(name, "f_MagicExplosionCheckHit" | "f_ProjectileHit" | "f_StompCheckHit" | "f_FireBurnHit") { check_geometry(name, code, \&pool)?; }' castle-telemetry-studio/src/artwork/rules.rs
           cat >> castle-telemetry-studio/src/artwork/rules.rs <<'RS'
 
+          fn check_geometry(name: &str, code: &[u8], pool: &[&[u8]]) -> Result<()> {
+              let mut r = Reader::new(code);
+              let mut source = Vec::new();
+              let mut offsets = Vec::new();
+              while r.remaining()>0 {
+                  let i = code.len()-r.remaining();
+                  let (t, p) = op(&mut r)?;
+                  if matches!(t,0x96|0xa0..=0xa2) {
+                      push(p,pool,|a| {
+                          let tok=match a {
+                              Atom::Text(x) => String::from_utf8_lossy(x).into_owned(),
+                              Atom::N(x)=>format!("{}",x as i32),
+                              Atom::Reg(n)=>format!("R{n}"),
+                              Atom::Other=>"?".into()
+                          };
+                          offsets.push(i); source.push(tok);
+                      })?;
+                  } else {
+                      offsets.push(i);
+                      source.push(if matches!(t,0x99|0x9d){format!("@{t:x}")}else{format!("@{t:x}{}",hex(p))});
+                  }
+              }
+              let summary=|s:&[String]| hex(&Sha256::digest(s.join(" ").as_bytes()))[..12].to_string();
+              let mut rows=vec![];
+              for (i,item) in source.iter().enumerate(){
+                  if matches!(item.as_str(),"60"|"10"|"20"|"30"|"_width"|"h"|"human"|"noTargetPlayers"|"damage_all"|"friendly_fire"|"geyser_z"|"f_TeamCheck"|"body_y"|"height"|"player_hit") {
+                      rows.push(format!("{}-{}-{}",offsets[i],item,summary(&source[i.saturating_sub(8)..(i+9).min(source.len())])));
+                  }
+              }
+              println!("SPATIAL {name} {} {} {} {} {}",code.len(),source.len(),summary(&source),summary(&source[..source.len().min(65)]),rows.join(","));
+              Ok(())
+          }
           #[test]
           fn released_check_names() -> anyhow::Result<()> {
               crate::mod_pack::use_helper_installation(std::path::PathBuf::from(std::env::var_os("GITHUB_WORKSPACE").unwrap()))?;
@@ -67,7 +100,7 @@ jobs:
                   let (_, raw) = pages.find(key, pak::LIMIT)?;
                   let swf = pak::decode(&raw)?;
                   let data = scripts::actions(&swf)?.1;
-                  let rules = inspect(&data)?;
+                  println!("SOURCE {name}");let rules = inspect(&data)?;
                   println!("PACK CHECK {name} {key} {:?}", rules.functions.iter().filter(|(k,_)| k.contains("Hit")).collect::<Vec<_>>());
                   for pos in data.windows(2).enumerate().filter_map(|(n,s)| (s==b"f_").then_some(n)) {
                       let bytes: Vec<_> = data[pos..].iter().copied().take(56).take_while(|c| c.is_ascii_alphanumeric() || *c==b'_').collect();
