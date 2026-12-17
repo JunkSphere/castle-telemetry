@@ -46,13 +46,26 @@ jobs:
           # A separate, non-installing Inno fixture draws only its own notebook
           # pages to memory and exits during initialization, before installation.
           script = script.replace('procedure InitializeWizard;', """procedure DrawPage(Page: TWizardPage; Name: String);
-          var Img: TBitmap;
+          var Img, Item: TBitmap; I: Integer; C: TWinControl;
           begin
             Img := TBitmap.Create;
             try
               Img.Width := Page.SurfaceWidth;
               Img.Height := Page.SurfaceHeight;
-              SendMessage(Page.Surface.Handle, $0317, Img.Canvas.Handle, 28);
+              for I := 0 to Page.Surface.ControlCount - 1 do begin
+                C := TWinControl(Page.Surface.Controls[I]);
+                Item := TBitmap.Create;
+                try
+                  Item.Width := C.Width;
+                  Item.Height := C.Height;
+                  SendMessage(C.Handle, $0317, Item.Canvas.Handle, 12);
+                  Img.Canvas.Draw(C.Left, C.Top, Item);
+                  Log(Format('Layout %s control %d: top %d, height %d, page %d', [Name, I, C.Top, C.Height, Img.Height]));
+                  if C.Top + C.Height > Img.Height then RaiseException(Name + ' overflow');
+                finally
+                  Item.Free;
+                end;
+              end;
               Img.SaveToFile(ExpandConstant('{src}\\') + ActiveLanguage + '-' + Name + '.bmp');
             finally
               Img.Free;
