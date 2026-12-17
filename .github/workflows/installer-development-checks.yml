@@ -1,0 +1,32 @@
+name: Check published helper and loader identities
+on:
+  push:
+    branches: [development/0.8.2]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Read published file hashes and confirm the 0.8.1 ZIP
+        shell: python
+        run: |
+          import hashlib, json, urllib.request, zipfile, shutil, pathlib
+          base = "https://github.com/JunkSphere/castle-telemetry/releases/download/"
+          for tag, digest in [["v0.8.1","d7d494039e615efbd829aecc9b75410558956da4ffdf0dbb04958a05fa351511"],["v0.8.0","ccc6ba07a363e70d2b23b74733abff21d6cfb7ecc29d7f5c3fb754e219c6b829"],["v0.7.9","de9dc8fe09833a68a09c1a3792b945e71ee7243089a421e6d28a23a28c3a9888"],["v0.7.8","b84c47ccdaf939f6fcaf229bcaeebdfd6abf78cc9f09283f9e415cd9b6ab6bf5"],["v0.7.7","17565ba226556c4e0787a7127a8e1835977139c572a6697c28c7f6ebff7cb740"],["v0.7.6","49cb96e1ec5784ec60118b5cd84c92fe3e3bfb1d3c18facf592fdc7219133a05"],["v0.7.5","2b4a313aa5ffb6a953eae8f98ad9e80988d3a77f9bcbf5de051700797ba16044"],["v0.7.4","5538fcb0e3ffe04878a35648e37b3f18cad436de206d1bb7f17c2e586441569e"],["v0.7.3","c186287e48dccd9eef5b93c303ce842c551bc727c20aa7d598c4deb91b79c638"],["v0.7.2","a86f307f6526957a0b8037c3aaa67687aa8ff17b53dd1fba7e80e23fadd2049d"],["v0.7.1","cc6bff9867bf1b376ba9ae6aa717997a74bf9767bcba22646ad3839aa4bdd47c"]]:
+            with urllib.request.urlopen(base+tag+"/castle-telemetry-update.json") as s:
+              data = s.read()
+            assert hashlib.sha256(data).hexdigest()==digest
+            for entry in json.loads(data)["files"]:
+              if entry["kind"] in ("helper","dll","studio"): print("ASSET",entry["name"],entry["sha256"])
+          with urllib.request.urlopen(base+"v0.8.1/castle-telemetry-windows.zip") as r, open("download.zip","wb") as f:
+            shutil.copyfileobj(r,f,1024*1024)
+          with open("download.zip","rb") as f:
+            assert hashlib.file_digest(f,"sha256").hexdigest()=="1a3460007fd1bae71773f4e2b650d608ecf1afddf1b7919118d5c31947d869ed"
+          with zipfile.ZipFile("download.zip") as z:
+            for name in z.namelist():
+              if not name.startswith("resource_packs/"): print("ZIPITEM",name,hashlib.sha256(z.read(name)).hexdigest())
+            assert hashlib.sha256(z.read("cc-plugins/dinput8.dll")).hexdigest()=="d3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab"
+          for lang in pathlib.Path("C:/Program Files (x86)/Inno Setup 6/Languages").glob("*.isl"):
+            print("LANG",lang.name)
