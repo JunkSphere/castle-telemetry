@@ -882,6 +882,54 @@ mod regeneration_tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "Set CT_PACK_DIR to the official Vanilla and Crusades playback packs"]
+    fn crusades_frost_king_replays_the_recorded_child_and_blank_transition() -> Result<()> {
+        use crate::{artwork, container::Writer};
+        use serde_json::json;
+        let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
+        crate::mod_pack::use_helper_installation(packs.parent().context("Invalid pack folder")?.into())?;
+        let scene = "soulflylevel30";
+        let level = "ae426275b1f8a51b25f3a63d28529e0946dc215b2ed657c49994c7bd163f9c6a";
+        let mut rows = vec![
+            json!({"event":"art_source","scene":scene,"sha256":level}),
+            json!({"event":"actor_source","pak":"eboss","status":"missing"}),
+        ];
+        let mut samples = Vec::new();
+        for (id, root, step, duration, blank) in [(1, 2, 124, 130, true), (2, 4, 24, 245, false)] {
+            rows.push(json!({"event":"appearance","context":1,"uid":id,"tick":id,
+                "properties":{"instance_name":{"status":"ok","value":"e_boss"}}}));
+            let e = json!({"event":"entity","context":1,"tick":id,"uid":id,"role":"enemy","slot":1,
+                "frame":root,"frames":7,"child_frame":step,"child_frames":duration,"display_visible":true,
+                "properties":{"active":{"status":"ok","value":true}}});
+            rows.push(e.clone());
+            rows.push(json!({"event":"tick_end","context":1,"tick":id,"scene":scene}));
+            samples.push((e, step, blank));
+        }
+        let mut writer = Writer::new(Vec::new())?;
+        let mut lines = Vec::new();
+        for row in rows {
+            serde_json::to_writer(&mut lines, &row)?;
+            lines.push(b'\n');
+        }
+        writer.frame(1, &lines)?;
+        let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+        let (art, report) = artwork::from_packs(&mut c, |_| {})?;
+        let m = &art.manifest;
+        for (e, step, blank) in samples {
+            let sprite = m.sprite("enemy", scene, &e)
+                .with_context(|| format!("Missing boss sprite. Skipped {:?}", report.skipped))?;
+            assert!(sprite.source_id().starts_with("actor-efrost2-"));
+            assert!(m.movies.contains_key(&format!("@{}", sprite.image)));
+            let animation = &m.animations[sprite.animation.context("No boss animation")?];
+            let selected = animation.select(&e, 0).context("Missing boss pose")?;
+            assert_eq!(selected.index, step);
+            assert!(!selected.estimated);
+            assert_eq!(selected.tile.blank, blank);
+        }
+        Ok(())
+    }
+
     fn fx(root: u16) -> Sprite {
         Sprite {
             animation: Some(0),

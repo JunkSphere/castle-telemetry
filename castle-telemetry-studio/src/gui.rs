@@ -23,6 +23,7 @@ mod inspect;
 mod label_options;
 mod labels;
 mod list_focus;
+mod dropdown;
 mod live;
 mod logo;
 mod overlays;
@@ -285,6 +286,25 @@ fn layout(
         ),
         mirrored,
     }
+}
+
+/// Keep numeric controls and their neighbours in place as the playhead moves.
+/// The range is already known, so no scan of the recording is needed.
+fn tick_input_size(ui: &egui::Ui, last: impl ToString) -> Vec2 {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let digits = ui.painter().layout_no_wrap(last.to_string(), font, ui.visuals().text_color());
+    let padding = 2. * ui.spacing().button_padding.x;
+    Vec2::new(
+        (digits.size().x.ceil() + padding).max(ui.spacing().interact_size.x),
+        ui.spacing().interact_size.y,
+    )
+}
+
+fn playback_row(ui: &mut egui::Ui, key: &'static str, draw: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::horizontal().id_salt(key).show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.horizontal(draw);
+    });
 }
 
 // The y coordinate is the ground contact. body_y and body._y describe
@@ -1324,9 +1344,8 @@ impl App {
             });
         }
         self.clock(ui.ctx(), &info);
-        ui.horizontal(|ui| {
+        playback_row(ui, "playback-controls", |ui| {
             let old = self.context;
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let playable=info.gameplay_contexts().count();
             let aux=info.contexts.len()-playable;
             let is_world=|id|info.context_details.get(&id).is_some_and(session::ContextDetail::gameplay);
@@ -1334,6 +1353,7 @@ impl App {
             egui::ComboBox::from_id_salt("context")
                 .selected_text(format!("{title} {}", self.context)).width(123.)
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     ui.set_min_width(260.);
                     ui.strong("Gameplay contexts");
                     if playable==0{ui.weak("No world snapshots. Showing all contexts.");}
@@ -1343,16 +1363,22 @@ impl App {
                         let text=if d.levels.len()==1 && d.levels.contains("pause") {
                             format!("Pause menu {id} · {} frames", d.snapshots)
                         } else if levels.is_empty(){format!("Context {id} · {} snapshots",d.snapshots)}else{format!("Context {id} · {levels}")};
-                        ui.selectable_value(&mut self.context,id,text).on_hover_text(format!("{} snapshots · {} ticks with entities",d.snapshots,d.entity_ticks));
+                        let active = self.context == id;
+                        let row = ui.selectable_label(active, text)
+                            .on_hover_text(format!("{} snapshots · {} ticks with entities", d.snapshots, d.entity_ticks));
+                        if nav.activate(ui, &row, active) {
+                            self.context = id;
+                            ui.close();
+                        }
                     }
                     if aux>0 && playable>0 {
                         ui.separator();
-                        if ui.checkbox(&mut self.show_auxiliary,format!("Show {aux} auxiliary contexts")).changed()
+                        if nav.checkbox(ui, &mut self.show_auxiliary,format!("Show {aux} auxiliary contexts")).changed()
                            && !self.show_auxiliary && !is_world(self.context){self.context=info.preferred_context();}
                     }
                     if self.show_auxiliary || playable==0 {
                         for &id in &info.contexts {
-                            if !is_world(id){ui.selectable_value(&mut self.context,id,format!("Auxiliary {id} · no world snapshots"));}
+                            if !is_world(id){nav.select_value(ui, &mut self.context,id,format!("Auxiliary {id} · no world snapshots"));}
                         }
                     }
                 }).response.on_hover_text("A context is one ActionScript runtime and root lifetime. It can span several scenes. Auxiliary contexts have no world snapshots.");
@@ -1376,11 +1402,9 @@ impl App {
             egui::ComboBox::from_id_salt("speed")
                 .selected_text(format!("{}×", self.speed))
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     for speed in [0.25, 0.5, 1., 2., 4., 8.] {
-                        if ui
-                            .selectable_value(&mut self.speed, speed, format!("{speed}×"))
-                            .changed()
-                        {
+                        if nav.select_value(ui, &mut self.speed, speed, format!("{speed}×")) {
                             self.play_at = Instant::now();
                             self.play_cursor = self.cursor;
                         }
@@ -1393,8 +1417,10 @@ impl App {
                 self.play_cursor = self.cursor;
             }
             ui.label("Index");
+            let last = self.indices.len() - 1;
+            let size = tick_input_size(ui, last);
             if ui
-                .add(egui::DragValue::new(&mut self.cursor).range(0..=self.indices.len() - 1))
+                .add_sized(size, egui::DragValue::new(&mut self.cursor).range(0..=last))
                 .on_hover_text("Recorded tick index")
                 .changed()
             {
@@ -1475,7 +1501,7 @@ impl App {
         let marker = [Pos2::new(x, bar.rect.top()), Pos2::new(x, bar.rect.bottom())];
         painter.line_segment(marker, Stroke::new(4., Color32::BLACK));
         painter.line_segment(marker, Stroke::new(2., Color32::WHITE));
-        ui.horizontal_wrapped(|ui| {
+        playback_row(ui, "playback-scenes", |ui| {
             let visit = self
                 .scenes
                 .partition_point(|s| s.start <= self.cursor)
@@ -1497,27 +1523,30 @@ impl App {
                 self.cursor = self.scenes[visit + 1].start;
                 self.playing = false;
             }
+            let n = self.scenes.len();
+            let label = ui.painter().layout_no_wrap(
+                format!("Scene visit {n} / {n}"),
+                egui::TextStyle::Button.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
             egui::ComboBox::from_id_salt("scene_visit")
+                .width(label.size().x.ceil() + ui.spacing().icon_width
+                    + ui.spacing().icon_spacing + 2. * ui.spacing().button_padding.x)
                 .selected_text(format!("Scene visit {} / {}", visit + 1, self.scenes.len()))
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     for (i, s) in self.scenes.iter().enumerate() {
                         let name = if s.name.is_empty() {
                             "Unknown scene"
                         } else {
                             &s.name
                         };
-                        if ui
-                            .selectable_label(
-                                i == visit,
-                                format!(
-                                    "{} · {} · tick {}",
-                                    i + 1,
-                                    name,
-                                    info.ticks[self.indices[s.start]].tick
-                                ),
-                            )
-                            .clicked()
-                        {
+                        let row = ui.selectable_label(
+                            i == visit,
+                            format!("{} · {} · tick {}", i + 1, name, info.ticks[self.indices[s.start]].tick),
+                        );
+                        if nav.activate(ui, &row, i == visit) {
+                            ui.close();
                             self.cursor = s.start;
                             self.playing = false;
                         }
@@ -1538,16 +1567,26 @@ impl App {
         self.present(&info);
         let t = &info.ticks[self.indices[self.cursor]];
         let first = &info.ticks[self.indices[0]];
-        ui.horizontal(|ui| {
+        playback_row(ui, "playback-timing", |ui| {
             self.dropped_readout(ui);
             ui.separator();
+            let elapsed = if info.frequency == 0 {
+                "Time unavailable".to_owned()
+            } else {
+                let seconds = t.qpc.saturating_sub(first.qpc) as f64 / info.frequency as f64;
+                format!("{seconds} s from first tick")
+            };
+            let left = ui.cursor().left();
             ui.weak(format!(
-                "{:.3} s from first tick • QPC {} • {} entities • flags 0x{:x}",
-                t.qpc.saturating_sub(first.qpc) as f64 / info.frequency as f64,
-                t.qpc,
-                t.entities,
-                t.flags()
+                "{elapsed} • QPC {} • {} entities • flags 0x{:x}",
+                t.qpc, t.entities, t.flags()
             ));
+            let sample = ui.painter().layout_no_wrap(
+                "888888.888888888888 s from first tick • QPC 88888888888888888888 • 88888 entities • flags 0xffff".into(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            ui.add_space((left + sample.size().x - ui.cursor().left()).max(0.));
             let map_without_level = t.flags() == 2
                 && info.assets.as_ref().is_some_and(|a| {
                     a.manifest.scenes.iter().any(|s| {
@@ -1721,7 +1760,7 @@ impl App {
             .indices
             .get(self.cursor)
             .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick));
-        ui.horizontal_wrapped(|ui| {
+        playback_row(ui, "positions-tick", |ui| {
             let game = ui.toggle_value(&mut self.settings.gameplay_only, "Gameplay only")
                 .on_hover_text("Hide Studio annotations, guides and markers. Keep recorded game artwork, effects and HUD.");
             let default = defaults::settings().gameplay_only;
@@ -1741,7 +1780,7 @@ impl App {
                     })
                     .weak(),
                 )
-                .truncate(),
+                .extend(),
             );
         });
         let clean = self.settings.gameplay_only;
@@ -2463,7 +2502,7 @@ impl App {
                 if skipped > 0 {
                     format!("{skipped} overlapping labels · Live values shows selected fields")
                 } else {
-                    format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {:.0} units across", f64::from(rect.width()) / scale)
+                    format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {} units across", f64::from(rect.width()) / scale)
                 },
                 FontId::proportional(12.),
                 Color32::GRAY,
@@ -2614,7 +2653,7 @@ impl App {
         }
         if self.tab == 7 { self.sounds(ui);return; }
         if self.tab == 4 {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::both().show(ui, |ui| {
                 if let Some(info) = &self.info {
                     let count=info.gameplay_contexts().count();
                     ui.strong(format!("Contexts    {count} gameplay · {} auxiliary",info.contexts.len()-count));
@@ -2697,7 +2736,8 @@ impl App {
                     for warning in &info.warnings {
                         ui.colored_label(ui.visuals().warn_fg_color, warning);
                     }
-                    ui.monospace(serde_json::to_string_pretty(&info.summary()).unwrap_or_default());
+                    let summary = serde_json::to_string_pretty(&info.summary()).unwrap_or_default();
+                    ui.add(egui::Label::new(egui::RichText::new(summary).monospace()).extend().selectable(true));
                     record_list(ui, "session-records", info.metadata.iter().enumerate(), &self.settings.hidden);
                 }
             });
@@ -2710,14 +2750,10 @@ impl App {
             );
         }
         if self.tab == 5 {
-            ui.horizontal(|ui| {
+            playback_row(ui, "unscoped-page", |ui| {
                 if ui.button("Previous page").clicked() {
                     self.global_page = self.global_page.saturating_sub(1);
                 }
-                ui.label(format!(
-                    "Page {} (100 gameplay + 100 RNG records per page)",
-                    self.global_page + 1
-                ));
                 let count = self
                     .info
                     .as_ref()
@@ -2732,8 +2768,12 @@ impl App {
                 {
                     self.global_page += 1;
                 }
+                ui.label(format!(
+                    "Page {} (100 gameplay + 100 RNG records per page)",
+                    self.global_page + 1
+                ));
             });
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::both().show(ui, |ui| {
                 let search = self.event_search.to_lowercase();
                 let rows = self.global.iter().enumerate().filter(|(_, v)| {
                     search.is_empty() || v.to_string().to_lowercase().contains(&search)
@@ -2756,8 +2796,10 @@ impl App {
                 self.random_inspector(ui);
                 return;
             }
-            ui.label(format!("Context {} · tick {}", d.context, d.tick));
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            playback_row(ui, "context-tick", |ui| {
+                ui.label(format!("Context {} · tick {}", d.context, d.tick));
+            });
+            egui::ScrollArea::both().show(ui, |ui| {
                 if self.tab==6 {
                     for slot in 1..=4 {
                         if let Some(name)=names::at(&d.records,slot){ui.strong(format!("P{slot}   {name}"));}
@@ -2866,7 +2908,8 @@ fn record_header(
         .open(open)
         .show(ui, |ui| {
             if let Some(filtered) = session::filter(v, event, hidden) {
-                ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());
+                let json = serde_json::to_string_pretty(&filtered).unwrap_or_default();
+                ui.add(egui::Label::new(egui::RichText::new(json).monospace()).extend().selectable(true));
             } else {
                 ui.weak("All fields hidden by display checklist");
             }
@@ -3023,6 +3066,10 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(windows)]
         self.home_icon.close_taskbar();
+        // The installer owns the settings from this point onward.
+        if self.updates.setup_started() {
+            return;
+        }
         self.sync_layout();
         self.settings.save();
     }
@@ -3695,6 +3742,47 @@ mod tests {
         output
     }
     #[test]
+    fn inspector_rows_stay_put_as_scaled_heights_and_coordinates_change() {
+        let (ctx, mut app) = fixture();
+        app.settings.ui.sidebar = true;
+        app.settings.by_slot = false;
+        app.world.open = false;
+        app.sidebar = Sidebar::Inspect;
+        app.selected = Some(Identity::Tracked { context: 10, uid: 2 });
+        app.attribute_list = ["target_x", "target_y"].map(|name| Field::Property(name.into())).into();
+        let mut position = None;
+        for (y, offset, x, child) in [
+            (-307., -307., 3., 1),
+            (-309., -309., 5., 1),
+            (-313., -313., 3135.073486328125, 100),
+            (-0.1234567, -127.1234567, -12345.0987654321, 2),
+            (0., 0., 0., 1),
+        ] {
+            let e = &mut app.detail.as_mut().unwrap().records[2];
+            let number = |v: f64| serde_json::json!({"status":"ok","value":v});
+            e["properties"]["target_x"] = number(x);
+            e["properties"]["target_y"] = number(-113.);
+            e["properties"]["body_y"] = number(y);
+            e["body_offset_y"] = offset.into();
+            e["y_scale"] = 104.into();
+            e["frame"] = 142.into();
+            e["frames"] = 257.into();
+            e["body_frame"] = child.into();
+            e["body_frames"] = 100.into();
+            for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+            let out = frame(&ctx, &mut app, vec![]);
+            label_pos(&out, &super::attributes::value_text(&number(x)));
+            let expected = if offset == 0. { 0. } else { -(1.04 * offset) };
+            label_pos(&out, &format!("Visual height {expected}\nbody_y {y}"));
+            let current = [label_pos(&out, "target_x").y, label_pos(&out, "target_y").y];
+            assert_eq!(current, *position.get_or_insert(current));
+            let graphs = out.shapes.iter().filter(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == "Graph")).count();
+            assert_eq!(graphs, 2);
+        }
+    }
+
+    #[test]
     fn raw_field_filter_preserves_toggled_rows_and_the_search_until_refreshed() {
         let (ctx, mut app) = fixture();
         app.sidebar = Sidebar::Raw;
@@ -3812,6 +3900,150 @@ mod tests {
         assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
     }
     #[test]
+    fn preset_arrows_reveal_offscreen_choices_and_enter_applies_only_the_highlight() {
+        use egui::Key::{ArrowDown, ArrowUp, Enter, Escape};
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.prefs.open = true;
+        let draw = |app: &mut App| {
+            for _ in 0..20 { frame(&ctx, app, vec![]); }
+            frame(&ctx, app, vec![])
+        };
+        let press = |app: &mut App, key, count| {
+            let events = (0..count).map(|i| Event::Key {
+                key, physical_key: None, pressed: true, repeat: i > 0, modifiers: Modifiers::NONE,
+            }).chain(std::iter::once(Event::Key {
+                key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE,
+            })).collect();
+            frame(&ctx, app, events);
+            assert!(egui::Popup::is_any_open(&ctx));
+        };
+        let visible = |out: &egui::FullOutput, label: &str| out.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label
+                && s.clip_rect.contains_rect(t.visual_bounding_rect()))
+        });
+        let out = draw(&mut app);
+        click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
+        let out = draw(&mut app);
+        assert!(visible(&out, "Light"));
+        assert!(!visible(&out, "Hominid"));
+        click(&ctx, &mut app, label_pos(&out, "Oak"));
+        let _ = draw(&mut app);
+        let original = app.settings.ui.clone();
+        press(&mut app, ArrowDown, 60);
+        let out = draw(&mut app);
+        assert!(visible(&out, "Hominid"));
+        assert!(!visible(&out, "Light"));
+        assert_eq!(app.settings.ui, original);
+        press(&mut app, ArrowUp, 1);
+        press(&mut app, Enter, 1);
+        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+        press(&mut app, ArrowDown, 1);
+        press(&mut app, Enter, 1);
+        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
+        press(&mut app, ArrowUp, 60);
+        let out = draw(&mut app);
+        assert!(visible(&out, "Light"));
+        assert!(visible(&out, "Dark"));
+        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
+        frame(&ctx, &mut app, vec![Event::Key {
+            key: Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        }]);
+        assert!(app.prefs.open && !egui::Popup::is_any_open(&ctx));
+        let out = draw(&mut app);
+        click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
+        let out = draw(&mut app);
+        assert!(visible(&out, "Afterglow"));
+        press(&mut app, ArrowUp, 1);
+        press(&mut app, Enter, 1);
+        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+    }
+
+    #[test]
+    fn playback_speed_dropdown_owns_arrows_until_enter_or_escape() {
+        use egui::Key::{ArrowDown, ArrowUp, Enter, Escape};
+        let (ctx, mut app) = fixture();
+        app.settings.ui.timeline = true;
+        app.world.open = false;
+        app.tab = 1;
+        app.speed = 1.;
+        app.play_cursor = 1;
+        let click_label = |app: &mut App, label: &str| {
+            frame(&ctx, app, vec![]);
+            let out = frame(&ctx, app, vec![]);
+            click(&ctx, app, label_pos(&out, label));
+            frame(&ctx, app, vec![]);
+        };
+        let press = |app: &mut App, key| {
+            let events = [true, false].map(|pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+            });
+            frame(&ctx, app, events.into());
+            frame(&ctx, app, vec![]);
+        };
+        click_label(&mut app, "E2  #2");
+        let actor = Some(Identity::Tracked { context: 10, uid: 2 });
+        assert_eq!(app.selected, actor);
+        click_label(&mut app, "1×");
+        assert!(egui::Popup::is_any_open(&ctx));
+        press(&mut app, ArrowDown);
+        assert_eq!(app.selected, actor);
+        assert_eq!((app.speed, app.play_cursor), (1., 1));
+        press(&mut app, Enter);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!((app.speed, app.play_cursor), (2., app.cursor));
+
+        click_label(&mut app, "2×");
+        assert!(egui::Popup::is_any_open(&ctx));
+        press(&mut app, ArrowUp);
+        press(&mut app, Escape);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert_eq!(app.speed, 2.);
+        assert_eq!(app.selected, actor);
+    }
+
+    #[test]
+    fn toolbar_arrows_move_without_toggling_and_enter_activates_the_focused_control() {
+        use egui::Key::{ArrowDown, Enter, Escape};
+        let (ctx, mut app) = fixture();
+        let draw = |app: &mut App| frame(&ctx, app, vec![]);
+        let press = |app: &mut App, key| {
+            let events = [true, false].map(|pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+            });
+            frame(&ctx, app, events.into());
+            draw(app)
+        };
+        let open = |app: &mut App, name| {
+            draw(app);
+            let out = draw(app);
+            click(&ctx, app, label_pos(&out, name));
+            draw(app);
+            draw(app);
+            assert!(egui::Popup::is_any_open(&ctx));
+        };
+        app.settings.ui.sidebar = true;
+        app.settings.ui.timeline = true;
+        open(&mut app, "View");
+        press(&mut app, ArrowDown);
+        assert!(app.settings.ui.sidebar && app.settings.ui.timeline);
+        press(&mut app, Enter);
+        assert!(app.settings.ui.sidebar && !app.settings.ui.timeline);
+        if egui::Popup::is_any_open(&ctx) {
+            press(&mut app, Escape);
+        }
+        open(&mut app, "Overlays");
+        frame(&ctx, &mut app, vec![Event::PointerMoved(Pos2::new(1250., 730.))]);
+        press(&mut app, ArrowDown);
+        for _ in 0..20 { draw(&mut app); }
+        assert!(egui::Popup::is_any_open(&ctx));
+        let out = press(&mut app, Enter);
+        label_pos(&out, "Include this attack type");
+        press(&mut app, Escape);
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+
+    #[test]
     fn plum_to_base_presets_restore_all_eight_appearance_swatches() {
         for light in [false, true] {
             let ctx = egui::Context::default();
@@ -3826,7 +4058,18 @@ mod tests {
             let out = frame(&ctx, &mut app, vec![]);
             label_pos(&out, "Plum");
             click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
-            for _ in 0..2 { frame(&ctx, &mut app, vec![]); }
+            // Opening the list now reveals Plum. Navigate back to the top,
+            // then use the mouse to select the base colour as before.
+            for _ in 0..20 { frame(&ctx, &mut app, vec![]); }
+            let up = |pressed, repeat| Event::Key {
+                key: egui::Key::ArrowUp, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE,
+            };
+            let mut keys = vec![up(true, false)];
+            keys.extend(vec![up(true, true); 40]);
+            keys.push(up(false, false));
+            frame(&ctx, &mut app, keys);
+            for _ in 0..20 { frame(&ctx, &mut app, vec![]); }
+            assert_eq!(app.settings.ui.accent, [0xff, 0xad, 0xcb]);
             let out = frame(&ctx, &mut app, vec![]);
             click(&ctx, &mut app, label_pos(&out, if light { "Light" } else { "Dark" }));
             frame(&ctx, &mut app, vec![]);
@@ -4127,6 +4370,33 @@ mod tests {
         );
         assert!(!app.playing);
     }
+    #[test]
+    fn playback_timing_keeps_sub_millisecond_digits_and_controls_in_place() {
+        let (ctx, mut app) = fixture();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        info.frequency = 10_000_000;
+        info.ticks[1].qpc = 12_355_678;
+        info.ticks[1].entities = 1234;
+        info.ticks[1].tick = 100_000;
+        for t in &mut info.ticks {
+            t.snapshot = Some(Arc::new(session::Snapshot {
+                scene: "test".into(), flags: 1, ..Default::default()
+            }));
+        }
+        app.scenes = scenes::spans(&info.ticks, &app.indices);
+        let mut buttons = None;
+        for i in [0, 1, 0] {
+            app.cursor = i;
+            frame(&ctx, &mut app, vec![]);
+            let out = frame(&ctx, &mut app, vec![]);
+            let positions = [label_pos(&out, "Reset counter"), label_pos(&out, "Inspect details")];
+            assert_eq!(positions, *buttons.get_or_insert(positions));
+            if i == 1 {
+                label_pos(&out, "1.2345678 s from first tick • QPC 12355678 • 1234 entities • flags 0x1");
+            }
+        }
+    }
+
     #[test]
     fn difficulty_follows_timeline_instead_of_pending_detail() {
         let (ctx, mut app) = fixture();

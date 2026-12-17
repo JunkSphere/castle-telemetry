@@ -759,7 +759,16 @@ impl Browser {
         let mut picked = None;
         let mut bulk = None;
         ui.horizontal_wrapped(|ui| {
-            ui.weak(format!("{} / {}", rows.len(), list.len()));
+            // Placements can appear and disappear on every tick. Reserve room
+            // for six digits on each side before laying out the two buttons.
+            let width = ui.painter().layout_no_wrap(
+                "000000 / 000000".into(),
+                egui::TextStyle::Monospace.resolve(ui.style()),
+                ui.visuals().text_color(),
+            ).size().x;
+            let count = egui::RichText::new(format!("{} / {}", rows.len(), list.len()))
+                .monospace().weak();
+            ui.add_sized([width, ui.spacing().interact_size.y], egui::Label::new(count).extend());
             let hint = if lib.placements {
                 "All matching placements and their children"
             } else {
@@ -885,7 +894,7 @@ impl Browser {
                             if let Some(i) = r.index {
                                 let n = &sample.tree.nodes[i];
                                 line.on_hover_text(format!(
-                                    "{}\nInstance {}   ·   parent {}\nWorld x {:.3}   y {:.3}\n{}{}",
+                                    "{}\nInstance {}   ·   parent {}\nWorld x {}\nWorld y {}\n{}{}",
                                     r.title.trim(),
                                     i + 1,
                                     n.parent.map_or(0, |p| p + 1),
@@ -908,8 +917,8 @@ impl Browser {
                             row.response.container_context_menu(|ui| {
                                 ui.strong(format!("{kind} #{}", sel.id));
                                 let mut disabled = blocked.contains(&sel.id);
-                                if ui
-                                    .checkbox(&mut disabled, "Disable all of this type")
+                                if dropdown::Cursor::new(ui)
+                                    .checkbox(ui, &mut disabled, "Disable all of this type")
                                     .changed()
                                 {
                                     // The Symbols tab owns this switch. Keep placement overrides intact.
@@ -986,8 +995,9 @@ impl Browser {
                         .truncate()
                         .selected_text(current)
                         .show_ui(ui, |ui| {
+                            let mut nav = dropdown::Cursor::new(ui);
                             for (id, label) in &lib.tracks {
-                                ui.selectable_value(&mut track, *id, label);
+                                nav.select_value(ui, &mut track, *id, label);
                             }
                         });
                     if track != lib.player.track {
@@ -1047,11 +1057,9 @@ impl Browser {
                     .width(50.)
                     .selected_text(format!("{}×", p.speed))
                     .show_ui(ui, |ui| {
+                        let mut nav = dropdown::Cursor::new(ui);
                         for speed in [0.25, 0.5, 1., 2.] {
-                            if ui
-                                .selectable_value(&mut p.speed, speed, format!("{speed}×"))
-                                .changed()
-                            {
+                            if nav.select_value(ui, &mut p.speed, speed, format!("{speed}×")) {
                                 p.since = now;
                             }
                         }

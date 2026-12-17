@@ -1,0 +1,11 @@
+castle-telemetry-art-v0.8.1.exe aef21445bab778ccab4f7eb569abdac23da491ccddb05ecabc0a711192550836
+castle-telemetry-art-v0.8.0.exe f8c32e00883f92bc480a5cbfa49c30828406a3fb78862a046960cbb02d625265
+castle-telemetry-art-v0.7.9.exe 2ea399af7f02dcf880c1bedf4da25282175748c9bbd35e73617518978354ff51
+castle-telemetry-art-v0.7.8.exe caa2e9f4ffc1b0f9fe8acf48ed81349822769e8701d685250cf0ef234a0e1931
+castle-telemetry-art-v0.7.7.exe 00c28a43de9161deea7ac37855e7c768b10aec8a0b853d8fcb33fe99b72578c3
+castle-telemetry-art-v0.7.6.exe 1877b22f109f52fea2837db1aa6b3df3ccbbd3345ed1e9be2c005872ec3ece15
+castle-telemetry-art-v0.7.5.exe f53689e50d6ce5578033e81ebddc047c06ba320b7f1ac81158ab40325db41a4b
+castle-telemetry-art-v0.7.4.exe 731d0591e9ebdeaf05aa6455bfad4f70faaf522f23c28c26f97fa23c22e6b3de
+castle-telemetry-art-v0.7.3.exe 3fcebef248dd9f4a4eed69f12e1197ee4d509b606ae492ca8bf5d507e45da401
+castle-telemetry-art-v0.7.2.exe 65e1ee33813485014d52f5b1d8eb2c81908afc2ebbe4e5e21f57896e7a24c530
+castle-telemetry-art-v0.7.1.exe fda036940064bb1fca46234e5d41e901eefbecfc700917ffba191633d26aebca

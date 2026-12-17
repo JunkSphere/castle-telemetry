@@ -167,17 +167,20 @@ impl App {
         self.selection = Some(s);
         self.playing = false;
     }
-    pub(super) fn selection_button(&mut self, ui: &mut egui::Ui, in_menu: bool) {
+    pub(super) fn selection_button(&mut self, ui: &mut egui::Ui, nav: Option<&mut dropdown::Cursor>) {
         let active = self.selection.is_some();
-        if ui
-            .add_enabled(
-                !self.busy && !self.indices.is_empty(),
-                egui::Button::new("Export selection").selected(active),
-            )
-            .on_hover_text("Save an inclusive range. The copy keeps recorded events and available verified artwork.")
-            .clicked()
-        {
-            if in_menu{ui.close()}
+        let button = ui.add_enabled(
+            !self.busy && !self.indices.is_empty(),
+            egui::Button::new("Export selection").selected(active),
+        ).on_hover_text("Save an inclusive range. The copy keeps recorded events and available verified artwork.");
+        let clicked = if let Some(nav) = nav {
+            let chosen = nav.activate(ui, &button, false);
+            if chosen { ui.close(); }
+            chosen
+        } else {
+            button.clicked()
+        };
+        if clicked {
             self.playing = false;
             self.held = None;
             self.selection = (!active).then(|| self.current_scene_range());
@@ -196,6 +199,7 @@ impl App {
         let tick = |i: usize| info.ticks[self.indices[i]].tick;
         let mut save = false;
         let mut close = false;
+        let size = tick_input_size(ui, tick(n - 1));
         ui.horizontal_wrapped(|ui| {
             let [left, right] = endpoint_colours(ui.visuals().dark_mode);
             for (side, name, i, color) in [
@@ -205,7 +209,8 @@ impl App {
                 let mut v = tick(i);
                 ui.colored_label(color, name);
                 if ui
-                    .add(
+                    .add_sized(
+                        size,
                         egui::DragValue::new(&mut v)
                             .range(tick(0)..=tick(n - 1))
                             .speed(1.),
@@ -241,10 +246,14 @@ impl App {
                 };
             }
             let count = s.hi - s.lo + 1;
-            ui.strong(format!(
-                "{count} {} · inclusive",
-                if count == 1 { "tick" } else { "ticks" }
-            ));
+            let sample = ui.painter().layout_no_wrap(
+                format!("{n} ticks · inclusive"),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            let ticks = if count == 1 { "tick" } else { "ticks" };
+            let summary = egui::RichText::new(format!("{count} {ticks} · inclusive")).strong();
+            ui.add_sized([sample.size().x.ceil(), size.y], egui::Label::new(summary).extend());
             if info.assets.as_ref().is_some_and(|art| art.pack_preview.is_some()) {
                 ui.weak("The local artwork preview stays out of the exported selection.");
             }

@@ -18,11 +18,21 @@ use std::{
 #[cfg(windows)]
 mod windows;
 mod startup;
+mod setup;
+pub use setup::{InstalledUpdate, Setup, VerifiedSetup, available};
 pub use startup::{game_check_path, remember_studio, startup_studio, StartupStudio};
 pub const OWNER: &str = "JunkSphere/castle-telemetry";
 pub const PRODUCT: &str = env!("CARGO_PKG_VERSION");
 pub const ZIP: &str = "castle-telemetry-windows.zip";
 pub const MANIFEST: &str = "castle-telemetry-update.json";
+// The game helper still needs hashes for the previously installed Studio.
+// An installer release never advertises a legacy in-place patch index.
+const INSTALLED_MANIFEST: &str = "castle-telemetry-installed.json";
+const FIRST_SETUP: Version = [0, 9, 0];
+fn index_name(tag: &str) -> Result<&'static str> {
+    let v = version(tag.strip_prefix('v').context("Invalid release tag")?)?;
+    Ok(if v >= FIRST_SETUP { INSTALLED_MANIFEST } else { MANIFEST })
+}
 const DOC_MAX: u64 = 4 * 1024 * 1024;
 type Version = [u32; 3];
 pub fn version(s: &str) -> Result<Version> {
@@ -64,11 +74,9 @@ struct Asset {
 }
 impl Github {
     fn item(&self, n: &str) -> Result<(u64, &str)> {
-        let a = self
-            .assets
-            .iter()
-            .find(|a| a.name == n && a.state == "uploaded")
-            .with_context(|| format!("The latest GitHub release needs {n}."))?;
+        let mut assets = self.assets.iter().filter(|a| a.name == n && a.state == "uploaded");
+        let a = assets.next().with_context(|| format!("The GitHub release needs {n}."))?;
+        ensure!(assets.next().is_none(), "Ambiguous release asset {n}");
         let h = a
             .digest
             .as_deref()
@@ -184,7 +192,7 @@ impl Release {
     }
 }
 fn decode(g: &Github, buf: &[u8]) -> Result<Release> {
-    let (len, digest) = g.item(MANIFEST)?;
+    let (len, digest) = g.item(index_name(&g.tag_name)?)?;
     ensure!(
         !g.draft && !g.prerelease && buf.len() as u64 == len && sha(buf) == digest,
         "Release metadata verification failed"
@@ -238,7 +246,7 @@ fn document(net: &impl Source, host: &str, path: &str) -> Result<Vec<u8>> {
     ensure!(code == 200, "GitHub returned HTTP {code}");
     Ok(b)
 }
-pub fn latest(net: &impl Source) -> Result<Release> {
+fn latest_info(net: &impl Source) -> Result<(Github, Version)> {
     let g: Github = serde_json::from_slice(&document(
         net,
         "api.github.com",
@@ -253,14 +261,22 @@ pub fn latest(net: &impl Source) -> Result<Release> {
         !g.prerelease && !g.draft && v >= version(PRODUCT)?,
         "No upgrade. This copy is newer than the latest stable GitHub release."
     );
-    ensure!(
-        g.item(MANIFEST)?.0 <= DOC_MAX,
-        "Invalid release metadata size"
-    );
-    decode(
-        &g,
-        &document(net, "github.com", &asset(&g.tag_name, MANIFEST))?,
-    )
+    Ok((g, v))
+}
+fn archive(net: &impl Source, g: &Github) -> Result<Release> {
+    let name = index_name(&g.tag_name)?;
+    ensure!(g.item(name)?.0 <= DOC_MAX, "Invalid release metadata size");
+    decode(g, &document(net, "github.com", &asset(&g.tag_name, name))?)
+}
+
+/// The game helper uses release hashes to authenticate Studio before handing
+/// the user over to it. Only Studio decides whether to offer Setup or a patch.
+pub fn latest(net: &impl Source) -> Result<Release> {
+    let (g, v) = latest_info(net)?;
+    if v >= FIRST_SETUP {
+        Setup::from_release(&g)?;
+    }
+    archive(net, &g)
 }
 #[derive(Clone, Debug)]
 pub struct Install {
@@ -278,6 +294,7 @@ pub struct Change {
 pub struct Plan {
     pub release: Release,
     pub changes: Vec<Change>,
+    pub obsolete_helpers: Vec<(PathBuf, String)>,
     pub plugins: Option<PathBuf>,
     pub root: PathBuf,
 }
@@ -335,11 +352,26 @@ pub fn plugin_pair(path: &Path) -> Result<(PathBuf, PathBuf)> {
             helper.push((v, p))
         }
     }
-    ensure!(
-        dll.len() == 1 && helper.len() == 1 && dll[0].0 == helper[0].0,
-        "Expected one existing versioned Castle Telemetry DLL and the matching artwork helper in plugins. Remove duplicate versions or install the first pair manually."
-    );
-    Ok((dll.remove(0).1, helper.remove(0).1))
+    ensure!(dll.len() == 1, "Expected one Castle Telemetry recorder DLL in plugins.");
+    let (active, recorder) = dll.remove(0);
+    // Older copies do not take part in the handoff. Installing 0.9 places
+    // the helper outside plugins, while portable installations keep it there.
+    helper.retain(|(v, _)| *v >= active);
+    if active >= FIRST_SETUP {
+        let folder = parent.join("CastleTelemetry");
+        if present(&folder)? {
+            real(&folder, true)?;
+            let [major, minor, patch] = active;
+            let installed = folder.join(format!("castle-telemetry-art-v{major}.{minor}.{patch}.exe"));
+            if present(&installed)? {
+                real(&installed, false)?;
+                return Ok((recorder, installed));
+            }
+        }
+    }
+    ensure!(helper.len() == 1 && helper[0].0 == active,
+        "The recorder needs its matching helper. Run Setup to repair the installation or restore the portable pair.");
+    Ok((recorder, helper.remove(0).1))
 }
 impl Plan {
     pub fn make(release: Release, install: Install) -> Result<Self> {
@@ -480,9 +512,15 @@ impl Plan {
                 }
             }
         }
+        let mut obsolete_helpers = Vec::new();
+        for (dir, _, current, _) in &installed {
+            let entries = obsolete(dir, current, v, include_str!("update/legacy-helpers.txt"))?;
+            obsolete_helpers.extend(entries);
+        }
         Ok(Self {
             release,
             changes,
+            obsolete_helpers,
             root,
             plugins: install.plugins,
         })
@@ -701,8 +739,80 @@ impl Plan {
             }
         }
         progress("Installing verified files. Please keep Studio open.".to_string());
-        commit(staged, keep_backups)
+        let mut done = commit(staged, keep_backups)?;
+        // No obsolete helper is touched if an update failed or rolled back.
+        for (path, hash) in &self.obsolete_helpers {
+            match retire_helper(path, hash, keep_backups) {
+                Ok(Some(folder)) => done.backups.push(folder),
+                Ok(None) => (),
+                Err(_) => done.leftovers.push(path.clone()),
+            }
+        }
+        Ok(done)
     }
+}
+
+// Only exact filenames with a known published SHA-256 are eligible. Never
+// remove the active helper through this path, even during a version upgrade.
+fn obsolete(
+    plugins: &Path,
+    current: &Path,
+    target: Version,
+    catalogue: &str,
+) -> Result<Vec<(PathBuf, String)>> {
+    let mut out = Vec::new();
+    if !present(plugins)? {
+        return Ok(out);
+    }
+    real(plugins, true)?;
+    let current_version = component(current, "castle-telemetry-art-v", ".exe");
+    for line in catalogue.lines() {
+        let Some((name, hash)) = line.split_once(' ') else { continue };
+        let Some(v) = component(Path::new(name), "castle-telemetry-art-v", ".exe") else { continue };
+        if v >= target || Some(v) == current_version || digest(hash).is_none()
+            || Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+            continue;
+        }
+        let path = plugins.join(name);
+        if real(&path, false).is_ok() && file_hash(&path).is_ok_and(|actual| actual == hash) {
+            out.push((path, hash.to_owned()));
+        }
+    }
+    Ok(out)
+}
+
+fn retire_helper(path: &Path, hash: &str, keep: bool) -> Result<Option<PathBuf>> {
+    let plugins = path.parent().context("Missing plugin folder")?;
+    real(plugins, true)?;
+    real(path, false)?;
+    ensure!(file_hash(path)? == hash, "The obsolete helper changed");
+    let base = plugins.parent().context("Missing installation root")?;
+    real(base, true)?;
+    let parent = if keep {
+        let folder = base.join("telemetry-update-backups");
+        if !present(&folder)? { fs::create_dir(&folder)?; }
+        real(&folder, true)?;
+        folder
+    } else {
+        plugins.to_owned()
+    };
+    let dir = tempfile::Builder::new().prefix("retired-helper-").tempdir_in(parent)?;
+    let moved = dir.path().join(path.file_name().context("Missing helper name")?);
+    fs::rename(path, &moved)?;
+    let dir = dir.keep();
+    if real(&moved, false).is_err() || !file_hash(&moved).is_ok_and(|v| v == hash) {
+        if !present(path)? { fs::rename(&moved, path)?; }
+        let _ = fs::remove_dir(&dir);
+        bail!("Obsolete helper changed during cleanup");
+    }
+    if keep { return Ok(Some(dir)); }
+    if let Err(err) = fs::remove_file(&moved) {
+        if !present(path)? { fs::rename(&moved, path)?; }
+        let _ = fs::remove_dir(&dir);
+        return Err(err.into());
+    }
+    fs::remove_dir(dir)?;
+    Ok(None)
 }
 
 const TEMP_PREFIX: &str = ".ct-rollback-";

@@ -1,7 +1,7 @@
 use super::attributes::{Actor, Field, Identity, actors, health_fields, value_text};
 use super::{App, Settings, Work, defaults, list_focus, visibility_filter::Filter};
 use castle_telemetry_studio::slots::{Role, Slot};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Vec2};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -217,12 +217,15 @@ fn weapon_details(
         };
         let stat = applied.map_or_else(|| "—".to_string(), |n| n.to_string());
         let line = format!("Display {visual}   Applied {stat}");
-        ui.label(line).on_hover_text("Display is the appearance field. Applied is the observed f_WeaponStats argument. A later bonus can change individual values.");
-        if let Some(frame) = draw
-            && !beefy
-        {
-            ui.label(format!("Last draw frame {frame} · tick {}",rec["weapon_draw_tick"])).on_hover_text("Selector frame observed after f_Weapon. A repaint or mod may use a different numbering scheme.");
-        }
+        egui::ScrollArea::horizontal().id_salt("inspect-equipment").show(ui, |ui| {
+            ui.add(egui::Label::new(line).extend())
+                .on_hover_text("Display is the appearance field. Applied is the observed f_WeaponStats argument. A later bonus can change individual values.");
+            if let Some(frame) = draw && !beefy {
+                let text = format!("Last draw frame {frame} · tick {}", rec["weapon_draw_tick"]);
+                ui.add(egui::Label::new(text).extend())
+                    .on_hover_text("Selector frame observed after f_Weapon. A repaint or mod may use a different numbering scheme.");
+            }
+        });
     }
     if let Some(row) = row {
         ui.collapsing(format!("Weapon stats · {}", row.verdict.label()), |ui| {
@@ -324,7 +327,7 @@ fn display_pins(
     changed
 }
 
-fn height_readout(actor: Actor<'_>) -> Option<String> {
+fn height_readout(actor: Actor<'_>, separate: bool) -> Option<String> {
     if actor.role() == "projectile" {
         return actor.height().map(|h| format!("Flight height {h}"));
     }
@@ -341,7 +344,8 @@ fn height_readout(actor: Actor<'_>) -> Option<String> {
     } else {
         "—".into()
     };
-    Some(format!("Visual height {height}   body_y {raw}"))
+    let gap = if separate { "\n" } else { "   " };
+    Some(format!("Visual height {height}{gap}body_y {raw}"))
 }
 
 fn display_value(
@@ -517,7 +521,7 @@ impl App {
             restore(ui, &mut self.settings);
         }
         if let Some(a) = actor {
-            ui.horizontal_wrapped(|ui| {
+            super::playback_row(ui, "inspected-actor", |ui| {
                 let ink = if ui.visuals().dark_mode { color(a) } else { ui.visuals().hyperlink_color };
                 ui.colored_label(ink, RichText::new(a.name()).strong().size(16.));
                 ui.weak(format!("Tick {}", detail.tick));
@@ -531,17 +535,29 @@ impl App {
             visibility.finish(ui, "inspect-visibility");
             restore(ui, &mut self.settings);
             let pose = a.motion();
-            if !pose.is_empty() {
-                ui.monospace(pose);
-            }
-            if let Some(text) = height_readout(a) {
-                ui.colored_label(ui.visuals().hyperlink_color, text)
-                    .on_hover_text("Visual height uses the sprite offset and scale with body height enabled. body_y is the signed physics value from the recording. A dash means unavailable.");
-                if let Some(y) = a.record["body_offset_y"].as_f64()
-                    && Some(y) != super::session::property(a.record, "body_y")
-                {
-                    ui.weak(format!("Body clip offset {y:.3}"));
-                }
+            // Choose the layout from the width of a long sample, never
+            // from the current tick. Keep the recorded values intact.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let both = 2. * super::attributes::numeric_width(ui, font) + 144.;
+            let height = height_readout(a, ui.available_width() < both);
+            if !pose.is_empty() || height.is_some() {
+                egui::ScrollArea::horizontal().id_salt("inspect-pose").show(ui, |ui| {
+                    if !pose.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(pose).monospace()).extend());
+                    }
+                    if let Some(text) = height {
+                        let ink = ui.visuals().hyperlink_color;
+                        ui.add(egui::Label::new(RichText::new(text).color(ink)).extend())
+                            .on_hover_ui(|ui| {
+                                if let Some(y) = a.record["body_offset_y"].as_f64() {
+                                    ui.monospace(format!("Body clip offset {y}"));
+                                }
+                                if a.role() != "projectile" {
+                                    ui.label("Visual height uses the sprite offset and scale. body_y is the signed physics value from the recording. A dash means unavailable.");
+                                }
+                            });
+                    }
+                });
             }
             if a.needs_live_bar() && !detail.records.iter().any(|r| r["event"] == "visual_tree" && r["uid"] == a.record["uid"]) {
                 ui.weak("This bar’s fill was not recorded. Enable Health bars in Display to see recorded HP separately.");
@@ -748,14 +764,20 @@ impl App {
             } else {
                 format!("actor-{:?}", a.id)
             };
-            let mut scroll = egui::ScrollArea::vertical().id_salt(scroll_id);
+            let name_width = (ui.available_width() * 0.32).clamp(78., 142.);
+            let mut scroll = egui::ScrollArea::both().id_salt(scroll_id);
             if refreshed {
                 scroll = scroll.vertical_scroll_offset(0.);
             }
             scroll.show(ui, |ui| {
                 let mut nav = CheckRows::default();
                 let mut group = "";
-                let reset_space = RESET_WIDTH + ui.spacing().item_spacing.x;
+                // A long current or previous value may extend sideways. Keep all
+                // field controls in view at the left, with one row per field.
+                let column = super::attributes::numeric_width(ui, egui::TextStyle::Monospace.resolve(ui.style()));
+                let graph_width = 45.;
+                let columns = if comparison.is_some() { 2. } else { 1. };
+                ui.set_min_width(name_width + graph_width + column * columns);
                 for field in &self.attribute_list {
                     if !self.inspect_pin_filter.includes(field) || !field.matches_search(&query) {
                         continue;
@@ -783,48 +805,33 @@ impl App {
                         let ink = if ui.visuals().dark_mode { color(a) } else { ui.visuals().hyperlink_color };
                         value = value.size(16.).strong().color(ink);
                     }
-                    let name = field.pin_name();
-                    let render_value = |ui: &mut egui::Ui| {
-                        if cell.and_then(super::graphs::numeric).is_some()
-                            && ui
-                                .small_button("Graph")
+                    ui.horizontal(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        let left = ui.cursor().left();
+                        changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
+                        ui.add_space((left + name_width - ui.cursor().left()).max(0.));
+                        let graph_left = ui.cursor().left();
+                        if cell.and_then(super::graphs::numeric).is_some() {
+                            if ui.small_button("Graph")
                                 .on_hover_text("Plot this value for the followed actor or slot")
                                 .clicked()
-                        {
-                            chart = super::graphs::for_actor(a, field, self.settings.by_slot);
+                            {
+                                chart = super::graphs::for_actor(a, field, self.settings.by_slot);
+                            }
+                            ui.add_space((graph_left + graph_width - ui.cursor().left()).max(0.));
                         }
-                        ui.add(egui::Label::new(value).wrap().selectable(true))
+                        ui.add(egui::Label::new(value).extend().selectable(true))
                             .on_hover_ui(|ui| {
                                 if let Some(v) = prior {
                                     ui.strong("Previous");
-                                    ui.monospace(
-                                        serde_json::to_string_pretty(v).unwrap_or_default(),
-                                    );
+                                    ui.monospace(serde_json::to_string_pretty(v).unwrap_or_default());
                                 }
                                 if let Some(v) = cell {
                                     ui.strong("Current");
-                                    ui.monospace(
-                                        serde_json::to_string_pretty(v).unwrap_or_default(),
-                                    );
+                                    ui.monospace(serde_json::to_string_pretty(v).unwrap_or_default());
                                 }
                             });
-                    };
-                    // Keep space for the reset even before a pin changes, so
-                    // toggling it can't shift the value onto another line.
-                    let text_width = (name.chars().count() + text.chars().count()) as f32 * 9.;
-                    if text_width + 45. + reset_space > ui.available_width() {
-                        changed |= pin_field(ui, field, &mut self.settings.attributes, &mut nav);
-                        render_value(ui);
-                    } else {
-                        ui.horizontal(|ui| {
-                            changed |=
-                                pin_field(ui, field, &mut self.settings.attributes, &mut nav);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                render_value,
-                            );
-                        });
-                    }
+                    });
                 }
                 if nav.0.is_empty() {
                     ui.weak("No matching fields for this actor.");
@@ -858,8 +865,16 @@ impl App {
 
     pub(super) fn entity_table(&mut self, ui: &mut egui::Ui) {
         let Some(detail) = &self.detail else { return };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Tick {}", detail.tick));
+        super::playback_row(ui, "entity-table-controls", |ui| {
+            let last = self.indices.last()
+                .and_then(|&i| self.info.as_ref()?.ticks.get(i))
+                .map_or(detail.tick, |t| t.tick);
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let sample = ui.painter().layout_no_wrap(
+                format!("Tick {last}"), font, ui.visuals().text_color(),
+            );
+            let label = RichText::new(format!("Tick {}", detail.tick)).monospace();
+            ui.add_sized([sample.size().x.ceil(), ui.spacing().interact_size.y], egui::Label::new(label).extend());
             ui.add(
                 egui::TextEdit::singleline(&mut self.entity_search)
                     .desired_width(155.)
@@ -938,9 +953,9 @@ fn draw_table(
     selected: Option<Identity>,
 ) -> Option<Identity> {
     const NAME: f32 = 165.;
-    const CELL: f32 = 145.;
+    let cell_width = super::attributes::numeric_width(ui, FontId::monospace(14.)) + 18.;
     const HEIGHT: f32 = 28.;
-    let width = (NAME + fields.len() as f32 * CELL).max(ui.available_width() - 12.);
+    let width = (NAME + fields.len() as f32 * cell_width).max(ui.available_width() - 12.);
     const LIST: &str = "comparison-rows";
     let index = rows.iter().position(|a| Some(a.id) == selected);
     let moved = list_focus::moved(ui.ctx(), LIST, index, rows.len());
@@ -957,8 +972,8 @@ fn draw_table(
                 .rect_filled(header, 3, Color32::from_rgb(32, 45, 59));
             // Keep the identity column visible while scrolling through custom fields.
             let left = header.left().max(ui.clip_rect().left() + 1.);
-            let start = ((left - header.left()) / CELL).floor() as usize;
-            let count = (ui.clip_rect().width() / CELL).ceil() as usize + 1;
+            let start = ((left - header.left()) / cell_width).floor() as usize;
+            let count = (ui.clip_rect().width() / cell_width).ceil() as usize + 1;
             let visible = || fields.iter().enumerate().skip(start).take(count);
             let freeze_name = |ui: &egui::Ui, row: Rect, fill, text: &str, ink| {
                 let pos = egui::pos2(left, row.top());
@@ -970,11 +985,11 @@ fn draw_table(
                 cell_text(ui, pos, NAME, text, ink, left);
             };
             for (i, f) in visible() {
-                let origin = header.left_top() + Vec2::new(NAME + i as f32 * CELL, 0.);
+                let origin = header.left_top() + Vec2::new(NAME + i as f32 * cell_width, 0.);
                 cell_text(
                     ui,
                     origin,
-                    CELL,
+                    cell_width,
                     &f.caption(),
                     Color32::LIGHT_GRAY,
                     left + NAME,
@@ -1008,10 +1023,10 @@ fn draw_table(
                             clicked = Some(actor.id);
                         }
                         for (col, field) in visible() {
-                            let origin = row.left_top() + Vec2::new(NAME + col as f32 * CELL, 0.);
+                            let origin = row.left_top() + Vec2::new(NAME + col as f32 * cell_width, 0.);
                             if !ui.is_rect_visible(Rect::from_min_size(
                                 origin,
-                                Vec2::new(CELL, HEIGHT),
+                                Vec2::new(cell_width, HEIGHT),
                             )) {
                                 continue;
                             }
@@ -1024,7 +1039,7 @@ fn draw_table(
                             } else {
                                 Color32::WHITE
                             };
-                            cell_text(ui, origin, CELL, &text, ink, left + NAME);
+                            cell_text(ui, origin, cell_width, &text, ink, left + NAME);
                         }
                         freeze_name(ui, row, fill, &actor.name(), color(actor));
                     }
@@ -1041,20 +1056,21 @@ fn cell_text(ui: &egui::Ui, origin: egui::Pos2, width: f32, text: &str, ink: Col
     }
     let p = ui.painter().with_clip_rect(rect.shrink(2.));
     let font = FontId::monospace(14.);
-    let limit = ((width - 13.) / 8.5) as usize;
-    let truncated = text.chars().count() > limit;
+    // Measure the real glyphs. An estimated character count can cut off the
+    // final digit even when the complete number fits the reserved column.
+    let galley = p.layout_no_wrap(text.to_owned(), font.clone(), ink);
+    let available = width - 13.;
+    let truncated = galley.size().x > available;
     let visible = if truncated {
-        format!("{}…", text.chars().take(limit - 1).collect::<String>())
+        let glyph = p.layout_no_wrap("0".into(), font.clone(), ink).size().x;
+        let limit = (available / glyph).floor() as usize;
+        let prefix = text.chars().take(limit.saturating_sub(1)).collect::<String>();
+        p.layout_no_wrap(format!("{prefix}…"), font, ink)
     } else {
-        text.to_owned()
+        galley
     };
-    p.text(
-        rect.left_center() + Vec2::new(8., 0.),
-        Align2::LEFT_CENTER,
-        visible,
-        font,
-        ink,
-    );
+    let pos = rect.left_center() + Vec2::new(8., -visible.size().y / 2.);
+    p.galley(pos, visible, ink);
     if truncated
         && ui.rect_contains_pointer(rect)
         && ui.ctx().pointer_hover_pos().is_some_and(|p| p.x >= left)
@@ -1084,7 +1100,7 @@ mod tests {
             records: vec![json!({"event":"entity","role":"enemy","child_frames":53,
                 "properties":{"body_y":{"status":"ok","value":-196.5}}})],
         };
-        let read = |d: &Detail| height_readout(actors(d)[0]).unwrap();
+        let read = |d: &Detail| height_readout(actors(d)[0], false).unwrap();
         assert_eq!(read(&d), "Visual height 0   body_y -196.5");
         d.records[0]["properties"] = json!({});
         assert_eq!(read(&d), "Visual height 0   body_y —");

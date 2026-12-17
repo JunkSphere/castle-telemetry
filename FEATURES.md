@@ -1,4 +1,4 @@
-# Castle Telemetry 0.8.1 features
+# Castle Telemetry 0.8.2 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,6 +16,14 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
+## What changed in 0.8.2
+
+- Browse any dropdown with **Up** and **Down**. The list scrolls to keep the highlighted choice visible. Press **Enter** to select it or **Escape** to close the list.
+- Reopen an original Crusades 2.1 recording with the matching playback packs to see the Frost King during his recorded attacks.
+- **Inspect** gives **Visual height** and the recorded `body_y` separate rows in narrow sidebars. Hover over the height for the body clip offset. Scroll sideways to read long fields and comparisons.
+- **Live values**, **Entities**, graphs and the timeline make room for long values. Analysis tables and their clipboard copies retain the available precision.
+- In **Sounds**, a volume of 1 means full volume and 0 means silence. Pan runs from −1 on the left through 0 in the centre to +1 on the right.
+
 ## What changed in 0.8.1
 
 - Start Studio with OpenGL and retry automatically with Direct3D 12 if graphics initialisation fails on Windows.
@@ -23,7 +31,7 @@ You can inspect a single simulation tick or compare several recordings without i
 - Restore colours from the selected preset, update the taskbar icon and open Overlays on Camera bounds.
 - Use the optional cc-plugins loader for first-time recording installations.
 
-See the [0.8.1 changelog](CHANGELOG.md#081) for fixes and earlier versions.
+See the [0.8.2 changelog](CHANGELOG.md#082) for fixes and earlier versions.
 
 ## Recordings and tabs
 
@@ -202,7 +210,9 @@ A recording can include player names, text and scripts. Review what you are send
 
 ## Settings and storage
 
-Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
+In any open dropdown, use **Up** and **Down** to browse. The list scrolls to keep the highlight visible. Press **Enter** to select the highlighted option or **Escape** to dismiss the list. Your selection in the list behind the dropdown stays in place.
+
+Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. This list stays open after you choose a preset so you can try several in a row. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
 
 **Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
 
