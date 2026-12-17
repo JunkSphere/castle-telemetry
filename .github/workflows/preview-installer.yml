@@ -1,0 +1,65 @@
+name: Castle Telemetry 0.9.0 installer preview
+on:
+  push:
+    branches: [testing/0.9.0-installer]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      VERSION: '0.9.0'
+      CT_RELEASE_HISTORY: ${{ runner.temp }}/published.json
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5ee4e8c62135d7917dc2fa807eb95afef7ec860d
+          persist-credentials: false
+      - name: Fetch the tested Windows programs and the official pack archive
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, io, os, subprocess, zipfile
+          from pathlib import Path
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          v = os.environ["VERSION"]
+          data = subprocess.check_output(["gh","api","repos/JunkSphere/castle-telemetry/actions/artifacts/17132580853/zip"])
+          if hashlib.sha256(data).hexdigest() != "5fb2240594d2fb9bfee48a8256674e4424a51e7263473ddd04940e772e6d52c7":
+              raise ValueError("Unexpected program artifact hash")
+          with zipfile.ZipFile(io.BytesIO(data)) as outer:
+              archive, = [p for p in outer.namelist() if p.endswith(f"castle-telemetry-windows-{v}-without-packs.zip")]
+              with zipfile.ZipFile(io.BytesIO(outer.read(archive))) as z:
+                  for part in ("castle-telemetry-studio", "castle-telemetry-art"):
+                      folder = "plugins/" if part.endswith("-art") else ""
+                      (tmp / (part + ".exe")).write_bytes(z.read(f"{folder}{part}-v{v}.exe"))
+                  dll = Path(f"castle-telemetry/plugins/castle-telemetry-v{v}.dll")
+                  dll.parent.mkdir(exist_ok=True)
+                  dll.write_bytes(z.read(f"plugins/{dll.name}"))
+          subprocess.run(["gh","release","download","v0.8.2","--pattern","castle-telemetry-windows.zip","--dir",tmp],check=True)
+          Path(os.environ["CT_RELEASE_HISTORY"]).write_bytes(subprocess.check_output(["gh","api","--paginate","--slurp","repos/JunkSphere/castle-telemetry/releases?per_page=100"]))
+      - name: Verify all pinned packs, binary versions, loader, architecture and indexed contents
+        shell: python
+        run: |
+          import os, subprocess, sys
+          from pathlib import Path
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","pefile==2024.8.26"], check=True)
+          subprocess.run([sys.executable, "build-dependencies/restore_packs.py", tmp / "castle-telemetry-windows.zip"], check=True)
+          subprocess.run([sys.executable, "build-dependencies/package_release.py","--essentials-only","--rust-build-dir",tmp],check=True)
+      - name: Compile single-file Setup and test clean installation, add recorder, repair and uninstall
+        run: |
+          python build-dependencies/build_installer.py "$env:VERSION" "releases/$env:VERSION" --smoke-test
+          if ($LASTEXITCODE) { throw 'Installer checks failed' }
+          Get-Item "releases/$env:VERSION/castle-telemetry-setup.exe" | Select-Object Name, Length
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Castle-Telemetry-0.9.0-Windows-Setup
+          path: |
+            releases/0.9.0/castle-telemetry-setup.exe
+            releases/0.9.0/SETUP_SHA256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
