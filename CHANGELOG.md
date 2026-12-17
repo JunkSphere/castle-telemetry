@@ -9,6 +9,7 @@
 - The recorder and optional shared loader stay with the game. Setup installs the artwork helper in the CastleTelemetry subfolder outside plugins.
 - Studio flags unsupported recordings. On Windows, you can review a confirmed unsupported log before sending it to the Recycle Bin.
 - Choose **Verification** for the full recording defaults or **Demo** for playback. Demo predicts repeated actor and display data and stores exact corrections. It retains combat, resistances and slot handoffs, and omits RNG, ordered property writes and unlock arrays by default.
+- Choose **Export → Save as Demo** for a whole recording or **Save as Demo** in the selection bar for an inclusive tick range. Demos use `.cctdemo`. Your original `.cctlog` stays in place.
 - For Demos with embedded artwork, **Compact copy** can replace matching resources with verified pack references.
 - Inspect enemy arrivals in a recording with the source tool `build-dependencies/enemy_spawns.py`. It reports first sightings separately when a spawn call is missing.
 

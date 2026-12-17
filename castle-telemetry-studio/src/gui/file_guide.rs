@@ -40,7 +40,8 @@ fn suggested(input: &Path, suffix: &str) -> PathBuf {
         if i > 1 {
             filename.push(format!("-{i}"));
         }
-        filename.push(".cctlog");
+        filename.push(".");
+        filename.push(castle_telemetry_studio::demo::extension(input));
         let path = input.with_file_name(filename);
         if !matches!(path.try_exists(), Ok(true)) {
             return path;
@@ -185,10 +186,7 @@ impl Guide {
         result: Option<Box<artwork::Report>>,
     ) -> Option<Self> {
         if info.incomplete_container
-            && info
-                .path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
+            && castle_telemetry_studio::demo::is_recording(&info.path)
         {
             return Some(Self::recover(info.path.clone()));
         }
@@ -224,7 +222,7 @@ impl Guide {
     }
     fn validate(&self) -> Result<(), &'static str> {
         if self.input.as_os_str().is_empty() {
-            return Err("Choose the interrupted .cctlog to begin.");
+            return Err("Choose the interrupted .cctlog / .cctdemo to begin.");
         }
         if !self.input.is_file() {
             return Err("The selected recording is unavailable. Check its location.");
@@ -248,12 +246,13 @@ impl Guide {
                 return Ok(());
             }
         }
-        if !self
-            .output
-            .extension()
-            .is_some_and(|n| n.eq_ignore_ascii_case("cctlog"))
-        {
-            return Err("Choose a new filename ending in .cctlog.");
+        let ext = castle_telemetry_studio::demo::extension(&self.input);
+        if !self.output.extension().is_some_and(|n| n.eq_ignore_ascii_case(ext)) {
+            return Err(if ext == "cctlog" {
+                "Choose a new filename ending in .cctlog."
+            } else {
+                "Choose a new filename ending in .cctdemo."
+            });
         }
         if self.output == self.input || self.output.exists() {
             return Err(
@@ -291,8 +290,8 @@ impl Guide {
     }
     fn select_input(&mut self, plugins: Option<&Path>) {
         let mut picker = rfd::FileDialog::new()
-            .set_title(crate::gui::i18n::tr("Choose the interrupted .cctlog from telemetry-logs"))
-            .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"]);
+            .set_title(crate::gui::i18n::tr("Choose the interrupted .cctlog / .cctdemo from telemetry-logs"))
+            .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog", "cctdemo"]);
         if let Some(folder) = recording_folder::initial(plugins, true)
             .or_else(|| self.input.parent().map(Path::to_owned))
         {
@@ -317,7 +316,7 @@ impl Guide {
     fn select_output(&mut self) {
         let mut picker = rfd::FileDialog::new()
             .set_title(crate::gui::i18n::tr("Save a new recording without replacing the original"))
-            .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"]);
+            .add_filter(crate::gui::i18n::tr("Telemetry"), &[castle_telemetry_studio::demo::extension(&self.input)]);
         if let Some(folder) = self.output.parent() {
             picker = picker.set_directory(folder);
         }
@@ -326,7 +325,7 @@ impl Guide {
         }
         if let Some(path) = picker.save_file() {
             self.output = if path.extension().is_none() {
-                path.with_extension("cctlog")
+                path.with_extension(castle_telemetry_studio::demo::extension(&self.input))
             } else {
                 path
             };
@@ -368,7 +367,7 @@ impl Guide {
             ui.label(crate::gui::i18n::tr("Wait for Castle Crashers to exit. Studio verifies the saved data and creates a new copy. The last complete tick may be earlier than the crash."));
             ui.add_space(8.);
             ui.strong(crate::gui::i18n::tr("1   Interrupted recording"));
-            ui.label(r"Choose the original .cctlog from CastleCrashers\telemetry-logs, or the copy you downloaded.");
+            ui.label(r"Choose the original .cctlog or .cctdemo from CastleCrashers\telemetry-logs, or the copy you downloaded.");
             if ui
                 .button(if self.input.as_os_str().is_empty() {
                     "Choose recording…"
@@ -387,7 +386,7 @@ impl Guide {
         }
         if self.step == Step::Finished {
             if self.attached {
-                ui.label(crate::gui::i18n::tr("Your original .cctlog is unchanged. Share it with anyone who has the same packs."));
+                ui.label(crate::gui::i18n::tr("Your original .cctlog / .cctdemo is unchanged. Share it with anyone who has the same packs."));
                 ui.small(crate::gui::i18n::tr("Studio caches artwork locally for faster reopening. Use Settings → Recordings → Clear artwork cache to free that space."));
             } else if self.result.is_some() {
                 ui.label(crate::gui::i18n::tr("The new copy is open. Share this file with anyone who has the matching packs. The original is unchanged."));
@@ -431,7 +430,7 @@ impl Guide {
             ui.strong(crate::gui::i18n::tr("Installed resource packs"));
             ui.label(crate::gui::i18n::tr("The first load can take a while. Studio caches artwork on this computer so the recording opens faster next time."));
             cache_location::show_destination(ui);
-            ui.label(crate::gui::i18n::tr("This adds 0 bytes to your .cctlog. Share the original recording with anyone who has the same packs."));
+            ui.label(crate::gui::i18n::tr("This adds 0 bytes to your .cctlog / .cctdemo. Share the original recording with anyone who has the same packs."));
             ui.small(crate::gui::i18n::tr("If artwork is missing from the packs, you can check the original game files before deciding whether to make a separate copy."));
             Self::path(ui, &self.input);
             return;
@@ -521,7 +520,7 @@ impl App {
             && info.assets.is_none()
             && !info.incomplete_container
             && info.path.extension().is_some_and(|e| {
-                e.eq_ignore_ascii_case("cctlog") || e.eq_ignore_ascii_case("cctpart")
+                castle_telemetry_studio::demo::is_recording(&info.path) || e.eq_ignore_ascii_case("cctpart")
             }))
         .then(|| Notice::new(info));
     }
@@ -963,7 +962,7 @@ pub(super) fn looks_related(input: &Path, candidate: &Path) -> std::io::Result<b
     Ok(header == [0; 16])
 }
 fn find_artwork(input: &Path) -> Option<PathBuf> {
-    if !input.extension()?.eq_ignore_ascii_case("cctlog") {
+    if !castle_telemetry_studio::demo::is_recording(input) {
         return None;
     }
     let dst = artwork::ready_path(input).ok()?;
@@ -1008,7 +1007,7 @@ impl App {
                 } else {
                     ui.label(crate::gui::i18n::tr("Studio can prepare the artwork from your installed packs and keep it on this computer for faster reopening."));
                 }
-                ui.label(crate::gui::i18n::tr("The first load can take a while. You can switch tabs while it runs. Your .cctlog stays unchanged."));
+                ui.label(crate::gui::i18n::tr("The first load can take a while. You can switch tabs while it runs. Your .cctlog / .cctdemo stays unchanged."));
                 cache_location::show_destination(ui);
                 ui.small(crate::gui::i18n::tr("Change the folder in Settings → Recordings. You can also prepare artwork later in File → Auto artwork."));
                 if let Some(p) = &state.copy {
@@ -1125,10 +1124,7 @@ pub(super) fn prepare_open(
     path: &Path,
     mut progress: impl FnMut(&str),
 ) -> anyhow::Result<Option<PathBuf>> {
-    if !path
-        .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
-    {
+    if !castle_telemetry_studio::demo::is_recording(path) {
         return Ok(None);
     }
     // Leave interrupted captures to the normal recovery dialogue.
@@ -1192,4 +1188,11 @@ fn auto_open_verifies_the_middle_of_the_recording_and_skips_art() {
     std::fs::write(&copy, &full).unwrap();
     assert!(looks_related(&raw, &copy).unwrap());
     assert!(prepare_open(&raw, |_| {}).is_err());
+}
+
+#[test]
+fn suggested_demo_outputs_keep_the_mode() {
+    let src = std::path::Path::new("run.CCTDEMO");
+    assert_eq!(suggested(src, "-recovered"), std::path::Path::new("run-recovered.cctdemo"));
+    assert_eq!(suggested(src, "-art"), std::path::Path::new("run-art.cctdemo"));
 }

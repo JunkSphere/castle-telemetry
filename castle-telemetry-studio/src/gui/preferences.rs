@@ -201,6 +201,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Files", "split", "Split for sharing"),
     ("Files", "extract", "Export original streams"),
     ("Files", "select", "Export selection"),
+    ("Files", "save-demo", "Save as Demo…"),
     ("Files", "compact", "Compact copy"),
     ("Files", "auto", "Auto artwork"),
     ("Files", "embed", "Embed artwork"),
@@ -520,15 +521,16 @@ impl App {
             if let Some(path) = rfd::FileDialog::new()
                 .set_title(crate::gui::i18n::tr("Save a new artwork recording"))
                 .set_file_name(format!(
-                    "{stem}-{}.cctlog",
+                    "{stem}-{}.{}",
                     match pack {
                         None => "full",
                         Some(Edition::Vanilla0614) => "vanilla",
                         Some(Edition::Mod(_)) => "mod",
                         Some(_) => "troll-mod-5.1.2",
-                    }
+                    },
+                    info.recording_extension()
                 ))
-                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
+                .add_filter(crate::gui::i18n::tr("Telemetry"), &[info.recording_extension()])
                 .save_file()
             {
                 self.work(Work::Vanilla(info.path.clone(), path, pack))
@@ -1083,7 +1085,7 @@ impl App {
                 "damage" | "zero" | "crits" | "gear" | "rng-coherence" | "items" | "carry" if loaded => {
                     self.open_analysis(&cmd)
                 }
-                "open" | "recover" | "split" | "extract" | "auto" | "embed" | "compact"
+                "open" | "recover" | "split" | "extract" | "auto" | "embed" | "compact" | "save-demo"
                     if !self.busy
                         && (matches!(cmd.as_str(), "open" | "recover") || self.info.is_some()) =>
                 {

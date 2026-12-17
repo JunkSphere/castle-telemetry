@@ -61,7 +61,8 @@ pub fn ready_path(input: &Path) -> Result<PathBuf> {
         .file_stem()
         .context("Missing recording name")?
         .to_owned();
-    stem.push("-art.cctlog");
+    stem.push("-art.");
+    stem.push(crate::demo::extension(input));
     Ok(input
         .parent()
         .context("Missing logs folder")?
@@ -786,9 +787,7 @@ fn finish_inner(input: &Path, first_open: bool, mut progress: impl FnMut(&str)) 
     ensure!(
         dir.file_name()
             .is_some_and(|s| s.eq_ignore_ascii_case("telemetry-logs"))
-            && input
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("cctlog"))
+            && crate::demo::is_recording(input)
             && input
                 .file_name()
                 .is_some_and(|s| s.to_string_lossy().starts_with("telemetry-")),
@@ -856,6 +855,19 @@ fn finish_inner(input: &Path, first_open: bool, mut progress: impl FnMut(&str)) 
 mod regeneration_tests {
     use super::*;
     use crate::animation::{Animation, Pose, Tile, popup_key, tile_key};
+
+    #[test]
+    fn artwork_copy_keeps_the_recording_type() -> Result<()> {
+        let root = Path::new("telemetry-logs");
+        for (source, expected) in [
+            ("telemetry-run.cctlog", "telemetry-run-art.cctlog"),
+            ("telemetry-run.cctdemo", "telemetry-run-art.cctdemo"),
+            ("telemetry-run.CCTDEMO", "telemetry-run-art.cctdemo"),
+        ] {
+            assert_eq!(ready_path(&root.join(source))?, root.join("with-artwork").join(expected));
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "Set CT_PACK_DIR to the official resource_packs directory"]

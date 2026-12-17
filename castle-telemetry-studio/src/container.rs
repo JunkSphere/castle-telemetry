@@ -549,7 +549,7 @@ pub fn sniff(path: &Path) -> Result<[u8; 8]> {
 }
 pub fn require_cct(path: &Path) -> Result<()> {
     if !matches!(&sniff(path)?, b"CCTLOG01" | b"CCTLOG02") {
-        bail!("Split requires a .cctlog file; convert legacy JSONL and RNG first");
+        bail!("Splitting supports .cctlog and .cctdemo. Convert legacy JSONL and RNG first.");
     }
     Ok(())
 }

@@ -506,9 +506,23 @@ static bool recording_directory(const std::wstring& plugins,std::wstring& outdir
     outdir=logs;
     return true;
 }
-// A generated recording name must never replace an existing file.
-static FILE* new_recording(const wchar_t* path) {
-    const HANDLE h=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+// Reserve the exact output name atomically. On a collision take a fresh
+// counter reading, without changing the extension or opening the old file.
+static FILE* new_recording(const std::wstring& directory,bool demo,std::wstring& path) {
+    SYSTEMTIME st;GetSystemTime(&st);
+    HANDLE h=INVALID_HANDLE_VALUE;
+    for(unsigned attempt=0;attempt<8;++attempt){
+        wchar_t leaf[128];
+        const auto n=swprintf(leaf,128,L"\\telemetry-%04u%02u%02uT%02u%02u%02u-%lu-%llu",
+            st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond,
+            GetCurrentProcessId(),(unsigned long long)qpc());
+        if(n<=0||n>=128)return nullptr;
+        path=directory+leaf+(demo?L".cctdemo":L".cctlog");
+        h=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(h!=INVALID_HANDLE_VALUE)break;
+        const auto error=GetLastError();
+        if(error!=ERROR_FILE_EXISTS&&error!=ERROR_ALREADY_EXISTS)return nullptr;
+    }
     if(h==INVALID_HANDLE_VALUE)return nullptr;
     const int fd=_open_osfhandle(reinterpret_cast<intptr_t>(h),_O_BINARY|_O_WRONLY);
     if(fd==-1){CloseHandle(h);return nullptr;}
@@ -554,10 +568,9 @@ DWORD WINAPI worker(void*) {
         OutputDebugStringW(L"CastleTelemetry: skipped recording, insufficient or unknown free space\n");
         return 0;
     }
-    SYSTEMTIME st;GetSystemTime(&st);wchar_t leaf[128];
-    swprintf(leaf,128,L"\\telemetry-%04u%02u%02uT%02u%02u%02u-%lu-%llu.cctlog",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond,GetCurrentProcessId(),(unsigned long long)qpc());
-    std::wstring logpath=outdir+leaf;
-    FILE* disk=new_recording(logpath.c_str());if(!disk){OutputDebugStringW(L"CastleTelemetry: cannot create a new log\n");return 3;}
+    std::wstring logpath;
+    FILE* disk=new_recording(outdir,config.demo,logpath);
+    if(!disk){OutputDebugStringW(L"CastleTelemetry: cannot create a new log\n");return 3;}
     // Only the writer formats/compresses data. Hooks retain their bounded rings.
     static char disk_buffer[1<<20];setvbuf(disk,disk_buffer,_IOFBF,sizeof(disk_buffer));
     LogSink sink;if(!sink.open(disk,config.demo)){OutputDebugStringW(L"CastleTelemetry: cannot initialize compressed log\n");return 3;}

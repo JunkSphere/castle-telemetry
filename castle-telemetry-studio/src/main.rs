@@ -272,7 +272,8 @@ fn run() -> Result<()> {
                 castle_telemetry_studio::recovery::recover(&file, &output, |s| eprintln!("{s}"))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        Some(Command::SaveDemo { file, output, context, first, last, fields }) => {
+        Some(Command::SaveDemo { file, mut output, context, first, last, fields }) => {
+            if output.extension().is_none() { output.set_extension(castle_telemetry_studio::demo::EXTENSION); }
             let progress = |s: &str| eprintln!("{s}");
             let result = if let (Some(ctx), Some(lo), Some(hi)) = (context, first, last) {
                 let mut session = Session::open(&file, progress)?;
