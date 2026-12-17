@@ -62,28 +62,43 @@ enum Group {
     Original(Vec<Packet>),
 }
 
-fn compress(packets: Vec<Packet>) -> Result<Group> {
+fn compress(packets: Vec<Packet>, gameplay: bool) -> Result<Group> {
+    if let [p] = packets.as_slice() && (p.frame.codec == 3 || !gameplay) {
+        // Already grouped. preserve() still checks the original CRC.
+        return Ok(Group::Original(packets));
+    }
     let mut raw = Vec::with_capacity(packets.iter().map(|p| p.frame.raw).sum());
     let mut original = 0;
     for p in &packets {
         original += 32 + p.packed.len();
         raw.extend_from_slice(&p.clone().decode()?);
     }
-    if let Some(stored) = pack(&raw)? && 32 + stored.len() < original {
-        return Ok(Group::Encoded(raw, stored));
+    if gameplay {
+        if let Some(stored) = pack(&raw)? && 32 + stored.len() < original {
+            return Ok(Group::Encoded(raw, stored));
+        }
+    } else {
+        // Coalesce the recorder's short binary RNG flushes. Keep the standard
+        // 1 MiB bound and codec 1. No RNG record is parsed or resampled.
+        let stored = zstd::bulk::compress(&raw, 9)?;
+        if stored.len() < raw.len() && 32 + stored.len() < original {
+            ensure!(zstd::bulk::decompress(&stored, raw.len())? == raw, "RNG round trip failed");
+            return Ok(Group::Encoded(raw, stored));
+        }
     }
     Ok(Group::Original(packets))
 }
 
 // Group whole packets. The packet count cap bounds working memory even for
 // pathological files containing many one-byte frames.
-fn next_group(source: &mut Container, index: &mut usize) -> Result<Vec<Packet>> {
+fn next_group(source: &mut Container, stream: usize, index: &mut usize) -> Result<Vec<Packet>> {
+    let limit = if stream == 0 { COMPRESSED_BLOCK } else { MAX_FRAME };
     let mut packets = Vec::new();
     let mut total = 0;
     let mut stored = 0;
-    while let Some(&id) = source.stream_frames(0).get(*index) {
+    while let Some(&id) = source.stream_frames(stream).get(*index) {
         let frame = &source.frames[id];
-        if total + frame.raw > COMPRESSED_BLOCK || stored + frame.stored > COMPRESSED_BLOCK
+        if total + frame.raw > limit || stored + frame.stored > COMPRESSED_BLOCK
             || packets.len() >= 4096
         {
             break;
@@ -113,32 +128,37 @@ fn transcode(
     };
     let mut done = 0;
     update(done);
-    while done < source.stream_frames(0).len() {
-        thread::scope(|scope| -> Result<()> {
-            let mut jobs = Vec::new();
-            for _ in 0..lanes {
-                let packets = next_group(source, &mut done)?;
-                if packets.is_empty() { break; }
-                jobs.push(thread::Builder::new().spawn_scoped(scope, move || compress(packets))?);
-            }
-            for job in jobs {
-                match job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?? {
-                    Group::Encoded(raw, stored) => writer.emit(1, 3, &raw, &stored)?,
-                    Group::Original(packets) => {
-                        for packet in packets { writer.preserve(1, packet)?; }
+    for (stream, codec) in [(0, 3), (1, 1)] {
+        let mut cursor = 0;
+        while cursor < source.stream_frames(stream).len() {
+            let start = cursor;
+            thread::scope(|scope| -> Result<()> {
+                let mut jobs = Vec::new();
+                for _ in 0..lanes {
+                    let packets = next_group(source, stream, &mut cursor)?;
+                    if packets.is_empty() { break; }
+                    jobs.push(thread::Builder::new()
+                        .spawn_scoped(scope, move || compress(packets, stream == 0))?);
+                }
+                let id = stream as u32 + 1;
+                for job in jobs {
+                    match job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?? {
+                        Group::Encoded(raw, stored) => writer.emit(id, codec, &raw, &stored)?,
+                        Group::Original(packets) => {
+                            for packet in packets { writer.preserve(id, packet)?; }
+                        }
                     }
                 }
-            }
-            Ok(())
-        })?;
-        update(done);
-    }
-    for stream in [1, 2] {
-        for id in source.stream_frames(stream).to_vec() {
-            writer.preserve(stream as u32 + 1, source.packet(id)?)?;
-            done += 1;
+                Ok(())
+            })?;
+            done += cursor - start;
             update(done);
         }
+    }
+    for id in source.stream_frames(2).to_vec() {
+        writer.preserve(3, source.packet(id)?)?;
+        done += 1;
+        update(done);
     }
     Ok(())
 }
@@ -211,6 +231,8 @@ mod tests {
         assert_eq!(c.frames[0].codec, 3);
         assert!(boundary > MAX_FRAME);
         assert_eq!(c.read_stream(0, boundary as u64 - 5, 10)?, rows[boundary-5..boundary+5]);
+        assert_eq!(c.stream_frames(1).len(), 1);
+        assert_eq!(c.frames[c.stream_frames(1)[0]].codec, 1);
         assert_eq!(c.read_stream(1, 0, rng.len())?, rng);
         assert_eq!(c.read_stream(2, 0, 16)?, b"embedded artwork");
         for (n, bytes) in rows.chunks(MAX_FRAME).enumerate().rev() {
