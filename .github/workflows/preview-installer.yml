@@ -1,41 +1,96 @@
-name: Castle Telemetry 0.9.0 standalone installer
+name: Windows wizard layout and default install
 on:
   push:
     branches: [testing/0.9.0-installer]
 permissions:
-  actions: read
   contents: read
+  actions: read
 jobs:
-  installer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  screens:
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
-      - name: Retrieve the installer that passed the Windows checks
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          run-id: 50089138628
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: setup-test-binaries
+          run-id: 50086730109
           github-token: ${{ github.token }}
-          name: Castle-Telemetry-0.9.0-Windows-Setup
-          path: tested
-      - name: Check the Windows executable against the build digest
-        working-directory: tested
+          path: test-build
+      - name: Compile the installer and a non-installing UI fixture
+        shell: python
         run: |
-          set -euo pipefail
-          echo '79e39db6a8b9e1985af20e7341c135f07c817149a8fabd0a7ebd43ffa6e30198  castle-telemetry-setup.exe' | sha256sum -c -
-          test "$(head -c 2 castle-telemetry-setup.exe)" = MZ
-          stat --format=%s castle-telemetry-setup.exe
-      - name: Provide a single EXE for direct download
-        id: setup
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          import os, shutil, subprocess, sys, tomllib, zipfile
+          from pathlib import Path
+          root = Path.cwd()
+          sys.path.insert(0, str(root / 'build-dependencies'))
+          import build_installer as b
+          version = tomllib.loads((root / 'castle-telemetry-studio/Cargo.toml').read_text())['package']['version']
+          work = Path(os.environ['RUNNER_TEMP']) / 'Installer checks'
+          payload = work / 'payload'
+          with zipfile.ZipFile(next((root / 'test-build').rglob('*-without-packs.zip'))) as z:
+              z.extractall(payload)
+          # The release job checks real packs. Use a tiny stand-in here so we can
+          # repeat the complete installation cycle for independent player choices.
+          (payload / 'resource_packs').mkdir()
+          (payload / 'resource_packs/test.cctpack').write_bytes(b'setup test')
+          shutil.copyfile(root / 'castle-telemetry/castle-telemetry.ini', payload / 'castle-telemetry.ini')
+          b.language_file(payload)
+          b.previous_plugins(version, payload / 'legacy-plugins.txt')
+          subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
+                          f'/O{work}', root / 'installer/setup.iss'], check=True)
+          original = root / 'installer/setup.iss'
+          script = original.read_text(encoding='utf8')
+          # A separate, non-installing Inno fixture draws only its own notebook
+          # pages to memory and exits during initialization, before installation.
+          script = script.replace('procedure InitializeWizard;', """procedure DrawPage(Page: TWizardPage; Name: String);
+          var Img: TBitmap;
+          begin
+            Img := TBitmap.Create;
+            try
+              Img.Width := Page.SurfaceWidth;
+              Img.Height := Page.SurfaceHeight;
+              SendMessage(Page.Surface.Handle, $0317, Img.Canvas.Handle, 28);
+              Img.SaveToFile(ExpandConstant('{src}\\') + ActiveLanguage + '-' + Name + '.bmp');
+            finally
+              Img.Free;
+            end;
+          end;
+          procedure InitializeWizard;""")
+          script = script.replace("  DataPage.Add(CustomMessage('Cache'));", """  DataPage.Add(CustomMessage('Cache'));
+            DrawPage(InstallPage, 'install');
+            DrawPage(WindowsPage, 'windows');
+            DrawPage(StudioPage, 'studio');
+            DrawPage(RecorderPage, 'recorder');
+            DrawPage(ModePage, 'mode');
+            Abort;""")
+          assert 'DrawPage(ModePage' in script
+          preview = root / 'installer/preview.iss'
+          preview.write_text(script, encoding='utf8')
+          dest = work / 'preview'
+          dest.mkdir()
+          subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
+                          f'/O{dest}', preview], check=True)
+          for lang in ['enGB', 'de', 'ru']:
+              subprocess.run([dest / b.SETUP, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/LANG='+lang, '/NORESTART'], timeout=30)
+              if len(list(dest.glob(lang+'-*.bmp'))) != 5:
+                  raise Exception("No preview pages in " + lang)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
-          path: tested/castle-telemetry-setup.exe
-          if-no-files-found: error
-          retention-days: 14
-          archive: false
-      - name: Verify the uploaded file matches the tested EXE
-        env:
-          DIGEST: ${{ steps.setup.outputs.artifact-digest }}
-          LINK: ${{ steps.setup.outputs.artifact-url }}
+          name: wizard-screens
+          path: ${{ runner.temp }}/Installer checks/preview/*.bmp
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Test the regular installer using its actual defaults
+        if: always()
+        shell: python
         run: |
-          test "${DIGEST#sha256:}" = '79e39db6a8b9e1985af20e7341c135f07c817149a8fabd0a7ebd43ffa6e30198'
-          echo "[Download castle-telemetry-setup.exe]($LINK)" >> "$GITHUB_STEP_SUMMARY"
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd() / 'build-dependencies'))
+          import build_installer as b
+          work = Path(os.environ['RUNNER_TEMP']) / 'Installer checks'
+          b.smoke_test('0.9.0', work / b.SETUP, work / 'payload', verify_choices=True)
