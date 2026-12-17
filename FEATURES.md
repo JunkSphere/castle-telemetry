@@ -203,7 +203,7 @@ Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier s
 
 If you have a Demo with embedded artwork, **File → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
-To inspect spawn order from a source checkout, run `python build-dependencies/enemy_spawns.py recording.cctlog s2_level9`. Add `--context 10 --visit 37` to focus on one visit. The report distinguishes a recorded spawn call from an enemy first seen in a snapshot.
+To inspect spawn order from a source checkout, install Python’s zstandard module with `python -m pip install zstandard`. Then run `python build-dependencies/enemy_spawns.py recording.cctlog s2_level9`. Add `--context 10 --visit 37` to focus on one visit. The report distinguishes a recorded spawn call from an enemy first seen in a snapshot.
 
 - **Standard rules** lets you search 49 settings by description or INI key. To disable logging, untick **Enable recording** and select **Save INI**. Existing logs remain available.
 - **Custom rules** lets you choose fields and functions from the Vanilla reference or current recording, or type a mod-specific name. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. You can select up to 24 properties and 16 functions.

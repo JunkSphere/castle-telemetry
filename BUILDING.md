@@ -4,10 +4,10 @@ Keep the two projects together. `castle-telemetry-studio/Cargo.toml` sets the pr
 
 ## Windows
 
-Use an x64 developer PowerShell for Visual Studio with the C++ tools and Windows SDK, Rust 1.95 or later, LLVM-MinGW with its 32-bit target, and Python 3.11 or later with `pefile`. Adjust the LLVM-MinGW path below. Run from the repository root.
+Use an x64 developer PowerShell for Visual Studio with the C++ tools and Windows SDK, Rust 1.95 or later, LLVM-MinGW with its 32-bit target, and Python 3.11 or later with `pefile` and `zstandard`. Adjust the LLVM-MinGW path below. Run from the repository root.
 
 ```powershell
-python -m pip install pefile
+python -m pip install pefile zstandard
 cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --no-default-features --lib
 cargo build --release --locked --bins --manifest-path castle-telemetry-studio/Cargo.toml
 & .\castle-telemetry\build.ps1 -LlvmMingw 'C:\Tools\llvm-mingw'
