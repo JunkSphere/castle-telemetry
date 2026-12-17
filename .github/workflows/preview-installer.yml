@@ -45,7 +45,7 @@ jobs:
           script = original.read_text(encoding='utf8')
           # A separate, non-installing Inno fixture draws only its own notebook
           # pages to memory and exits during initialization, before installation.
-          script = script.replace('procedure InitializeWizard;', """function BitBlt(Dest: HDC; X, Y, W, H: Integer; Source: HDC; SX, SY: Integer; Op: Cardinal): Boolean;
+          script = script.replace('procedure InitializeWizard;', """function BitBlt(Dest: Cardinal; X, Y, W, H: Integer; Source: Cardinal; SX, SY: Integer; Op: Cardinal): Boolean;
             external 'BitBlt@gdi32.dll stdcall';
           procedure DrawPage(Page: TWizardPage; Name: String);
           var Img, Item: TBitmap; I: Integer; C: TWinControl;
