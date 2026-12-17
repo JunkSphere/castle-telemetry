@@ -217,12 +217,15 @@ fn weapon_details(
         };
         let stat = applied.map_or_else(|| "—".to_string(), |n| n.to_string());
         let line = format!("Display {visual}   Applied {stat}");
-        ui.label(line).on_hover_text("Display is the appearance field. Applied is the observed f_WeaponStats argument. A later bonus can change individual values.");
-        if let Some(frame) = draw
-            && !beefy
-        {
-            ui.label(format!("Last draw frame {frame} · tick {}",rec["weapon_draw_tick"])).on_hover_text("Selector frame observed after f_Weapon. A repaint or mod may use a different numbering scheme.");
-        }
+        egui::ScrollArea::horizontal().id_salt("inspect-equipment").show(ui, |ui| {
+            ui.add(egui::Label::new(line).extend())
+                .on_hover_text("Display is the appearance field. Applied is the observed f_WeaponStats argument. A later bonus can change individual values.");
+            if let Some(frame) = draw && !beefy {
+                let text = format!("Last draw frame {frame} · tick {}", rec["weapon_draw_tick"]);
+                ui.add(egui::Label::new(text).extend())
+                    .on_hover_text("Selector frame observed after f_Weapon. A repaint or mod may use a different numbering scheme.");
+            }
+        });
     }
     if let Some(row) = row {
         ui.collapsing(format!("Weapon stats · {}", row.verdict.label()), |ui| {
@@ -862,8 +865,16 @@ impl App {
 
     pub(super) fn entity_table(&mut self, ui: &mut egui::Ui) {
         let Some(detail) = &self.detail else { return };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Tick {}", detail.tick));
+        super::playback_row(ui, "entity-table-controls", |ui| {
+            let last = self.indices.last()
+                .and_then(|&i| self.info.as_ref()?.ticks.get(i))
+                .map_or(detail.tick, |t| t.tick);
+            let font = egui::TextStyle::Monospace.resolve(ui.style());
+            let sample = ui.painter().layout_no_wrap(
+                format!("Tick {last}"), font, ui.visuals().text_color(),
+            );
+            let label = RichText::new(format!("Tick {}", detail.tick)).monospace();
+            ui.add_sized([sample.size().x.ceil(), ui.spacing().interact_size.y], egui::Label::new(label).extend());
             ui.add(
                 egui::TextEdit::singleline(&mut self.entity_search)
                     .desired_width(155.)

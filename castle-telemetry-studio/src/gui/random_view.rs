@@ -217,8 +217,9 @@ impl App {
             current = i;
             p.selected = Some((d.context, d.tick, rows[i].0["seq"].as_u64().unwrap_or_default()));
         }
-        let scroll = egui::ScrollArea::vertical().max_height((ui.available_height() * 0.45).max(75.));
+        let scroll = egui::ScrollArea::both().max_height((ui.available_height() * 0.45).max(75.));
         inspect::arrow_rows(ui, LIST, scroll, 22., rows.len(), moved, |ui, range| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 for i in range {
                     let (v, name) = &rows[i];
                     if ui
@@ -226,8 +227,7 @@ impl App {
                             egui::Button::selectable(
                                 i == current,
                                 egui::RichText::new(name).monospace(),
-                            )
-                            .truncate(),
+                            ),
                         )
                         .on_hover_text(name)
                         .clicked()

@@ -161,7 +161,7 @@ fn copy<'a>(context: u32, rows: impl Iterator<Item = &'a Row>) -> String {
 }
 pub(super) fn details(ui: &mut egui::Ui, r: &Row) {
     let a = r.span.sample.assignment;
-    ui.horizontal_wrapped(|ui| {
+    super::playback_row(ui, "equipment-source", |ui| {
         let verdict = ui.strong(r.verdict.label());
         if r.verdict == Verdict::NoRule {
             verdict.on_hover_text("The selected reference has no comparison row for this applied weapon ID. The Recorded column still shows the observed stats. This does not indicate a mismatch.");
@@ -401,7 +401,7 @@ impl Panel {
             self.selected = Some(self.shown[next]);
         }
         let height = ui.spacing().interact_size.y;
-        let mut scroll = egui::ScrollArea::vertical()
+        let mut scroll = egui::ScrollArea::both()
             .id_salt(id)
             .max_height(181.)
             .auto_shrink([false, true]);
@@ -413,6 +413,7 @@ impl Panel {
                 scroll.vertical_scroll_offset(offset.min(top).max(top + pitch - window.max(pitch)));
         }
         let area = scroll.show_rows(ui, height, self.shown.len(), |ui, vis| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for &i in &self.shown[vis] {
                 let row = &data.rows[i];
                 let mut label = egui::RichText::new(summary(row)).monospace();
@@ -420,7 +421,7 @@ impl Panel {
                     label = label.color(ui.visuals().warn_fg_color);
                 }
                 let response = ui
-                    .add(egui::Button::selectable(self.selected == Some(i), label).truncate())
+                    .add(egui::Button::selectable(self.selected == Some(i), label))
                     .on_hover_text(summary(row));
                 if response.clicked() {
                     list_focus::claim(ui.ctx(), id);

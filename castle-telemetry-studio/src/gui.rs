@@ -2653,7 +2653,7 @@ impl App {
         }
         if self.tab == 7 { self.sounds(ui);return; }
         if self.tab == 4 {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::both().show(ui, |ui| {
                 if let Some(info) = &self.info {
                     let count=info.gameplay_contexts().count();
                     ui.strong(format!("Contexts    {count} gameplay · {} auxiliary",info.contexts.len()-count));
@@ -2736,7 +2736,8 @@ impl App {
                     for warning in &info.warnings {
                         ui.colored_label(ui.visuals().warn_fg_color, warning);
                     }
-                    ui.monospace(serde_json::to_string_pretty(&info.summary()).unwrap_or_default());
+                    let summary = serde_json::to_string_pretty(&info.summary()).unwrap_or_default();
+                    ui.add(egui::Label::new(egui::RichText::new(summary).monospace()).extend().selectable(true));
                     record_list(ui, "session-records", info.metadata.iter().enumerate(), &self.settings.hidden);
                 }
             });
@@ -2749,14 +2750,10 @@ impl App {
             );
         }
         if self.tab == 5 {
-            ui.horizontal(|ui| {
+            playback_row(ui, "unscoped-page", |ui| {
                 if ui.button("Previous page").clicked() {
                     self.global_page = self.global_page.saturating_sub(1);
                 }
-                ui.label(format!(
-                    "Page {} (100 gameplay + 100 RNG records per page)",
-                    self.global_page + 1
-                ));
                 let count = self
                     .info
                     .as_ref()
@@ -2771,8 +2768,12 @@ impl App {
                 {
                     self.global_page += 1;
                 }
+                ui.label(format!(
+                    "Page {} (100 gameplay + 100 RNG records per page)",
+                    self.global_page + 1
+                ));
             });
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::both().show(ui, |ui| {
                 let search = self.event_search.to_lowercase();
                 let rows = self.global.iter().enumerate().filter(|(_, v)| {
                     search.is_empty() || v.to_string().to_lowercase().contains(&search)
@@ -2795,8 +2796,10 @@ impl App {
                 self.random_inspector(ui);
                 return;
             }
-            ui.label(format!("Context {} · tick {}", d.context, d.tick));
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            playback_row(ui, "context-tick", |ui| {
+                ui.label(format!("Context {} · tick {}", d.context, d.tick));
+            });
+            egui::ScrollArea::both().show(ui, |ui| {
                 if self.tab==6 {
                     for slot in 1..=4 {
                         if let Some(name)=names::at(&d.records,slot){ui.strong(format!("P{slot}   {name}"));}
@@ -2905,7 +2908,8 @@ fn record_header(
         .open(open)
         .show(ui, |ui| {
             if let Some(filtered) = session::filter(v, event, hidden) {
-                ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());
+                let json = serde_json::to_string_pretty(&filtered).unwrap_or_default();
+                ui.add(egui::Label::new(egui::RichText::new(json).monospace()).extend().selectable(true));
             } else {
                 ui.weak("All fields hidden by display checklist");
             }
