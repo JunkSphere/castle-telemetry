@@ -439,7 +439,7 @@ impl Verifier {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     fn event(k: u32) -> Record {
         let mut r = Record::parse(&[0; 128]).unwrap();
@@ -493,6 +493,9 @@ mod tests {
         }
         v.finish(&mut a, &m, 64 + rows.len() as u64 * 128);
         a
+    }
+    pub(crate) fn coherent_sample() -> Coherence {
+        verify(&example())
     }
     #[test]
     fn coherent_and_scoped() {

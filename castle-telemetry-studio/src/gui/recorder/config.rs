@@ -5,7 +5,7 @@ use super::{
     schema::{self, FIELDS},
 };
 use anyhow::{Context, Result, ensure};
-use castle_telemetry_studio::demo::DEFAULT_PROPERTIES;
+use castle_telemetry_studio::{demo::DEFAULT_PROPERTIES, verification::Assessment};
 use std::{
     collections::BTreeMap,
     fs,
@@ -128,6 +128,27 @@ impl Draft {
             .into_iter()
             .find(|p| p.values() == &self.values)
     }
+    pub fn assessment(&self) -> Assessment {
+        Assessment::draft(&self.values)
+    }
+
+    // Never drop custom names to make room at the recorder's list limit.
+    pub fn restore_required(&mut self) -> Result<(), String> {
+        let mut next = self.values.clone();
+        for (key, required) in self.assessment().missing {
+            let value = next.get_mut(key).expect("known recorder key");
+            if matches!(key, "properties" | "trace_functions") && !value.is_empty() {
+                value.push(',');
+                value.push_str(&required);
+            } else {
+                *value = required;
+            }
+            schema::validate(key, value).map_err(|e| format!("{key} · {e}"))?;
+        }
+        self.values = next;
+        Ok(())
+    }
+
     pub fn revert(&mut self) {
         self.values = self.starting.clone();
     }
@@ -213,6 +234,28 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ordinary_logs_can_be_saved_and_restored_without_losing_extras() -> Result<()> {
+        use castle_telemetry_studio::verification::Kind;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(NAME);
+        let mut d = Draft::new(Some(path.clone()))?;
+        d.values.insert("properties".into(), "x,y,health,active,alive,health_max,wander".into());
+        d.values.insert("sounds".into(), "0".into());
+        d.values.insert("auxiliary_ticks".into(), "1".into());
+        d.save(&path)?;
+        assert_eq!(d.assessment().kind, Kind::Log);
+        assert_eq!(d.assessment().missing["properties"], "body_y");
+        d.restore_required().unwrap();
+        assert_eq!(d.assessment().kind, Kind::Verification);
+        assert!(d.on("sounds") && d.on("auxiliary_ticks"));
+        assert!(d.values["properties"].ends_with("wander,body_y"));
+        d.values.insert("properties".into(), (1..=24).map(|i| format!("extra{i}")).collect::<Vec<_>>().join(","));
+        let before = d.values.clone();
+        assert!(d.restore_required().is_err());
+        assert_eq!(d.values, before);
+        Ok(())
+    }
     #[test]
     fn presets_start_from_documented_defaults_and_allow_custom_rules_before_save() -> Result<()> {
         let folder = tempfile::tempdir()?;

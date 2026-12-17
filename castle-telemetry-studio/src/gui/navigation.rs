@@ -580,6 +580,12 @@ impl App {
                     },
                 );
             }
+            if let Some(info) = &self.info {
+                ui.separator();
+                if recorder::badge(ui, info) {
+                    self.tab = 4;
+                }
+            }
             if self.tab == 0 {
                 ui.separator();
                 let mut panels = |ui: &mut egui::Ui| {
