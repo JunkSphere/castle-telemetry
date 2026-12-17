@@ -5,8 +5,59 @@ mod rules;
 mod schema;
 
 use super::{egui, i18n::tr, session::Info};
+use castle_telemetry_studio::verification::{Assessment, Kind};
 use config::{DEFAULTS, Draft, NAME, Preset, TEMPLATE};
 use std::path::{Path, PathBuf};
+
+fn badge_text(status: &Assessment) -> &'static str {
+    match status.kind {
+        Kind::Demo => tr("Demo"),
+        Kind::Verification => tr("Qualifies for verification"),
+        Kind::Log if !status.unknown.is_empty() && status.missing.is_empty()
+            && !status.extract => tr("Log · Unconfirmed"),
+        Kind::Log => tr("Log · Not eligible"),
+    }
+}
+
+pub(super) fn badge(ui: &mut egui::Ui, info: &Info) -> bool {
+    ui.button(badge_text(&info.capture))
+        .on_hover_text(tr("Open Session to see the verification checks."))
+        .clicked()
+}
+
+fn required_fields(status: &Assessment) -> String {
+    status.missing.iter().map(|(&key, value)| {
+        let label = schema::FIELDS.iter().find(|f| f.key == key).map_or(key, |f| tr(f.label));
+        if value == "1" { label.to_owned() } else { format!("{label} ({key}={value})") }
+    }).collect::<Vec<_>>().join(" · ")
+}
+
+pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
+    let status = &info.capture;
+    ui.strong(badge_text(status));
+    if status.kind == Kind::Demo {
+        ui.label(tr("Demo · Predicts values and saves corrections for exact playback."));
+    } else {
+        if status.extract {
+            ui.label(tr("Log · This is an extract or a recovered recording."));
+        }
+        if !status.missing.is_empty() {
+            ui.label(tr("Required for verification"));
+            ui.label(required_fields(status));
+        }
+        if !status.unknown.is_empty() {
+            ui.label(tr("Log · The recording does not list all capture settings."));
+            ui.small(status.unknown.join(", "));
+        } else if !status.issues.is_empty() && status.missing.is_empty() && !status.extract {
+            ui.label(tr("Log · Capture settings meet the requirements, but the recording is incomplete."));
+        }
+        if !status.issues.is_empty() && status.unknown.is_empty() && status.missing.is_empty() {
+            ui.label(format!("{} · {}", tr("Capture issues"), status.issues.join(", ")));
+        }
+        ui.small(tr("This checks the recorded data. It cannot prove that a run was unmodified."));
+    }
+    ui.separator();
+}
 
 #[cfg(any(windows, test))]
 pub(super) fn install_demo(path: &Path) -> anyhow::Result<()> {
@@ -143,28 +194,54 @@ impl Editor {
     }
 
     fn modes(&mut self, ui: &mut egui::Ui) {
-        let current = self.draft.as_ref().unwrap().preset();
+        let d = self.draft.as_mut().unwrap();
+        let current = d.preset();
+        let status = d.assessment();
         ui.horizontal_wrapped(|ui| {
-            ui.strong(tr("Recording mode"));
+            ui.strong(tr("Recording presets"));
+            if ui.selectable_label(status.kind == Kind::Log, tr("Log"))
+                .on_hover_text(tr("Log · This preset keeps your capture rules and turns off prediction."))
+                .clicked() && d.on("demo")
+            {
+                d.reset_rule("demo");
+                self.problem.clear();
+                self.note.clear();
+            }
             for preset in [Preset::Verification, Preset::Demo] {
-                let active = current == Some(preset);
+                let active = matches!((status.kind, preset),
+                    (Kind::Verification, Preset::Verification) | (Kind::Demo, Preset::Demo));
                 if ui.selectable_label(active, preset.title())
-                    .on_hover_text(preset.description()).clicked() && !active
+                    .on_hover_text(preset.description()).clicked() && current != Some(preset)
                 {
                     self.proposed = Some(preset);
                 }
-            }
-            if current.is_none() {
-                ui.weak(tr("Custom"));
             }
             if ui.small_button(tr("Edit actor fields")).clicked() {
                 self.tab = Tab::Custom;
             }
         });
-        if let Some(mode) = current {
-            ui.small(mode.description());
+        if !d.on("enabled") {
+            ui.small(tr("Recording off"));
+        } else if d.on("diagnostic_only") {
+            ui.small(tr("Startup checks only"));
+        } else if status.kind == Kind::Demo {
+            ui.small(tr("Demo · Predicts values and saves corrections for exact playback."));
+        } else if status.kind == Kind::Verification {
+            ui.small(tr("Log · Meets the verification requirements"));
         } else {
-            ui.small(tr("Your settings differ from both presets. Select a mode to review the changes."));
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, tr("Log · Missing requirements for verification"));
+                if ui.small_button(tr("Restore required settings"))
+                    .on_hover_text(tr("Keep extra fields and restore only what is missing for verification."))
+                    .clicked()
+                {
+                    self.problem = d.restore_required().err().unwrap_or_default();
+                    self.note.clear();
+                }
+            });
+            let fields = required_fields(&status);
+            ui.add(egui::Label::new(egui::RichText::new(&fields).small()).truncate())
+                .on_hover_text(fields);
         }
         ui.separator();
     }

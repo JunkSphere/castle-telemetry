@@ -46,8 +46,8 @@ pub(super) const FIELDS: &[Field] = &[
         "Recording",
         "demo",
         Toggle,
-        "Demo compression",
-        "Use Demo compression and mark the recording as a demo. This switch alone leaves the capture rules unchanged.",
+        "Use prediction for demos",
+        "Save a separate .cctdemo with predictions and corrections. This switch keeps your current capture rules.",
     ),
     field(
         "Recording",

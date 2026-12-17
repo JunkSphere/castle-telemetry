@@ -35,7 +35,7 @@ python3 build-dependencies/package_release.py --without-packs
 
 ### Test coverage
 
-The core tests use synthetic fixtures. The seven demonstration logs are generated locally. From the repository root on Linux, run the commands below before the complete test suite. The host CLI and a C++17 compiler generate the inputs without any game files. On Windows, use the native Studio EXE as the positional argument and add `--cxx cl` from a Visual Studio developer shell.
+The core tests use synthetic fixtures. The seven synthetic logs are generated locally. From the repository root on Linux, run the commands below before the complete test suite. The host CLI and a C++17 compiler generate the inputs without any game files. On Windows, use the native Studio EXE as the positional argument and add `--cxx cl` from a Visual Studio developer shell.
 
 ```bash
 cargo build --locked --manifest-path castle-telemetry-studio/Cargo.toml --no-default-features --bin castle-telemetry-studio
@@ -86,7 +86,9 @@ Local builds use [the reviewed list of older binaries](installer/legacy-plugins.
 
 For manual tests, use a disposable Windows account. **A fresh installation resets the account’s Studio preferences and the selected recorder INI.** Check playback without a game, a separate installation with the recorder, a custom recording path and a fresh capture. Verify your selected language in Setup and Studio, change it under **Settings → Appearance**, then test repair and removal. Follow [Publishing on GitHub](PUBLISHING.md) for the release asset names and update checks.
 
-## Check Demo storage
+## Check logs and Demo storage
+
+Check that the supplied defaults produce a Verification and that adding fields keeps it eligible. Disable a required capture setting and confirm Studio warns before saving an ordinary log configuration. Both log types use `.cctlog`. Export each to a predictive `.cctdemo`, reopen it and confirm Studio offers no conversion back to a log.
 
 Run these checks from the repository root with the Python dependencies above.
 

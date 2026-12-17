@@ -19,8 +19,8 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 1. Close Castle Crashers, Studio and the artwork helper. Run `castle-telemetry-setup.exe` from the [release](https://github.com/JunkSphere/castle-telemetry/releases). You can watch existing recordings without installing the game.
 2. Choose British or American English, Spanish, Portuguese, French, German, Russian or Simplified Chinese. Studio starts in the same language. Change it later in **Settings → Appearance → Language**. **Default** restores the installation language. Code, filenames and recorded values keep their original spelling.
 3. Review the Studio folder, shortcuts, update checks and playback choices. Setup adds Studio to Windows Search by default. The desktop shortcut and both startup update checks are optional.
-4. To record games, select **Install the recorder and helper for Castle Crashers** and choose the folder containing `castle.exe`. Keep the loader option selected if you need `dinput8.dll`. Setup leaves an existing loader in place. Choose **Verification** for full analysis or **Demo** for smaller playback recordings.
-5. Review the recording, resource pack and artwork cache folders. Choose **Install**. After playing, exit the game normally and use **Open recording** in Studio to select the original `.cctlog`. Studio can stay closed while you play.
+4. To record games, select **Install the recorder and helper for Castle Crashers** and choose the folder containing `castle.exe`. Keep the loader option selected if you need `dinput8.dll`. Setup leaves an existing loader in place. Keep the default log settings for a Verification or choose **Demo** for smaller playback recordings.
+5. Review the recording, resource pack and artwork cache folders. Choose **Install**. After playing, exit the game normally and use **Open recording** in Studio to select your `.cctlog` or `.cctdemo`. Studio can stay closed while you play.
 
 **Moving from 0.8** resets all Studio preferences, including shortcuts, colours and folder choices. Installing the recorder also resets its INI. Save a copy of any settings you want to refer to later. Setup leaves recordings, custom packs and existing cached artwork where they are. Choose their existing folders to reuse them.
 
@@ -100,12 +100,13 @@ Studio and the helper share a **512 MiB** cache. When enabling caching on exit, 
 
 Open **File → Recording settings (INI)** in Studio. You can do this without opening a log. Check the path at the top. If necessary, choose the Castle Crashers game folder to load its installed INI or create one beside the recorder.
 
-- **Recording mode** offers **Verification** for analysis, including RNG, direct actor attributes and changes within each tick. **Demo** makes smaller recordings for playback by keeping combat and selected fields while skipping RNG and changes within a tick. Review the proposed changes to the draft before saving.
+- **Logs** use `.cctlog`. A **Verification** is a log captured with every required setting enabled. The supplied capture defaults are the minimum. You can record extra fields. If you disable a requirement, Studio warns you and still lets you save the settings for an ordinary log.
+- **Demo** is a separate playback format you choose explicitly. It saves a `.cctdemo` by predicting repeated actor and display data and storing exact corrections.
 - **Standard rules** lists the available settings. Search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 
-Verification files end in `.cctlog`. Demo files end in `.cctdemo`. To turn an existing recording into a smaller playback file, choose **Export → Save as Demo…**. For a shorter clip, choose **Export selection**, set both ends, then click **Save as Demo…**. Keep the original for verification.
+To convert any supported log, choose **Export → Save as Demo…**. For a clip, choose **Export selection**, set both ends and select **Save as Demo…**. Studio keeps the original log. **Conversion is one-way.** You cannot turn a Demo back into a log or a Verification.
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
 

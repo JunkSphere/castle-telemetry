@@ -578,7 +578,13 @@ DWORD WINAPI worker(void*) {
     Artwork artwork(exe_path.substr(0,exe_slash+1));
     std::string header="{\"event\":\"session\",\"schema\":1,\"build\":\"analysis-1\",\"role_evidence\":"+(std::string(config.role_evidence?"true":"false"))+",\"combat\":"+(config.combat?"true":"false")+",\"scenery\":"+(config.scenery?"true":"false")+",\"shutdown_mode\":\"normal_process_exit\",\"exit_wait_ms\":"+num(kExitWaitMs)+",\"entry_mode\":"+quoted(startup_origin)+",\"diagnostic_only\":"+(config.diagnostic_only?"true":"false")+",\"tick_basis\":\"native_root_advance_in_node_update\",\"scene_detection\":\"script_path_loader_and_function\",\"rng_enabled\":"+(config.rng_enabled?"true":"false")+",\"rng_format\":\"CCTRNG01\",\"container\":\"CCTLOG01\",\"compression\":\"zstd-2\",\"rng_stream\":2,\"qpc_frequency\":"+num(qpc_frequency)+",\"pid\":"+num(GetCurrentProcessId())+",\"expected_exe_sha256\":"+quoted(kExeHash)+",\"properties\":[";
     for(unsigned i=0;i<config.prop_count;++i){if(i)header+=',';header+=quoted(config.props[i]);}
+    header+="],\"trace_functions\":[";
+    for(unsigned i=0;i<config.trace_count;++i){if(i)header+=',';header+=quoted(config.traces[i]);}
     header+="],\"display_tree_v1\":"+std::string(config.scenery?"true":"false")+",\"placement_budget_us\":"+num(config.placement_budget_us)+",\"auto_artwork\":false,\"trace_all\":"+std::string(config.trace_all?"true":"false")+",\"max_enemies\":"+num(config.max_enemies)+",\"call_budget\":"+num(config.call_budget)+",\"snapshot_budget_us\":"+num(config.snapshot_budget_us);
+    // Only enabled recordings reach this point. Report the settings in use
+    // after parsing, clamping and any paranoid-mode overrides.
+    header+=",\"enabled\":true,\"max_players\":"+num(config.max_players)+",\"name_batch\":"+num(config.name_batch);
+    header+=",\"diagnostic_properties\":"+std::string(config.diagnostic_properties?"true":"false");
     header+=",\"sounds\":"+std::string(config.sounds?"true":"false");
     header+=",\"player_names\":"+std::string(config.player_names?"true":"false");
     header+=",\"paranoid\":"+std::string(config.paranoid?"true":"false")+",\"screens\":"+(config.screens?"true":"false")+",\"hitboxes\":"+(config.hitboxes?"true":"false")+",\"flush_ms\":"+num(config.flush_ms);
