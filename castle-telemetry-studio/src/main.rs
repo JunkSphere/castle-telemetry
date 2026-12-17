@@ -93,6 +93,22 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Save a playback Demo without modifying the original recording.
+    SaveDemo {
+        file: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Select one timeline and an inclusive tick range.
+        #[arg(long, requires_all = ["first", "last"])]
+        context: Option<u32>,
+        #[arg(long, requires = "context")]
+        first: Option<u64>,
+        #[arg(long, requires = "context")]
+        last: Option<u64>,
+        /// Up to seven additional recorded actor properties.
+        #[arg(long, value_delimiter = ',')]
+        fields: Vec<String>,
+    },
     /// Create a smaller copy, sampling redundant non-gameplay markers.
     Compact {
         file: PathBuf,
@@ -255,6 +271,16 @@ fn run() -> Result<()> {
             let report =
                 castle_telemetry_studio::recovery::recover(&file, &output, |s| eprintln!("{s}"))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Some(Command::SaveDemo { file, output, context, first, last, fields }) => {
+            let progress = |s: &str| eprintln!("{s}");
+            let result = if let (Some(ctx), Some(lo), Some(hi)) = (context, first, last) {
+                let mut session = Session::open(&file, progress)?;
+                castle_telemetry_studio::demo::selection(&mut session, ctx, lo, hi, &output, &fields, progress)?
+            } else {
+                castle_telemetry_studio::demo::copy(&file, &output, &fields, progress)?
+            };
+            println!("{}", result.message(&output));
         }
         Some(Command::Compact { file, output }) => {
             let result =

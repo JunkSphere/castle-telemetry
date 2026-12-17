@@ -156,7 +156,7 @@ pub(super) fn combat_totals(
         ui.weak(crate::gui::i18n::tr("DPS uses all players’ HP removed and counts each session’s duration once. A dash means the measurement is unavailable."));
     }
     if t.columns.iter().any(|(_, text)| text.ends_with('*')) {
-        ui.weak("* Measured subtotal. Some player readings or hit measurements are unavailable.");
+        ui.weak(crate::gui::i18n::tr("* Measured subtotal. Some player readings or hit measurements are unavailable."));
     }
     if t.sessions < reports.len() || t.gaps > 0 || t.unmatched > 0 {
         let mut notes = vec!["Partial coverage".to_owned()];

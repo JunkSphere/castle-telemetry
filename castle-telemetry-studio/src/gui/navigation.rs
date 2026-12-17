@@ -73,6 +73,7 @@ impl App {
                     .info
                     .as_ref()
                     .is_some_and(|s| !s.ticks.is_empty() || s.incomplete_container),
+                "save-demo" => self.info.as_ref().is_some_and(|i| i.closed && !i.ticks.is_empty() && !i.demo()),
                 "compact" => self.info.as_ref().is_some_and(|s| s.can_compact()),
                 _ => self.info.is_some(),
             };
@@ -132,6 +133,20 @@ impl App {
                     let path = info.path.clone();
                     match cmd {
                         "split" => self.start_split(path),
+                        "save-demo" if info.closed && !info.ticks.is_empty() && !info.demo() => {
+                            let name = format!("{}-demo.cctlog", path.file_stem().unwrap_or_default().to_string_lossy());
+                            if let Some(mut out) = rfd::FileDialog::new()
+                                .set_title(crate::gui::i18n::tr("Save a Demo recording"))
+                                .set_file_name(name)
+                                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
+                                .save_file()
+                            {
+                                if out.extension().is_none() { out.set_extension("cctlog"); }
+                                self.playing = false;
+                                self.held = None;
+                                self.work(Work::Demo(out, None))
+                            }
+                        }
                         "compact" if info.can_compact() =>
                         {
                             let name = format!(
@@ -234,6 +249,11 @@ impl App {
                             "extract",
                             "Export original streams…",
                             "Write the original telemetry streams to a new folder.",
+                        ),
+                        (
+                            "save-demo",
+                            "Save as Demo…",
+                            "Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged.",
                         ),
                         (
                             "compact",

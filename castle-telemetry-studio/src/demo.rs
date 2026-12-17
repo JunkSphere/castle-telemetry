@@ -1,0 +1,231 @@
+//! Make a derived playback recording. Source and output are never opened for
+//! writing together. Only the finished, validated temporary file is published.
+mod art;
+mod filter;
+
+use crate::container::{Container, MAX_FRAME, Writer};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{collections::BTreeSet, io::{BufWriter, Write}, path::Path};
+
+pub const DEFAULT_PROPERTIES: &str = "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget";
+
+pub struct Report {
+    pub bytes: u64,
+    pub ticks: u64,
+    pub linked: bool,
+}
+
+impl Report {
+    pub fn message(&self, path: &Path) -> String {
+        let packs = if self.linked { " · Requires matching resource packs" } else { "" };
+        format!("Saved Demo · {} ticks · {:.2} MB{packs} · {}", self.ticks, self.bytes as f64 / 1e6, path.display())
+    }
+}
+
+// Keep event first so that the predictor can match the previous row by type.
+// The flattened map preserves custom fields, numbers and the original IDs.
+#[derive(serde::Serialize)]
+struct Event<'a> {
+    event: &'a str,
+    #[serde(flatten)]
+    fields: &'a serde_json::Map<String, Value>,
+}
+
+fn convert(
+    c: &mut Container, dest: &mut Writer<impl Write>, properties: &BTreeSet<String>,
+    progress: &mut impl FnMut(&str),
+) -> Result<u64> {
+    let mut state = filter::Filter::default();
+    let (mut started, mut stopped) = (false, false);
+    let (mut ticks, mut seq) = (0u64, 0u64);
+    let mut block = Vec::with_capacity(MAX_FRAME);
+    let mut line = Vec::new();
+    let total = c.lengths[0].max(1);
+    let mut next = 0;
+    c.visit_json(|offset, _, mut row| {
+        if offset >= next {
+            progress(&format!("Converting gameplay to Demo · {}%", offset.saturating_mul(100) / total));
+            next = offset.saturating_add((total / 100).max(1));
+        }
+        let kind = row["event"].as_str().context("Missing event type")?;
+        if kind == "session" {
+            ensure!(!started && row["schema"] == 1 && row["qpc_frequency"].as_u64().unwrap_or(0) > 0,
+                "Expected a single supported recording header");
+            started = true;
+            row["demo_conversion"] = serde_json::json!({"version":1,"purpose":"playback"});
+            row["demo"] = true.into();
+            if let Some(m) = row.get_mut("selection").and_then(Value::as_object_mut) {
+                m.remove("rng_checkpoint");
+                m.remove("source_rng_clean");
+            }
+        } else {
+            ensure!(started, "Missing recording header");
+            stopped |= kind == "stopped";
+            ticks += u64::from(kind == "tick_end");
+        }
+        if !state.filter(&mut row, properties)? { return Ok(()); }
+        let fields = row.as_object_mut().context("Missing event fields")?;
+        if let Some(n) = fields.get_mut("seq") {
+            seq += 1;
+            *n = seq.into();
+        }
+        let event = fields.remove("event").context("Missing event")?;
+        line.clear();
+        serde_json::to_writer(&mut line, &Event {event: event.as_str().context("Invalid event")?, fields})?;
+        line.push(b'\n');
+        ensure!(line.len() <= MAX_FRAME, "Demo record exceeds 1 MiB");
+        if block.len() + line.len() > MAX_FRAME {
+            dest.demo_frame(&block)?;
+            block.clear();
+        }
+        block.extend_from_slice(&line);
+        Ok(())
+    })?;
+    ensure!(ticks > 0 && stopped && c.warnings.is_empty(),
+        "Expected a completed recording with gameplay. Recover unfinished recordings first.");
+    if !block.is_empty() { dest.demo_frame(&block)?; }
+    Ok(ticks)
+}
+
+fn folder(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl FnMut(&str)) -> Result<Report> {
+    ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
+    let mut props: BTreeSet<_> = DEFAULT_PROPERTIES.split(',').map(str::to_owned).collect();
+    for key in extra {
+        let key = key.trim();
+        ensure!(!key.is_empty() && key.len() <= 128 && !key.chars().any(char::is_control),
+            "Invalid extra actor field");
+        props.insert(key.to_owned());
+    }
+    ensure!(props.len() <= 24, "Select up to seven extra actor fields");
+    progress("Checking source recording…");
+    let mut c = Container::open(input)?;
+    ensure!(c.clean, "Wait for the recording to close or recover the unfinished file first.");
+    let mut file = tempfile::Builder::new().prefix(".cct-demo-").tempfile_in(folder(output))?;
+    let sink = BufWriter::new(file.as_file_mut());
+    let mut writer = if c.lengths[2] > 0 { Writer::with_assets(sink)? } else { Writer::new(sink)? };
+    let ticks = convert(&mut c, &mut writer, &props, &mut progress)?;
+    let linked = art::copy(&mut c, &mut writer, &mut progress)?;
+    writer.finish()?.flush()?;
+    file.as_file().sync_all()?;
+    progress("Checking the finished Demo…");
+    {
+        let mut check = Container::from_source(Box::new(std::fs::File::open(file.path())?))?;
+        ensure!(check.clean && check.lengths[0] > 0 && check.lengths[1] == 0,
+            "Demo stream validation failed");
+        for id in check.stream_frames(0).to_vec() { check.packet(id)?.decode()?; }
+        if linked {
+            crate::assets::catalog(&mut check)
+                .context("The converted Demo could not reconstruct its artwork. The original is unchanged.")?
+                .context("Missing Demo artwork")?;
+        }
+    }
+    let bytes = file.as_file().metadata()?.len();
+    file.persist_noclobber(output).context("Could not save Demo. Choose a new filename.")?;
+    Ok(Report { bytes, ticks, linked })
+}
+
+pub fn selection(
+    source: &mut crate::session::Session, ctx: u32, first: u64, last: u64,
+    output: &Path, extra: &[String], mut progress: impl FnMut(&str),
+) -> Result<Report> {
+    ensure!(!output.try_exists()?, "Choose a new file for this Demo");
+    let staging = tempfile::Builder::new().prefix(".cct-range-").tempdir_in(folder(output))?;
+    let range = staging.path().join("selected.cctlog");
+    // Use Studio's existing cut logic so delta attributes, names, input mappings
+    // and equipment are rebased at the left endpoint before any filtering.
+    source.stage_demo_selection(ctx, first, last, &range, &mut progress)?;
+    copy(&range, output, extra, progress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Session;
+    use serde_json::json;
+    use std::fs;
+
+    fn fixture(path: &Path, stopped: bool) -> Result<()> {
+        let mut writer = Writer::new(fs::File::create(path)?)?;
+        let mut data = Vec::new();
+        for row in [
+            json!({"event":"session","schema":1,"qpc_frequency":1000,"intra_tick":true,
+                "rng_enabled":true,"properties":["x","prey","wander","agility","internal"]}),
+            json!({"event":"tick_begin","seq":1,"context":2,"tick":7,"qpc":100}),
+            json!({"event":"entity","seq":2,"context":2,"tick":7,"qpc":101,"uid":30,"role":"enemy","slot":2,
+                "properties":{"x":12.0,"prey":2,"wander":true,"agility":41,"internal":999}}),
+            json!({"event":"tick_end","seq":3,"context":2,"tick":7,"qpc":103,"scene":"map"}),
+            json!({"event":"tick_begin","seq":4,"context":2,"tick":8,"qpc":105}),
+            json!({"event":"attribute_writes","seq":5,"context":2,"tick":8,"qpc":106,"changes":[]}),
+            json!({"event":"entity","seq":6,"context":2,"tick":8,"qpc":107,"uid":30,"role":"enemy","slot":2,
+                "properties":{"x":-12.12345678912345,"prey":2,"wander":false,"agility":42,"internal":1000}}),
+            json!({"event":"tick_end","seq":7,"context":2,"tick":8,"qpc":108,"scene":"map","writes":0}),
+        ] {
+            serde_json::to_writer(&mut data, &row)?;
+            data.push(b'\n');
+        }
+        if stopped { data.extend_from_slice(b"{\"event\":\"stopped\"}\n"); }
+        // A JSON record may straddle compressed frames.
+        writer.frame(1, &data[..28])?;
+        writer.frame(1, &data[28..])?;
+        writer.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn playback_copy_preserves_actor_precision_and_ranges() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("run.cctlog");
+        let out = dir.path().join("demo.cctlog");
+        let clip = dir.path().join("cut.cctlog");
+        fixture(&src, true)?;
+        let original = fs::read(&src)?;
+        let report = copy(&src, &out, &["agility".into()], |_| {})?;
+        assert_eq!(report.ticks, 2);
+        let mut demo = Session::open(&out, |_| {})?;
+        assert!(demo.info.demo_without_rng());
+        assert_eq!(demo.info.ticks.len(), 2);
+        assert_eq!(demo.info.artwork_bytes, 0);
+        let mut found = false;
+        demo.container.visit_json(|_,_,v| {
+            assert_ne!(v["event"], "attribute_writes");
+            if v["event"] == "entity" && v["tick"] == 8 {
+                let p = &v["properties"];
+                assert_eq!(p["x"].as_f64(), Some(-12.12345678912345));
+                assert_eq!(p["prey"], 2);
+                assert_eq!(p["wander"], false);
+                assert_eq!(p["agility"], 42);
+                assert!(p.get("internal").is_none());
+                found = true;
+            }
+            Ok(())
+        })?;
+        assert!(found);
+        let mut session = Session::open(&src, |_| {})?;
+        selection(&mut session, 2, 8, 8, &clip, &[], |_| {})?;
+        let cut = Session::open(&clip, |_| {})?;
+        assert!(cut.info.demo_without_rng());
+        assert_eq!(cut.info.ticks.len(), 1);
+        assert_eq!((cut.info.ticks[0].context, cut.info.ticks[0].tick), (2,8));
+        assert!(copy(&src,&src,&[],|_|{}).is_err());
+        assert!(copy(&src,&out,&[],|_|{}).is_err());
+        assert_eq!(original,fs::read(src)?);
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_source_never_publishes_a_partial_demo() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("run.cctlog");
+        let out = dir.path().join("demo.cctlog");
+        fixture(&src,false)?;
+        assert!(copy(&src,&out,&[], |_| {}).is_err());
+        assert!(!out.exists());
+        assert_eq!(fs::read_dir(dir.path())?.count(),1);
+        Ok(())
+    }
+}

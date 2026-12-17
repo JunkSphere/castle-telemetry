@@ -198,6 +198,7 @@ impl App {
         let mut jump = s.track(ui, track, n, self.cursor);
         let tick = |i: usize| info.ticks[self.indices[i]].tick;
         let mut save = false;
+        let mut demo = false;
         let mut close = false;
         let size = tick_input_size(ui, tick(n - 1));
         ui.horizontal_wrapped(|ui| {
@@ -260,6 +261,10 @@ impl App {
             save = ui
                 .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Save selection…")))
                 .clicked();
+            demo = ui.add_enabled(!self.busy && info.closed,
+                egui::Button::new(crate::gui::i18n::tr("Save as Demo…")))
+                .on_hover_text(crate::gui::i18n::tr("Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged."))
+                .clicked();
             close = ui.button(crate::gui::i18n::tr("Close")).clicked();
         });
         self.selection = (!close).then_some(s);
@@ -268,13 +273,15 @@ impl App {
             self.playing = false;
             self.held = None;
         }
-        if save {
+        if save || demo {
             self.playing = false;
             self.held = None;
             let (first, last) = (tick(s.lo), tick(s.hi));
-            let name = format!("selection-c{}-{first}-{last}.cctlog", self.context);
+            let prefix = if demo { "demo" } else { "selection" };
+            let name = format!("{prefix}-c{}-{first}-{last}.cctlog", self.context);
+            let title = if demo { "Save a Demo recording" } else { "Save selection as a new recording" };
             if let Some(mut path) = rfd::FileDialog::new()
-                .set_title(crate::gui::i18n::tr("Save selection as a new recording"))
+                .set_title(crate::gui::i18n::tr(title))
                 .set_file_name(name)
                 .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
                 .save_file()
@@ -282,7 +289,11 @@ impl App {
                 if path.extension().is_none() {
                     path.set_extension("cctlog");
                 }
-                self.work(Work::Selection(self.context, first, last, path));
+                if demo {
+                    self.work(Work::Demo(path, Some((self.context, first, last))));
+                } else {
+                    self.work(Work::Selection(self.context, first, last, path));
+                }
             }
         }
     }

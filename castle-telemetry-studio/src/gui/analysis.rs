@@ -242,7 +242,7 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
         } else {
             ui.label(crate::gui::i18n::tr("This recording has no pre-hit measurement. The 0 → 0 column is an estimate."));
         }
-        ui.weak("0 → 0 ticks counts credited damage when all traced targets were at zero in both adjacent snapshots. Mixed ticks are excluded.");
+        ui.weak(crate::gui::i18n::tr("0 → 0 ticks counts credited damage when all traced targets were at zero in both adjacent snapshots. Mixed ticks are excluded."));
     } else {
         ui.label(crate::gui::i18n::tr("DPS divides enemy HP removed by the full selected time. Finishing hits count up to the HP left. Hits at zero count for nothing."));
         ui.weak(crate::gui::i18n::tr("Raw dealt includes excess damage. HP gained and lost are changes in player health between ticks."));

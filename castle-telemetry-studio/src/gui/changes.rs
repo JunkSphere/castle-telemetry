@@ -107,7 +107,7 @@ fn cell(v: &Value) -> String {
 }
 fn legacy(ui: &mut egui::Ui, a: Actor<'_>) {
     if a.record["wander_cleared"] == true {
-        ui.label("wander was observed false during movement.");
+        ui.label(crate::gui::i18n::tr("wander was observed false during movement."));
         if let Some(v) = a.record["properties"]["wander"]["value"].as_bool() {
             ui.monospace(format!("wander at tick end   {v}"));
         }

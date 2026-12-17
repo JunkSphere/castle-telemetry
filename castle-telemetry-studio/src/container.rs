@@ -1,4 +1,5 @@
 //! CCTLOG01 is a lossless, interleaved pair of independently compressed streams.
+mod predict;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::VecDeque,
@@ -407,6 +408,25 @@ impl<W: Write> Writer<W> {
     pub fn frame(&mut self, stream: u32, raw: &[u8]) -> Result<()> {
         self.frame_at_level(stream, raw, 1)
     }
+    /// Export one gameplay frame in Demo mode. Prefer the normal encoding
+    /// on ties and keep the original bytes for both length and checksum.
+    pub fn demo_frame(&mut self, raw: &[u8]) -> Result<()> {
+        ensure!(!raw.is_empty() && raw.len() <= MAX_FRAME, "Invalid Demo frame");
+        let packed = zstd::bulk::compress(raw, 2)?;
+        let (codec, best) = if packed.len() < raw.len() {
+            (1, packed.as_slice())
+        } else {
+            (0, raw)
+        };
+        if let Some(spans) = predict::encode(raw)
+            && let Ok(smaller) = zstd::bulk::compress(&spans, 2)
+            && smaller.len() < best.len()
+        {
+            return self.emit(1, 2, raw, &smaller);
+        }
+        self.emit(1, codec, raw, best)
+    }
+
     pub(crate) fn frame_at_level(&mut self, stream: u32, raw: &[u8], level: i32) -> Result<()> {
         ensure!(
             (1..=self.max_stream).contains(&stream) && !raw.is_empty() && raw.len() <= MAX_FRAME,
@@ -733,6 +753,55 @@ mod demo_tests {
     const PREDICTED: &[u8] = b"\x50\x2a\x27\x08\x21\x22\x18\x21!!abcdefghijklmnopqrst";
 
     #[test]
+    fn demo_prediction_matches_recorder() {
+        // Captured from demo_codec.hpp. The last record ends mid-line, the
+        // tick grows from one digit to two, and the x value shrinks and grows.
+        let first = b"{\"event\":\"entity\",\"tick\":9,\"uid\":10,\"x\":-123.5,\"health\":400}\n";
+        let raw = [
+            first.as_slice(),
+            b"{\"event\":\"entity\",\"tick\":10,\"uid\":10,\"x\":8,\"health\":400}\n",
+            b"{\"event\":\"entity\",\"tick\":11,\"uid\":10,\"x\":-0.0001,\"health\":400}",
+        ].concat();
+        let mut expected = b"\xf4\x01\x66\x79\x08\x3a\x01\x04\x3e\x0a\x69\x04\x39\x1c\x3a\x0b-0.00011810".to_vec();
+        expected.extend_from_slice(first);
+        let spans = predict::encode(&raw).unwrap();
+        assert_eq!(spans, expected);
+        assert_eq!(decode_prediction(&spans, raw.len()).unwrap(), raw);
+    }
+
+    #[test]
+    fn demo_export_selects_smallest_and_preserves_binary_data() -> Result<()> {
+        let mut gameplay = Vec::new();
+        for i in 0..2048u64 {
+            writeln!(
+                gameplay,
+                "{{\"event\":\"entity\",\"seq\":{i},\"qpc\":{},\"tick\":{},\"uid\":{},\"x\":{},\"health\":{}}}",
+                987000000001 + i * 1234, i / 10, i % 10, i % 31, i % 10,
+            )?;
+        }
+        let mut writer = Writer::with_assets(Vec::new())?;
+        assert!(writer.demo_frame(&[]).is_err());
+        assert!(writer.demo_frame(&vec![0; MAX_FRAME + 1]).is_err());
+        writer.demo_frame(&gameplay)?;
+        writer.frame(2, b"\0\xff")?;
+        writer.demo_frame(&[0xff])?;
+        writer.demo_frame(&vec![b'x'; MAX_FRAME])?;
+        writer.frame(3, b"art")?;
+        let mut file = Container::from_source(Box::new(Cursor::new(writer.finish()?)))?;
+        assert!(file.clean);
+        assert_eq!(file.frames[0].codec, 2);
+        assert!(file.frames[0].stored < zstd::bulk::compress(&gameplay, 2)?.len());
+        assert_eq!(file.frames[2].codec, 0);
+        assert_eq!(file.frames[3].codec, 1);
+        assert_eq!(file.frame(0)?.as_slice(), gameplay.as_slice());
+        assert_eq!(file.frame(1)?.as_slice(), b"\0\xff");
+        assert_eq!(file.frame(2)?.as_slice(), &[0xff]);
+        assert_eq!(file.frame(3)?.as_slice(), vec![b'x'; MAX_FRAME]);
+        assert_eq!(file.frame(4)?.as_slice(), b"art");
+        Ok(())
+    }
+
+    #[test]
     fn prediction_bounds_and_distances() {
         assert_eq!(decode_prediction(PREDICTED, RAW.len()).unwrap(), RAW);
         for malformed in [
@@ -793,6 +862,18 @@ mod demo_tests {
         for (a, b) in classic.frames.iter().zip(&demo.frames) {
             assert_eq!((a.raw, a.crc), (b.raw, b.crc));
             assert!(b.stored <= a.stored);
+        }
+        // Compare the two encoders before Zstandard: different library
+        // versions may encode the same payload differently.
+        for id in demo.stream_frames(0).to_vec() {
+            let packet = demo.packet(id)?;
+            let f = &packet.frame;
+            if f.codec == 2 {
+                let start = f.logical as usize;
+                let spans = predict::encode(&gameplay[start..start + f.raw]).unwrap();
+                let recorder = zstd::bulk::decompress(&packet.packed, f.raw)?;
+                assert!(spans == recorder, "Demo prediction mismatch in frame {id}");
+            }
         }
         let mut art = Writer::with_assets(Vec::new())?;
         art.copy_recording(&mut demo)?;

@@ -367,7 +367,7 @@ impl Guide {
         if self.step == Step::Recover {
             ui.label(crate::gui::i18n::tr("Wait for Castle Crashers to exit. Studio verifies the saved data and creates a new copy. The last complete tick may be earlier than the crash."));
             ui.add_space(8.);
-            ui.strong("1   Interrupted recording");
+            ui.strong(crate::gui::i18n::tr("1   Interrupted recording"));
             ui.label(r"Choose the original .cctlog from CastleCrashers\telemetry-logs, or the copy you downloaded.");
             if ui
                 .button(if self.input.as_os_str().is_empty() {

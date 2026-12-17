@@ -11,6 +11,7 @@ pub mod artwork;
 pub mod assets;
 pub mod attributes;
 pub mod compact;
+pub mod demo;
 pub mod container;
 pub mod parts;
 pub mod recovery;
