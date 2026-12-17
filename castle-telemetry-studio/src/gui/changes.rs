@@ -206,10 +206,9 @@ impl Panel {
                                 || attributes::matches_words(&self.search, r.name))
                     })
                     .collect();
-                ui.weak(format!(
-                    "{} visible   ·   # is the order across all actors",
-                    filtered.len()
-                ));
+                let summary = format!("{} visible   ·   # is the order across all actors", filtered.len());
+                ui.add(egui::Label::new(egui::RichText::new(&summary).weak()).truncate())
+                    .on_hover_text(summary);
                 if filtered.is_empty() {
                     ui.label("No matching changes recorded.");
                 }
@@ -251,7 +250,7 @@ impl Panel {
                                 .filter(|&start| start <= r.stamp && freq != 0)
                                 .map(|start| {
                                     format!(
-                                        "+{:.3} ms   ·   ",
+                                        "+{} ms   ·   ",
                                         (r.stamp - start) as f64 * 1000. / freq as f64
                                     )
                                 })

@@ -13,7 +13,10 @@ type Fingerprints = BTreeMap<String, String>;
 
 fn fingerprints(scenes: &BTreeMap<String, Target>, sources: &BTreeMap<String, Target>) -> Result<Fingerprints> {
     let mut recorded = Fingerprints::new();
+    // Match the same recorded evidence used by PackPreview::for_open. A
+    // derived alias still has to match its pinned hash at Library::read.
     for (name, target) in scenes.iter().chain(sources) {
+        if target.alias_only { continue; }
         for hash in &target.hashes {
             if let Some(old) = recorded.insert(name.clone(), hash.clone()) {
                 ensure!(old == *hash, "The session used different versions of {name}.pak.");
@@ -189,6 +192,22 @@ mod tests {
     fn index(rows: &[(&str, &str)]) -> MovieIndex {
         MovieIndex { movies: rows.iter().map(|(k,v)| (k.to_string(), v.to_string())).collect(), ..Default::default() }
     }
+    #[test]
+    fn derived_actor_hashes_do_not_change_the_approved_preview() {
+        let target = |hash: &str| Target {
+            hashes: [hash.to_owned()].into(), ..Default::default()
+        };
+        let scenes = BTreeMap::from([("soulflylevel30".into(), target("original"))]);
+        let mut sources = BTreeMap::from([("main".into(), target("edited"))]);
+        let before = fingerprints(&scenes, &sources).unwrap();
+        let mut movie = target("actor");
+        movie.alias_only = true;
+        sources.insert("efrost2".into(), movie);
+        assert_eq!(fingerprints(&scenes, &sources).unwrap(), before);
+        sources.get_mut("efrost2").unwrap().alias_only = false;
+        assert_eq!(fingerprints(&scenes, &sources).unwrap()["efrost2"], "actor");
+    }
+
     #[test]
     fn only_one_consistent_mod_can_supply_unrecorded_screen_art() {
         let base = index(&[("main","a"),("map","b"),("sky1","sky")]);

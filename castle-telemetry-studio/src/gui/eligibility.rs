@@ -314,10 +314,11 @@ impl App {
         let mut jump = None;
 
         egui::Window::new("Hitbox targets").id(egui::Id::unique("target_checks"))
-          .open(&mut self.targets.open).default_width(468.).default_height(370.).resizable(true).vscroll(true)
+          .open(&mut self.targets.open).default_width(468.).default_height(370.).resizable(true).vscroll(true).hscroll(true)
           .show(ctx,|ui|{
             let Some((d,info))=self.detail.as_ref().zip(self.info.as_deref())else{ui.weak("Open a recording to inspect attack checks.");return};
-            ui.strong(format!("Tick {}   ·   Assuming contact",d.tick));
+            let title = egui::RichText::new(format!("Tick {}   ·   Assuming contact", d.tick)).strong();
+            ui.add(egui::Label::new(title).extend());
             let ticks = info.attack_ticks.get(&d.context).map(Vec::as_slice).unwrap_or_default();
             if !ticks.is_empty() {
                 let (prev, next) = adjacent_checks(ticks, d.tick);
@@ -359,7 +360,8 @@ impl App {
                 ui.separator();
                 ui.push_id(id,|ui|{
                     let mut actor = None;
-                    let r=ui.horizontal_wrapped(|ui|{
+                    let r=ui.horizontal(|ui|{
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.colored_label(colour,badge);
                         if ui.selectable_label(selected, egui::RichText::new(&title).strong()).clicked() {
                             inspect::pick(ctx, LIST, key(&c));
@@ -378,12 +380,14 @@ impl App {
                             focus = None;
                         }
                     }
-                    ui.small(hitboxes::depth_note(c, reference));
+                    let depth = egui::RichText::new(hitboxes::depth_note(c, reference)).small();
+                    ui.add(egui::Label::new(depth).extend());
                     ui.label(reason);
                     if c["name"]=="f_ProjectileHit" && vanilla{
                         ui.small("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch.");
                     }
-                    ui.small(measured(c,d));
+                    let hp = egui::RichText::new(measured(c, d)).small();
+                    ui.add(egui::Label::new(hp).extend());
                     let details = ui.collapsing(format!("Call {id}   ·   Inspect recorded conditions"),|ui|{
                         if let Some(h)=c.get("hit_state"){
                             egui::Grid::new(("gates",id)).striped(true).show(ui,|ui|{

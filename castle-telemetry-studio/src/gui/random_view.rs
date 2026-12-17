@@ -14,12 +14,20 @@ impl Panel {
     }
 }
 fn number(v: &Value) -> String {
-    if let Some(n) = v.as_f64() {
-        n.to_string()
+    if v.is_number() {
+        // Keep large native counters as integers instead of going through f64.
+        attributes::value_text(v)
     } else {
         v.as_str().unwrap_or("—").to_owned()
     }
 }
+#[test]
+fn native_counters_keep_every_digit() {
+    assert_eq!(number(&Value::from(u64::MAX)), u64::MAX.to_string());
+    assert_eq!(number(&Value::from(-3135.073486328125)), "-3135.073486328125");
+    assert_eq!(number(&Value::Null), "—");
+}
+
 fn source(v: &Value) -> &'static str {
     match v["decoded"]["source"].as_u64() {
         Some(1) => "random(n)",
@@ -95,40 +103,46 @@ impl App {
         let count = |k: &str| d.rng.iter().filter(|v| v["event"] == k).count();
         let calls = count("rng_random_n");
         let draws = count("rng_draw");
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(format!(
-                "Tick {}   ·   {calls} random(n) calls   ·   {draws} native draws   ·   {} reseeds",
-                d.tick,
-                count("rng_seed")
-            ));
-            if ui
-                .add_enabled(prev.is_some(), egui::Button::new("Previous roll"))
-                .clicked()
-            {
-                seek = prev;
-            }
-            if ui
-                .add_enabled(next.is_some(), egui::Button::new("Next roll"))
-                .clicked()
-            {
-                seek = next;
-            }
-        });
-        if let Some(v) = &d.state {
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(format!(
-                    "MT index {}   /   {} words     ·     {}",
-                    v["mt_index"],
-                    v["words"].as_array().map_or(0, Vec::len),
-                    d.state_phase
+        // Keep the controls at the left edge. Growing counters and state details
+        // must not push controls or the event list down a row during playback.
+        egui::ScrollArea::horizontal().id_salt("rng-activity").show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(prev.is_some(), egui::Button::new("Previous roll"))
+                    .clicked()
+                {
+                    seek = prev;
+                }
+                if ui
+                    .add_enabled(next.is_some(), egui::Button::new("Next roll"))
+                    .clicked()
+                {
+                    seek = next;
+                }
+                ui.strong(format!(
+                    "Tick {}   ·   {calls} random(n) calls   ·   {draws} native draws   ·   {} reseeds",
+                    d.tick,
+                    count("rng_seed")
                 ));
-                if ui.small_button("Copy state").clicked() {
-                    ui.ctx().copy_text(v.to_string());
+            });
+            ui.horizontal(|ui| {
+                let copy = ui.add_enabled(d.state.is_some(), egui::Button::new("Copy state").small());
+                if let Some(v) = &d.state {
+                    if copy.clicked() {
+                        ui.ctx().copy_text(v.to_string());
+                    }
+                    ui.monospace(format!(
+                        "MT index {}   /   {} words     ·     {}",
+                        v["mt_index"],
+                        v["words"].as_array().map_or(0, Vec::len),
+                        d.state_phase
+                    ));
+                } else {
+                    ui.weak("State unavailable at this boundary. Recorded calls are still listed.");
                 }
             });
-        } else {
-            ui.weak("State unavailable at this boundary. Recorded calls are still listed.");
-        }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!(
                 "Recording   ·   {} verified draws   ·   {} checkpoints   ·   {} tick indices",
@@ -203,8 +217,9 @@ impl App {
             current = i;
             p.selected = Some((d.context, d.tick, rows[i].0["seq"].as_u64().unwrap_or_default()));
         }
-        let scroll = egui::ScrollArea::vertical().max_height((ui.available_height() * 0.45).max(75.));
+        let scroll = egui::ScrollArea::both().max_height((ui.available_height() * 0.45).max(75.));
         inspect::arrow_rows(ui, LIST, scroll, 22., rows.len(), moved, |ui, range| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 for i in range {
                     let (v, name) = &rows[i];
                     if ui
@@ -212,8 +227,7 @@ impl App {
                             egui::Button::selectable(
                                 i == current,
                                 egui::RichText::new(name).monospace(),
-                            )
-                            .truncate(),
+                            ),
                         )
                         .on_hover_text(name)
                         .clicked()
@@ -225,7 +239,8 @@ impl App {
                 }
             });
         ui.separator();
-        egui::ScrollArea::vertical().id_salt("roll_detail").show(ui,|ui|{
+        egui::ScrollArea::both().id_salt("roll_detail").show(ui,|ui|{
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             if let Some((v,name))=rows.get(current){
                 ui.strong(name);
                 let z=&v["decoded"];

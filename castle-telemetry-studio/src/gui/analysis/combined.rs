@@ -139,6 +139,7 @@ pub(super) fn combat_totals(
         return;
     }
     egui::ScrollArea::horizontal().id_salt("all-combat-totals").show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         egui::Grid::new("all-combat-values").spacing([15., 5.]).show(ui, |ui| {
             for (label, _) in &t.columns { ui.strong(*label); }
             ui.end_row();

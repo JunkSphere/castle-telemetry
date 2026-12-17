@@ -16,13 +16,28 @@ pub(super) fn dismiss_on_leave(button: &egui::Response, menu: Option<Rect>) {
     let popup = egui::Popup::default_response_id(button);
     let timer = popup.with("pointer_left");
     let reset = || ctx.data_mut(|data| data.remove::<f64>(timer));
+    let keyboard = popup.with("keyboard-navigation");
     let Some(bounds) = menu else {
+        ctx.data_mut(|data| data.remove::<bool>(keyboard));
         reset();
         return;
     };
     let (pointer, held, now) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_down(), i.time));
+    // A stationary pointer outside the menu should not dismiss a list
+    // that is being browsed from the keyboard. Mouse movement takes over.
+    let last_input = ctx.input(|input| input.raw.events.iter().rev().find_map(|e| match e {
+        egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } => Some(false),
+        egui::Event::Key {
+            key: egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Enter, pressed: true, ..
+        } => Some(true),
+        _ => None,
+    }));
+    let browsing = ctx.data_mut(|data| {
+        if let Some(value) = last_input { data.insert_temp(keyboard, value); }
+        data.get_temp::<bool>(keyboard).unwrap_or(false)
+    });
     // Do not interrupt slider drags or travel from a menu to its child popup.
-    if held || button.clicked() || pointer.is_some_and(|p| {
+    if browsing || held || button.clicked() || pointer.is_some_and(|p| {
         button.rect.expand(3.).contains(p) || bounds.expand(3.).contains(p)
             || ctx.layer_id_at(p).is_some_and(|layer| layer.order == egui::Order::Foreground)
     }) {
@@ -47,7 +62,10 @@ pub(super) fn pack_menu_key(id: Edition, label: &str) -> (bool, String) {
 }
 
 impl App {
-    fn menu_action(&self, ui: &mut egui::Ui, cmd: &str, label: &str, hint: &str) -> bool {
+    fn menu_action(
+        &self, ui: &mut egui::Ui, nav: &mut dropdown::Cursor,
+        cmd: &str, label: &str, hint: &str,
+    ) -> bool {
         let ok = !self.busy
             && match cmd {
                 "open" | "recover" | "recorder" => true,
@@ -64,7 +82,8 @@ impl App {
         if let Some(bind) = self.settings.ui.bindings.get(cmd) {
             button = button.shortcut_text(bind)
         }
-        if ui.add_enabled(ok, button).on_hover_text(hint).clicked() {
+        let row = ui.add_enabled(ok, button).on_hover_text(hint);
+        if nav.activate(ui, &row, false) {
             ui.close();
             true
         } else {
@@ -155,6 +174,7 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 3.;
                 toolbar_menu(ui, "File", |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     ui.set_min_width(218.);
                     for (key, name, why) in [
                         (
@@ -168,12 +188,12 @@ impl App {
                             "Recover an interrupted recording to a separate file.",
                         ),
                     ] {
-                        if self.menu_action(ui, key, name, why) {
+                        if self.menu_action(ui, &mut nav, key, name, why) {
                             action = Some(key)
                         }
                     }
                     ui.separator();
-                    if self.menu_action(ui,"recorder","Recording settings (INI)…","Create or edit the game plugin's INI and see all default rules.") {
+                    if self.menu_action(ui, &mut nav, "recorder","Recording settings (INI)…","Create or edit the game plugin's INI and see all default rules.") {
                         action=Some("recorder");
                     }
                     ui.separator();
@@ -190,15 +210,16 @@ impl App {
                             "Use one or more existing JSON manifests.",
                         ),
                     ] {
-                        if self.menu_action(ui, key, name, why) {
+                        if self.menu_action(ui, &mut nav, key, name, why) {
                             action = Some(key)
                         }
                     }
                 });
                 self.config_menu(ui);
                 toolbar_menu(ui, "Export", |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     ui.set_min_width(246.);
-                    self.selection_button(ui, true);
+                    self.selection_button(ui, Some(&mut nav));
                     for (key, name, why) in [
                         (
                             "extract",
@@ -211,14 +232,14 @@ impl App {
                             "Reduce redundant timing records in auxiliary contexts.",
                         ),
                     ] {
-                        if self.menu_action(ui, key, name, why) {
+                        if self.menu_action(ui, &mut nav, key, name, why) {
                             action = Some(key)
                         }
                     }
                     ui.separator();
                     ui.strong("Sharing");
                     if self.menu_action(
-                        ui,
+                        ui, &mut nav,
                         "split",
                         "Split for sharing…",
                         "Set the maximum size in MB and choose where to save the parts.",
@@ -241,15 +262,19 @@ impl App {
                     }
                 } else {
                     toolbar_menu(ui, "More", |ui| {
-                        if ui.button("Settings").clicked() {
+                        let mut nav = dropdown::Cursor::new(ui);
+                        let row = ui.button("Settings");
+                        if nav.activate(ui, &row, false) {
                             self.prefs.open = true;
                             ui.close()
                         }
-                        if ui.button("Help").clicked() {
+                        let row = ui.button("Help");
+                        if nav.activate(ui, &row, false) {
                             self.show_help = true;
                             ui.close()
                         }
-                        if ui.button("Check for updates").clicked() {
+                        let row = ui.button("Check for updates");
+                        if nav.activate(ui, &row, false) {
                             self.updates.check(ui.ctx(), true);
                             ui.close()
                         }
@@ -266,7 +291,7 @@ impl App {
                     }
                     if loaded && self.settings.ui.file_tools && ui.available_width() > 229. {
                         ui.separator();
-                        self.selection_button(ui, false);
+                        self.selection_button(ui, None);
                         if ui
                             .add_enabled(!self.busy, egui::Button::new("Open recording…"))
                             .clicked()
@@ -293,13 +318,9 @@ impl App {
             let inventory = packs::inventory(ui, cache);
             packs::show(ui, &inventory);
             ui.separator();
-            if ui
-                .add_enabled(
-                    !self.busy,
-                    egui::Button::new("Build resource pack from data folder…"),
-                )
-                .clicked()
-            {
+            let mut nav = dropdown::Cursor::controls(ui);
+            let build = ui.add_enabled(!self.busy, egui::Button::new("Build resource pack from data folder…"));
+            if nav.activate(ui, &build, false) {
                 ui.close();
                 if let Some(folder) = rfd::FileDialog::new()
                     .set_title("Select the mod’s data folder")
@@ -321,7 +342,8 @@ impl App {
                     self.pack_form = Some((folder, label));
                 }
             }
-            if ui.button("Check for updates").clicked() {
+            let updates = ui.button("Check for updates");
+            if nav.activate(ui, &updates, false) {
                 self.updates.check(ui.ctx(), true);
                 ui.close()
             }
@@ -360,7 +382,8 @@ impl App {
                 ui.weak("Self-contained artwork");
             }
             ui.add_enabled_ui(cat.linked.playback_inputs == 0, |ui| {
-                ui.menu_button("Save smaller copy", |ui| {
+                let submenu = ui.menu_button("Save smaller copy", |ui| {
+                    let mut choices = dropdown::Cursor::new(ui);
                     let packs = inventory.iter().filter_map(|row| row.regular.as_ref());
                     let Some(base) = packs.clone().find(|r| r.id == Edition::Vanilla0614) else {
                         return;
@@ -371,27 +394,22 @@ impl App {
                         } else {
                             format!("{} + {}", base.label, r.label)
                         };
-                        if ui
-                            .add_enabled(
-                                !self.busy && base.present && r.present,
-                                egui::Button::new(format!("{name}…")),
-                            )
-                            .on_hover_text("Link only identical artwork. The original stays intact.")
-                            .clicked()
-                        {
+                        let row = ui.add_enabled(
+                            !self.busy && base.present && r.present,
+                            egui::Button::new(format!("{name}…")),
+                        ).on_hover_text("Link only identical artwork. The original stays intact.");
+                        if choices.activate(ui, &row, false) {
                             ui.close();
                             self.vanilla_copy(Some(r.id))
                         }
                     }
                 });
+                nav.control(ui, &submenu.response);
             });
-            if ui
-                .add_enabled(
-                    !self.busy && current,
-                    egui::Button::new("Save self-contained copy…"),
-                )
-                .clicked()
-            {
+            let standalone = ui.add_enabled(
+                !self.busy && current, egui::Button::new("Save self-contained copy…"),
+            );
+            if nav.activate(ui, &standalone, false) {
                 ui.close();
                 self.vanilla_copy(None)
             }
@@ -520,10 +538,9 @@ impl App {
                         "More views"
                     },
                     |ui| {
+                        let mut nav = dropdown::Cursor::new(ui);
                         for (i, s) in labels.into_iter().enumerate().skip(first) {
-                            if ui.selectable_value(&mut self.tab, i, s).clicked() {
-                                ui.close()
-                            }
+                            nav.select_value(ui, &mut self.tab, i, s);
                         }
                     },
                 );
@@ -531,17 +548,23 @@ impl App {
             if self.tab == 0 {
                 ui.separator();
                 let mut panels = |ui: &mut egui::Ui| {
-                    ui.checkbox(&mut self.world.open, "Art library")
+                    let mut nav = (w < 902.).then(|| dropdown::Cursor::new(ui));
+                    let mut checkbox = |value: &mut bool, label: &str| {
+                        if let Some(nav) = nav.as_mut() {
+                            nav.checkbox(ui, value, label)
+                        } else {
+                            ui.checkbox(value, label)
+                        }
+                    };
+                    checkbox(&mut self.world.open, "Art library")
                         .on_hover_text("Preview sprites and sounds on the right.");
                     let mut live = self.live_visible();
-                    if ui.checkbox(&mut live, "Live values").changed() {
+                    if checkbox(&mut live, "Live values").changed() {
                         self.live.mode = Some(live)
                     }
-                    if ui
-                        .checkbox(&mut self.targets.open, "Hitbox targets")
+                    if checkbox(&mut self.targets.open, "Hitbox targets")
                         .on_hover_text("Check each candidate assuming contact.")
-                        .changed()
-                        && self.targets.open
+                        .changed() && self.targets.open
                     {
                         self.settings.hitboxes = true;
                     }

@@ -528,8 +528,13 @@ impl App {
             .range((ctx, tick)..=(ctx, u64::MAX))
             .filter(|((_, t), _)| *t > tick)
             .find(starts);
+        let last = info.ticks[self.indices.last().copied().unwrap_or(idx)].tick;
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("Tick {tick}"));
+            // Right-align against this recording's last tick, so the seek
+            // buttons keep their position as the tick gains digits.
+            let digits = last.to_string().len();
+            let label = egui::RichText::new(format!("Tick {tick:>digits$}")).monospace().strong();
+            ui.add(egui::Label::new(label).extend());
             for (label, item) in [("Previous sound", prev), ("Next sound", next)] {
                 if ui
                     .add_enabled(item.is_some(), egui::Button::new(label))
@@ -587,13 +592,16 @@ impl App {
         if let Some(next) = moved {
             self.audio.selected_request = Some((ctx, tick, visible[next].0));
         }
-        let mut scroll = egui::ScrollArea::vertical();
+        // A request stays one row even with a long asset name, sequence,
+        // control argument or a very small recorded pan value.
+        let mut scroll = egui::ScrollArea::both().auto_shrink([false, true]);
         if reset {
             scroll = scroll.vertical_scroll_offset(0.);
         }
         scroll.show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for (pos, (i, cue)) in visible.into_iter().enumerate() {
-                let row = ui.horizontal_wrapped(|ui| {
+                let row = ui.horizontal(|ui| {
                     let changed = cue.start()
                         && sound_switch(ui, &mut self.settings.muted_sounds, cue);
                     let selected = self.audio.selected_request == Some((ctx, tick, i));
@@ -611,13 +619,6 @@ impl App {
                         if cue.repeat {
                             ui.label("Loop");
                         }
-                        if !cue.music() {
-                            ui.label(format!(
-                                "Volume {:.0}%  ·  Pan {:+.2}",
-                                cue.volume * 100.,
-                                cue.pan
-                            ));
-                        }
                         if !identified(cue) {
                             ui.weak("Unavailable");
                         } else if ui.button("Preview once").clicked() {
@@ -633,6 +634,10 @@ impl App {
                                 .err()
                                 .map(|e| e.to_string())
                                 .unwrap_or_default();
+                        }
+                        if !cue.music() {
+                            ui.monospace(format!("Volume {}  ·  Pan {:+}", cue.volume, cue.pan))
+                                .on_hover_text("Volume runs from 0 to 1. Pan runs from −1 (left) to +1 (right).");
                         }
                     } else if !cue.music()
                         && let Some(arg) = cue.arg
@@ -650,6 +655,27 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_summary_reserves_the_same_height_for_short_and_long_values() {
+        let ctx = egui::Context::default();
+        for width in [176., 300., 760.] {
+            let height = |tick, requests| {
+                let mut used = 0.;
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    ui.set_width(width);
+                    let top = ui.cursor().top();
+                    request_summary(ui, tick, requests, u64::MAX, 12345);
+                    used = ui.cursor().top() - top;
+                });
+                out.textures_delta.clear();
+                used
+            };
+            let short = height(1, 0);
+            assert!(short > 0.);
+            assert_eq!(short, height(u64::MAX, 12345), "panel width {width}");
+        }
+    }
 
     fn music_session() -> Info {
         let mut info = Info::default();
@@ -961,6 +987,7 @@ impl SoundRow {
 struct SoundList {
     rows: Vec<SoundRow>,
     context: Option<u32>,
+    max_requests: usize,
     selected: Option<usize>,
     filter: String,
     visibility: visibility_filter::Filter<String>,
@@ -969,6 +996,26 @@ struct SoundList {
     focused: bool,
     list_window: Option<(f32, f32)>,
 }
+
+fn request_summary(ui: &mut egui::Ui, tick: u64, requests: usize, last: u64, max_requests: usize) {
+    // Measure the context once per layout, not the changing current tick.
+    // On narrow panels both lines stay reserved even for a one-digit tick.
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let longest = format!("Tick {last}   ·   {max_requests} requests");
+    let stacked = ui.painter().layout_no_wrap(longest, font.clone(), ui.visuals().text_color())
+        .size().x > ui.available_width();
+    let separator = if stacked { "\n" } else { "   ·   " };
+    let widest = format!("Tick {last}{separator}{max_requests} requests");
+    let height = ui.painter().layout(widest, font, ui.visuals().text_color(), ui.available_width()).size().y;
+    ui.scope(|ui| {
+        ui.set_min_height(height);
+        let label = egui::RichText::new(format!("Tick {tick}{separator}{requests} requests"))
+            .monospace().strong();
+        ui.add(egui::Label::new(label).wrap())
+            .on_hover_text("Includes controls such as pan and stop. The list counts starts. Open the main Sounds view for the event order.");
+    });
+}
+
 impl SoundList {
     fn visible(&self, lo: u64, hi: u64, tick: u64) -> Vec<(usize, usize, bool)> {
         let query = self.filter.to_lowercase();
@@ -1008,7 +1055,9 @@ impl SoundList {
             return;
         }
         let mut rows = BTreeMap::new();
+        self.max_requests = 0;
         for ((_, t), events) in info.audio.range((ctx, 0)..=(ctx, u64::MAX)) {
+            self.max_requests = self.max_requests.max(events.len());
             for c in events.iter().filter(|c| c.start()) {
                 let key = (c.music(), c.asset.as_str(), c.id.as_str(), c.track);
                 let r = rows.entry(key).or_insert_with(|| {
@@ -1064,7 +1113,8 @@ impl App {
         }
         ui.separator();
         let requests = info.audio.get(&(self.context, tick)).map_or(0, Vec::len);
-        ui.strong(format!("Tick {tick}   ·   {requests} requests")).on_hover_text("Includes controls such as pan and stop. The list counts starts. Open the main Sounds view for the event order.");
+        let last = at(self.indices.len() - 1);
+        request_summary(ui, tick, requests, last, list.max_requests);
         let mut reset_scroll = false;
         ui.horizontal_wrapped(|ui| {
             for (id, name) in ["Scene", "Tick", "Context"].into_iter().enumerate() {
@@ -1084,7 +1134,7 @@ impl App {
             .scenes
             .iter()
             .find(|s| s.start <= self.cursor && self.cursor < s.end);
-        let span = (at(0), at(self.indices.len() - 1));
+        let span = (at(0), last);
         let bounds = if list.scope == 2 {
             span
         } else {
@@ -1187,17 +1237,15 @@ impl App {
             ui.weak("No matching starts in this range.");
             return;
         }
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             all_switch(
                 ui,
                 &mut self.settings.muted_sounds,
                 visible.iter().map(|&(i, _, _)| &list.rows[i].cue),
             );
-            ui.small(format!(
-                "{} sounds   ·   Highlighted starts on this tick",
-                visible.len()
-            ));
+            ui.small(format!("{} sounds", visible.len()));
         });
+        ui.small("Highlighted sounds start on this tick.");
         let height = ui.spacing().interact_size.y;
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(next) = next_row {
@@ -1451,7 +1499,10 @@ mod mute_tests {
         let mut app = App::from_context(ctx.clone(), None);
         let mut info = Info::default();
         info.ticks.push(session::Tick { tick: 1, context: 3, ..Default::default() });
-        info.audio.insert((3, 1), vec![cue('z', "start")]);
+        let mut event = cue('z', "start");
+        event.volume = 0.3456789;
+        event.pan = -0.000012345;
+        info.audio.insert((3, 1), vec![event]);
         app.info = Some(Arc::new(info));
         app.context = 3;
         app.indices = vec![0];
@@ -1463,6 +1514,7 @@ mod mute_tests {
         }).collect();
         assert!(labels.contains(&"Unavailable"));
         assert!(!labels.contains(&"Preview once"));
+        assert!(labels.contains(&"Volume 0.3456789  ·  Pan -0.000012345"));
     }
 
     #[test]

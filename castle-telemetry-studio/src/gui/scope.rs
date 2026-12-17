@@ -81,21 +81,26 @@ impl Choice {
             egui::ComboBox::from_id_salt("analysis-visit")
                 .selected_text(selected.map_or_else(|| "Custom range".to_owned(), title))
                 .show_ui(ui, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
                     for s in scenes {
                         let span = visit(s);
-                        if ui.selectable_label((self.start, self.end) == span, title(s)).clicked() {
+                        let active = (self.start, self.end) == span;
+                        let row = ui.selectable_label(active, title(s));
+                        if nav.activate(ui, &row, active) {
+                            ui.close();
                             (self.start, self.end) = span;
                         }
                     }
                 });
             if ui.button("Whole context").clicked() { (self.start, self.end) = whole; }
         });
+        let size = tick_input_size(ui, whole.1);
         ui.horizontal_wrapped(|ui| {
             ui.label("From");
-            ui.add(egui::DragValue::new(&mut self.start).range(whole.0..=whole.1));
+            ui.add_sized(size, egui::DragValue::new(&mut self.start).range(whole.0..=whole.1));
             if ui.small_button("Start here").clicked() { self.start = at(cursor); }
             ui.label("To");
-            ui.add(egui::DragValue::new(&mut self.end).range(whole.0..=whole.1));
+            ui.add_sized(size, egui::DragValue::new(&mut self.end).range(whole.0..=whole.1));
             if ui.small_button("End here").clicked() { self.end = at(cursor); }
             ui.weak("Inclusive");
         });

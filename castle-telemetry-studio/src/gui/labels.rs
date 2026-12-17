@@ -24,46 +24,80 @@ fn label_lines(
     actor: Actor<'_>,
     fields: &[&Field],
     (ids, motion, height): (bool, bool, bool),
-) -> Vec<Arc<egui::Galley>> {
+) -> (Vec<Arc<egui::Galley>>, f32) {
+    const LIMIT: usize = 38;
     let mut lines = Vec::new();
-    let mut add = |text: String, size: f32, ink| {
-        let text = if size != 15. && text.chars().count() > 38 {
-            format!("{}…", text.chars().take(37).collect::<String>())
+    let mut reserve = 0f32;
+    let mut add = |text: String, size: f32, ink, min_chars: usize| {
+        let font = FontId::monospace(size);
+        let text = if min_chars == 0 && text.chars().count() > LIMIT {
+            format!("{}…", text.chars().take(LIMIT - 1).collect::<String>())
         } else {
             text
         };
-        lines.push(painter.layout_no_wrap(text, FontId::monospace(size), ink));
+        if min_chars > 0 && min_chars > text.chars().count() {
+            // Measure the budget separately so the visible value has no padding.
+            let sample = painter.layout_no_wrap("0".repeat(min_chars), font.clone(), ink);
+            reserve = reserve.max(sample.size().x);
+        }
+        lines.push(painter.layout_no_wrap(text, font, ink));
     };
     if ids {
-        add(actor.name(), 12., color(actor));
+        add(actor.name(), 12., color(actor), 0);
     }
     if motion {
         let line = actor.motion();
         if !line.is_empty() {
-            add(line, 11., Color32::from_rgb(186, 218, 244));
+            add(line, 11., Color32::from_rgb(186, 218, 244), 0);
         }
     }
     if height
         && let Some(h) = actor.height()
         && h != 0.
     {
-        add(format!("Height {h}"), 12., Color32::from_rgb(97, 234, 215));
+        let mut value = h.to_string();
+        if value.len() > 24 {
+            value = format!("{h:e}");
+        }
+        add(format!("Height {value}"), 12., Color32::from_rgb(97, 234, 215), 7 + 20);
     }
     if !actor.world_object()
         && let Some(health) = hp_text(actor, fields)
     {
-        add(health, 15., Color32::WHITE);
+        // Budget the current HP up to the visible maximum, including at 0 HP.
+        let budget = health.split_once(" / ").map_or(10, |(_, max)| {
+            6 + 2 * max.chars().count().min(12)
+        });
+        add(health, 15., Color32::WHITE, budget);
     }
     let mut extra = 0;
     for field in fields.iter().filter(|field| !field.is_health()) {
         if let Some(cell) = actor.readout(field).as_deref() {
             extra += 1;
             if extra <= 4 {
-                add(
-                    format!("{}  {}", field.caption(), value_text(cell)),
-                    13.,
-                    Color32::from_rgb(208, 228, 243),
-                );
+                let mut caption = field.caption();
+                let value = value_text(cell);
+                let raw = cell.get("value").unwrap_or(cell);
+                let mut budget = 0;
+                if raw.is_number() {
+                    // Coordinates can alternate between integers and long fractional values.
+                    let key = field.name();
+                    let digits = if raw.is_f64() || matches!(key, "x" | "y")
+                        || key.ends_with("_x") || key.ends_with("_y")
+                    {
+                        20
+                    } else {
+                        8
+                    };
+                    budget = (caption.chars().count() + 2 + digits).min(LIMIT);
+                    // Shorten the heading, never the last digits of a numeric reading.
+                    let room = LIMIT.saturating_sub(2 + value.len());
+                    if caption.chars().count() > room {
+                        let prefix: String = caption.chars().take(room.saturating_sub(1)).collect();
+                        caption = format!("{prefix}…");
+                    }
+                }
+                add(format!("{caption}  {value}"), 13., Color32::from_rgb(208, 228, 243), budget);
             }
         }
     }
@@ -72,9 +106,10 @@ fn label_lines(
             format!("+{} in Entities", extra - 4),
             12.,
             Color32::LIGHT_GRAY,
+            0,
         );
     }
-    lines
+    (lines, reserve)
 }
 
 /// Test whole horizontal gaps instead of jumping from a handful of offsets
@@ -207,14 +242,22 @@ pub(super) fn draw(
             continue;
         }
         remaining -= 1;
-        let lines = label_lines(painter, marker.actor, fields, labels);
+        let (lines, reserve) = label_lines(painter, marker.actor, fields, labels);
         if lines.is_empty() {
             continue;
         }
         let width = lines.iter().map(|g| g.size().x).fold(0f32, f32::max);
         let height: f32 = lines.iter().map(|g| g.size().y).sum();
-        let size = Vec2::new(width.ceil() + 18., height.ceil() + 10.);
-        let Some(rect) = place(bounds, size, marker.anchor, marker.body, &occupied) else {
+        let fit = |width: f32| {
+            let size = Vec2::new(width.ceil() + 18., height.ceil() + 10.);
+            place(bounds, size, marker.anchor, marker.body, &occupied)
+        };
+        // A crowded canvas may only have room for the actual text.
+        let mut rect = fit(width.max(reserve));
+        if rect.is_none() && reserve > width {
+            rect = fit(width);
+        }
+        let Some(rect) = rect else {
             skipped += 1;
             continue;
         };
@@ -275,6 +318,37 @@ pub(super) fn draw(
             .map(|(id, _)| id);
     }
     (hit, skipped, anchor)
+}
+
+#[test]
+fn moving_actor_values_keep_space_without_truncating_their_digits() {
+    use super::attributes::actors;
+    use castle_telemetry_studio::session::Detail;
+    use serde_json::json;
+
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let render = |key: &str, value: f64| {
+            let field = Field::Property(key.into());
+            let detail = Detail {
+                context: 10, tick: 1,
+                records: vec![json!({
+                    "event":"entity","role":"enemy","slot":1,"uid":8,
+                    "properties":{(key):{"value":value}, "body_y":{"status":"ok","value":value}}
+                })],
+                rng: vec![], state: None, state_phase: String::new(),
+            };
+            let (lines, width) = label_lines(
+                ui.painter(), actors(&detail)[0], &[&field], (false, false, true),
+            );
+            assert_eq!(lines[0].text(), format!("Height {}", -value));
+            assert!(lines[1].text().ends_with(&format!("  {value}")));
+            lines.iter().map(|g| g.size().x).fold(width, f32::max).ceil()
+        };
+        assert_eq!(render("target_x", -1.), render("target_x", -3135.073486328125));
+        render("unusually_long_recorded_target_x", -3135.073486328125);
+    });
+    out.textures_delta.clear();
 }
 
 #[test]

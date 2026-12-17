@@ -116,7 +116,7 @@ impl Wheels {
                     }
                 });
                 row.response.container_context_menu(|ui| {
-                    if ui.checkbox(&mut self.disabled, "Disable all of this type").changed() {
+                    if dropdown::Cursor::new(ui).checkbox(ui, &mut self.disabled, "Disable all of this type").changed() {
                         ui.close();
                     }
                 });

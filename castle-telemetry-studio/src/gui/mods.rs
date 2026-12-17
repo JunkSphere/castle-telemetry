@@ -32,7 +32,17 @@ impl App {
         super::navigation::toolbar_menu(ui, "Mod",|ui|{
             ui.set_max_width(408.);
             ui.strong("Analysis reference");ui.label(&current);
-            ui.selectable_value(&mut self.mod_choice,Select::Auto,"Auto-detect mod");
+            // Auto sits above the scrolling packs, but they form a single list.
+            let mut nav = dropdown::Cursor::new(ui);
+            let mut option = |ui: &mut egui::Ui, choice: Select, label: &str| {
+                let selected = self.mod_choice == choice;
+                let row = ui.selectable_label(selected, label);
+                if nav.activate(ui, &row, selected) {
+                    self.mod_choice = choice;
+                    ui.close();
+                }
+            };
+            option(ui, Select::Auto, "Auto-detect mod");
             ui.small(&refs.reason);
             weapon_notice(ui, refs);
             ui.separator();
@@ -42,12 +52,14 @@ impl App {
                 for p in packs {
                     let details=if p.has_profile {format!("{} / {} levels   ·   {} other files",p.levels,refs.levels,p.other)}else{"Artwork only".to_owned()};
                     ui.horizontal_wrapped(|ui|{
-                        ui.selectable_value(&mut self.mod_choice,Select::Installed(p.id),&p.label);
+                        option(ui, Select::Installed(p.id), &p.label);
                         ui.weak(details);
                     });
                 }
-                if refs.embedded.is_some(){ui.selectable_value(&mut self.mod_choice,Select::Embedded,"Embedded MAIN (from log)");}
-                ui.selectable_value(&mut self.mod_choice,Select::Recorded,"Recorded only");
+                if refs.embedded.is_some() {
+                    option(ui, Select::Embedded, "Embedded MAIN (from log)");
+                }
+                option(ui, Select::Recorded, "Recorded only");
             });
             ui.separator();
             let base=refs.resolve(self.mod_choice);

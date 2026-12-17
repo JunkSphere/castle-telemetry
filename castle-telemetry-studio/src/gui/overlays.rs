@@ -326,6 +326,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
     ui.strong("Choose a style");
     // A nested ComboBox competes with the enclosing menu for popup focus.
     // Keep all choices directly in the menu so a selection leaves it open.
+    let mut nav = dropdown::Cursor::controls(ui);
     egui::Grid::new("overlay_styles")
         .num_columns(2)
         .spacing([8., 2.])
@@ -337,10 +338,11 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
                     ORIGIN => ("Guides", "World origin (0, 0)"),
                     _ => ("Guides", name),
                 };
-                ui.selectable_value(selected, id, name)
+                let row = ui.selectable_value(selected, id, name)
                     .on_hover_text(format!(
                         "Edit the {name} style. Change visibility in Display → {section} → {control}."
                     ));
+                nav.activate(ui, &row, *selected == id);
                 if id % 2 == 1 {
                     ui.end_row();
                 }
