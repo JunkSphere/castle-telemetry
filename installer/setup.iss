@@ -24,9 +24,9 @@ ShowLanguageDialog=yes
 UsePreviousLanguage=yes
 UsePreviousAppDir=yes
 ChangesAssociations=yes
-UsePreviousTasks=yes
+UsePreviousTasks=no
 WizardStyle=modern
-WizardSizePercent=128,125
+WizardSizePercent=132,130
 Compression=lzma2/fast
 SolidCompression=no
 OutputBaseFilename=castle-telemetry-setup
@@ -60,13 +60,13 @@ Name: "associations"; Description: "{cm:AssociateFiles}"; GroupDescription: "{cm
 Name: "checkstudio"; Description: "{cm:CheckStudio}"; GroupDescription: "{cm:Opening}"; Flags: unchecked
 Name: "reopen"; Description: "{cm:Reopen}"; GroupDescription: "{cm:Opening}"
 Name: "cachedart"; Description: "{cm:CachedArt}"; GroupDescription: "{cm:Opening}"
-; Start viewer-only. Checking the recorder also selects the loader and updates.
-; Users can clear either child and still install the recorder on its own.
-Name: "recorder"; Description: "{cm:Record}"; GroupDescription: "{cm:Game}"; Flags: unchecked checkablealone
-Name: "recorder\loader"; Description: "{cm:Loader}"; Flags: unchecked
+; Keep /TASKS for unattended installs. Interactive setup shows native controls
+; on separate pages instead of a scrolling, tri-state task tree.
+Name: "recorder"; Description: "{cm:Record}"; GroupDescription: "{cm:Game}"; Flags: checkablealone
+Name: "recorder\loader"; Description: "{cm:Loader}"
 Name: "recorder\check"; Description: "{cm:CheckGame}"; Flags: unchecked dontinheritcheck
 Name: "recorder\cache"; Description: "{cm:CacheExit}"; Flags: unchecked dontinheritcheck
-Name: "recorder\updates"; Description: "{cm:UpdatePlugins}"; Flags: unchecked
+Name: "recorder\updates"; Description: "{cm:UpdatePlugins}"
 
 [Dirs]
 Name: "{code:Folder|logs}"; Flags: uninsneveruninstall
@@ -127,12 +127,25 @@ Filename: "{app}\{#Studio}"; Parameters: "configure-install --uninstall"; Flags:
 [Code]
 var
   GamePage, DataPage: TInputDirWizardPage;
-  Maintenance, ModePage: TInputOptionWizardPage;
+  Maintenance: TInputOptionWizardPage;
+  InstallPage, WindowsPage, StudioPage, RecorderPage, ModePage: TWizardPage;
+  FullInstall, ViewerOnly, VerificationChoice, DemoChoice: TNewRadioButton;
+  StartLink, DesktopLink, Associations, CheckStudio, Reopen, CachedArt: TNewCheckBox;
+  Loader, CheckGame, CacheExit, UpdatePlugins: TNewCheckBox;
+  ChoicesLoaded: Boolean;
   AddRecorderIndex, RemoveIndex: Integer;
-  AddLoader: TNewCheckBox;
+  AddLoader, LaunchBox, DefaultsBox: TNewCheckBox;
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
   Retired, Originals: TArrayOfString;
+
+{ Keep command-line task names compatible with earlier unattended installs.
+  Normal wizard choices are independent controls, with no mixed checkbox state. }
+function Chosen(Box: TNewCheckBox; Task: String): Boolean;
+begin
+  if WizardSilent then Result := WizardIsTaskSelected(Task)
+  else Result := Box.Checked;
+end;
 
 function AddingRecorder: Boolean;
 begin
@@ -142,7 +155,8 @@ end;
 function HasRecorder: Boolean;
 begin
   if Existing then Result := AddingRecorder or (GetPreviousData('Game', '') <> '')
-  else Result := WizardIsTaskSelected('recorder');
+  else if WizardSilent then Result := WizardIsTaskSelected('recorder')
+  else Result := FullInstall.Checked;
 end;
 
 function WithRecorder: Boolean;
@@ -160,20 +174,20 @@ function WithLoader: Boolean;
 begin
   if AddingRecorder then Result := AddLoader.Checked
   else if Existing then Result := GetPreviousData('Loader', '') = '1'
-  else Result := WizardIsTaskSelected('recorder\loader');
+  else Result := Chosen(Loader, 'recorder\loader');
   Result := WithRecorder and Result;
 end;
 
 function WithDesktop: Boolean;
 begin
   if Existing then Result := GetPreviousData('Desktop', '') = '1'
-  else Result := WizardIsTaskSelected('desktop');
+  else Result := Chosen(DesktopLink, 'desktop');
 end;
 
 function WithAssociations: Boolean;
 begin
   if Existing then Result := GetPreviousData('Associations', '1') = '1'
-  else Result := WizardIsTaskSelected('associations');
+  else Result := Chosen(Associations, 'associations');
 end;
 
 function UnclaimedType(Ext: String): Boolean;
@@ -242,7 +256,102 @@ begin
   Result := RemoveBackslashUnlessRoot(Steam) + '\steamapps\common\CastleCrashers';
 end;
 
+{ Use the wizard font and actual available width. Help wraps independently
+  of the native checkbox/radio glyph, including at increased display scaling. }
+procedure HintText(Page: TWizardPage; var Y: Integer; Offset: Integer; Key: String);
+var Info: TNewStaticText;
+begin
+  Info := TNewStaticText.Create(Page);
+  Info.Parent := Page.Surface;
+  Info.AutoSize := False;
+  Info.WordWrap := True;
+  Info.ShowAccelChar := False;
+  Info.Left := ScaleX(Offset);
+  Info.Top := Y;
+  Info.Width := Page.SurfaceWidth - Info.Left - ScaleX(6);
+  Info.Caption := CustomMessage(Key);
+  Info.AdjustHeight;
+  Y := Info.Top + Info.Height + ScaleY(12);
+end;
+
+function OptionBox(Page: TWizardPage; var Y: Integer; Key, Help: String;
+  Selected: Boolean): TNewCheckBox;
+begin
+  Result := TNewCheckBox.Create(Page);
+  Result.Parent := Page.Surface;
+  Result.SetBounds(ScaleX(5), Y, Page.SurfaceWidth - ScaleX(10), ScaleY(21));
+  Result.Caption := CustomMessage(Key);
+  Result.Font.Style := [fsBold];
+  Result.Checked := Selected;
+  Y := Result.Top + Result.Height;
+  HintText(Page, Y, 24, Help);
+end;
+
+function OptionRadio(Page: TWizardPage; var Y: Integer; Key, Help: String;
+  Selected: Boolean): TNewRadioButton;
+begin
+  Result := TNewRadioButton.Create(Page);
+  Result.Parent := Page.Surface;
+  Result.SetBounds(ScaleX(5), Y, Page.SurfaceWidth - ScaleX(10), ScaleY(21));
+  Result.Caption := CustomMessage(Key);
+  Result.Font.Style := [fsBold];
+  Result.Checked := Selected;
+  Y := Result.Top + Result.Height;
+  HintText(Page, Y, 24, Help);
+end;
+
+procedure CreateChoicePages;
+var Y: Integer;
+begin
+  InstallPage := CreateCustomPage(wpSelectTasks, CustomMessage('InstallTitle'), CustomMessage('InstallIntro'));
+  Y := ScaleY(4);
+  FullInstall := OptionRadio(InstallPage, Y, 'Record', 'RecordHelp', True);
+  ViewerOnly := OptionRadio(InstallPage, Y, 'Viewer', 'ViewerHelp', False);
+  Y := Y + ScaleY(8);
+  HintText(InstallPage, Y, 5, 'Fresh');
+
+  WindowsPage := CreateCustomPage(InstallPage.ID, CustomMessage('WindowsTitle'), CustomMessage('WindowsIntro'));
+  Y := ScaleY(4);
+  StartLink := OptionBox(WindowsPage, Y, 'SearchLink', 'SearchHelp', True);
+  DesktopLink := OptionBox(WindowsPage, Y, 'DesktopLink', 'DesktopHelp', False);
+  Associations := OptionBox(WindowsPage, Y, 'AssociateFiles', 'AssociateHelp', True);
+
+  StudioPage := CreateCustomPage(WindowsPage.ID, CustomMessage('StudioTitle'), CustomMessage('StudioIntro'));
+  Y := ScaleY(4);
+  CheckStudio := OptionBox(StudioPage, Y, 'CheckStudio', 'CheckStudioHelp', False);
+  Reopen := OptionBox(StudioPage, Y, 'Reopen', 'ReopenHelp', True);
+  CachedArt := OptionBox(StudioPage, Y, 'CachedArt', 'CachedHelp', True);
+
+  RecorderPage := CreateCustomPage(StudioPage.ID, CustomMessage('RecorderTitle'), CustomMessage('RecorderIntro'));
+  Y := ScaleY(4);
+  Loader := OptionBox(RecorderPage, Y, 'Loader', 'LoaderHelp', True);
+  CheckGame := OptionBox(RecorderPage, Y, 'CheckGame', 'CheckGameHelp', False);
+  CacheExit := OptionBox(RecorderPage, Y, 'CacheExit', 'CacheExitHelp', False);
+  UpdatePlugins := OptionBox(RecorderPage, Y, 'UpdatePlugins', 'UpdateHelp', True);
+end;
+
+{ Read optional /TASKS overrides only once, so Back never loses edits. }
+procedure InitialiseChoices;
+begin
+  ChoicesLoaded := True;
+  StartLink.Checked := WizardIsTaskSelected('startmenu');
+  DesktopLink.Checked := WizardIsTaskSelected('desktop');
+  Associations.Checked := WizardIsTaskSelected('associations');
+  CheckStudio.Checked := WizardIsTaskSelected('checkstudio');
+  Reopen.Checked := WizardIsTaskSelected('reopen');
+  CachedArt.Checked := WizardIsTaskSelected('cachedart');
+  FullInstall.Checked := WizardIsTaskSelected('recorder');
+  ViewerOnly.Checked := not FullInstall.Checked;
+  if FullInstall.Checked then begin
+    Loader.Checked := WizardIsTaskSelected('recorder\loader');
+    CheckGame.Checked := WizardIsTaskSelected('recorder\check');
+    CacheExit.Checked := WizardIsTaskSelected('recorder\cache');
+    UpdatePlugins.Checked := WizardIsTaskSelected('recorder\updates');
+  end;
+end;
+
 procedure InitializeWizard;
+var Y: Integer;
 begin
   OldDir := GetPreviousData('Studio', '');
   OldVersion := GetPreviousData('Version', '');
@@ -261,26 +370,22 @@ begin
   if (AddRecorderIndex > 0) and (ExpandConstant('{param:CTAddRecorder|0}') = '1') then
     Maintenance.SelectedValueIndex := AddRecorderIndex
   else Maintenance.SelectedValueIndex := 0;
-  GamePage := CreateInputDirPage(wpSelectTasks, CustomMessage('Game'),
+  CreateChoicePages;
+  GamePage := CreateInputDirPage(RecorderPage.ID, CustomMessage('Game'),
     CustomMessage('GameWhere'), CustomMessage('GameInfo'), False, '');
   GamePage.Add(CustomMessage('GameFolder'));
   if AddRecorderIndex > 0 then begin
     { Viewer-only installations have no saved game folder or loader choice. }
     GamePage.Values[0] := ExpandConstant('{param:CTGame|' + GameDefault + '}');
-    AddLoader := TNewCheckBox.Create(GamePage);
-    AddLoader.Parent := GamePage.Surface;
-    AddLoader.Top := GamePage.Edits[0].Top + GamePage.Edits[0].Height + ScaleY(12);
-    AddLoader.Width := GamePage.SurfaceWidth;
-    AddLoader.Caption := CustomMessage('Loader');
-    AddLoader.Checked := ExpandConstant('{param:CTLoader|1}') <> '0';
+    Y := GamePage.Edits[0].Top + GamePage.Edits[0].Height + ScaleY(12);
+    AddLoader := OptionBox(GamePage, Y, 'Loader', 'LoaderHelp',
+      ExpandConstant('{param:CTLoader|1}') <> '0');
   end else GamePage.Values[0] := Setting('Game', GameDefault);
-  ModePage := CreateInputOptionPage(GamePage.ID, CustomMessage('RecordingMode'),
-    CustomMessage('Game'), CustomMessage('RecordingMode'), True, False);
-  ModePage.Add(CustomMessage('Verification'));
-  ModePage.Add(CustomMessage('Demo'));
-  if CompareText(ExpandConstant('{param:CTMode|verification}'), 'demo') = 0 then
-    ModePage.SelectedValueIndex := 1
-  else ModePage.SelectedValueIndex := 0;
+  ModePage := CreateCustomPage(GamePage.ID, CustomMessage('RecordingMode'), CustomMessage('ModeIntro'));
+  Y := ScaleY(4);
+  VerificationChoice := OptionRadio(ModePage, Y, 'Verification', 'VerificationHelp', True);
+  DemoChoice := OptionRadio(ModePage, Y, 'Demo', 'DemoHelp',
+    CompareText(ExpandConstant('{param:CTMode|verification}'), 'demo') = 0);
   DataPage := CreateInputDirPage(ModePage.ID, CustomMessage('Data'),
     CustomMessage('DataWhere'), CustomMessage('DataInfo'), False, '');
   DataPage.Add(CustomMessage('Packs'));
@@ -291,12 +396,51 @@ begin
   DataPage.Values[0] := Setting('Packs', PackDefault);
   DataPage.Values[1] := Setting('Recordings', LogDefault);
   DataPage.Values[2] := Setting('Cache', ExpandConstant('{localappdata}\CastleTelemetryStudio\artwork-cache'));
-  if not Existing then WizardForm.SelectTasksLabel.Caption := CustomMessage('Fresh');
+end;
+
+{ Preserve Inno's normal post-install actions. Let Windows paint the two
+  controls individually instead of clipping the glyphs in the list. }
+procedure FinishChoiceChanged(Sender: TObject);
+begin
+  if Sender = LaunchBox then WizardForm.RunList.Checked[0] := LaunchBox.Checked
+  else if Sender = DefaultsBox then WizardForm.RunList.Checked[1] := DefaultsBox.Checked;
+end;
+
+procedure FinishOptions;
+var Help: TNewStaticText; X, Y, W: Integer;
+begin
+  if (WizardForm.RunList.Items.Count = 0) or (LaunchBox <> nil) then Exit;
+  X := WizardForm.RunList.Left + ScaleX(4);
+  Y := WizardForm.RunList.Top;
+  W := WizardForm.RunList.Width - ScaleX(8);
+  WizardForm.RunList.Visible := False;
+  LaunchBox := TNewCheckBox.Create(WizardForm);
+  LaunchBox.Parent := WizardForm.RunList.Parent;
+  LaunchBox.SetBounds(X, Y, W, ScaleY(22));
+  LaunchBox.Caption := FmtMessage(CustomMessage('LaunchProgram'), ['{#Product}']);
+  LaunchBox.Checked := WizardForm.RunList.Checked[0];
+  LaunchBox.OnClick := @FinishChoiceChanged;
+  if WizardForm.RunList.Items.Count < 2 then Exit;
+  DefaultsBox := TNewCheckBox.Create(WizardForm);
+  DefaultsBox.Parent := LaunchBox.Parent;
+  DefaultsBox.SetBounds(X, Y + ScaleY(30), W, ScaleY(22));
+  DefaultsBox.Caption := CustomMessage('ChooseDefaults');
+  DefaultsBox.Checked := WizardForm.RunList.Checked[1];
+  DefaultsBox.OnClick := @FinishChoiceChanged;
+  Help := TNewStaticText.Create(WizardForm);
+  Help.Parent := LaunchBox.Parent;
+  Help.AutoSize := False;
+  Help.WordWrap := True;
+  Help.SetBounds(X + ScaleX(19), DefaultsBox.Top + DefaultsBox.Height, W - ScaleX(19), ScaleY(18));
+  Help.Caption := CustomMessage('DefaultsHelp');
+  Help.AdjustHeight;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 var Suggested: String;
 begin
+  if CurPageID = wpFinished then FinishOptions;
+  if (CurPageID = InstallPage.ID) and not ChoicesLoaded then InitialiseChoices;
   if (CurPageID = DataPage.ID) and not Existing then begin
     if DataPage.Values[0] = PackDefault then begin
       PackDefault := AddBackslash(WizardDirValue) + 'resource_packs';
@@ -313,9 +457,12 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := ((PageID = Maintenance.ID) and not Existing) or
+  Result := (PageID = wpSelectTasks) or
+    ((PageID = Maintenance.ID) and not Existing) or
+    ((PageID = RecorderPage.ID) and (Existing or not WithRecorder)) or
     (((PageID = GamePage.ID) or (PageID = ModePage.ID)) and not ChoosingRecorder) or
-    (Existing and ((PageID = wpSelectDir) or (PageID = wpSelectTasks) or
+    (Existing and ((PageID = wpSelectDir) or (PageID = InstallPage.ID) or
+      (PageID = WindowsPage.ID) or (PageID = StudioPage.ID) or
       (PageID = DataPage.ID) or (PageID = wpLicense)));
 end;
 
@@ -348,7 +495,23 @@ function UpdateReadyMemo(Space, NewLine, UserInfo, DirInfo, TypeInfo,
   ComponentsInfo, GroupInfo, TasksInfo: String): String;
 begin
   if Existing then Result := CustomMessage('MaintainHelp')
-  else Result := CustomMessage('Fresh') + NewLine + TasksInfo;
+  else begin
+    Result := CustomMessage('Fresh') + NewLine + NewLine;
+    if WithRecorder then Result := Result + CustomMessage('Record')
+    else Result := Result + CustomMessage('Viewer');
+    if Chosen(StartLink, 'startmenu') then Result := Result + NewLine + Space + CustomMessage('SearchLink');
+    if WithDesktop then Result := Result + NewLine + Space + CustomMessage('DesktopLink');
+    if WithAssociations then Result := Result + NewLine + Space + CustomMessage('AssociateFiles');
+    if Chosen(CheckStudio, 'checkstudio') then Result := Result + NewLine + Space + CustomMessage('CheckStudio');
+    if Chosen(Reopen, 'reopen') then Result := Result + NewLine + Space + CustomMessage('Reopen');
+    if Chosen(CachedArt, 'cachedart') then Result := Result + NewLine + Space + CustomMessage('CachedArt');
+    if WithRecorder then begin
+      if WithLoader then Result := Result + NewLine + Space + CustomMessage('Loader');
+      if Chosen(CheckGame, 'recorder\check') then Result := Result + NewLine + Space + CustomMessage('CheckGame');
+      if Chosen(CacheExit, 'recorder\cache') then Result := Result + NewLine + Space + CustomMessage('CacheExit');
+      if Chosen(UpdatePlugins, 'recorder\updates') then Result := Result + NewLine + Space + CustomMessage('UpdatePlugins');
+    end;
+  end;
   if AddingRecorder then begin
     Result := Result + NewLine + CustomMessage('AddRecorder');
     if WithLoader then Result := Result + NewLine + CustomMessage('Loader');
@@ -359,7 +522,7 @@ begin
     Result := Result + CustomMessage('RecorderRollback') + NewLine;
   end;
   if ChoosingRecorder then begin
-    if ModePage.SelectedValueIndex = 1 then Result := Result + CustomMessage('Demo') + NewLine
+    if DemoChoice.Checked then Result := Result + CustomMessage('Demo') + NewLine
     else Result := Result + CustomMessage('Verification') + NewLine;
   end;
   Result := Result + CustomMessage('Packs') + NewLine + Space + Folder('packs') + NewLine +
@@ -530,21 +693,21 @@ begin
   Args := 'configure-install';
   if AddingRecorder then begin
     Args := Args + ' --add-recorder --plugins "' + Folder('game') + '\plugins" --recordings "' + Folder('logs') + '"';
-    if ModePage.SelectedValueIndex = 1 then Args := Args + ' --demo';
+    if DemoChoice.Checked then Args := Args + ' --demo';
   end else if Existing then Args := Args + ' --repair'
   else begin
     Args := Args + ' --language ' + LangCode + ' --packs "' + Folder('packs') +
       '" --recordings "' + Folder('logs') + '" --cache "' + Folder('cache') + '"';
-    if WizardIsTaskSelected('startmenu') then Args := Args + ' --start-menu';
-    if WizardIsTaskSelected('checkstudio') then Args := Args + ' --check-studio';
-    if not WizardIsTaskSelected('reopen') then Args := Args + ' --no-reopen';
-    if not WizardIsTaskSelected('cachedart') then Args := Args + ' --no-cached-art';
+    if Chosen(StartLink, 'startmenu') then Args := Args + ' --start-menu';
+    if Chosen(CheckStudio, 'checkstudio') then Args := Args + ' --check-studio';
+    if not Chosen(Reopen, 'reopen') then Args := Args + ' --no-reopen';
+    if not Chosen(CachedArt, 'cachedart') then Args := Args + ' --no-cached-art';
     if WithRecorder then begin
       Args := Args + ' --plugins "' + Folder('game') + '\plugins"';
-      if ModePage.SelectedValueIndex = 1 then Args := Args + ' --demo';
-      if WizardIsTaskSelected('recorder\check') then Args := Args + ' --check-game';
-      if WizardIsTaskSelected('recorder\cache') then Args := Args + ' --cache-on-exit';
-      if not WizardIsTaskSelected('recorder\updates') then Args := Args + ' --no-plugin-updates';
+      if DemoChoice.Checked then Args := Args + ' --demo';
+      if Chosen(CheckGame, 'recorder\check') then Args := Args + ' --check-game';
+      if Chosen(CacheExit, 'recorder\cache') then Args := Args + ' --cache-on-exit';
+      if not Chosen(UpdatePlugins, 'recorder\updates') then Args := Args + ' --no-plugin-updates';
     end;
   end;
   if not Exec(ExpandConstant('{app}\{#Studio}'), Args, ExpandConstant('{app}'),

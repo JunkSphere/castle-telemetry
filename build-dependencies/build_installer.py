@@ -162,10 +162,11 @@ def smoke_test(version, exe, payload, verify_choices=False):
     def fresh_install(studio_dir, game_dir, tasks):
         return [exe, *quiet, "/LANG=enGB", f"/DIR={studio_dir}", f"/CTGame={game_dir}",
                 f"/CTPacks={packs}", f"/CTRecordings={logs}", f"/CTCache={cache}",
-                f"/TASKS={tasks}"]
+                *([f"/TASKS={tasks}"] if tasks is not None else [])]
 
-    # Select the recorder as a parent task, including its default child tasks.
-    install = fresh_install(app, game, "associations,*recorder")
+    # Exercise the actual defaults. No /TASKS means a fresh game must get
+    # the loader, recorder, matching helper and file associations.
+    install = fresh_install(app, game, None)
     studio = f"castle-telemetry-studio-v{version}.exe"
     plugin = f"castle-telemetry-v{version}.dll"
     helper = f"castle-telemetry-art-v{version}.exe"
