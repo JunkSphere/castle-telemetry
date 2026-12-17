@@ -56,14 +56,14 @@ fn signature(manifest: &Manifest) -> Result<String> {
 }
 
 impl Playback {
-    pub(super) fn from_index(index: crate::playback_pages::MovieIndex, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
+    pub(super) fn from_index(index: crate::playback_pages::MovieIndex) -> Self {
         Self {
             revision: 2, automatic: true, movies: index.movies, font: index.font,
             labels: index.labels, labels_inline: BTreeMap::new(), attached: BTreeMap::new(), result: String::new(),
-        }.inputs(pages)
+        }
     }
 
-    fn inputs(&self, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
+    pub(super) fn inputs(&self, pages: &mut Pages) -> Result<(Inputs<'static>, Linked)> {
         self.with_attached(pages, &BTreeMap::new())
     }
 
@@ -198,7 +198,7 @@ impl Playback {
         Ok(())
     }
 
-    pub(crate) fn open(self, c: &mut Container, start: u64) -> Result<Catalog> {
+    fn attachments(&self, c: &mut Container, start: u64) -> Result<BTreeMap<String, Vec<u8>>> {
         let mut at = start;
         let mut extra = BTreeMap::new();
         let required = self.movies.values().chain(self.font.iter()).collect::<std::collections::BTreeSet<_>>();
@@ -211,12 +211,89 @@ impl Playback {
             at = end;
         }
         ensure!(at == c.lengths[2], "Unreferenced supplemental data");
-        let (inputs, linked) = self.with_attached(&mut Pages::installed(), &extra)
+        Ok(extra)
+    }
+
+    fn rebuild(
+        &self,
+        c: &mut Container,
+        extra: &BTreeMap<String, Vec<u8>>,
+        progress: impl FnMut(&str),
+    ) -> Result<Catalog> {
+        let (inputs, linked) = self.with_attached(&mut Pages::installed(), extra)
             .context("This recording requires matching resource packs with playback data")?;
-        let rebuilt = auto::prepare(c, inputs, self.automatic, false, |_| {})?;
-        ensure!(signature(&rebuilt.manifest)? == self.result,
-            "Rebuilt artwork differs from the original. Use the matching Studio version and packs or a self-contained copy.");
+        let rebuilt = auto::prepare(c, inputs, self.automatic, false, progress)?;
+        self.verify_result(&rebuilt.manifest)?;
         Catalog::generated(rebuilt.manifest, rebuilt.blobs, linked)
+    }
+
+    fn verify_result(&self, rebuilt: &Manifest) -> Result<()> {
+        ensure!(signature(rebuilt)? == self.result,
+            "Rebuilt artwork differs from the original. Use the matching Studio version and packs or a self-contained copy.");
+        Ok(())
+    }
+
+    pub(crate) fn open(self, c: &mut Container, start: u64) -> Result<Catalog> {
+        let extra = self.attachments(c, start)?;
+        self.rebuild(c, &extra, |_| {})
+    }
+
+    // An existing recipe may use just a few custom movie pages. Unmatched
+    // pages stay inline, in digest order. Even a damaged attachment cannot
+    // silently be replaced with a different page carrying its claimed hash.
+    fn link_matching(
+        &mut self,
+        extra: &mut BTreeMap<String, Vec<u8>>,
+        pages: &mut Pages,
+    ) -> Result<bool> {
+        let before = extra.len();
+        extra.retain(|digest, bytes| {
+            pages.lookup(digest, bytes.len()).is_none_or(|(_, page)| page != *bytes)
+        });
+        self.attached.retain(|digest, _| extra.contains_key(digest));
+        if self.labels.is_none() && (1..=1214).contains(&self.labels_inline.len()) {
+            let bytes = serde_json::to_vec(&self.labels_inline)?;
+            let digest = hex(&Sha256::digest(&bytes));
+            if pages.lookup(&digest, 1024 * 1024).is_some_and(|(_, page)| page == bytes) {
+                self.labels_inline.clear();
+                self.labels = Some(digest);
+                return Ok(true);
+            }
+        }
+        Ok(before != extra.len())
+    }
+
+    /// Produce a regular, versioned playback recipe. No game folder fallback,
+    /// mod estimates or visual substitutions are allowed here. Compare the
+    /// complete result, including scripts, geometry and every image digest.
+    pub(crate) fn compact_demo(
+        c: &mut Container,
+        progress: impl FnMut(&str),
+    ) -> Result<(Manifest, Vec<Vec<u8>>)> {
+        let (mut source, start) = assets::read_manifest(c)?;
+        let (recipe, remaining) = if let Some(mut recipe) = source.playback.take() {
+            let mut extra = recipe.attachments(c, start)?;
+            ensure!(recipe.link_matching(&mut extra, &mut Pages::installed())?,
+                "No additional artwork matches the installed packs.");
+            recipe.rebuild(c, &extra, progress)?;
+            (recipe, extra.into_values().collect())
+        } else {
+            // Validate all original images before releasing the large catalog.
+            let original = assets::unpack_catalog(c, source, start)?;
+            let expected = signature(&original.manifest)?;
+            drop(original);
+            let rebuilt = auto::prepare(c, Inputs::Installed(None), true, false, progress)?;
+            let mut recipe = rebuilt.installed_recipe.context("No verified playback recipe")?;
+            recipe.result = expected;
+            recipe.verify_result(&rebuilt.manifest)?;
+            (recipe, Vec::new())
+        };
+        let manifest = Manifest { version: 1, playback: Some(recipe), ..Default::default() };
+        manifest.validate()?;
+        // Writer::manifest adds eight leading whitespace bytes to short headers.
+        ensure!(serde_json::to_vec(&manifest)?.len() + 8 <= 1024 * 1024,
+            "Playback resource list too large");
+        Ok((manifest, remaining))
     }
 }
 
@@ -307,4 +384,91 @@ mod tests {
         assert_eq!(cat.load(&mut small, &sheet_hash)?, pixels);
         Ok(())
     }
+
+    #[test]
+    fn demo_only_replaces_identical_pages_and_checks_the_whole_result() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bytes = b"known terrain".to_vec();
+        let custom = b"custom enemy".to_vec();
+        let key = hex(&Sha256::digest(&bytes));
+        let other = hex(&Sha256::digest(&custom));
+        let mut raw = b"CCTVAN01".to_vec();
+        raw.extend(1u32.to_le_bytes());
+        raw.extend(Sha256::digest(&bytes));
+        raw.extend((bytes.len() as u32).to_le_bytes());
+        let hash = Sha256::digest(&raw);
+        raw.extend(&bytes);
+        let path = dir.path().join("terrain.cctpack");
+        fs::write(&path, raw)?;
+        let pack = Pack::open(&path, &hex(&hash))?;
+        let mut pages = Pages::from_pack(Edition::Mod(hash.into()), pack);
+        let mut result = Manifest { version: 1, ..Default::default() };
+        let mut recipe = Playback::from_index(crate::playback_pages::MovieIndex {
+            movies: BTreeMap::from([
+                ("level".into(), key.clone()), ("enemy".into(), other.clone()),
+            ]),
+            ..Default::default()
+        });
+        recipe.result = signature(&result)?;
+        recipe.attached = BTreeMap::from([
+            (key.clone(), bytes.len() as u32), (other.clone(), custom.len() as u32),
+        ]);
+        let mut extra = BTreeMap::from([(key.clone(), bytes), (other.clone(), custom)]);
+        extra.get_mut(&key).unwrap()[0] ^= 1;
+        assert!(!recipe.link_matching(&mut extra, &mut pages)?);
+        assert!(recipe.with_attached(&mut pages, &extra).is_err());
+        extra.get_mut(&key).unwrap()[0] ^= 1;
+        assert!(recipe.link_matching(&mut extra, &mut pages)?);
+        assert_eq!(extra.len(), 1);
+        assert!(recipe.attached.contains_key(&other) && extra.contains_key(&other));
+        assert_eq!(recipe.with_attached(&mut pages, &extra)?.1.playback_inputs, 1);
+        assert!(!recipe.link_matching(&mut extra, &mut pages)?);
+        recipe.verify_result(&result)?;
+        result.script_gaps.push("custom".into());
+        assert!(recipe.verify_result(&result).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Set CT_PACK_DIR to the official resource_packs directory"]
+    fn compact_demo_with_vanilla_packs() -> Result<()> {
+        let packs = std::path::PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
+        crate::mod_pack::use_helper_installation(packs.parent().context("Invalid pack folder")?.into())?;
+        let (_, _, index) = Pages::installed().indexes().into_iter()
+            .find(|(_, vanilla, _)| *vanilla).context("Missing Vanilla playback index")?;
+        let main = &index.movies["main"];
+        let map = &index.movies["map"];
+        let mut writer = Writer::new(Vec::new())?;
+        writer.frame(1, format!(
+            "{{\"event\":\"session\",\"schema\":1,\"demo\":true}}\n\
+             {{\"event\":\"actor_source\",\"pak\":\"main\",\"sha256\":\"{main}\"}}\n\
+             {{\"event\":\"art_source\",\"scene\":\"map\",\"sha256\":\"{map}\"}}\n\
+             {{\"event\":\"tick_end\",\"scene\":\"map\",\"tick\":1}}\n\
+             {{\"event\":\"stopped\"}}\n"
+        ).as_bytes())?;
+        let raw = writer.finish()?;
+        let size = raw.len();
+        let mut c = Container::from_source(Box::new(Cursor::new(raw)))?;
+        let (catalog, _) = crate::artwork::from_packs(&mut c, |_| {})?;
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("bundled.cctlog");
+        let output = dir.path().join("linked.cctlog");
+        let mut writer = Writer::with_assets(fs::File::create(&input)?)?;
+        writer.copy_recording(&mut c)?;
+        catalog.write_cache(&mut writer)?;
+        writer.finish()?;
+        let expected = signature(&catalog.manifest)?;
+        drop(catalog);
+        let report = crate::compact::copy(&input, &output, |_| {})?;
+        eprintln!("Bundled Demo {} bytes, pack-linked Demo {} bytes", input.metadata()?.len(), report.bytes);
+        assert!(report.pack_artwork && report.bytes < input.metadata()?.len());
+        assert_eq!(report.skipped, 0);
+        assert_eq!(report.rng_markers, 0);
+        assert_eq!(&fs::read(&input)?[16..size - 32], &fs::read(&output)?[16..size - 32]);
+        let mut linked = Container::open(&output)?;
+        let restored = assets::catalog(&mut linked)?.context("Missing rebuilt artwork")?;
+        assert_eq!(signature(&restored.manifest)?, expected);
+        Ok(())
+    }
+
 }

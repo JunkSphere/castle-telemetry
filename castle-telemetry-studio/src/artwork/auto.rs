@@ -77,6 +77,8 @@ pub(super) struct Builder {
     hashes: BTreeMap<String, String>,
     pub(super) report: Report,
     pub(super) installed: Option<assets::Linked>,
+    // Only an exact installed-pack rebuild may replace embedded artwork.
+    pub(super) installed_recipe: Option<Playback>,
     pub(super) needs_stage_scan: bool,
     // Source mapping is independent of identical thumbnail pixels.
     pub(super) movies: BTreeMap<(u32, u64), (String, u16)>,
@@ -451,7 +453,7 @@ pub(super) fn prepare(
     let mut differing: &[String] = &[];
     let inputs = if let Inputs::Installed(approved) = &inputs {
         progress("Checking installed packs against recorded SHA-256 hashes…");
-        let (resolved, links, summary) = super::installed::resolve(&targets, &actors.sources, *approved)?;
+        let (resolved, links, summary, recipe) = super::installed::resolve(&targets, &actors.sources, *approved)?;
         if let Some(offer) = *approved {
             builder.report.pack_preview = Some(offer.to_string());
             differing = &offer.differing;
@@ -462,6 +464,9 @@ pub(super) fn prepare(
                     target.substitute = true;
                 }
             }
+        }
+        if approved.is_none() {
+            builder.installed_recipe = Some(recipe);
         }
         builder.installed = Some(links);
         builder.report.details.push(summary);

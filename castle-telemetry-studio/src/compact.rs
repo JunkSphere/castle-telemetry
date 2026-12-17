@@ -1,6 +1,8 @@
 //! Repack old sessions without constructing the GUI's timeline. Only thin
 //! explicitly diagnosed, contiguous, marker-only contexts. Keep all samples
 //! from any context that ever produced a gameplay or other meaningful event.
+//! Demo copies preserve all gameplay and RNG frames, including codec 2.
+//! Their only saving comes from replacing reproducible embedded artwork.
 use crate::{
     container::{Container, MAX_FRAME, Writer, u32le},
     rng::{Model, Record},
@@ -9,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    io::{BufWriter, Write},
+    io::{BufWriter, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -44,11 +46,12 @@ struct Row {
     message: Option<String>,
     seq: Option<u64>,
 }
-fn tracks(c: &mut Container) -> Result<BTreeMap<u32, Track>> {
+fn tracks(c: &mut Container) -> Result<(BTreeMap<u32, Track>, bool)> {
     let mut map = BTreeMap::<u32, Track>::new();
     let mut stopped = false;
     let mut seq = 0;
     let mut header = false;
+    let mut demo = false;
     c.visit_lines(|offset, line| {
         let row: Row = serde_json::from_slice(line)?;
         if offset == 0 {
@@ -61,6 +64,7 @@ fn tracks(c: &mut Container) -> Result<BTreeMap<u32, Track>> {
                 meta["compact_copy"].is_null(),
                 "This is already a compact copy"
             );
+            demo = meta["demo"] == true;
             header = true;
         }
         if let Some(n) = row.seq {
@@ -91,7 +95,7 @@ fn tracks(c: &mut Container) -> Result<BTreeMap<u32, Track>> {
         header && stopped && c.warnings.is_empty(),
         "Expected a complete, stopped recording"
     );
-    map.retain(|_, t| t.diagnostic && !t.busy && t.ticks > 33);
+    map.retain(|_, t| !demo && t.diagnostic && !t.busy && t.ticks > 33);
     if c.lengths[1] > 0 {
         for tr in map.values_mut() {
             let n = 1 + tr.ticks / 8;
@@ -101,7 +105,7 @@ fn tracks(c: &mut Container) -> Result<BTreeMap<u32, Track>> {
             tr.pairs.resize(n as usize, 0);
         }
     }
-    Ok(map)
+    Ok((map, demo))
 }
 pub(crate) struct Blocks<'a, W: Write> {
     out: &'a mut Writer<W>,
@@ -154,6 +158,7 @@ fn rng(
     c: &mut Container,
     map: &mut BTreeMap<u32, Track>,
     w: &mut Writer<impl Write>,
+    verify_only: bool,
 ) -> Result<u64> {
     let bytes = c.lengths[1];
     if bytes == 0 {
@@ -169,7 +174,9 @@ fn rng(
         "Unknown RNG stream"
     );
     let mut dest = Blocks::new(w, 2);
-    dest.append(&head)?;
+    if !verify_only {
+        dest.append(&head)?;
+    }
     let mut pos = 64;
     let mut last: Option<(Record, [u8; 128])> = None;
     let mut model = Model::default();
@@ -184,6 +191,9 @@ fn rng(
             );
             model.consume(&rec, pos);
             pos += 128;
+            if verify_only {
+                continue;
+            }
             if let Some((begin, b)) = last.take() {
                 if identical_pair(&begin, &rec) {
                     let track = map.get_mut(&begin.context).unwrap();
@@ -268,9 +278,17 @@ pub struct Report {
     pub skipped: u64,
     pub rng_markers: u64,
     pub bytes: u64,
+    pub pack_artwork: bool,
 }
 impl Report {
     pub fn message(&self, p: &Path) -> String {
+        if self.pack_artwork {
+            return format!(
+                "Saved {:.2} MB to {}. Gameplay and RNG frames are unchanged. Share this Demo with people who have the same resource packs.",
+                self.bytes as f64 / 1e6,
+                p.display(),
+            );
+        }
         format!(
             "Saved {:.2} MB to {}. Omitted {} auxiliary starts and {} RNG boundaries. Open the copy to split it.",
             self.bytes as f64 / 1e6,
@@ -285,10 +303,15 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
         !output.exists(),
         "Choose a new filename. Original recordings are never overwritten"
     );
-    let mut c = Container::open(input)?;
+    let mut source = crate::parts::open_source(input)?;
+    let original_bytes = source.seek(SeekFrom::End(0))?;
+    source.rewind()?;
+    let mut c = Container::from_source(source)?;
     ensure!(c.clean, "Wait for the recording to close");
-    progress("Checking for contexts without gameplay…");
-    let mut map = tracks(&mut c)?;
+    progress("Checking the recording and its capture settings…");
+    let (mut map, demo) = tracks(&mut c)?;
+    ensure!(!demo || c.lengths[2] > 0,
+        "This Demo has no embedded artwork to compact. Share the original recording.");
     let folder = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -302,26 +325,86 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
     } else {
         Writer::new(f)?
     };
-    progress("Verifying RNG and packing unchanged marker pairs…");
-    let rng_markers = rng(&mut c, &mut map, &mut w)?;
-    progress("Compressing gameplay and inputs…");
-    let skipped = events(&mut c, &map, &mut w, rng_markers)?;
-    if c.lengths[2] > 0 {
-        progress("Copying embedded artwork…");
-        let mut pos = 0;
-        while pos < c.lengths[2] {
-            let n = (c.lengths[2] - pos).min(MAX_FRAME as u64) as usize;
-            w.frame(3, &c.read_stream(2, pos, n)?)?;
-            pos += n as u64;
+    let (skipped, rng_markers) = if demo {
+        // Re-encoding just to mark the header as compact could grow the file
+        // substantially. Preserve even the original compressed frame boundaries.
+        progress("Verifying the original Demo streams…");
+        rng(&mut c, &mut map, &mut w, true)?;
+        progress("Comparing embedded artwork with installed resource packs…");
+        let (manifest, remaining) = crate::artwork::Playback::compact_demo(&mut c, &mut progress)
+            .context("No smaller verified Demo copy was created. The original artwork is unchanged.")?;
+        progress("Copying original streams and verified artwork references…");
+        w.copy_recording(&mut c)?;
+        w.manifest(&manifest)?;
+        for page in remaining {
+            w.stream(3, page.as_slice())?;
         }
-    }
+        (0, 0)
+    } else {
+        progress("Verifying RNG and packing unchanged marker pairs…");
+        let rng_markers = rng(&mut c, &mut map, &mut w, false)?;
+        progress("Compressing gameplay and inputs…");
+        let skipped = events(&mut c, &map, &mut w, rng_markers)?;
+        if c.lengths[2] > 0 {
+            progress("Copying embedded artwork…");
+            let mut pos = 0;
+            while pos < c.lengths[2] {
+                let n = (c.lengths[2] - pos).min(MAX_FRAME as u64) as usize;
+                w.frame(3, &c.read_stream(2, pos, n)?)?;
+                pos += n as u64;
+            }
+        }
+        (skipped, rng_markers)
+    };
     w.finish()?;
     let bytes = temp.as_file().metadata()?.len();
+    ensure!(!demo || bytes < original_bytes,
+        "The verified Demo would be no smaller. Share the original recording.");
     temp.persist_noclobber(output)
         .context("Could not save compact copy")?;
     Ok(Report {
         skipped,
         rng_markers,
         bytes,
+        pack_artwork: demo,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn demo_keeps_auxiliary_markers_and_does_not_publish_unverified_or_duplicate_copies() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("demo.cctlog");
+        let output = dir.path().join("linked.cctlog");
+        for art in [false, true] {
+            let mut writer = Writer::with_assets(Vec::new())?;
+            let mut lines = String::from(
+                "{\"event\":\"session\",\"schema\":1,\"demo\":true}\n\
+                 {\"event\":\"diagnostic\",\"context\":1,\"message\":\"context_without_game_world\"}\n",
+            );
+            for i in 1..=40 {
+                lines.push_str(&format!(
+                    "{{\"event\":\"tick_begin\",\"context\":1,\"seq\":{i},\"tick\":{i},\"flags\":0}}\n"
+                ));
+            }
+            lines.push_str("{\"event\":\"stopped\"}\n");
+            writer.frame(1, lines.as_bytes())?;
+            if art {
+                writer.frame(3, b"unknown artwork")?;
+            }
+            let original = writer.finish()?;
+            fs::write(&input, &original)?;
+            let (map, demo) = tracks(&mut Container::open(&input)?)?;
+            assert!(demo && map.is_empty());
+            assert!(copy(&input, &output, |_| {}).is_err());
+            assert!(!output.exists());
+            assert_eq!(fs::read(&input)?, original);
+            assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        }
+        Ok(())
+    }
 }

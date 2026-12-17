@@ -151,18 +151,19 @@ pub(super) fn resolve(
     scenes: &BTreeMap<String, Target>,
     sources: &BTreeMap<String, Target>,
     approved: Option<&PackPreview>,
-) -> Result<(Inputs<'static>, Linked, String)> {
+) -> Result<(Inputs<'static>, Linked, String, Playback)> {
     let expected = fingerprints(scenes, sources)?;
     let mut pages = Pages::installed();
     let (label, index) = select(&pages.indexes(), &expected, approved)?;
     ensure!(index.font.is_some() && index.labels.is_some(), "The playback pack lacks font or English text resources.");
-    let (inputs, links) = Playback::from_index(index, &mut pages)
+    let recipe = Playback::from_index(index);
+    let (inputs, links) = recipe.inputs(&mut pages)
         .with_context(|| format!("Could not verify the installed resources for {label}"))?;
     let text = match approved {
         Some(offer) => format!("{offer} Using the pack for visuals only. The recorded gameplay is unchanged."),
         None => format!("{} recorded PAK hashes matched {label}. No game folder was used.", expected.len()),
     };
-    Ok((inputs, links, text))
+    Ok((inputs, links, text, recipe))
 }
 
 pub fn from_packs(c: &mut Container, progress: impl FnMut(&str)) -> Result<(Catalog, auto::Report)> {

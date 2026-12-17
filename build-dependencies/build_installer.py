@@ -202,6 +202,15 @@ def smoke_test(version, exe, payload, verify_choices=False):
     (plugins / plugin).unlink()
     subprocess.run([*install, "/CTRepair"], check=True, timeout=600)
     check_install()
+    if verify_choices:
+        # The updater can leave all previously installed game components alone.
+        installed = plugins / plugin
+        original_dll = installed.read_bytes()
+        installed.write_bytes(b"External recorder change")
+        subprocess.run([*install, "/CTSkipPlugins=1"], check=True, timeout=600)
+        if installed.read_bytes() != b"External recorder change":
+            raise ValueError("Setup ignored the plugin opt-out")
+        installed.write_bytes(original_dll)
     if verify_choices and config.read_bytes() != before:
         raise ValueError("Repair reset the player profile")
     if any(p.read_bytes() != b"Keep this file" for p in keep):
