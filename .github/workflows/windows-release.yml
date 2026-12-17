@@ -89,6 +89,9 @@ jobs:
           cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
           python3 build-dependencies/make_examples.py "$CARGO_TARGET_DIR/debug/castle-telemetry-studio"
           cargo test --locked --manifest-path "$MANIFEST"
+          python3 build-dependencies/enemy_spawns.py --self-test
+          g++ -std=c++17 -Wall -Wextra -O2 castle-telemetry/tests/resistances.cpp -o "$RUNNER_TEMP/resistances"
+          "$RUNNER_TEMP/resistances"
           python3 build-dependencies/measure_intra_tick.py --emit-demo --multi-page > "$RUNNER_TEMP/ctdemo.raw"
           g++ -std=c++17 -O2 -DCT_SYSTEM_ZSTD castle-telemetry/tests/demo_codec.cpp castle-telemetry/src/log_sink.cpp -o "$RUNNER_TEMP/demo_codec" -lzstd
           "$RUNNER_TEMP/demo_codec" "$RUNNER_TEMP/ctdemo"

@@ -2679,6 +2679,9 @@ impl App {
                     ui.strong(format!("Contexts    {count} gameplay · {} auxiliary",info.contexts.len()-count));
                     ui.weak(crate::gui::i18n::tr("A context follows one ActionScript runtime and root movie. It can include several scenes. Auxiliary contexts contain no world snapshots and may retain timing or RNG evidence."));
                     if let Some(header)=info.metadata.iter().find(|m|m["event"]=="session"){
+                        if header["demo"]==true {
+                            ui.strong(crate::gui::i18n::tr("Demo recording · For playback only"));
+                        }
                         if header["paranoid"]==true{
                             ui.colored_label(ui.visuals().warn_fg_color,crate::gui::i18n::tr("Paranoid capture. Check private text and embedded scripts before sharing."));
                         }

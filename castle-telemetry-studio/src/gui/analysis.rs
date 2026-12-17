@@ -1,7 +1,7 @@
 use super::*;
 mod combined;
 use castle_telemetry_studio::analysis::{Instance, NAME, Report};
-fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, coherent: bool) {
+fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, coherent: bool, no_rng: bool) {
     if ui.add_enabled(!report.players.is_empty(), egui::Button::new(crate::gui::i18n::tr("Copy table")))
         .on_hover_text(crate::gui::i18n::tr("Copy this session’s critical hits and verification results to the clipboard."))
         .clicked()
@@ -10,6 +10,8 @@ fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, cohe
     }
     if !model {
         ui.label(crate::gui::i18n::tr("Recorded crit indicators only. No recognised damage rule and weapon table for this source."));
+    } else if no_rng {
+        ui.label(crate::gui::i18n::tr("This Demo contains no RNG data. Chance checks and RNG coherence are unavailable."));
     } else if !coherent {
         ui.label(crate::gui::i18n::tr("Chance test unavailable. Check RNG coherence for this range."));
     } else {
@@ -403,6 +405,7 @@ impl App {
             "carry" => Kind::Carry,
             _ => return,
         };
+        if kind == Kind::Rng && self.info.as_ref().is_some_and(|i| i.demo_without_rng()) { return; }
         if !self.indices.is_empty() {
             self.activate_analysis(kind);
         }
@@ -430,6 +433,7 @@ impl App {
                 Kind::Items,
                 Kind::Carry,
             ] {
+                if kind == Kind::Rng && self.info.as_ref().is_some_and(|i| i.demo_without_rng()) { continue; }
                 let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(crate::gui::i18n::tr(kind.title())));
                 if nav.activate(ui, &row, false) {
                     self.activate_analysis(kind);
@@ -598,7 +602,7 @@ impl App {
                             _ => {
                                 let (_,_,r,verified) = result.cache.as_ref().unwrap();
                                 if kind == Kind::Crit {
-                                    critical_hits(ui, c, r, rules.is_some(), *verified);
+                                    critical_hits(ui, c, r, rules.is_some(), *verified, info.demo_without_rng());
                                 } else {
                                     combat(ui, c, r, kind == Kind::Zero, a.combat);
                                 }

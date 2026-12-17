@@ -262,7 +262,7 @@ static std::string encode(const Event& e,uint64_t seq) {
         if(e.display.valid)r+=",\"display_depth\":"+std::to_string(e.display.depth)+",\"display_visible\":"+(e.display.visible?"true":"false");
         if(e.measured)r+=",\"display_number\":"+std::to_string(e.shown)+",\"display_critical\":"+(e.critical?"true":"false");
         if((e.flags&EffectBits)&&e.name[0])r+=",\"fx_label\":"+quoted(e.name);
-        if(config.attributes.collect()&&!(e.flags&EffectBits))r+=",\"attrs\":"+attributes().finish(e.context,e.tick,e.uid,uint32_t(e.aux),uint32_t(e.parent_call));
+        if(capture_attributes(e.flags))r+=",\"attrs\":"+attributes().finish(e.context,e.tick,e.uid,uint32_t(e.aux),uint32_t(e.parent_call));
         break;
     case Kind::Appearance:
     case Kind::InputMapping:
