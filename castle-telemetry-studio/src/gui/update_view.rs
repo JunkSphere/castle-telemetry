@@ -672,7 +672,7 @@ impl Panel {
                     && ui
                         .add_enabled(
                             !busy && can_check,
-                            egui::Button::new(install).selected(true),
+                            egui::Button::new(crate::gui::i18n::tr(install)).selected(true),
                         )
                         .clicked()
                 {
@@ -717,7 +717,7 @@ impl Panel {
             if busy {
                 self.error = "Finish the current operation and choose Setup again to use the verified download.".into();
             } else {
-                match ready.launch() {
+                match ready.launch(self.prefs.update_plugins) {
                     Ok(()) => {
                         self.setup_started = true;
                         self.open = false;

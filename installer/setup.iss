@@ -92,15 +92,21 @@ Filename: "{app}\{#Studio}"; Parameters: "configure-install --uninstall"; Flags:
 [Code]
 var
   GamePage, DataPage: TInputDirWizardPage;
-  Maintenance: TInputOptionWizardPage;
+  Maintenance, ModePage: TInputOptionWizardPage;
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
   Retired, Originals: TArrayOfString;
 
-function WithRecorder: Boolean;
+function HasRecorder: Boolean;
 begin
   if Existing then Result := GetPreviousData('Game', '') <> ''
   else Result := WizardIsTaskSelected('recorder');
+end;
+
+function WithRecorder: Boolean;
+begin
+  Result := HasRecorder and not (Existing and
+    (ExpandConstant('{param:CTSkipPlugins|0}') = '1'));
 end;
 
 function WithLoader: Boolean;
@@ -173,7 +179,14 @@ begin
     CustomMessage('GameWhere'), CustomMessage('GameInfo'), False, '');
   GamePage.Add(CustomMessage('GameFolder'));
   GamePage.Values[0] := Setting('Game', GameDefault);
-  DataPage := CreateInputDirPage(GamePage.ID, CustomMessage('Data'),
+  ModePage := CreateInputOptionPage(GamePage.ID, CustomMessage('RecordingMode'),
+    CustomMessage('Game'), CustomMessage('RecordingMode'), True, False);
+  ModePage.Add(CustomMessage('Verification'));
+  ModePage.Add(CustomMessage('Demo'));
+  if CompareText(ExpandConstant('{param:CTMode|verification}'), 'demo') = 0 then
+    ModePage.SelectedValueIndex := 1
+  else ModePage.SelectedValueIndex := 0;
+  DataPage := CreateInputDirPage(ModePage.ID, CustomMessage('Data'),
     CustomMessage('DataWhere'), CustomMessage('DataInfo'), False, '');
   DataPage.Add(CustomMessage('Packs'));
   DataPage.Add(CustomMessage('Recordings'));
@@ -206,6 +219,7 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := ((PageID = Maintenance.ID) and not Existing) or
+    ((PageID = ModePage.ID) and (Existing or not WithRecorder)) or
     ((PageID = GamePage.ID) and not WithRecorder) or
     (Existing and ((PageID = wpSelectDir) or (PageID = wpSelectTasks) or
       (PageID = GamePage.ID) or (PageID = DataPage.ID) or (PageID = wpLicense)));
@@ -236,6 +250,10 @@ begin
   else Result := CustomMessage('Fresh') + NewLine + TasksInfo;
   Result := Result + NewLine + NewLine + DirInfo + NewLine;
   if WithRecorder then Result := Result + CustomMessage('GameFolder') + NewLine + Space + Folder('game') + NewLine;
+  if WithRecorder and not Existing then begin
+    if ModePage.SelectedValueIndex = 1 then Result := Result + CustomMessage('Demo') + NewLine
+    else Result := Result + CustomMessage('Verification') + NewLine;
+  end;
   Result := Result + CustomMessage('Packs') + NewLine + Space + Folder('packs') + NewLine +
     CustomMessage('Recordings') + NewLine + Space + Folder('logs') + NewLine +
     CustomMessage('Cache') + NewLine + Space + Folder('cache');
@@ -248,9 +266,9 @@ begin
   SetPreviousData(PreviousDataKey, 'Packs', Folder('packs'));
   SetPreviousData(PreviousDataKey, 'Recordings', Folder('logs'));
   SetPreviousData(PreviousDataKey, 'Cache', Folder('cache'));
-  if WithRecorder then SetPreviousData(PreviousDataKey, 'Game', Folder('game'))
+  if HasRecorder then SetPreviousData(PreviousDataKey, 'Game', Folder('game'))
   else SetPreviousData(PreviousDataKey, 'Game', '');
-  if WithLoader then SetPreviousData(PreviousDataKey, 'Loader', '1');
+  if WithLoader or (Existing and (GetPreviousData('Loader','') = '1')) then SetPreviousData(PreviousDataKey, 'Loader', '1');
   if WithDesktop then SetPreviousData(PreviousDataKey, 'Desktop', '1');
 end;
 
@@ -275,14 +293,18 @@ begin
   Result := True;
 end;
 
+function CreateProbe(Dir, Prefix: String; Unique: Cardinal; FileName: String): Cardinal;
+ external 'GetTempFileNameW@kernel32.dll stdcall';
+
 function CanWrite(Path: String): Boolean;
 var Temp: String;
 begin
   Result := False;
   if not ForceDirectories(Path) then Exit;
   try
-    Temp := GetTempFileName(Path);
-    Result := (Temp <> '') and DeleteFile(Temp);
+    SetLength(Temp, 261);
+    if CreateProbe(Path, 'ctw', 0, Temp) = 0 then Exit;
+    Result := DeleteFile(Copy(Temp, 1, Pos(#0, Temp) - 1));
   except
     Result := False;
   end;
@@ -405,6 +427,7 @@ begin
     if not WizardIsTaskSelected('cachedart') then Args := Args + ' --no-cached-art';
     if WithRecorder then begin
       Args := Args + ' --plugins "' + Folder('game') + '\plugins"';
+      if ModePage.SelectedValueIndex = 1 then Args := Args + ' --demo';
       if WizardIsTaskSelected('recorder\check') then Args := Args + ' --check-game';
       if WizardIsTaskSelected('recorder\cache') then Args := Args + ' --cache-on-exit';
       if not WizardIsTaskSelected('recorder\updates') then Args := Args + ' --no-plugin-updates';

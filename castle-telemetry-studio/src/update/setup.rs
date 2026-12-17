@@ -160,18 +160,21 @@ pub struct VerifiedSetup {
 }
 
 impl VerifiedSetup {
-    fn command(&self, previous: &Path) -> Result<Command> {
+    fn command(&self, previous: &Path, update_plugins: bool) -> Result<Command> {
         let folder = self.path.parent().context("Missing setup folder")?;
         let mut hint = OsString::from("/CTPreviousStudio=");
         hint.push(previous);
         let mut command = Command::new(&self.path);
         command.current_dir(folder).arg(hint);
+        if !update_plugins {
+            command.arg("/CTSkipPlugins=1");
+        }
         Ok(command)
     }
 
-    pub fn launch(self) -> Result<()> {
+    pub fn launch(self, update_plugins: bool) -> Result<()> {
         game_closed()?;
-        self.command(&std::env::current_exe()?)?.spawn()
+        self.command(&std::env::current_exe()?, update_plugins)?.spawn()
             .with_context(|| format!("Could not start {}", self.path.display()))?;
         Ok(())
     }
@@ -267,7 +270,9 @@ mod tests {
         let stage = |net: &GithubFixture| setup.stage(net, &path, &cancel, |_| {});
         {
             let ready = stage(&net).unwrap();
-            let cmd = ready.command(&previous).unwrap();
+            let skip = ready.command(&previous, false).unwrap();
+            assert_eq!(skip.get_args().last(), Some(std::ffi::OsStr::new("/CTSkipPlugins=1")));
+            let cmd = ready.command(&previous, true).unwrap();
             assert_eq!(cmd.get_program(), path.as_os_str());
             let hint = format!("/CTPreviousStudio={}", previous.display());
             assert_eq!(cmd.get_args().collect::<Vec<_>>(), [std::ffi::OsStr::new(&hint)]);
