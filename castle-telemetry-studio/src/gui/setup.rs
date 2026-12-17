@@ -12,6 +12,8 @@ pub(crate) struct Options {
     repair: bool,
     #[arg(long)]
     uninstall: bool,
+    #[arg(long, requires_all = ["plugins", "recordings"], conflicts_with_all = ["repair", "uninstall"])]
+    add_recorder: bool,
     #[arg(long)]
     plugins: Option<PathBuf>,
     #[arg(long, requires = "plugins", conflicts_with_all = ["repair", "uninstall"])]
@@ -158,10 +160,38 @@ fn maintain(exe: &Path, marker: &Path, uninstall: bool) -> Result<()> {
 }
 
 impl Options {
+    // Setup has installed the recorder and helper. Keep the existing viewer
+    // profile, including the user's recording folder, shortcuts and language.
+    fn attach_recorder(
+        &self, profile: &Path, local: &Path, finish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        ensure!(self.add_recorder && !self.repair && !self.uninstall, "Expected Add recorder");
+        let plugins = checked(self.plugins.as_deref().context("Missing plugin folder")?, 205)?;
+        let logs = checked(self.recordings.as_deref().context("Missing recordings folder")?, 190)?;
+        update::plugin_pair(&plugins)?;
+        let ini = self.demo.then(|| plugins.join("castle-telemetry.ini"));
+        with_rollback(profile, local, ini.as_deref(), || {
+            let path = profile.join("updates.json");
+            let mut updates = match saved(&path)? {
+                Some(bytes) => serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)?,
+                None => Default::default(),
+            };
+            updates.insert("plugins".into(), json!(plugins));
+            updates.insert("update_plugins".into(), json!(!self.no_plugin_updates));
+            if let Some(path) = &ini {
+                super::recorder::install_demo(path)?;
+            }
+            write_json(&path, &serde_json::to_vec(&updates)?)?;
+            let redirect = format!("{}\n{}\n", plugins.display(), logs.display());
+            write_json(&local.join("recorder-folders.txt"), redirect.as_bytes())?;
+            finish()
+        })
+    }
+
     fn fresh(
         &self, studio: &Path, profile: &Path, local: &Path, finish: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        ensure!(!self.repair && !self.uninstall, "Maintenance cannot reset settings");
+        ensure!(!self.repair && !self.uninstall && !self.add_recorder, "Maintenance cannot reset settings");
         let plugins = self.plugins.as_deref().map(|p| checked(p, 205)).transpose()?;
         let recordings = self.recordings.clone().or_else(|| {
             Some(plugins.as_ref()?.parent()?.join("telemetry-logs"))
@@ -226,6 +256,13 @@ impl Options {
         let settings = settings_path().context("Missing Studio settings path")?;
         let profile = settings.parent().context("Missing settings folder")?;
         let local = marker.parent().context("Missing local settings folder")?;
+        if self.add_recorder {
+            return self.attach_recorder(profile, local, || {
+                maintain(&exe, &marker, false)?;
+                shortcut::refresh(&exe).map_err(anyhow::Error::msg)?;
+                Ok(())
+            });
+        }
         if let Some(plugins) = &self.plugins {
             update::plugin_pair(plugins)?;
         }
@@ -306,6 +343,56 @@ mod tests {
         assert_eq!(read(profile.join("updates.json"))["update_plugins"], false);
         assert_eq!(fs::read(profile.join("custom.json"))?, b"keep");
         assert_eq!(fs::read(recordings.join("session.cctlog"))?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn add_recorder_keeps_viewer_settings_and_rolls_back_on_failure() -> Result<()> {
+        assert!(Command::try_parse_from(["setup", "--add-recorder"]).is_err());
+        let tmp = tempfile::tempdir()?;
+        let studio = tmp.path();
+        let profile = studio.join("profile");
+        let local = studio.join("local");
+        let logs = studio.join("My recordings");
+        let game = studio.join("CastleCrashers");
+        let plugins = game.join("plugins");
+        let helper = game.join("CastleTelemetry");
+        fs::create_dir_all(&logs)?;
+        fs::create_dir_all(&game)?;
+        fs::write(game.join("castle.exe"), [])?;
+        options(&["--language", "es", "--check-studio", "--recordings", logs.to_str().unwrap()])
+            .fresh(studio, &profile, &local, || Ok(()))?;
+        assert!(!plugins.exists() && !game.join("dinput8.dll").exists());
+        let settings = profile.join("settings.json");
+        fs::write(&settings, b"custom settings")?;
+        let history = profile.join("recording-folders.json");
+        let original_history = fs::read(&history)?;
+        let updates = profile.join("updates.json");
+        let previous = fs::read(&updates)?;
+        let args = options(&["--add-recorder", "--plugins", plugins.to_str().unwrap(),
+            "--recordings", logs.to_str().unwrap(), "--demo"]);
+        assert!(args.attach_recorder(&profile, &local, || Ok(())).is_err());
+        fs::create_dir_all(&plugins)?;
+        fs::create_dir_all(&helper)?;
+        fs::write(plugins.join("castle-telemetry-v0.9.0.dll"), [])?;
+        fs::write(helper.join("castle-telemetry-art-v0.9.0.exe"), [])?;
+        let ini = plugins.join("castle-telemetry.ini");
+        let template = include_bytes!("../../../castle-telemetry/castle-telemetry.ini");
+        fs::write(&ini, template)?;
+        let redirect = local.join("recorder-folders.txt");
+        assert!(args.attach_recorder(&profile, &local, || anyhow::bail!("failed")).is_err());
+        assert_eq!(fs::read(&updates)?, previous);
+        assert_eq!(fs::read(&ini)?.as_slice(), template.as_slice());
+        assert!(!redirect.exists());
+        args.attach_recorder(&profile, &local, || Ok(()))?;
+        assert_eq!(read(updates), json!({
+            "startup":true, "plugins":plugins, "keep_backups":false, "update_plugins":true
+        }));
+        assert_eq!(fs::read(settings)?, b"custom settings");
+        assert_eq!(fs::read(history)?, original_history);
+        assert_eq!(read(local.join("installation.json"))["language"], "es");
+        assert_eq!(fs::read_to_string(redirect)?, format!("{}\n{}\n", plugins.display(), logs.display()));
+        assert!(fs::read_to_string(ini)?.lines().any(|s| s == "demo=1"));
         Ok(())
     }
 

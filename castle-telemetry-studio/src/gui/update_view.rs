@@ -1,4 +1,6 @@
 use super::*;
+
+pub(super) const RECORDER_SETUP: &str = "To record, run Setup and add the recorder and helper. Select the folder containing castle.exe. Setup creates the plugins folder and can install dinput8.dll if missing.";
 use castle_telemetry_studio::update::{self, Applied, Install, InstalledUpdate, Online, PRODUCT, Plan, Setup, VerifiedSetup};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -180,14 +182,16 @@ impl Panel {
             let _ = std::thread::Builder::new()
                 .name("update-cleanup".into())
                 .spawn(update::cleanup_after_restart);
-            view.prefs = location()
+            let saved: Option<Preferences> = location()
                 .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
+                .and_then(|b| serde_json::from_slice(&b).ok());
+            // A saved viewer-only installation is an explicit choice. Do not
+            // attach another game's recorder just because Steam can find one.
+            view.prefs = saved.unwrap_or_else(|| Preferences {
+                plugins: recording_folder::game_plugins().and_then(|p| plugin_folder(p).ok()),
+                ..Preferences::default()
+            });
             view.read_game_check();
-            if view.prefs.plugins.is_none() {
-                view.prefs.plugins = recording_folder::game_plugins().and_then(|p| plugin_folder(p).ok());
-            }
         }
         view
     }
@@ -495,8 +499,39 @@ impl Panel {
         Ok(command)
     }
 
+    // Setup owns the game location and installation. A game with only
+    // castle.exe is a valid first install and needs no updater target.
+    fn game_options(&mut self, ui: &mut egui::Ui) -> bool {
+        use super::i18n::tr;
+        ui.strong(tr("Game plugins"));
+        let Some(folder) = self.prefs.plugins.as_deref() else {
+            ui.label(tr(RECORDER_SETUP));
+            ui.hyperlink_to(tr("Get Windows Setup"), "https://github.com/JunkSphere/castle-telemetry/releases/latest");
+            return false;
+        };
+        ui.label(folder.parent().unwrap_or(folder).display().to_string());
+        let before = self.prefs.update_plugins;
+        ui.add_enabled_ui(self.rx.is_none(), |ui| {
+            defaults::checkbox(ui, &mut self.prefs.update_plugins, Preferences::default().update_plugins,
+                tr("Update game plugins"));
+        });
+        if self.prefs.update_plugins {
+            ui.weak(tr("Setup updates the recorder and helper in this game folder. It keeps your INI, loader and other plugins."));
+        } else {
+            ui.weak(tr("Only the Studio folder will be updated. The installed game plugins stay as they are. Studio remembers your folder and the startup check is unchanged."));
+        }
+        before != self.prefs.update_plugins
+    }
+
+    fn setup_backups(ui: &mut egui::Ui) {
+        use super::i18n::tr;
+        ui.separator();
+        ui.strong(tr("What will change"));
+        ui.label(tr("When replacing an older recorder, Setup temporarily renames its DLL. If setup fails, it restores the DLL. After success it deletes the old DLL. Recordings and custom packs stay in place."));
+        ui.label(tr("During a new installation or when adding the recorder, Studio keeps a copy of its settings in memory until it finishes applying your choices."));
+    }
+
     fn details(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut check = false;
         if let Some(done) = &self.done {
             ui.heading(crate::gui::i18n::tr("Update installed"));
             ui.label(
@@ -522,11 +557,18 @@ impl Panel {
             }
             ui.label(crate::gui::i18n::tr("Close Castle Crashers first. Studio checks the installer’s size and SHA-256 against the official GitHub release. It closes only after Setup starts."));
             ui.label(crate::gui::i18n::tr("Review the choices in Setup before installing. You can cancel there and keep your current version."));
+            Self::setup_backups(ui);
             if let Ok(path) = Setup::location() {
                 ui.separator();
                 ui.strong(crate::gui::i18n::tr("Saved installer"));
                 ui.label(path.display().to_string());
                 ui.weak(crate::gui::i18n::tr("Run this file again to repair the installation. The next verified installer replaces this copy."));
+            }
+            if !setup.resets_preferences() && self.prefs.plugins.is_some() {
+                ui.separator();
+                let before = self.prefs.clone();
+                self.game_options(ui);
+                self.record_edit(before);
             }
             return false;
         }
@@ -550,47 +592,19 @@ impl Panel {
             crate::gui::i18n::tr("Check when Studio starts and ask before updating"));
         ui.label(crate::gui::i18n::tr("Studio checks public releases on GitHub. The check sends no recordings, player names, local paths or settings. Only release information is fetched before you approve."));
         ui.separator();
-        self.game_startup_option(ui);
-        ui.separator();
-        ui.strong(crate::gui::i18n::tr("Game plugins"));
-        ui.add_enabled_ui(self.rx.is_none(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(crate::gui::i18n::tr("Choose folder…")).on_hover_text(crate::gui::i18n::tr("Select CastleCrashers or its plugins folder")).clicked() {
-                    let mut picker = rfd::FileDialog::new().set_title(crate::gui::i18n::tr("Choose CastleCrashers or its plugins folder"));
-                    if let Some(dir) = &self.prefs.plugins {
-                        picker = picker.set_directory(dir);
-                    }
-                    if let Some(dir) = picker.pick_folder() {
-                        match plugin_folder(dir) {
-                            Ok(path) => {
-                                self.prefs.plugins = Some(path);
-                                self.error.clear();
-                                check = true;
-                            }
-                            Err(e) => self.error = format!("Choose the folder with the installed recorder and helper. {e:#}"),
-                        }
-                    }
-                }
-                check |= ui.checkbox(&mut self.prefs.update_plugins, crate::gui::i18n::tr("Update game plugins")).changed();
-                let default = Preferences::default().update_plugins;
-                if defaults::button(ui, self.prefs.update_plugins != default, crate::gui::i18n::tr("Default · Update game plugins")) {
-                    self.prefs.update_plugins = default;
-                    check = true;
-                }
-            });
-        });
+        if self.prefs.plugins.is_some() {
+            self.game_startup_option(ui);
+            ui.separator();
+        }
+        let check = self.game_options(ui) && self.plan.is_some();
         if check {
             self.plan = None;
         }
-        if let Some(path) = &self.prefs.plugins {
-            ui.label(path.display().to_string());
-        }
-        if !self.prefs.update_plugins {
-            ui.weak(crate::gui::i18n::tr("Only the Studio folder will be updated. The installed game plugins stay as they are. Studio remembers your folder and the startup check is unchanged."));
-        } else if self.prefs.plugins.is_none() {
-            ui.colored_label(ui.visuals().warn_fg_color, crate::gui::i18n::tr("No game folder found. Choose the folder above to include the installed recorder and helper. Until then only the Studio folder will be updated."));
-        } else {
-            ui.weak(crate::gui::i18n::tr("Includes the recorder DLL and helper in this folder. Close Castle Crashers before installing. Your INI, loader and other plugins stay in place."));
+        // Only portable ZIP updates offer optional backup retention.
+        if self.plan.is_none() {
+            Self::setup_backups(ui);
+            self.record_edit(before);
+            return check;
         }
         ui.separator();
         ui.strong(crate::gui::i18n::tr("What will change"));
@@ -599,10 +613,11 @@ impl Panel {
                 crate::gui::i18n::tr("Keep backups after updating"));
         });
         self.record_edit(before);
+        ui.label(crate::gui::i18n::tr("Studio backs up only the files it replaces below, such as Studio, notices, official packs, the recorder DLL and the helper."));
         if self.prefs.keep_backups {
             ui.weak(crate::gui::i18n::tr("Previous versions of replaced files stay in telemetry-update-backups for manual recovery."));
         } else {
-            ui.weak(crate::gui::i18n::tr("Studio keeps temporary copies for rollback until installation succeeds. Existing backups stay in place."));
+            ui.weak(crate::gui::i18n::tr("If the update fails, Studio restores those files. After success, it removes the temporary backups and keeps any earlier backups."));
         }
         ui.label(crate::gui::i18n::tr("After approval, Studio downloads the changed files and new official packs and checks their SHA-256 hashes. If partial downloads are unavailable it may fetch the entire ZIP."));
         ui.label(crate::gui::i18n::tr("Your recordings, custom packs and game data stay in place. Studio needs write access and never asks for administrator rights."));
@@ -1001,7 +1016,35 @@ mod tests {
     }
 
     #[test]
-    fn folder_picker_accepts_game_or_plugins_but_requires_a_matching_pair() {
+    fn clean_game_needs_setup_and_viewer_updates_do_not_create_game_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path();
+        std::fs::write(game.join("castle.exe"), []).unwrap();
+        assert!(plugin_folder(game.to_owned()).is_err());
+        let ctx = egui::Context::default();
+        for enabled in [false, true] {
+            let mut panel = Panel::default();
+            panel.prefs.update_plugins = enabled;
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(!panel.details(ui));
+            });
+            let mut labels = String::new();
+            for shape in &out.shapes {
+                if let egui::Shape::Text(t) = &shape.shape {
+                    labels.push_str(t.galley.text());
+                }
+            }
+            assert!(labels.contains("castle.exe") && labels.contains("dinput8.dll"), "{labels}");
+            assert!(!labels.contains("No game folder found"));
+            assert!(labels.contains("temporarily renames its DLL") && labels.contains("settings in memory"), "{labels}");
+            assert!(!labels.contains("Keep backups after updating"));
+            assert!(panel.prefs.update_target().is_none());
+        }
+        assert!(!game.join("plugins").exists() && !game.join("dinput8.dll").exists());
+    }
+
+    #[test]
+    fn game_handoff_accepts_game_or_plugins_but_requires_a_matching_pair() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("plugins");
         std::fs::create_dir(&dir).unwrap();

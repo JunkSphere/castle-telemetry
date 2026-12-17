@@ -62,7 +62,7 @@ void read_config(const wchar_t* ini) {
     config.max_players=option(ini,L"max_players",10,10,MaxPlayers);
     config.name_batch=option(ini,L"name_batch",256,16,4096);
     config.call_budget=option(ini,L"call_budget",128,1,4096);
-    config.snapshot_budget_us=option(ini,L"snapshot_budget_us",2000,100,10000);
+    config.snapshot_budget_us=option(ini,L"snapshot_budget_us",Config::DefaultSnapshotBudgetUs,100,10000);
     config.demo=option(ini,L"demo",0,0,1)!=0;
     config.intra_tick=option(ini,L"intra_tick",1,0,1)!=0;
     config.role_evidence=option(ini,L"role_evidence",1,0,1)!=0;

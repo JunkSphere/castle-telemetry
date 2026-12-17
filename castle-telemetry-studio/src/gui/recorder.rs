@@ -69,6 +69,10 @@ pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
                     ui.label(reason);
                 }
             }
+            if let Some((context, tick)) = status.first_actor_timeout {
+                ui.label(format!("{} {context} · {} {tick} · {}", tr("Context"), tr("Tick"),
+                    tr("The actor snapshot ran out of time. Some actors may be absent.")));
+            }
             ui.small(status.issues.join(", "));
         }
         ui.small(tr("This checks the recorded data. It cannot prove that a run was unmodified."));
@@ -309,7 +313,9 @@ impl Editor {
                 && let Some(p)=rfd::FileDialog::new().set_title(tr("Choose CastleCrashers or its plugins folder")).pick_folder(){
                 if let Some(path)=game_ini(&p) {
                     self.request(Change::Load(Some(path)));
-                }else{self.problem="Choose the CastleCrashers folder containing castle.exe and plugins, or its plugins folder.".into();}
+                }else if p.join("castle.exe").is_file(){
+                    self.problem=tr(super::update_view::RECORDER_SETUP).into();
+                }else{self.problem=tr("Choose the CastleCrashers folder containing castle.exe and plugins, or its plugins folder.").into();}
             }
             if let Some(d)=&self.draft && let Some(path)=d.path.clone() && ui.button(tr("Reload")).clicked() {
                 self.request(Change::Load(Some(path)));

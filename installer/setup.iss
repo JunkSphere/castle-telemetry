@@ -60,6 +60,8 @@ Name: "associations"; Description: "{cm:AssociateFiles}"; GroupDescription: "{cm
 Name: "checkstudio"; Description: "{cm:CheckStudio}"; GroupDescription: "{cm:Opening}"; Flags: unchecked
 Name: "reopen"; Description: "{cm:Reopen}"; GroupDescription: "{cm:Opening}"
 Name: "cachedart"; Description: "{cm:CachedArt}"; GroupDescription: "{cm:Opening}"
+; Start viewer-only. Checking the recorder also selects the loader and updates.
+; Users can clear either child and still install the recorder on its own.
 Name: "recorder"; Description: "{cm:Record}"; GroupDescription: "{cm:Game}"; Flags: unchecked checkablealone
 Name: "recorder\loader"; Description: "{cm:Loader}"; Flags: unchecked
 Name: "recorder\check"; Description: "{cm:CheckGame}"; Flags: unchecked dontinheritcheck
@@ -126,13 +128,20 @@ Filename: "{app}\{#Studio}"; Parameters: "configure-install --uninstall"; Flags:
 var
   GamePage, DataPage: TInputDirWizardPage;
   Maintenance, ModePage: TInputOptionWizardPage;
+  AddRecorderIndex, RemoveIndex: Integer;
+  AddLoader: TNewCheckBox;
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
   Retired, Originals: TArrayOfString;
 
+function AddingRecorder: Boolean;
+begin
+  Result := (AddRecorderIndex > 0) and (Maintenance.SelectedValueIndex = AddRecorderIndex);
+end;
+
 function HasRecorder: Boolean;
 begin
-  if Existing then Result := GetPreviousData('Game', '') <> ''
+  if Existing then Result := AddingRecorder or (GetPreviousData('Game', '') <> '')
   else Result := WizardIsTaskSelected('recorder');
 end;
 
@@ -142,9 +151,15 @@ begin
     (ExpandConstant('{param:CTSkipPlugins|0}') = '1'));
 end;
 
+function ChoosingRecorder: Boolean;
+begin
+  Result := AddingRecorder or (not Existing and WithRecorder);
+end;
+
 function WithLoader: Boolean;
 begin
-  if Existing then Result := GetPreviousData('Loader', '') = '1'
+  if AddingRecorder then Result := AddLoader.Checked
+  else if Existing then Result := GetPreviousData('Loader', '') = '1'
   else Result := WizardIsTaskSelected('recorder\loader');
   Result := WithRecorder and Result;
 end;
@@ -200,7 +215,7 @@ end;
 
 function FreshIni: Boolean;
 begin
-  Result := WithRecorder and (not Existing or
+  Result := ChoosingRecorder or (WithRecorder and
     not FileExists(Folder('game') + '\plugins\castle-telemetry.ini'));
 end;
 
@@ -238,12 +253,27 @@ begin
     CustomMessage('Existing'), CustomMessage('MaintainHelp'), True, False);
   if OldVersion = '{#AppVersion}' then Maintenance.Add(CustomMessage('Repair'))
   else Maintenance.Add(CustomMessage('Upgrade'));
-  Maintenance.Add(CustomMessage('Remove'));
-  Maintenance.SelectedValueIndex := 0;
+  AddRecorderIndex := -1;
+  if Existing and (GetPreviousData('Game', '') = '') and
+     (ExpandConstant('{param:CTSkipPlugins|0}') <> '1') then
+    AddRecorderIndex := Maintenance.Add(CustomMessage('AddRecorder'));
+  RemoveIndex := Maintenance.Add(CustomMessage('Remove'));
+  if (AddRecorderIndex > 0) and (ExpandConstant('{param:CTAddRecorder|0}') = '1') then
+    Maintenance.SelectedValueIndex := AddRecorderIndex
+  else Maintenance.SelectedValueIndex := 0;
   GamePage := CreateInputDirPage(wpSelectTasks, CustomMessage('Game'),
     CustomMessage('GameWhere'), CustomMessage('GameInfo'), False, '');
   GamePage.Add(CustomMessage('GameFolder'));
-  GamePage.Values[0] := Setting('Game', GameDefault);
+  if AddRecorderIndex > 0 then begin
+    { Viewer-only installations have no saved game folder or loader choice. }
+    GamePage.Values[0] := ExpandConstant('{param:CTGame|' + GameDefault + '}');
+    AddLoader := TNewCheckBox.Create(GamePage);
+    AddLoader.Parent := GamePage.Surface;
+    AddLoader.Top := GamePage.Edits[0].Top + GamePage.Edits[0].Height + ScaleY(12);
+    AddLoader.Width := GamePage.SurfaceWidth;
+    AddLoader.Caption := CustomMessage('Loader');
+    AddLoader.Checked := ExpandConstant('{param:CTLoader|1}') <> '0';
+  end else GamePage.Values[0] := Setting('Game', GameDefault);
   ModePage := CreateInputOptionPage(GamePage.ID, CustomMessage('RecordingMode'),
     CustomMessage('Game'), CustomMessage('RecordingMode'), True, False);
   ModePage.Add(CustomMessage('Verification'));
@@ -284,17 +314,23 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := ((PageID = Maintenance.ID) and not Existing) or
-    ((PageID = ModePage.ID) and (Existing or not WithRecorder)) or
-    ((PageID = GamePage.ID) and not WithRecorder) or
+    (((PageID = GamePage.ID) or (PageID = ModePage.ID)) and not ChoosingRecorder) or
     (Existing and ((PageID = wpSelectDir) or (PageID = wpSelectTasks) or
-      (PageID = GamePage.ID) or (PageID = DataPage.ID) or (PageID = wpLicense)));
+      (PageID = DataPage.ID) or (PageID = wpLicense)));
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var Code: Integer;
 begin
   Result := True;
-  if (CurPageID = Maintenance.ID) and Existing and (Maintenance.SelectedValueIndex = 1) then begin
+  if (CurPageID = GamePage.ID) and WithRecorder then begin
+    { Only castle.exe has to exist. PrepareToInstall creates the subfolders. }
+    Result := FileExists(Folder('game') + '\castle.exe');
+    if not Result then
+      SuppressibleMsgBox(CustomMessage('GameMissing'), mbError, MB_OK, IDOK);
+    Exit;
+  end;
+  if (CurPageID = Maintenance.ID) and Existing and (Maintenance.SelectedValueIndex = RemoveIndex) then begin
     Result := False;
     if MsgBox(CustomMessage('ConfirmRemove'), mbConfirmation, MB_YESNO) = IDYES then begin
       Removing := Exec(OldUninstaller, '', OldDir, SW_SHOW, ewNoWait, Code);
@@ -313,9 +349,16 @@ function UpdateReadyMemo(Space, NewLine, UserInfo, DirInfo, TypeInfo,
 begin
   if Existing then Result := CustomMessage('MaintainHelp')
   else Result := CustomMessage('Fresh') + NewLine + TasksInfo;
+  if AddingRecorder then begin
+    Result := Result + NewLine + CustomMessage('AddRecorder');
+    if WithLoader then Result := Result + NewLine + CustomMessage('Loader');
+  end;
   Result := Result + NewLine + NewLine + DirInfo + NewLine;
-  if WithRecorder then Result := Result + CustomMessage('GameFolder') + NewLine + Space + Folder('game') + NewLine;
-  if WithRecorder and not Existing then begin
+  if WithRecorder then begin
+    Result := Result + CustomMessage('GameFolder') + NewLine + Space + Folder('game') + NewLine;
+    Result := Result + CustomMessage('RecorderRollback') + NewLine;
+  end;
+  if ChoosingRecorder then begin
     if ModePage.SelectedValueIndex = 1 then Result := Result + CustomMessage('Demo') + NewLine
     else Result := Result + CustomMessage('Verification') + NewLine;
   end;
@@ -485,7 +528,10 @@ procedure ApplyChoices;
 var Args: String; Code: Integer;
 begin
   Args := 'configure-install';
-  if Existing then Args := Args + ' --repair'
+  if AddingRecorder then begin
+    Args := Args + ' --add-recorder --plugins "' + Folder('game') + '\plugins" --recordings "' + Folder('logs') + '"';
+    if ModePage.SelectedValueIndex = 1 then Args := Args + ' --demo';
+  end else if Existing then Args := Args + ' --repair'
   else begin
     Args := Args + ' --language ' + LangCode + ' --packs "' + Folder('packs') +
       '" --recordings "' + Folder('logs') + '" --cache "' + Folder('cache') + '"';

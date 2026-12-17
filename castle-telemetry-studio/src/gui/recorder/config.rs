@@ -257,6 +257,22 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn actor_budget_preserves_existing_settings_and_resets_to_the_new_default() -> Result<()> {
+        use castle_telemetry_studio::verification::Kind;
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join(NAME);
+        fs::write(&path, "[telemetry]\r\nsnapshot_budget_us=2000\r\n")?;
+        let mut d = Draft::new(Some(path))?;
+        assert_eq!(d.values["snapshot_budget_us"], "2000");
+        assert_eq!(d.assessment().kind, Kind::Verification);
+        assert!(!d.dirty());
+        d.reset_rule("snapshot_budget_us");
+        assert_eq!(d.values["snapshot_budget_us"], "4000");
+        assert_eq!(d.assessment().kind, Kind::Verification);
+        assert!(d.dirty());
+        Ok(())
+    }
+    #[test]
     fn presets_start_from_documented_defaults_and_allow_custom_rules_before_save() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let path = folder.path().join(NAME);

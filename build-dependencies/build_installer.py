@@ -154,12 +154,18 @@ def smoke_test(version, exe, payload, verify_choices=False):
     logs = folder / "Player recordings"
     cache = folder / "Art cache"
     plugins = game / "plugins"
-    plugins.mkdir(parents=True)
+    # A stock game has neither a plugins directory nor a cc-plugins loader.
+    game.mkdir(parents=True)
     (game / "castle.exe").write_bytes(b"Game placeholder")
     quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
-    install = [exe, *quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={game}",
-               f"/CTPacks={packs}", f"/CTRecordings={logs}", f"/CTCache={cache}",
-               r"/TASKS=associations,recorder,recorder\loader"]
+
+    def fresh_install(studio_dir, game_dir, tasks):
+        return [exe, *quiet, "/LANG=enGB", f"/DIR={studio_dir}", f"/CTGame={game_dir}",
+                f"/CTPacks={packs}", f"/CTRecordings={logs}", f"/CTCache={cache}",
+                f"/TASKS={tasks}"]
+
+    # Select the recorder as a parent task, including its default child tasks.
+    install = fresh_install(app, game, "associations,*recorder")
     studio = f"castle-telemetry-studio-v{version}.exe"
     plugin = f"castle-telemetry-v{version}.dll"
     helper = f"castle-telemetry-art-v{version}.exe"
@@ -196,6 +202,8 @@ def smoke_test(version, exe, payload, verify_choices=False):
         for path, expected in managed.items():
             if not path.is_file() or sha256(path) != sha256(expected):
                 raise ValueError(f"Missing or incorrect installed file: {path.name}")
+        if not (plugins / "castle-telemetry.ini").is_file():
+            raise ValueError("Setup did not install the recorder INI")
         if (plugins / helper).exists():
             raise ValueError("The artwork helper was left in plugins")
 
@@ -243,6 +251,69 @@ def smoke_test(version, exe, payload, verify_choices=False):
     if any(p.read_bytes() != b"Keep this file" for p in keep):
         raise ValueError("Uninstall changed a shared or player-owned file")
     print("Verified installation, loader hash, repair and uninstall in a throwaway game folder")
+
+    if not verify_choices:
+        return
+
+    # Each new installation needs a different app directory. Uninstall can
+    # finish cleaning up its EXE asynchronously. Reuse the large pack folder.
+    viewer = folder / "Viewer"
+    stock = folder / "Stock game"
+    stock.mkdir()
+    (stock / "castle.exe").write_bytes(b"Game placeholder")
+    local = Path(os.environ["LOCALAPPDATA"]) / "CastleTelemetryStudio"
+    redirect = local / "recorder-folders.txt"
+    viewer_setup = fresh_install(viewer, stock, "associations")
+    subprocess.run(viewer_setup, check=True, timeout=600)
+    if set(stock.iterdir()) != {stock / "castle.exe"} or redirect.exists():
+        raise ValueError("Viewer-only setup changed the game or left a recorder redirect")
+
+    # Run two extra maintenance passes with the small CI package. Avoid
+    # extracting another two full copies of the official packs in release CI.
+    small_package = Path(exe).stat().st_size < 128 * 1024 * 1024
+    repair_viewer = [exe, *quiet, "/LANG=enGB", f"/DIR={viewer}"]
+    if small_package:
+        subprocess.run([*repair_viewer, f"/CTGame={stock}"], check=True, timeout=600)
+        if set(stock.iterdir()) != {stock / "castle.exe"} or redirect.exists():
+            raise ValueError("Repair added the recorder without permission")
+
+    shared = stock / "dinput8.dll"
+    shared.write_bytes(b"Existing game loader")
+    installation = (local / "installation.json").read_bytes()
+    subprocess.run([*repair_viewer, "/CTAddRecorder=1", f"/CTGame={stock}", "/CTMode=demo"],
+                   check=True, timeout=600)
+    if (local / "installation.json").read_bytes() != installation:
+        raise ValueError("Adding the recorder changed the Studio installation settings")
+    if list(map(Path, redirect.read_text(encoding="utf-8-sig").splitlines())) != [stock / "plugins", logs]:
+        raise ValueError("Adding the recorder did not retain the viewer recording folder")
+    recorder = stock / "plugins" / plugin
+    ini = stock / "plugins/castle-telemetry.ini"
+    if (sha256(recorder) != sha256(payload / "plugins" / plugin)
+            or sha256(stock / "CastleTelemetry" / helper) != sha256(payload / "plugins" / helper)
+            or "demo=1" not in ini.read_text(encoding="utf-8-sig").splitlines()
+            or shared.read_bytes() != b"Existing game loader"):
+        raise ValueError("Could not add the recorder and keep the existing loader")
+    if small_package:
+        recorder.unlink()
+        ini.write_bytes(ini.read_bytes() + b"\r\n; user preference\r\n")
+        before = ini.read_bytes()
+        subprocess.run(repair_viewer, check=True, timeout=600)
+        if sha256(recorder) != sha256(payload / "plugins" / plugin) or ini.read_bytes() != before:
+            raise ValueError("Maintenance did not remember the added recorder and preserve its settings")
+    subprocess.run([viewer / "unins000.exe", *quiet], check=True, timeout=300)
+    if shared.read_bytes() != b"Existing game loader" or recorder.exists():
+        raise ValueError("Uninstall did not preserve the shared loader or remove the added recorder")
+    print("Verified viewer-only setup, adding a recorder, and preserving a shared loader")
+
+    opt_out = folder / "No loader"
+    clean = folder / "No loader game"
+    clean.mkdir()
+    (clean / "castle.exe").write_bytes(b"Game placeholder")
+    subprocess.run(fresh_install(opt_out, clean, r"*recorder,!recorder\loader"), check=True, timeout=600)
+    if (clean / "dinput8.dll").exists() or not (clean / "plugins" / plugin).is_file():
+        raise ValueError("The loader opt-out must still install the recorder")
+    subprocess.run([opt_out / "unins000.exe", *quiet], check=True, timeout=300)
+    print("Verified recorder installation with the loader explicitly disabled")
 
 
 def build(version, assets, test=False):
