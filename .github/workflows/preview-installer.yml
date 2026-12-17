@@ -11,7 +11,6 @@ jobs:
     timeout-minutes: 40
     env:
       VERSION: '0.9.0'
-      CT_RELEASE_HISTORY: ${{ runner.temp }}/published.json
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -39,7 +38,7 @@ jobs:
                   dll.parent.mkdir(exist_ok=True)
                   dll.write_bytes(z.read(f"plugins/{dll.name}"))
           subprocess.run(["gh","release","download","v0.8.2","--pattern","castle-telemetry-windows.zip","--dir",tmp],check=True)
-          Path(os.environ["CT_RELEASE_HISTORY"]).write_bytes(subprocess.check_output(["gh","api","--paginate","--slurp","repos/JunkSphere/castle-telemetry/releases?per_page=100"]))
+          (tmp / "published.json").write_bytes(subprocess.check_output(["gh","api","--paginate","--slurp","repos/JunkSphere/castle-telemetry/releases?per_page=100"]))
       - name: Verify all pinned packs, binary versions, loader, architecture and indexed contents
         shell: python
         run: |
@@ -50,6 +49,8 @@ jobs:
           subprocess.run([sys.executable, "build-dependencies/restore_packs.py", tmp / "castle-telemetry-windows.zip"], check=True)
           subprocess.run([sys.executable, "build-dependencies/package_release.py","--essentials-only","--rust-build-dir",tmp],check=True)
       - name: Compile single-file Setup and test clean installation, add recorder, repair and uninstall
+        env:
+          CT_RELEASE_HISTORY: ${{ runner.temp }}/published.json
         run: |
           python build-dependencies/build_installer.py "$env:VERSION" "releases/$env:VERSION" --smoke-test
           if ($LASTEXITCODE) { throw 'Installer checks failed' }
