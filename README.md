@@ -146,6 +146,12 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 The status beside the viewer tabs shows whether the open file qualifies for verification or is a Demo. Click it to open **Session**. Studio lists missing requirements and capture problems. **Unconfirmed** means an older log lacks enough information for the check. The check covers the recorded data. It cannot prove that a run was unmodified.
 
+**Export → Save compressed copy…** saves a complete log, Verification or Demo under a new filename. This keeps all recorded data, including exact timings, RNG, combat events and any embedded artwork. You can open any part of a complete split set and save it as one compressed recording. An already compressed recording may stay the same size.
+
+Open compressed copies with **Studio 0.9.0 or newer**. Keep the original if you need its file hash or support for an older viewer. Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
+
+Demo exports use the new compression automatically. To keep capture overhead low, live recordings still use the existing format while you play.
+
 To convert any supported log, choose **Export → Save as Demo…**. For a clip, choose **Export selection**, set both ends and select **Save as Demo…**. Studio keeps the original log. **Conversion is one-way.** You cannot turn a Demo back into a log or a Verification.
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.

@@ -101,7 +101,7 @@ fn convert(
         line.push(b'\n');
         ensure!(line.len() <= MAX_FRAME, "Demo record exceeds 1 MiB");
         if block.len() + line.len() > COMPRESSED_BLOCK {
-            dest.demo_frame(&block)?;
+            dest.compressed_frame(&block)?;
             block.clear();
         }
         block.extend_from_slice(&line);
@@ -109,7 +109,7 @@ fn convert(
     })?;
     ensure!(ticks > 0 && stopped && c.warnings.is_empty(),
         "Expected a completed recording with gameplay. Recover unfinished recordings first.");
-    if !block.is_empty() { dest.demo_frame(&block)?; }
+    if !block.is_empty() { dest.compressed_frame(&block)?; }
     Ok(ticks)
 }
 
@@ -250,6 +250,36 @@ mod tests {
         assert!(copy(&src,&src,&[],|_|{}).is_err());
         assert!(copy(&src,&out,&[],|_|{}).is_err());
         assert_eq!(original,fs::read(src)?);
+        Ok(())
+    }
+
+    #[test]
+    fn converted_demo_spans_multiple_large_blocks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("long.cctlog");
+        let out = dir.path().join("long.cctdemo");
+        let mut writer = Writer::new(fs::File::create(&src)?)?;
+        writer.frame(1, b"{\"event\":\"session\",\"schema\":1,\"qpc_frequency\":1000}\n")?;
+        let payload = "a".repeat(120_000);
+        for i in 1..=80 {
+            let row = format!("{{\"event\":\"tick_end\",\"tick\":{i},\"seq\":{i},\"custom\":\"{payload}\"}}\n");
+            writer.frame(1, row.as_bytes())?;
+        }
+        writer.frame(1, b"{\"event\":\"stopped\"}\n")?;
+        drop(writer.finish()?);
+        assert_eq!(copy(&src, &out, &[], |_| {})?.ticks, 80);
+        let mut c = Container::open(&out)?;
+        assert!(c.frames[0].raw > MAX_FRAME && c.frames.len() >= 2);
+        let mut seen = 0;
+        c.visit_json(|_, _, row| {
+            if row["event"] == "tick_end" {
+                seen += 1;
+                assert_eq!(row["tick"], seen);
+                assert_eq!(row["custom"].as_str(), Some(payload.as_str()));
+            }
+            Ok(())
+        })?;
+        assert_eq!(seen, 80);
         Ok(())
     }
 
