@@ -377,10 +377,17 @@ impl App {
         } else {
             text
         };
+        let left = ui.cursor().left();
         ui.label(text).on_hover_ui(|ui| {
             ui.label(format!("{} frames advanced on screen. Counts recorded ticks skipped during playback or held arrows. Manual seeks, repeat redraws and gaps in the recording are excluded.", m.shown));
             if m.dropped > 0 { m.timing.explain(ui); }
         });
+        let sample = ui.painter().layout_no_wrap(
+            "Dropped frames  00000000".into(),
+            egui::TextStyle::Monospace.resolve(ui.style()),
+            ui.visuals().text_color(),
+        );
+        ui.add_space((left + sample.size().x - ui.cursor().left()).max(0.));
         if ui
             .small_button("Reset counter")
             .on_hover_text("Reset the dropped frame counter")

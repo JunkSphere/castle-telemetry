@@ -288,6 +288,25 @@ fn layout(
     }
 }
 
+/// Keep numeric controls and their neighbours in place as the playhead moves.
+/// The range is already known, so no scan of the recording is needed.
+fn tick_input_size(ui: &egui::Ui, last: impl ToString) -> Vec2 {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let digits = ui.painter().layout_no_wrap(last.to_string(), font, ui.visuals().text_color());
+    let padding = 2. * ui.spacing().button_padding.x;
+    Vec2::new(
+        (digits.size().x.ceil() + padding).max(ui.spacing().interact_size.x),
+        ui.spacing().interact_size.y,
+    )
+}
+
+fn playback_row(ui: &mut egui::Ui, key: &'static str, draw: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::horizontal().id_salt(key).show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.horizontal(draw);
+    });
+}
+
 // The y coordinate is the ground contact. body_y and body._y describe
 // the same displacement in two spaces and must never be added together.
 fn lift(v: &Value, enabled: bool) -> [f64; 2] {
@@ -1325,9 +1344,8 @@ impl App {
             });
         }
         self.clock(ui.ctx(), &info);
-        ui.horizontal(|ui| {
+        playback_row(ui, "playback-controls", |ui| {
             let old = self.context;
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let playable=info.gameplay_contexts().count();
             let aux=info.contexts.len()-playable;
             let is_world=|id|info.context_details.get(&id).is_some_and(session::ContextDetail::gameplay);
@@ -1399,8 +1417,10 @@ impl App {
                 self.play_cursor = self.cursor;
             }
             ui.label("Index");
+            let last = self.indices.len() - 1;
+            let size = tick_input_size(ui, last);
             if ui
-                .add(egui::DragValue::new(&mut self.cursor).range(0..=self.indices.len() - 1))
+                .add_sized(size, egui::DragValue::new(&mut self.cursor).range(0..=last))
                 .on_hover_text("Recorded tick index")
                 .changed()
             {
@@ -1481,7 +1501,7 @@ impl App {
         let marker = [Pos2::new(x, bar.rect.top()), Pos2::new(x, bar.rect.bottom())];
         painter.line_segment(marker, Stroke::new(4., Color32::BLACK));
         painter.line_segment(marker, Stroke::new(2., Color32::WHITE));
-        ui.horizontal_wrapped(|ui| {
+        playback_row(ui, "playback-scenes", |ui| {
             let visit = self
                 .scenes
                 .partition_point(|s| s.start <= self.cursor)
@@ -1503,7 +1523,15 @@ impl App {
                 self.cursor = self.scenes[visit + 1].start;
                 self.playing = false;
             }
+            let n = self.scenes.len();
+            let label = ui.painter().layout_no_wrap(
+                format!("Scene visit {n} / {n}"),
+                egui::TextStyle::Button.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
             egui::ComboBox::from_id_salt("scene_visit")
+                .width(label.size().x.ceil() + ui.spacing().icon_width
+                    + ui.spacing().icon_spacing + 2. * ui.spacing().button_padding.x)
                 .selected_text(format!("Scene visit {} / {}", visit + 1, self.scenes.len()))
                 .show_ui(ui, |ui| {
                     let mut nav = dropdown::Cursor::new(ui);
@@ -1539,16 +1567,26 @@ impl App {
         self.present(&info);
         let t = &info.ticks[self.indices[self.cursor]];
         let first = &info.ticks[self.indices[0]];
-        ui.horizontal(|ui| {
+        playback_row(ui, "playback-timing", |ui| {
             self.dropped_readout(ui);
             ui.separator();
+            let elapsed = if info.frequency == 0 {
+                "Time unavailable".to_owned()
+            } else {
+                let seconds = t.qpc.saturating_sub(first.qpc) as f64 / info.frequency as f64;
+                format!("{seconds} s from first tick")
+            };
+            let left = ui.cursor().left();
             ui.weak(format!(
-                "{:.3} s from first tick • QPC {} • {} entities • flags 0x{:x}",
-                t.qpc.saturating_sub(first.qpc) as f64 / info.frequency as f64,
-                t.qpc,
-                t.entities,
-                t.flags()
+                "{elapsed} • QPC {} • {} entities • flags 0x{:x}",
+                t.qpc, t.entities, t.flags()
             ));
+            let sample = ui.painter().layout_no_wrap(
+                "888888.888888888888 s from first tick • QPC 88888888888888888888 • 88888 entities • flags 0xffff".into(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            ui.add_space((left + sample.size().x - ui.cursor().left()).max(0.));
             let map_without_level = t.flags() == 2
                 && info.assets.as_ref().is_some_and(|a| {
                     a.manifest.scenes.iter().any(|s| {
@@ -1722,7 +1760,7 @@ impl App {
             .indices
             .get(self.cursor)
             .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick));
-        ui.horizontal_wrapped(|ui| {
+        playback_row(ui, "positions-tick", |ui| {
             let game = ui.toggle_value(&mut self.settings.gameplay_only, "Gameplay only")
                 .on_hover_text("Hide Studio annotations, guides and markers. Keep recorded game artwork, effects and HUD.");
             let default = defaults::settings().gameplay_only;
@@ -1742,7 +1780,7 @@ impl App {
                     })
                     .weak(),
                 )
-                .truncate(),
+                .extend(),
             );
         });
         let clean = self.settings.gameplay_only;
@@ -2464,7 +2502,7 @@ impl App {
                 if skipped > 0 {
                     format!("{skipped} overlapping labels · Live values shows selected fields")
                 } else {
-                    format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {:.0} units across", f64::from(rect.width()) / scale)
+                    format!("P  Player     E  Enemy     A  Ally     B  Boss     ·     Click to inspect     ·     {} units across", f64::from(rect.width()) / scale)
                 },
                 FontId::proportional(12.),
                 Color32::GRAY,
@@ -4324,6 +4362,33 @@ mod tests {
         );
         assert!(!app.playing);
     }
+    #[test]
+    fn playback_timing_keeps_sub_millisecond_digits_and_controls_in_place() {
+        let (ctx, mut app) = fixture();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        info.frequency = 10_000_000;
+        info.ticks[1].qpc = 12_355_678;
+        info.ticks[1].entities = 1234;
+        info.ticks[1].tick = 100_000;
+        for t in &mut info.ticks {
+            t.snapshot = Some(Arc::new(session::Snapshot {
+                scene: "test".into(), flags: 1, ..Default::default()
+            }));
+        }
+        app.scenes = scenes::spans(&info.ticks, &app.indices);
+        let mut buttons = None;
+        for i in [0, 1, 0] {
+            app.cursor = i;
+            frame(&ctx, &mut app, vec![]);
+            let out = frame(&ctx, &mut app, vec![]);
+            let positions = [label_pos(&out, "Reset counter"), label_pos(&out, "Inspect details")];
+            assert_eq!(positions, *buttons.get_or_insert(positions));
+            if i == 1 {
+                label_pos(&out, "1.2345678 s from first tick • QPC 12355678 • 1234 entities • flags 0x1");
+            }
+        }
+    }
+
     #[test]
     fn difficulty_follows_timeline_instead_of_pending_detail() {
         let (ctx, mut app) = fixture();

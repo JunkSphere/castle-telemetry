@@ -1,7 +1,7 @@
 use super::attributes::{Actor, Field, Identity, actors, health_fields, value_text};
 use super::{App, Settings, Work, defaults, list_focus, visibility_filter::Filter};
 use castle_telemetry_studio::slots::{Role, Slot};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Vec2};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Vec2};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -518,7 +518,7 @@ impl App {
             restore(ui, &mut self.settings);
         }
         if let Some(a) = actor {
-            ui.horizontal_wrapped(|ui| {
+            super::playback_row(ui, "inspected-actor", |ui| {
                 let ink = if ui.visuals().dark_mode { color(a) } else { ui.visuals().hyperlink_color };
                 ui.colored_label(ink, RichText::new(a.name()).strong().size(16.));
                 ui.weak(format!("Tick {}", detail.tick));
@@ -1045,20 +1045,21 @@ fn cell_text(ui: &egui::Ui, origin: egui::Pos2, width: f32, text: &str, ink: Col
     }
     let p = ui.painter().with_clip_rect(rect.shrink(2.));
     let font = FontId::monospace(14.);
-    let limit = ((width - 13.) / 8.5) as usize;
-    let truncated = text.chars().count() > limit;
+    // Measure the real glyphs. An estimated character count can cut off the
+    // final digit even when the complete number fits the reserved column.
+    let galley = p.layout_no_wrap(text.to_owned(), font.clone(), ink);
+    let available = width - 13.;
+    let truncated = galley.size().x > available;
     let visible = if truncated {
-        format!("{}…", text.chars().take(limit - 1).collect::<String>())
+        let glyph = p.layout_no_wrap("0".into(), font.clone(), ink).size().x;
+        let limit = (available / glyph).floor() as usize;
+        let prefix = text.chars().take(limit.saturating_sub(1)).collect::<String>();
+        p.layout_no_wrap(format!("{prefix}…"), font, ink)
     } else {
-        text.to_owned()
+        galley
     };
-    p.text(
-        rect.left_center() + Vec2::new(8., 0.),
-        Align2::LEFT_CENTER,
-        visible,
-        font,
-        ink,
-    );
+    let pos = rect.left_center() + Vec2::new(8., -visible.size().y / 2.);
+    p.galley(pos, visible, ink);
     if truncated
         && ui.rect_contains_pointer(rect)
         && ui.ctx().pointer_hover_pos().is_some_and(|p| p.x >= left)
