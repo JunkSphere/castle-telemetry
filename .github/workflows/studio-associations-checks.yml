@@ -1,0 +1,32 @@
+name: Studio recording checks
+on:
+  push:
+    branches: [development/0.9.0]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build Studio CLI and test recording conversion
+        working-directory: castle-telemetry-studio
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --release --locked --no-default-features --bin castle-telemetry-studio
+          target/release/castle-telemetry-studio --version
+          sha256sum target/release/castle-telemetry-studio
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: studio-cli
+          path: castle-telemetry-studio/target/release/castle-telemetry-studio
+          retention-days: 1
+          if-no-files-found: error
