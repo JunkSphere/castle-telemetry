@@ -206,7 +206,7 @@ pub(crate) fn open_for_load(path: &Path, load: &crate::container::LoadControl) -
     for entry in fs::read_dir(parent)? {
         load.check()?;
         let p = entry?.path();
-        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("cctpart") {
+        if !p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cctpart")) || !p.is_file() {
             continue;
         }
         if let Ok(part) = read_header(&p)
@@ -280,5 +280,28 @@ pub fn join(part: &Path, output: &Path) -> Result<()> {
         let _ = fs::remove_file(output);
     }
     result?;
+    Ok(())
+}
+
+#[test]
+fn opening_any_mixed_case_part_finds_the_whole_recording() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let log = tmp.path().join("sample.cctlog");
+    let folder = tmp.path().join("Parties enregistrées");
+    let mut writer = crate::container::Writer::new(Vec::new())?;
+    writer.frame(1, b"{\"event\":\"session\"}\n")?;
+    let bytes = writer.finish()?;
+    fs::write(&log, &bytes)?;
+    let files = split(&log, &folder, HEADER + (bytes.len() as u64).div_ceil(2))?;
+    let first = folder.join("録画 1 (1).CCTPART");
+    let second = folder.join("録画 2 (1).cCtPaRt");
+    fs::rename(&files[0], &first)?;
+    fs::rename(&files[1], &second)?;
+    fs::copy(&first, folder.join("ignored.cctpart.bak"))?;
+    for path in [first, second] {
+        let mut restored = Vec::new();
+        open_source(&path)?.read_to_end(&mut restored)?;
+        assert_eq!(restored, bytes);
+    }
     Ok(())
 }

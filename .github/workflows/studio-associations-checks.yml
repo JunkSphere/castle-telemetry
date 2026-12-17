@@ -1,32 +1,116 @@
-name: Studio recording checks
+name: Studio file associations
 on:
   push:
     branches: [development/0.9.0]
 permissions:
   contents: read
 jobs:
-  cli:
+  parts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Build Studio CLI and test recording conversion
+      - name: Check mixed-case parts and demo conversion
         working-directory: castle-telemetry-studio
         env:
           RUSTUP_TOOLCHAIN: 1.100.1
-          CARGO_PROFILE_RELEASE_LTO: 'false'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo build --release --locked --no-default-features --bin castle-telemetry-studio
-          target/release/castle-telemetry-studio --version
-          sha256sum target/release/castle-telemetry-studio
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          cargo test --locked --no-default-features --lib -- parts:: demo::tests
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          name: studio-cli
-          path: castle-telemetry-studio/target/release/castle-telemetry-studio
-          retention-days: 1
-          if-no-files-found: error
+          persist-credentials: false
+      - name: Verify Setup registration and shell delivery using a test executable
+        shell: python
+        run: |
+          import os, subprocess, sys, shutil, time, winreg
+          from pathlib import Path
+          root = Path.cwd()
+          sys.path.insert(0, str(root/'build-dependencies'))
+          import build_installer as b
+          test = Path(os.environ['RUNNER_TEMP']) / 'Windows shell test'
+          payload = test/'payload'
+          for name in ('plugins','resource_packs','cc-plugins'):
+              (payload/name).mkdir(parents=True)
+          for name in ('README.txt','dinput8.dll'):
+              shutil.copyfile(root/'build-dependencies'/'cc-plugins'/name, payload/'cc-plugins'/name)
+          shutil.copyfile(root/'castle-telemetry/castle-telemetry.ini',payload/'castle-telemetry.ini')
+          b.language_file(payload)
+          b.previous_plugins('0.9.0',payload/'legacy-plugins.txt')
+          (payload/'NOTICES.txt').write_text('test')
+          (payload/'resource_packs/test.cctpack').write_text('test')
+          fixture = test/'ShellCheck.cs'
+          fixture.write_text('''using System;
+          using System.IO;
+          static class Program {
+              static int Main(string[] args) {
+                  if (args.Length > 0 && args[0] == "configure-install") return 0;
+                  if (args.Length != 1 || !File.Exists(args[0])) return 1;
+                  File.WriteAllText(args[0]+".opened", args[0]);
+                  return 0;
+              }
+          }''')
+          cc = Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          subprocess.run([cc,'/target:winexe','/out:'+str(test/'ShellCheck.exe'),fixture],check=True)
+          def compile_setup(v):
+              for path in [f'castle-telemetry-studio-v{v}.exe',f'plugins/castle-telemetry-art-v{v}.exe',f'plugins/castle-telemetry-v{v}.dll']:
+                  shutil.copyfile(test/'ShellCheck.exe',payload/path)
+              subprocess.run([b.compiler(),f'/DAppVersion={v}',f'/DPayloadDir={payload}',f'/O{test}',f'/Ftest-{v}',root/'installer/setup.iss'],check=True)
+              return test/f'test-{v}.exe'
+          def read(key,name=''):
+              try:
+                  with winreg.OpenKey(winreg.HKEY_CURRENT_USER,key) as k:
+                      return winreg.QueryValueEx(k,name)[0]
+              except FileNotFoundError:
+                  return None
+          def set_default(ext,prog):
+              with winreg.CreateKey(winreg.HKEY_CURRENT_USER,'Software\\Classes\\'+ext) as k:
+                  winreg.SetValueEx(k,'',0,winreg.REG_SZ,prog)
+          def launch(ext):
+              f = test / ('recording with spaces - é 録画 '+ext)
+              f.write_bytes(b'test')
+              opened=Path(str(f)+'.opened')
+              opened.unlink(missing_ok=True)
+              os.startfile(f)
+              for _ in range(100):
+                  if opened.exists() and opened.read_text(encoding='utf-8-sig')==str(f): return
+                  time.sleep(0.1)
+              raise AssertionError(ext+' did not open using the registered command')
+          setup = compile_setup('0.9.0')
+          b.smoke_test('0.9.0',setup,payload)
+          quiet = ['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART']
+          app = test/'Application with spaces'
+          args = [*quiet, '/LANG=enGB', f'/DIR={app}',f'/CTRecordings={test}/logs'.replace('/logs','\\logs'),f'/CTCache={test}\\cache', f'/CTPacks={test}\\packs']
+          def install(exe,*extra):
+              subprocess.run([exe,*args,*extra],check=True,timeout=120)
+          def uninstall():
+              subprocess.run([app/'unins000.exe',*quiet],check=True,timeout=120)
+          def handler(kind):
+              return read('Software\\Classes\\CastleTelemetryStudio.'+kind+r'\shell\open\command')
+          install(setup,'/TASKS=!associations')
+          assert handler('Log') is None
+          install(setup,'/CTRepair')
+          assert handler('Log') is None
+          uninstall()
+          print('Verified opt-out and opt-out repair')
+          install(setup)
+          for ext in ('.cctlog','.cctdemo','.cctpart'):
+              launch(ext)
+          print('Shell opened all three Unicode paths with the expected single argument')
+          set_default('.cctpart','Unrelated.Application')
+          upgrade = compile_setup('0.9.1')
+          install(upgrade)
+          for kind in ('Log','Demo','Part'):
+              assert 'v0.9.1.exe' in handler(kind), handler(kind)
+          assert read(r'Software\Classes\.cctpart')=='Unrelated.Application'
+          launch('.cctlog')
+          uninstall()
+          assert read(r'Software\Classes\.cctpart')=='Unrelated.Application'
+          assert handler('Log') is None and handler('Demo') is None and handler('Part') is None
+          print('Verified version transition, existing handler and uninstall')

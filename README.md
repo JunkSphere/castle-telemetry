@@ -22,9 +22,11 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 1. Close Castle Crashers, Studio and the artwork helper. Run `castle-telemetry-setup.exe` from the [release](https://github.com/JunkSphere/castle-telemetry/releases). You can watch existing recordings without installing the game.
 2. Choose British or American English, Spanish, Portuguese, French, German, Russian or Simplified Chinese. Studio starts in the same language. Change it later in **Settings → Appearance → Language**. **Default** restores the installation language. Code, filenames and recorded values keep their original spelling.
-3. Review the Studio folder, shortcuts, update checks and playback choices. Setup adds Studio to Windows Search by default. The desktop shortcut and both startup update checks are optional.
+3. Review the Studio folder, shortcuts, update checks and playback choices. Setup adds Studio to Windows Search and offers to open Castle Telemetry recordings by default. The desktop shortcut and both startup update checks are optional.
 4. To record games, select **Install the recorder and helper for Castle Crashers** and choose the folder containing `castle.exe`. Keep the loader option selected if you need `dinput8.dll`. Setup leaves an existing loader in place. Keep the default log settings for a Verification or choose **Demo** for smaller playback recordings.
 5. Review the recording, resource pack and artwork cache folders. Choose **Install**. After playing, exit the game normally and use **Open recording** in Studio to select your `.cctlog` or `.cctdemo`. Studio can stay closed while you play.
+
+**Opening recordings from Windows** — Leave **Open Castle Telemetry recordings in Studio by default** selected. Double-click a log (`.cctlog`), Demo (`.cctdemo`) or any split part (`.cctpart`). Keep all parts together. Setup keeps your choice through updates and repairs. If Windows already opens a recording in another app, select **Choose Studio in Windows Default apps** on the last setup screen, or open **Settings → Apps → Default apps** and choose Castle Telemetry Studio for that extension.
 
 **Moving from 0.8** resets all Studio preferences, including shortcuts, colours and folder choices. Installing the recorder also resets its INI. Save a copy of any settings you want to refer to later. Setup leaves recordings, custom packs and existing cached artwork where they are. Choose their existing folders to reuse them.
 
