@@ -1,0 +1,137 @@
+name: Publish Castle Telemetry 0.8.2
+on:
+  push:
+    branches: [development/0.8.2]
+    paths: ['.github/workflows/studio-development-checks.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  TARGET: '4e6f60159f8bad98a1ecf59663fe82cd61728ea2'
+  RELEASE_RUN: '50060700609'
+jobs:
+  verify:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/development/0.8.2'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      zip: ${{ steps.checks.outputs.zip }}
+      index: ${{ steps.checks.outputs.index }}
+      notes: ${{ steps.checks.outputs.notes }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: '4e6f60159f8bad98a1ecf59663fe82cd61728ea2'
+      - name: Fetch the exact Windows release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-build
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: 50060700609
+      - name: Verify checksums, index and packs, then run the packaged Studio on Windows
+        id: checks
+        shell: python
+        run: |
+          import hashlib, json, os, subprocess, sys, zipfile
+          from pathlib import Path
+          def digest(p):
+              with p.open('rb') as f:
+                  return hashlib.file_digest(f, 'sha256').hexdigest()
+          d = Path('dist')
+          archive = d / 'castle-telemetry-windows.zip'
+          index = d / 'castle-telemetry-update.json'
+          notes = d / 'RELEASE_NOTES.md'
+          pins = {line.split()[1]:line.split()[0] for line in (d/'SHA256SUMS').read_text().splitlines()}
+          for f in (archive, index, notes):
+              assert digest(f) == pins[f.name], f.name
+          assert pins[archive.name] == '3ba4b70cf82e75b16ee9492ac17698550064fbfa6dc838616ef78fd066e14b29'
+          assert pins[index.name] == '55bdd183518e333d1267bdcbfed626b821f7a85f60842b85624491d9b4406e58'
+          assert pins[notes.name] == '076c4a6c3cbc89c0a8fc97ad87aa3e06c054c72914661f41c55100e3ba2025a6'
+          data = json.loads(index.read_bytes())
+          assert data['schema'] == 1 and data['version'] == '0.8.2'
+          assert data['zip_sha256'] == pins[archive.name] and data['zip_size'] == archive.stat().st_size
+          packs = json.loads(Path('build-dependencies/packs.json').read_bytes())
+          assert len(packs) == 18 and len(data['files']) == 22
+          assert packs == {row['name']:row['sha256'] for row in data['files'] if row['kind']=='pack'}
+          assert all(row['name'] != 'dinput8.dll' for row in data['files'])
+          fresh = d / 'regenerate'
+          fresh.mkdir()
+          os.link(archive, fresh/archive.name)
+          subprocess.run([sys.executable, 'build-dependencies/update_index.py', fresh/archive.name, '0.8.2'], check=True)
+          assert (fresh/index.name).read_text(encoding='utf-8') == index.read_text(encoding='utf-8')
+          with zipfile.ZipFile(archive) as z:
+              assert len(z.namelist()) == 24
+              print('Compressed resource pack bytes', sum(e.compress_size for e in z.infolist() if e.filename.startswith('resource_packs/')))
+              print('Studio EXE bytes compressed', z.getinfo('castle-telemetry-studio-v0.8.2.exe').compress_size)
+              assert z.read('cc-plugins/dinput8.dll') == Path('build-dependencies/cc-plugins/dinput8.dll').read_bytes()
+              exe = Path(z.extract('castle-telemetry-studio-v0.8.2.exe', d)).resolve()
+          print('Verified 18 pinned packs, Studio, DLL, helper, notices, optional loader and all updater ranges.')
+          def run(*args):
+              result = subprocess.run(args, check=True, capture_output=True, timeout=60)
+              return result.stdout
+          version = run(exe, '--version').decode().strip()
+          assert '0.8.2' in version, version
+          raw, log = d/'sample.jsonl', d/'sample.cctlog'
+          run(sys.executable, 'castle-telemetry-studio/tools/make_demo.py', raw)
+          run(exe, 'convert', raw, '-o', log)
+          summary = json.loads(run(exe, 'inspect', log))
+          assert summary['ticks'] > 0 and summary['capture_stopped']
+          print(version, 'converted and reopened', summary['ticks'], 'synthetic ticks')
+          print('ZIP SHA-256', pins[archive.name])
+          print('Index SHA-256', pins[index.name])
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              for k, f in [('zip', archive),('index', index),('notes', notes)]:
+                  print(k + '=' + pins[f.name], file=out)
+
+  publish:
+    needs: verify
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/development/0.8.2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: write
+    env:
+      ZIP_HASH: ${{ needs.verify.outputs.zip }}
+      JSON_HASH: ${{ needs.verify.outputs.index }}
+      NOTES_HASH: ${{ needs.verify.outputs.notes }}
+    steps:
+      - name: Promote only the matching v0.8.2 release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$TARGET"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = 'v0.8.1'
+          gh api "$repo/actions/runs/$RELEASE_RUN" | jq -e --arg sha "$TARGET" '
+            .conclusion=="success" and .head_sha==$sha and .head_branch=="main" and .name=="Windows release"'
+          gh api --paginate "$repo/tags?per_page=100" --jq '.[].name' > tags.txt
+          if grep -Fxq v0.8.2 tags.txt; then exit 1; fi
+          id=$(gh api "$repo/releases?per_page=100" --jq '.[] | select(.tag_name=="v0.8.2" and .draft==true) | .id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          test "$id" = '486412863'
+          gh api "$repo/releases/$id" > draft.json
+          jq -e --arg sha "$TARGET" --arg zip "sha256:$ZIP_HASH" --arg index "sha256:$JSON_HASH" '
+            .tag_name=="v0.8.2" and .draft and (.prerelease|not) and .target_commitish==$sha and
+            .name=="Castle Telemetry 0.8.2" and (.assets|length)==2 and (.assets|all(.state=="uploaded")) and
+            (.assets|any(.name=="castle-telemetry-windows.zip" and .digest==$zip)) and
+            (.assets|any(.name=="castle-telemetry-update.json" and .digest==$index))' draft.json
+          python3 - <<'PY'
+          import hashlib, json, os
+          body = json.load(open('draft.json'))['body'].replace('\r\n','\n').rstrip()+'\n'
+          assert hashlib.sha256(body.encode()).hexdigest() == os.environ['NOTES_HASH']
+          PY
+          gh api --method PATCH "$repo/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq '{id,tag_name,html_url,draft,prerelease}'
+          test "$(gh api "$repo/releases/latest" --jq .id)" = "$id"
+          test "$(gh api "$repo/git/ref/tags/v0.8.2" --jq .object.sha)" = "$TARGET"
+      - name: Check public updater and ZIP downloads without credentials
+        run: |
+          set -euo pipefail
+          url='https://github.com/JunkSphere/castle-telemetry/releases/download/v0.8.2'
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --proto '=https' "$url/castle-telemetry-update.json" -o published.json
+          echo "$JSON_HASH  published.json" | sha256sum -c -
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --proto '=https' --range 0-3 "$url/castle-telemetry-windows.zip" -o header
+          test "$(head -c4 header | od -An -tx1 | tr -d ' ')" = 504b0304
