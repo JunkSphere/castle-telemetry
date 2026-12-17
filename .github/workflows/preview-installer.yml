@@ -45,7 +45,9 @@ jobs:
           script = original.read_text(encoding='utf8')
           # A separate, non-installing Inno fixture draws only its own notebook
           # pages to memory and exits during initialization, before installation.
-          script = script.replace('procedure InitializeWizard;', """procedure DrawPage(Page: TWizardPage; Name: String);
+          script = script.replace('procedure InitializeWizard;', """function BitBlt(Dest: HDC; X, Y, W, H: Integer; Source: HDC; SX, SY: Integer; Op: Cardinal): Boolean;
+            external 'BitBlt@gdi32.dll stdcall';
+          procedure DrawPage(Page: TWizardPage; Name: String);
           var Img, Item: TBitmap; I: Integer; C: TWinControl;
           begin
             Img := TBitmap.Create;
@@ -59,7 +61,7 @@ jobs:
                   Item.Width := C.Width;
                   Item.Height := C.Height;
                   SendMessage(C.Handle, $0317, Item.Canvas.Handle, 12);
-                  Img.Canvas.Draw(C.Left, C.Top, Item);
+                  BitBlt(Img.Canvas.Handle, C.Left, C.Top, C.Width, C.Height, Item.Canvas.Handle, 0, 0, $00CC0020);
                   Log(Format('Layout %s control %d: top %d, height %d, page %d', [Name, I, C.Top, C.Height, Img.Height]));
                   if C.Top + C.Height > Img.Height then RaiseException(Name + ' overflow');
                 finally
@@ -86,7 +88,7 @@ jobs:
           dest.mkdir()
           subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
                           f'/O{dest}', preview], check=True)
-          for lang in ['enGB', 'de', 'ru']:
+          for lang in ['enGB','enUS','es','pt','fr','de','ru','zhCN','it','ja','ko','zhTW','ptBR','es419']:
               subprocess.run([dest / b.SETUP, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/LANG='+lang, '/NORESTART'], timeout=30)
               if len(list(dest.glob(lang+'-*.bmp'))) != 5:
                   raise Exception("No preview pages in " + lang)

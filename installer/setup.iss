@@ -44,11 +44,27 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "zhCN"; MessagesFile: "{#PayloadDir}\ChineseSimplified.isl"
 
+Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
+Name: "ja"; MessagesFile: "{#PayloadDir}\Japanese.isl"
+Name: "ko"; MessagesFile: "{#PayloadDir}\Korean.isl"
+Name: "zhTW"; MessagesFile: "{#PayloadDir}\ChineseTraditional.isl"
+Name: "ptBR"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+Name: "es419"; MessagesFile: "compiler:Languages\Spanish.isl"
+
 [LangOptions]
 enGB.LanguageName=English (United Kingdom)
 enGB.LanguageID=$0809
 enUS.LanguageName=English (United States)
 enUS.LanguageID=$0409
+es.LanguageName=Español (España)
+es419.LanguageName=Español (Latinoamérica)
+es419.LanguageID=$580A
+pt.LanguageName=Português (Portugal)
+ptBR.LanguageName=Português (Brasil)
+zhCN.LanguageName=简体中文 (Chinese, Simplified)
+zhTW.LanguageName=繁體中文 (Chinese, Traditional)
+ja.LanguageName=日本語 (Japanese)
+ko.LanguageName=한국어 (Korean)
 
 [CustomMessages]
 #include "messages.isi"
@@ -239,6 +255,9 @@ begin
   if Result = 'enGB' then Result := 'en-GB';
   if Result = 'enUS' then Result := 'en-US';
   if Result = 'zhCN' then Result := 'zh-CN';
+  if Result = 'zhTW' then Result := 'zh-TW';
+  if Result = 'ptBR' then Result := 'pt-BR';
+  if Result = 'es419' then Result := 'es-419';
 end;
 
 function Setting(Key, Def: String): String;
