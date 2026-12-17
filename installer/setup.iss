@@ -60,11 +60,11 @@ Name: "associations"; Description: "{cm:AssociateFiles}"; GroupDescription: "{cm
 Name: "checkstudio"; Description: "{cm:CheckStudio}"; GroupDescription: "{cm:Opening}"; Flags: unchecked
 Name: "reopen"; Description: "{cm:Reopen}"; GroupDescription: "{cm:Opening}"
 Name: "cachedart"; Description: "{cm:CachedArt}"; GroupDescription: "{cm:Opening}"
-Name: "recorder"; Description: "{cm:Record}"; GroupDescription: "{cm:Game}"; Flags: unchecked
-Name: "recorder\loader"; Description: "{cm:Loader}"
-Name: "recorder\check"; Description: "{cm:CheckGame}"; Flags: unchecked
-Name: "recorder\cache"; Description: "{cm:CacheExit}"; Flags: unchecked
-Name: "recorder\updates"; Description: "{cm:UpdatePlugins}"
+Name: "recorder"; Description: "{cm:Record}"; GroupDescription: "{cm:Game}"; Flags: unchecked checkablealone
+Name: "recorder\loader"; Description: "{cm:Loader}"; Flags: unchecked
+Name: "recorder\check"; Description: "{cm:CheckGame}"; Flags: unchecked dontinheritcheck
+Name: "recorder\cache"; Description: "{cm:CacheExit}"; Flags: unchecked dontinheritcheck
+Name: "recorder\updates"; Description: "{cm:UpdatePlugins}"; Flags: unchecked
 
 [Dirs]
 Name: "{code:Folder|logs}"; Flags: uninsneveruninstall
