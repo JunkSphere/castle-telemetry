@@ -81,13 +81,20 @@ def stage(version, assets, payload):
 
 
 def language_file(payload):
-    # This translation from Inno Setup is not yet in all Windows compiler bundles.
-    source = "https://raw.githubusercontent.com/jrsoftware/issrc/dc47b555e51186bc4652ca88bbba6dfc04435b43/Files/Languages/ChineseSimplified.isl"
-    with urllib.request.urlopen(source, timeout=60) as response:
-        data = response.read(128 * 1024)
-    if hashlib.sha256(data).hexdigest() != "e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d":
-        raise ValueError("Unexpected Inno Setup translation")
-    (payload / "ChineseSimplified.isl").write_bytes(data)
+    # These official translations are missing in some Windows compiler bundles.
+    source = "https://raw.githubusercontent.com/jrsoftware/issrc/dc47b555e51186bc4652ca88bbba6dfc04435b43/Files/Languages/"
+    pins = {
+        "ChineseSimplified.isl": "e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d",
+        "ChineseTraditional.isl": "031684fc769259291fd563338b5abe20b7753c88ab5a2976b83a80788deb8455",
+        "Japanese.isl": "4b5b3343eaf1a04c768979e92648e9080b2d0888f187c7a4300cc7ac89b2fc22",
+        "Korean.isl": "53bc596325fa967cfc9321a3e95fdcabe209735e2c9d88f05325dad313ebb5cb",
+    }
+    for name, expected in pins.items():
+        with urllib.request.urlopen(source + name, timeout=60) as response:
+            data = response.read(128 * 1024)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Unexpected Inno Setup translation for {name}")
+        (payload / name).write_bytes(data)
 
 
 def previous_plugins(version, output, history=None):
