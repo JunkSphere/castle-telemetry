@@ -278,16 +278,17 @@ impl App {
             self.held = None;
             let (first, last) = (tick(s.lo), tick(s.hi));
             let prefix = if demo { "demo" } else { "selection" };
-            let name = format!("{prefix}-c{}-{first}-{last}.cctlog", self.context);
+            let ext = if demo { castle_telemetry_studio::demo::EXTENSION } else { info.recording_extension() };
+            let name = format!("{prefix}-c{}-{first}-{last}.{ext}", self.context);
             let title = if demo { "Save a Demo recording" } else { "Save selection as a new recording" };
             if let Some(mut path) = rfd::FileDialog::new()
                 .set_title(crate::gui::i18n::tr(title))
                 .set_file_name(name)
-                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
+                .add_filter(crate::gui::i18n::tr("Telemetry"), &[ext])
                 .save_file()
             {
                 if path.extension().is_none() {
-                    path.set_extension("cctlog");
+                    path.set_extension(ext);
                 }
                 if demo {
                     self.work(Work::Demo(path, Some((self.context, first, last))));

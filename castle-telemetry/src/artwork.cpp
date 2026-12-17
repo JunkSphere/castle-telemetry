@@ -159,7 +159,11 @@ void check_updates_at_start(const std::wstring& plugins,const std::wstring& host
 }
 void cache_art_on_exit(const std::wstring& plugins,const std::wstring& host,const std::wstring& log) {
     if(folded(host)!=L"castle.exe"||!studio_preference(L"cache-art-on-exit.json"))return;
-    if(!local_path(log)||log.size()<7||log.compare(log.size()-7,7,L".cctlog")!=0)return;
+    if(!local_path(log))return;
+    const auto ext=log.find_last_of(L'.');
+    if(ext==std::wstring::npos)return;
+    const auto suffix=log.substr(ext);
+    if(suffix!=L".cctlog"&&suffix!=L".cctdemo")return;
     const DWORD attr=GetFileAttributesW(log.c_str());
     if(attr==INVALID_FILE_ATTRIBUTES||(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return;
     launch_helper(plugins,L"--cache-on-exit \""+log+L"\"");

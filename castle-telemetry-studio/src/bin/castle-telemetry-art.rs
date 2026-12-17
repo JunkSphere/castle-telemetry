@@ -1,7 +1,7 @@
 //! Manual artwork copies, optional exit caching and game startup updates.
 //! Startup never accepts paths or process IDs from command-line arguments.
 #![cfg_attr(windows, windows_subsystem = "windows")]
-use castle_telemetry_studio::{artwork, update};
+use castle_telemetry_studio::{artwork, demo, update};
 use std::{
     env, ffi::OsString, fs::File, io::Read,
     path::{Component, Path, PathBuf}, process::ExitCode,
@@ -37,9 +37,14 @@ const HELPER: &str = concat!("castle-telemetry-art-v", env!("CARGO_PKG_VERSION")
 // Only the recorder's original filename. Do not accept art copies, split
 // parts, user-supplied extensions, alternate streams or renamed files.
 fn recording_name(name: &str) -> bool {
-    let Some(stem) = name.strip_prefix("telemetry-").and_then(|s| s.strip_suffix(".cctlog")) else {
+    let Some((stem, extension)) = name.strip_prefix("telemetry-").and_then(|s| s.rsplit_once('.')) else {
         return false;
     };
+    // The recorder always writes these exact lowercase suffixes. Keep the
+    // exit helper stricter than the manual Studio file picker.
+    if !matches!(extension, "cctlog" | demo::EXTENSION) {
+        return false;
+    }
     let mut fields = stem.split('-');
     let (Some(time), Some(pid), Some(counter), None) =
         (fields.next(), fields.next(), fields.next(), fields.next()) else { return false };
@@ -283,6 +288,7 @@ mod tests {
     }
 
     const LOG: &str = "telemetry-20261216T094813-18160-861542207556.cctlog";
+    const DEMO: &str = "telemetry-20261216T094813-18160-861542207556.cctdemo";
 
     #[test]
     fn exit_command_only_accepts_one_absolute_original_recording() {
@@ -290,8 +296,12 @@ mod tests {
         let parse = |args: &[&str]| command(args.iter().map(OsString::from));
         let p = path.to_str().unwrap();
         assert_eq!(parse(&["--cache-on-exit", p]), Some(Command::CacheOnExit(path.clone())));
+        let demo = path.with_file_name(DEMO);
+        assert_eq!(parse(&["--cache-on-exit", demo.to_str().unwrap()]),
+            Some(Command::CacheOnExit(demo.clone())));
         for args in [
             &["--cache-on-exit"][..],
+            &["--cache-on-exit", DEMO],
             &["--cache-on-exit", ""],
             &["--cache-on-exit", LOG],
             &["--cache-on-exit", p, "--finish"],
@@ -301,6 +311,11 @@ mod tests {
         }
         for bad in [
             "telemetry-20261216T094813-18160-861542207556-art.cctlog",
+            "telemetry-20261216T094813-18160-861542207556-art.cctdemo",
+            "telemetry-20261216T094813-18160-861542207556.cctdemo:alt",
+            "telemetry-20261216T094813-18160-861542207556.cctlog.cctdemo",
+            "telemetry-20261216T094813-18160-861542207556.cctdemo.cctlog",
+            "telemetry-20261216T094813-0-99.cctdemo",
             "telemetry-20261216T094813-18160-861542207556.cctpart",
             "telemetry-20261216T094813-18160-861542207556.cctlog:alt",
             "telemetry-20261216T094813-0-99.cctlog",
@@ -367,10 +382,17 @@ mod tests {
         let helper = home.join(HELPER);
         fs::write(&helper, b"helper").unwrap();
         fs::write(game.join("castle.exe"), b"game").unwrap();
-        for path in [normal.join(LOG), custom.join(LOG)] {
-            fs::write(path, b"recording").unwrap();
+        for dir in [&normal, &custom] {
+            for name in [LOG, DEMO] {
+                fs::write(dir.join(name), b"recording").unwrap();
+            }
         }
-        let accepts = |dir: &Path| exit_log_at(&helper, &dir.join(LOG), Some(&marker)).is_some();
+        let accepts = |dir: &Path| {
+            let accepted = |name: &str| exit_log_at(&helper, &dir.join(name), Some(&marker)).is_some();
+            let log = accepted(LOG);
+            assert_eq!(log, accepted(DEMO));
+            log
+        };
         assert!(accepts(&normal) && !accepts(&custom));
         let setting = format!("{}\r\n{}\r\n", plugins.display(), custom.display());
         fs::write(&marker, &setting).unwrap();

@@ -81,6 +81,7 @@ impl App {
         if let Some(bind) = self.settings.ui.bindings.get(cmd) {
             button = button.shortcut_text(bind)
         }
+        let full_demo = cmd == "save-demo";
         let hint = if cmd == "compact" && let Some(info) = self.info.as_ref().filter(|i| i.demo()) {
             if info.artwork_bytes == 0 {
                 "This Demo already uses resource packs for artwork."
@@ -88,9 +89,13 @@ impl App {
                 "Replace embedded artwork with verified pack references in a new copy. Recipients need the same packs."
             }
         } else { hint };
+        let hint = crate::gui::i18n::tr(hint);
+        let hint = if full_demo {
+            format!("{hint}\n{}", crate::gui::i18n::tr("This Demo keeps the recorded range. Use Export selection first to trim it to fewer ticks."))
+        } else { hint.to_owned() };
         let row = ui.add_enabled(ok, button)
-            .on_hover_text(crate::gui::i18n::tr(hint))
-            .on_disabled_hover_text(crate::gui::i18n::tr(hint));
+            .on_hover_text(hint.as_str())
+            .on_disabled_hover_text(hint.as_str());
         if nav.activate(ui, &row, false) {
             ui.close();
             true
@@ -131,17 +136,18 @@ impl App {
             _ => {
                 if let Some(info) = self.info.as_ref() {
                     let path = info.path.clone();
+                    let ext = info.recording_extension();
                     match cmd {
                         "split" => self.start_split(path),
                         "save-demo" if info.closed && !info.ticks.is_empty() && !info.demo() => {
-                            let name = format!("{}-demo.cctlog", path.file_stem().unwrap_or_default().to_string_lossy());
+                            let name = format!("{}.cctdemo", path.file_stem().unwrap_or_default().to_string_lossy());
                             if let Some(mut out) = rfd::FileDialog::new()
                                 .set_title(crate::gui::i18n::tr("Save a Demo recording"))
                                 .set_file_name(name)
-                                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
+                                .add_filter(crate::gui::i18n::tr("Demo"), &[castle_telemetry_studio::demo::EXTENSION])
                                 .save_file()
                             {
-                                if out.extension().is_none() { out.set_extension("cctlog"); }
+                                if out.extension().is_none() { out.set_extension(castle_telemetry_studio::demo::EXTENSION); }
                                 self.playing = false;
                                 self.held = None;
                                 self.work(Work::Demo(out, None))
@@ -150,13 +156,13 @@ impl App {
                         "compact" if info.can_compact() =>
                         {
                             let name = format!(
-                                "{}-compact.cctlog",
+                                "{}-compact.{ext}",
                                 path.file_stem().unwrap_or_default().to_string_lossy()
                             );
                             if let Some(out) = rfd::FileDialog::new()
                                 .set_title(crate::gui::i18n::tr("Save a compact recording"))
                                 .set_file_name(name)
-                                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
+                                .add_filter(crate::gui::i18n::tr("Telemetry"), &[ext])
                                 .save_file()
                             {
                                 self.work(Work::Compact(path, out))
@@ -169,8 +175,8 @@ impl App {
                                 .pick_files()
                                 && let Some(out) = rfd::FileDialog::new()
                                     .set_title(crate::gui::i18n::tr("Save recording with embedded artwork"))
-                                    .set_file_name("session-with-art.cctlog")
-                                    .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
+                                    .set_file_name(format!("session-with-art.{ext}"))
+                                    .add_filter(crate::gui::i18n::tr("Telemetry"), &[ext])
                                     .save_file()
                             {
                                 self.work(Work::Bundle(path, manifest, out))
@@ -532,7 +538,7 @@ impl App {
                 self.start_recovery()
             }
             ui.add_space(11.);
-            ui.weak(crate::gui::i18n::tr("Supported files   .cctlog   ·   .cctpart   ·   .jsonl"));
+            ui.weak(crate::gui::i18n::tr("Supported files   .cctlog   ·   .cctdemo   ·   .cctpart   ·   .jsonl"));
         });
     }
     pub(super) fn session_tabs(&mut self, ui: &mut egui::Ui) {

@@ -201,7 +201,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Recordings retain actual spawn and display observations so a scripted change cannot silently change the replay. If the artwork is unavailable you can still open the original gameplay log.
 
-If you have a Demo with embedded artwork, **File → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
+If you have a Demo with embedded artwork, **Export → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
 To inspect spawn order from a source checkout, install Python’s zstandard module with `python -m pip install zstandard`. Then run `python build-dependencies/enemy_spawns.py recording.cctlog s2_level9`. Add `--context 10 --visit 37` to focus on one visit. The report distinguishes a recorded spawn call from an enemy first seen in a snapshot.
 
@@ -211,6 +211,19 @@ To inspect spawn order from a source checkout, install Python’s zstandard modu
 - **Paranoid mode** collects more script detail and can increase file size and slow the game. Check names, private text and script data before sharing.
 
 ## Sharing and recovery
+
+### Make a Demo from an existing run
+
+Open a finished recording and choose **Export → Save as Demo…**. To keep a single fight, choose **Export selection**, move the two handles to the first and last ticks and choose **Save as Demo…** in the selection bar. The endpoints are inclusive. A selection keeps its original tick numbers and the actor state needed at the cut.
+
+Save the copy with a `.cctdemo` extension. Verification recordings use `.cctlog`. Studio keeps the original and leaves it open. The copy uses the Demo field list, drops RNG and intermediate property writes, and reuses matching resource packs. Names and recorded text can still be present. Retain the original for verification. Use **Recover** first if a recording was interrupted.
+
+From a terminal you can add up to seven extra fields. The optional range requires a context and both endpoints.
+
+```powershell
+.\castle-telemetry-studio-v0.9.0.exe save-demo run.cctlog -o run.cctdemo
+.\castle-telemetry-studio-v0.9.0.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
+```
 
 | Goal | What to use |
 | --- | --- |

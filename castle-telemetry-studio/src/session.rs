@@ -805,6 +805,9 @@ impl Info {
         self.metadata.iter().find(|m| m["event"] == "session")
             .is_some_and(|header| header["demo"] == true)
     }
+    pub fn recording_extension(&self) -> &'static str {
+        if self.demo() { crate::demo::EXTENSION } else { "cctlog" }
+    }
     pub fn demo_without_rng(&self) -> bool {
         self.rng_bytes == 0 && self.demo()
     }

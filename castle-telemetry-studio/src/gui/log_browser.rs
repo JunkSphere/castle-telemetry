@@ -1,5 +1,6 @@
 //! Recording picker with explicit, individual review of unsupported files. Both directory reads and estimates stay off the UI thread.
 mod compatibility;
+use castle_telemetry_studio::demo;
 use compatibility::Issue;
 pub(super) use compatibility::Review;
 use super::{egui, list_focus};
@@ -35,6 +36,7 @@ impl Kind {
 struct Entry {
     path: PathBuf,
     kind: Kind,
+    demo: bool,
     date: String,
     modified: Option<SystemTime>,
     size: u64,
@@ -185,11 +187,11 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
                 Kind::Part
             } else if ext.eq_ignore_ascii_case("jsonl") {
                 Kind::Legacy
-            } else if !ext.eq_ignore_ascii_case("cctlog") {
+            } else if !demo::is_recording(&path) {
                 continue;
             } else if named(&location, "with-artwork")
                 || named(&location, "ready")
-                || lower.strip_suffix(".cctlog").and_then(artwork_stem).is_some()
+                || lower.rsplit_once('.').and_then(|(stem, _)| artwork_stem(stem)).is_some()
             {
                 Kind::Art
             } else {
@@ -201,8 +203,9 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
             }
             let modified = meta.modified().ok();
             let date = date(&name, modified);
-            let review = if kind == Kind::Legacy { None } else { Review::detect(&path) };
+            let (demo, review) = if kind == Kind::Legacy { (false, None) } else { Review::inspect(&path) };
             entries.push(Entry {
+                demo,
                 review,
                 path,
                 kind,
@@ -222,25 +225,26 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
             .then(b.modified.cmp(&a.modified))
             .then(a.path.cmp(&b.path))
     });
-    let originals: std::collections::BTreeMap<_, _> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.kind == Kind::Original)
-        .map(|(i, e)| (e.path.clone(), i))
-        .collect();
-    // A similar file name alone is not enough to hide the original.
+    // A demo and a classic recording can share a stem. Prefer a matching
+    // extension, but verify the telemetry bytes before pairing either one.
+    let mut originals = std::collections::BTreeMap::<String, Vec<usize>>::new();
+    for (i, row) in entries.iter().enumerate() {
+        if row.kind == Kind::Original && !row.unavailable()
+            && let Some(stem) = row.path.file_stem().and_then(|s| s.to_str())
+        {
+            originals.entry(stem.to_lowercase()).or_default().push(i);
+        }
+    }
     for i in 0..entries.len() {
         if entries[i].kind != Kind::Art || entries[i].unavailable() {
             continue;
         }
         let p = &entries[i].path;
-        if let Some(stem) = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(artwork_stem)
-            && let Some(&j) = originals.get(&dir.join(format!("{stem}.cctlog")))
-            && !entries[j].unavailable()
-            && super::file_guide::looks_related(&entries[j].path, p).unwrap_or(false)
+        if let Some(name) = p.file_stem().and_then(|s| s.to_str()).map(str::to_lowercase)
+            && let Some(candidates) = artwork_stem(&name).and_then(|s| originals.get(s))
+            && let Some(j) = candidates.iter().copied()
+                .filter(|&j| super::file_guide::looks_related(&entries[j].path, p).unwrap_or(false))
+                .min_by_key(|&j| demo::extension(&entries[j].path) != demo::extension(p))
         {
             entries[i].original = Some(entries[j].path.clone());
             entries[j].paired = true;
@@ -659,6 +663,9 @@ impl Browser {
             let selected=self.matches.get(self.selected).map(|&i|&self.rows[i]);
             if let Some(e)=selected{
                 ui.add(egui::Label::new(e.path.display().to_string()).truncate()).on_hover_text(e.path.display().to_string());
+                if e.demo && !e.unavailable() {
+                    ui.small(crate::gui::i18n::tr("Demo recording · For playback only"));
+                }
                 if let Some(issue) = e.issue() {
                     if issue.unavailable() {
                         ui.colored_label(ui.visuals().warn_fg_color, issue.note());
@@ -718,7 +725,7 @@ impl Browser {
             if browse {
                 choice = picker
                     .set_title(crate::gui::i18n::tr("Open recording"))
-                    .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog", "cctpart", "jsonl"])
+                    .add_filter(crate::gui::i18n::tr("Telemetry"), &[demo::EXTENSION, "cctlog", "cctpart", "jsonl"])
                     .pick_file();
             } else if let Some(p) = picker.set_title(crate::gui::i18n::tr("Choose a recording folder")).pick_folder() {
                 self.launch(Some(p));
@@ -869,6 +876,52 @@ mod tests {
         assert_eq!(artwork_stem("session-part-2"), None);
     }
 
+    fn sample(demo: bool, artwork: bool) -> Vec<u8> {
+        let mut writer = if artwork {
+            container::Writer::with_assets(Vec::new())
+        } else {
+            container::Writer::new(Vec::new())
+        }.unwrap();
+        let session = serde_json::json!({"event": "session", "schema": 1, "demo": demo});
+        if demo {
+            let block = format!("{session}\n{{\"event\":\"tick_end\",\"tick\":1}}\n");
+            writer.demo_frame(block.as_bytes()).unwrap();
+        } else {
+            writer.frame(1, format!("{session}\n").as_bytes()).unwrap();
+        }
+        if artwork { writer.frame(3, b"artwork").unwrap(); }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn demo_header_controls_classification_and_both_extensions_pair_artwork() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let demo = dir.join("run.CcTdEmO");
+        let log = dir.join("run.cctlog");
+        let copy = dir.join("run-art.cctdemo");
+        let legacy_copy = dir.join("run-art-2.CCTLOG");
+        let renamed = dir.join("renamed.cctlog");
+        let other = dir.join("other.cctdemo");
+        fs::write(&demo, sample(true, false)).unwrap();
+        fs::write(&log, sample(false, false)).unwrap();
+        fs::write(&copy, sample(true, true)).unwrap();
+        fs::write(&legacy_copy, sample(true, true)).unwrap();
+        fs::write(&renamed, sample(true, false)).unwrap();
+        fs::write(&other, sample(false, false)).unwrap();
+        fs::write(dir.join("run.cctdemo.tmp"), sample(true, false)).unwrap();
+        let rows = scan(dir).unwrap();
+        assert_eq!(rows.len(), 6);
+        let row = |path: &Path| rows.iter().find(|e| e.path == path).unwrap();
+        assert!(row(&demo).demo && row(&demo).kind == Kind::Original && row(&demo).paired);
+        assert!(!row(&log).demo && !row(&log).paired);
+        assert!(row(&renamed).demo && !row(&other).demo);
+        for path in [copy, legacy_copy] {
+            assert!(row(&path).kind == Kind::Art && row(&path).demo);
+            assert_eq!(row(&path).original.as_ref(), Some(&demo));
+        }
+    }
+
     #[test]
     fn unsupported_filter_separates_readable_legacy_and_interrupted_logs() {
         let temp = tempfile::tempdir().unwrap();
@@ -897,9 +950,9 @@ mod tests {
     fn keyboard_selects_and_opens_the_requested_file() {
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("telemetry-20261116T000000-2.cctlog");
-        let second = temp.path().join("telemetry-20261115T000000-1.cctlog");
+        let second = temp.path().join("telemetry-20261115T000000-1.CCTDEMO");
         fs::write(first, b"a").unwrap();
-        fs::write(&second, b"b").unwrap();
+        fs::write(&second, sample(true, false)).unwrap();
         let mut browser = Browser {
             open: true,
             rows: scan(temp.path()).unwrap(),

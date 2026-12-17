@@ -8,6 +8,27 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{collections::BTreeSet, io::{BufWriter, Write}, path::Path};
 
+pub const EXTENSION: &str = "cctdemo";
+
+/// Filename hints for dialogs. Only the recorded session can identify the mode.
+pub fn extension(path: &Path) -> &'static str {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION)) {
+        EXTENSION
+    } else {
+        "cctlog"
+    }
+}
+
+pub fn is_recording(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cctlog") || ext.eq_ignore_ascii_case(EXTENSION))
+}
+
+fn check_output(path: &Path) -> Result<()> {
+    ensure!(extension(path) == EXTENSION, "Choose a new filename ending in .cctdemo.");
+    ensure!(!path.try_exists()?, "Choose a new filename. Existing files are never replaced.");
+    Ok(())
+}
+
 pub const DEFAULT_PROPERTIES: &str = "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget";
 
 pub struct Report {
@@ -93,7 +114,7 @@ fn folder(path: &Path) -> &Path {
 }
 
 pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl FnMut(&str)) -> Result<Report> {
-    ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
+    check_output(output)?;
     let mut props: BTreeSet<_> = DEFAULT_PROPERTIES.split(',').map(str::to_owned).collect();
     for key in extra {
         let key = key.trim();
@@ -133,7 +154,7 @@ pub fn selection(
     source: &mut crate::session::Session, ctx: u32, first: u64, last: u64,
     output: &Path, extra: &[String], mut progress: impl FnMut(&str),
 ) -> Result<Report> {
-    ensure!(!output.try_exists()?, "Choose a new file for this Demo");
+    check_output(output)?;
     let staging = tempfile::Builder::new().prefix(".cct-range-").tempdir_in(folder(output))?;
     let range = staging.path().join("selected.cctlog");
     // Use Studio's existing cut logic so delta attributes, names, input mappings
@@ -148,6 +169,15 @@ mod tests {
     use crate::session::Session;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn extension_separates_output_types() {
+        assert!(is_recording(Path::new("player.CCTDEMO")));
+        assert_eq!(extension(Path::new("player.CCTDEMO")), "cctdemo");
+        assert!(is_recording(Path::new("player.CCTLOG")));
+        assert!(!is_recording(Path::new("player.cctdemo.exe")));
+        assert!(check_output(Path::new("capture.cctlog")).is_err());
+    }
 
     fn fixture(path: &Path, stopped: bool) -> Result<()> {
         let mut writer = Writer::new(fs::File::create(path)?)?;
@@ -180,8 +210,8 @@ mod tests {
     fn playback_copy_preserves_actor_precision_and_ranges() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("run.cctlog");
-        let out = dir.path().join("demo.cctlog");
-        let clip = dir.path().join("cut.cctlog");
+        let out = dir.path().join("demo.cctdemo");
+        let clip = dir.path().join("cut.cctdemo");
         fixture(&src, true)?;
         let original = fs::read(&src)?;
         let report = copy(&src, &out, &["agility".into()], |_| {})?;
@@ -221,7 +251,7 @@ mod tests {
     fn incomplete_source_never_publishes_a_partial_demo() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("run.cctlog");
-        let out = dir.path().join("demo.cctlog");
+        let out = dir.path().join("demo.cctdemo");
         fixture(&src,false)?;
         assert!(copy(&src,&out,&[], |_| {}).is_err());
         assert!(!out.exists());

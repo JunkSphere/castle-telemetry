@@ -61,14 +61,20 @@ pub(super) fn session(meta: &serde_json::Value) -> Option<Issue> {
     None
 }
 
-fn preview(f: &mut File) -> Option<Issue> {
+#[derive(Default)]
+struct Preview {
+    demo: bool,
+    issue: Option<Issue>,
+}
+
+fn preview(f: &mut File) -> Option<Preview> {
     let mut header = [0u8; 16];
     f.rewind().ok()?;
     f.read_exact(&mut header).ok()?;
     let version = u32le(&header, 8);
     if &header[..7] == b"CCTPART" && header[7].is_ascii_digit() {
         if header[7] != b'1' && version == u32::from(header[7] - b'0') {
-            return Some(Issue::Parts);
+            return Some(Preview { demo: false, issue: Some(Issue::Parts) });
         }
         return None;
     }
@@ -79,10 +85,10 @@ fn preview(f: &mut File) -> Option<Issue> {
         return None;
     }
     if !matches!(version, 1 | 2) {
-        return Some(Issue::Format);
+        return Some(Preview { demo: false, issue: Some(Issue::Format) });
     }
-    // Recorder sessions start with a separate, flushed JSON frame. Reuse
-    // the regular decoder and its CRC check without scanning the entire log.
+    // Live captures flush the header separately. Converted Demos may put
+    // several records in the first frame. Decode that frame only, with CRC.
     let mut frame = [0u8; 32];
     f.read_exact(&mut frame).ok()?;
     let stored = u32le(&frame, 12) as usize;
@@ -94,9 +100,14 @@ fn preview(f: &mut File) -> Option<Issue> {
     buf[16..48].copy_from_slice(&frame);
     f.read_exact(&mut buf[48..]).ok()?;
     let mut log = Container::from_source(Box::new(Cursor::new(buf))).ok()?;
-    let bytes = log.read_stream(0, 0, log.lengths[0].min(65536) as usize).ok()?;
+    let bytes = log.read_stream(0, 0, log.lengths[0].min(MAX_FRAME as u64) as usize).ok()?;
     let end = memchr::memchr(b'\n', &bytes)?;
-    session(&serde_json::from_slice(&bytes[..end]).ok()?)
+    let meta: serde_json::Value = serde_json::from_slice(&bytes[..end]).ok()?;
+    Some(Preview {
+        // Match Info::demo even if someone renamed the file.
+        demo: meta["event"] == "session" && meta["demo"] == true,
+        issue: session(&meta),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,7 +152,7 @@ pub(in crate::gui) struct Review {
 
 fn allowed_path(path: &Path) -> bool {
     path.is_absolute()
-        && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cctlog"))
+        && castle_telemetry_studio::demo::is_recording(path)
         && !path.components().any(|c| matches!(c, Component::ParentDir))
         && path.ancestors().skip(1).all(|p| p.symlink_metadata().is_ok_and(|m| plain(&m) && m.is_dir()))
 }
@@ -168,21 +179,22 @@ fn read(path: &Path) -> Option<File> {
 }
 
 impl Review {
-    pub(in crate::gui) fn detect(path: &Path) -> Option<Self> {
-        let mut file = read(path)?;
-        let issue = preview(&mut file)?;
+    pub(super) fn inspect(path: &Path) -> (bool, Option<Self>) {
+        let Some(mut file) = read(path) else { return (false, None) };
+        let Preview { demo, issue } = preview(&mut file).unwrap_or_default();
+        let Some(issue) = issue else { return (demo, None) };
         let stamp = if issue.unavailable() && issue != Issue::Parts && finished(&mut file)
             && allowed_path(path)
         {
-            Stamp::read(&file.metadata().ok()?)
+            file.metadata().ok().as_ref().and_then(Stamp::read)
         } else {
             None
         };
-        Some(Self { path: path.into(), issue, stamp })
+        (demo, Some(Self { path: path.into(), issue, stamp }))
     }
 
     pub(in crate::gui) fn unsupported(path: &Path) -> Option<Self> {
-        Self::detect(path).filter(|r| r.issue.unavailable())
+        Self::inspect(path).1.filter(|r| r.issue.unavailable())
     }
 
     pub(in crate::gui) fn message(&self) -> &'static str {
@@ -197,7 +209,7 @@ impl Review {
         if !self.removable() || !allowed_path(&self.path) { return false; }
         let Some(mut file) = read(&self.path) else { return false };
         let stamp = file.metadata().ok().as_ref().and_then(Stamp::read);
-        if stamp != self.stamp || preview(&mut file) != Some(self.issue) || !finished(&mut file) {
+        if stamp != self.stamp || preview(&mut file).and_then(|p| p.issue) != Some(self.issue) || !finished(&mut file) {
             return false;
         }
         // Reject a malformed or unfinished container even if its first
@@ -250,7 +262,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.cctlog");
         fs::write(&path, recording(1)).unwrap();
-        let old = Review::detect(&path).unwrap();
+        let old = Review::inspect(&path).1.unwrap();
         assert_eq!(old.issue, Issue::Limited);
         assert!(!old.confirmed(|_, _| panic!("must never recycle readable files")));
         assert!(Review::unsupported(&path).is_none());
@@ -292,6 +304,13 @@ mod tests {
         schema.pop();
         fs::write(&path, &schema).unwrap();
         assert!(!Review::unsupported(&path).unwrap().removable());
+        let demo = dir.path().join("old.CcTdEmO");
+        fs::write(&demo, &newer).unwrap();
+        let review = Review::unsupported(&demo).unwrap();
+        assert!(review.confirmed(|p, _| p == demo));
+        fs::write(&demo, recording(1)).unwrap();
+        assert!(!review.confirmed(|_, _| panic!("must not recycle supported demos")));
+        assert!(Review::unsupported(&demo).is_none());
         let part = dir.path().join("first.cctpart");
         fs::write(&part, &newer).unwrap();
         assert!(!Review::unsupported(&part).unwrap().removable());

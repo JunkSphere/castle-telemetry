@@ -85,6 +85,13 @@ jobs:
           cargo test --locked --manifest-path "$MANIFEST"
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib compact_demo_with_vanilla_packs -- --ignored --nocapture
           python3 build-dependencies/localize_studio.py --check
+          cli="$CARGO_TARGET_DIR/debug/castle-telemetry-studio"
+          for log in castle-telemetry-studio/examples/synthetic-*.cctlog; do
+            name=$(basename "$log" .cctlog)
+            echo "Replaying $name as a Demo"
+            "$cli" save-demo "$log" --output "$RUNNER_TEMP/$name.cctdemo"
+            "$cli" inspect "$RUNNER_TEMP/$name.cctdemo" > /dev/null
+          done
           python3 build-dependencies/enemy_spawns.py --self-test
           g++ -std=c++17 -Wall -Wextra -O2 castle-telemetry/tests/resistances.cpp -o "$RUNNER_TEMP/resistances"
           "$RUNNER_TEMP/resistances"
@@ -92,14 +99,6 @@ jobs:
           g++ -std=c++17 -O2 -DCT_SYSTEM_ZSTD castle-telemetry/tests/demo_codec.cpp castle-telemetry/src/log_sink.cpp -o "$RUNNER_TEMP/demo_codec" -lzstd
           "$RUNNER_TEMP/demo_codec" "$RUNNER_TEMP/ctdemo"
           CT_DEMO_FIXTURE="$RUNNER_TEMP/ctdemo" cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib demo_writer_round_trip -- --ignored --nocapture
-
-          cli="$CARGO_TARGET_DIR/debug/castle-telemetry-studio"
-          for log in castle-telemetry-studio/examples/synthetic-*.cctlog; do
-            name=$(basename "$log")
-            echo "Replaying $name as a Demo"
-            "$cli" save-demo "$log" --output "$RUNNER_TEMP/$name"
-            "$cli" inspect "$RUNNER_TEMP/$name" > /dev/null
-          done
       - name: Check Windows binaries
 
         run: |

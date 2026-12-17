@@ -573,7 +573,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     if let Some(review) = log_browser::Review::unsupported(&path) {
                                         return Ok(Reply::Unsupported(review));
                                     }
-                                    if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
+                                    if castle_telemetry_studio::demo::is_recording(&path)
                                         && path.is_file()
                                         && !container::Container::open_with_load(&path, &load)
                                             .is_ok_and(|c| c.clean)
@@ -977,7 +977,7 @@ impl App {
             busy: false,
             caching_art: false,
             skip_artwork_prompt: false,
-            status: "Open a .cctlog or .cctpart recording".into(),
+            status: "Open a .cctlog, .cctdemo or .cctpart recording".into(),
             error: false,
             info: None,
             detail: None,
@@ -1062,6 +1062,7 @@ impl App {
         let stage = match job {
             Work::Open(..) => "Checking container and split parts…",
             Work::Convert(..) => "Converting legacy recording…",
+            Work::Demo(..) => crate::gui::i18n::tr("Converting to Demo…"),
             Work::PackArt(_, Some(_)) => "Rechecking preview resources…",
             Work::PackArt(_, None) => "Checking for cached artwork…",
             _ => "Working…",
@@ -3060,7 +3061,7 @@ impl App {
                     if ui.button(crate::gui::i18n::tr("Check for updates")).clicked(){self.updates.check(ui.ctx(),true)}
                     ui.label(crate::gui::i18n::tr("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound."));
                     ui.strong(crate::gui::i18n::tr("Recover and add artwork"));
-                    ui.label(crate::gui::i18n::tr("After the game exits, choose Recover log… and pick the interrupted .cctlog. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork."));
+                    ui.label(crate::gui::i18n::tr("After the game exits, choose Recover log… and pick the interrupted .cctlog / .cctdemo. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork."));
                     ui.label(crate::gui::i18n::tr("Auto artwork… first checks installed packs. A match loads the artwork directly into this tab and leaves the recording unchanged. Otherwise choose a game data folder, check the PAK hashes and review the results before creating a separate copy."));
                     ui.separator();
                     ui.strong(crate::gui::i18n::tr("Open and navigate"));
