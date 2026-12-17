@@ -1,0 +1,353 @@
+//! Explicit Windows Setup handoff. Normal launches, repairs and unattended
+//! restarts never enter the fresh-settings path.
+use super::{Settings, preferences::write_json, recording_folder, update_view::set_marker};
+use anyhow::{Context, Result, ensure};
+use castle_telemetry_studio::{artwork::cache, update};
+use serde_json::json;
+use std::{fs, path::{Path, PathBuf}};
+
+#[derive(clap::Args)]
+pub(crate) struct Options {
+    #[arg(long, conflicts_with = "uninstall")]
+    repair: bool,
+    #[arg(long)]
+    uninstall: bool,
+    #[arg(long)]
+    plugins: Option<PathBuf>,
+    #[arg(long)]
+    recordings: Option<PathBuf>,
+    #[arg(long)]
+    cache: Option<PathBuf>,
+    #[arg(long)]
+    packs: Option<PathBuf>,
+    #[arg(long, default_value = "en-GB", value_parser = [
+        "en-GB", "en-US", "es", "pt", "fr", "de", "ru", "zh-CN"
+    ])]
+    language: String,
+    #[arg(long)]
+    start_menu: bool,
+    #[arg(long)]
+    check_studio: bool,
+    #[arg(long, requires = "plugins")]
+    check_game: bool,
+    #[arg(long, requires = "plugins")]
+    cache_on_exit: bool,
+    #[arg(long)]
+    no_reopen: bool,
+    #[arg(long)]
+    no_cached_art: bool,
+    #[arg(long)]
+    no_plugin_updates: bool,
+    #[arg(long)]
+    keep_backups: bool,
+}
+
+const PROFILE: &[&str] = &[
+    "settings.json", "updates.json", "recording-folders.json", "studio-taskbar.ico",
+];
+const LOCAL: &[&str] = &[
+    "installation.json", "recorder-folders.txt", "skip-shortcut-prompt",
+    "game-update-check.enabled", "update-studio.json",
+    "artwork-cache-location.json", "cache-art-on-exit.json",
+];
+
+fn saved(path: &Path) -> Result<Option<Vec<u8>>> {
+    let meta = match path.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(meta.is_file(), "Expected a settings file at {}", path.display());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(meta.file_attributes() & 0x400 == 0, "Redirected setting at {}", path.display());
+    }
+    ensure!(meta.len() <= 32 * 1024 * 1024, "Unexpectedly large setting at {}", path.display());
+    Ok(Some(fs::read(path)?))
+}
+
+// Only known individual preferences are replaced. Do not move, clear or
+// enumerate cached art, profiles, recordings or third-party content.
+fn with_rollback(profile: &Path, local: &Path, apply: impl FnOnce() -> Result<()>) -> Result<()> {
+    let mut before = Vec::new();
+    for (dir, names) in [(profile, PROFILE), (local, LOCAL)] {
+        cache::check_local_folder(dir, true)?;
+        for name in names {
+            let file = dir.join(name);
+            before.push((file.clone(), saved(&file)?));
+        }
+    }
+    if let Err(failure) = apply() {
+        let mut errors = Vec::new();
+        for (path, bytes) in before.into_iter().rev() {
+            let restore = || -> Result<()> {
+                if saved(&path)? != bytes {
+                    if let Some(data) = &bytes {
+                        write_json(&path, data)?;
+                    } else {
+                        fs::remove_file(&path)?;
+                    }
+                }
+                Ok(())
+            };
+            if let Err(error) = restore() {
+                errors.push(format!("{} ({error})", path.display()));
+            }
+        }
+        if !errors.is_empty() {
+            anyhow::bail!("{failure:#}. Could not restore {}", errors.join(", "));
+        }
+        return Err(failure);
+    }
+    Ok(())
+}
+
+fn checked(path: &Path, max: usize) -> Result<PathBuf> {
+    let path: PathBuf = path.components().collect();
+    let text = path.to_str().context("Invalid folder path")?;
+    ensure!(path.file_name().is_some() && !text.contains(['\r', '\n'])
+        && text.encode_utf16().count() <= max, "Invalid or overly long folder: {text}");
+    ensure!(cache::check_local_folder(&path, false)?, "Folder unavailable: {text}");
+    Ok(path)
+}
+
+fn version(path: &Path) -> Option<[u32; 3]> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    update::version(name.strip_prefix("castle-telemetry-studio-v")?.strip_suffix(".exe")?).ok()
+}
+
+// The game helper can be associated with a different Studio copy. Its
+// update target is a file, whereas its artwork target is the Studio folder.
+fn maintain(exe: &Path, marker: &Path, uninstall: bool) -> Result<()> {
+    let local = marker.parent().context("Missing local settings folder")?;
+    if !cache::check_local_folder(local, false)? {
+        return Ok(());
+    }
+    let owner = |name: &str| -> Result<Option<PathBuf>> {
+        Ok(saved(&local.join(name))?.and_then(|b| serde_json::from_slice(&b).ok()))
+    };
+    let previous = owner("update-studio.json")?;
+    if uninstall {
+        if previous.as_deref() == Some(exe) {
+            set_marker(marker, false)?;
+            update::remember_studio(marker, None)?;
+        }
+        if owner("cache-art-on-exit.json")?.as_deref() == exe.parent() {
+            set_marker(&local.join("cache-art-on-exit.json"), false)?;
+        }
+    } else if let Some(previous) = previous
+        && previous.parent() == exe.parent()
+        && let Some((old, next)) = version(&previous).zip(version(exe))
+        && old < next
+        && saved(marker)?.is_some()
+    {
+        update::remember_studio(marker, Some(exe))?;
+    }
+    Ok(())
+}
+
+impl Options {
+    fn fresh(
+        &self, studio: &Path, profile: &Path, local: &Path, finish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        ensure!(!self.repair && !self.uninstall, "Maintenance cannot reset settings");
+        let plugins = self.plugins.as_deref().map(|p| checked(p, 205)).transpose()?;
+        let recordings = self.recordings.clone().or_else(|| {
+            Some(plugins.as_ref()?.parent()?.join("telemetry-logs"))
+        });
+        let logs = recordings.as_deref().map(|p| checked(p, 190)).transpose()?;
+        let packs = self.packs.as_deref().map(|p| checked(p, 32767)).transpose()?;
+        let opening = recording_folder::Opening {
+            artwork: !self.no_cached_art,
+            reopen: !self.no_reopen,
+        };
+        let install = json!({
+            "studio": studio, "language": self.language, "recordings": logs, "packs": packs,
+        });
+        let updates = json!({
+            "startup": self.check_studio, "plugins": plugins, "keep_backups": self.keep_backups,
+            "update_plugins": plugins.is_some() && !self.no_plugin_updates,
+        });
+        with_rollback(profile, local, || {
+            write_json(&local.join("installation.json"), &serde_json::to_vec(&install)?)?;
+            write_json(&profile.join("settings.json"), &serde_json::to_vec(&Settings::default())?)?;
+            write_json(&profile.join("updates.json"), &serde_json::to_vec(&updates)?)?;
+            write_json(&profile.join("recording-folders.json"),
+                &recording_folder::fresh_settings(logs.clone(), opening)?)?;
+            set_marker(&profile.join("studio-taskbar.ico"), false)?;
+            let redirect = local.join("recorder-folders.txt");
+            if let (Some(plugins), Some(logs)) = (&plugins, &logs) {
+                let data = format!("{}\n{}\n", plugins.display(), logs.display());
+                write_json(&redirect, data.as_bytes())?;
+            } else {
+                set_marker(&redirect, false)?;
+            }
+            set_marker(&local.join("skip-shortcut-prompt"), true)?;
+            set_marker(&local.join("game-update-check.enabled"), self.check_game)?;
+            finish()
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn run(self) -> Result<()> {
+        use super::{settings_path, shortcut};
+        let exe = std::env::current_exe()?;
+        let marker = update::game_check_path().context("Missing local settings path")?;
+        if self.repair || self.uninstall {
+            maintain(&exe, &marker, self.uninstall)?;
+        }
+        if self.uninstall {
+            return shortcut::uninstall(&exe).map_err(anyhow::Error::msg);
+        }
+        if self.repair {
+            shortcut::refresh(&exe).map_err(anyhow::Error::msg)?;
+            return Ok(());
+        }
+        let studio = exe.parent().context("Missing Studio folder")?;
+        let settings = settings_path().context("Missing Studio settings path")?;
+        let profile = settings.parent().context("Missing settings folder")?;
+        let local = marker.parent().context("Missing local settings folder")?;
+        if let Some(plugins) = &self.plugins {
+            update::plugin_pair(plugins)?;
+        }
+        self.fresh(studio, profile, local, || {
+            cache::set_folder(self.cache.as_deref())?;
+            cache::set_on_exit(self.cache_on_exit)?;
+            update::remember_studio(&marker, self.check_game.then_some(exe.as_path()))?;
+            // Publish the Shell link last. Its own manager stages changes,
+            // verifies ownership and never overwrites an unrelated shortcut.
+            shortcut::install(&exe, self.start_menu).map_err(anyhow::Error::msg)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use serde_json::Value;
+
+    #[derive(Parser)]
+    struct Command {
+        #[command(flatten)]
+        options: Options,
+    }
+
+    fn options(args: &[&str]) -> Options {
+        Command::try_parse_from(std::iter::once("setup").chain(args.iter().copied()))
+            .unwrap().options
+    }
+
+    fn read(path: PathBuf) -> Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn setup_starts_fresh_and_answers_startup_questions_once() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let studio = tmp.path();
+        let local = studio.join("local");
+        let profile = studio.join("profile");
+        let plugins = studio.join("game/plugins");
+        let recordings = studio.join("Mis partidas");
+        let packs = studio.join("Packs");
+        for p in [&profile, &local, &plugins, &recordings, &packs] {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(profile.join("settings.json"), b"old theme and bindings")?;
+        fs::write(profile.join("recording-folders.json"), b"old history")?;
+        fs::write(profile.join("custom.json"), b"keep")?;
+        fs::write(recordings.join("session.cctlog"), b"keep")?;
+        let mut opt = options(&[
+            "--plugins", plugins.to_str().unwrap(), "--recordings", recordings.to_str().unwrap(),
+            "--packs", packs.to_str().unwrap(), "--language", "es", "--start-menu",
+            "--check-studio", "--check-game", "--no-reopen", "--cache-on-exit",
+        ]);
+        opt.fresh(studio, &profile, &local, || Ok(()))?;
+        assert!(local.join("game-update-check.enabled").is_file());
+        assert!(local.join("skip-shortcut-prompt").is_file());
+        assert_eq!(fs::read(profile.join("settings.json"))?, serde_json::to_vec(&Settings::default())?);
+        assert_eq!(read(profile.join("updates.json")), json!({
+            "plugins": plugins, "update_plugins":true, "startup":true, "keep_backups":false
+        }));
+        let history = read(profile.join("recording-folders.json"));
+        assert_eq!(history["opening"], json!({"reopen":false,"use_art_cache":true}));
+        assert!(history["last_file"].is_null());
+        assert_eq!(read(local.join("installation.json")), json!({
+            "studio": studio, "recordings":recordings, "packs":packs, "language":"es"
+        }));
+        assert_eq!(fs::read_to_string(local.join("recorder-folders.txt"))?,
+            format!("{}\n{}\n", plugins.display(), recordings.display()));
+
+        // A Studio-only fresh start disables the previous game's settings.
+        opt = options(&["--no-cached-art"]);
+        opt.fresh(studio, &profile, &local, || Ok(()))?;
+        assert!(!local.join("game-update-check.enabled").exists());
+        assert!(!local.join("recorder-folders.txt").exists());
+        assert_eq!(read(profile.join("updates.json"))["update_plugins"], false);
+        assert_eq!(fs::read(profile.join("custom.json"))?, b"keep");
+        assert_eq!(fs::read(recordings.join("session.cctlog"))?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_activation_restores_preferences_and_maintenance_never_resets() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let profile = tmp.path().join("profile");
+        let local = tmp.path().join("local");
+        fs::create_dir_all(&profile)?;
+        let file = profile.join("settings.json");
+        fs::write(&file, b"old settings")?;
+        for mode in ["--repair", "--uninstall"] {
+            assert!(options(&[mode]).fresh(tmp.path(), &profile, &local, || Ok(())).is_err());
+            assert!(!local.exists());
+        }
+        let result = options(&[]).fresh(tmp.path(), &profile, &local, || {
+            fs::write(local.join("artwork-cache-location.json"), b"new")?;
+            anyhow::bail!("Simulated Shell link failure")
+        });
+        assert!(result.unwrap_err().to_string().contains("Simulated Shell"));
+        assert_eq!(fs::read(file)?, b"old settings");
+        assert_eq!(fs::read_dir(profile)?.count(), 1);
+        assert_eq!(fs::read_dir(local)?.count(), 0);
+        assert!(Command::try_parse_from(["setup", "--language", "unknown"]).is_err());
+        assert!(Command::try_parse_from(["setup", "--check-game"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn maintenance_only_retargets_enabled_checks_and_removes_owned_markers() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let local = tmp.path();
+        let studio = local.join("Studio");
+        fs::create_dir(&studio)?;
+        let old = studio.join("castle-telemetry-studio-v98.0.0.exe");
+        let new = studio.join("castle-telemetry-studio-v99.0.0.exe");
+        let other = local.join("Portable").join(new.file_name().unwrap());
+        let marker = local.join("game-update-check.enabled");
+        let target = local.join("update-studio.json");
+        let cache = local.join("cache-art-on-exit.json");
+        let history = local.join("recording-folders.json");
+        fs::write(&new, b"Studio")?;
+        fs::write(&history, b"keep")?;
+        write_json(&target, &serde_json::to_vec(&old)?)?;
+        write_json(&cache, &serde_json::to_vec(&studio)?)?;
+        maintain(&new, &marker, false)?;
+        assert_eq!(read(target.clone()), json!(old));
+        assert!(!marker.exists());
+        set_marker(&marker, true)?;
+        maintain(&other, &marker, false)?;
+        maintain(&other, &marker, true)?;
+        assert_eq!(read(target.clone()), json!(old));
+        assert!(marker.exists() && cache.exists());
+        maintain(&new, &marker, false)?;
+        assert_eq!(read(target.clone()), json!(new));
+        maintain(&old, &marker, false)?;
+        assert_eq!(read(target.clone()), json!(new));
+        maintain(&new, &marker, true)?;
+        assert!(!marker.exists() && !target.exists() && !cache.exists());
+        assert_eq!(fs::read(history)?, b"keep");
+        Ok(())
+    }
+}

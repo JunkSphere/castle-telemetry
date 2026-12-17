@@ -42,10 +42,10 @@ impl App {
                 content.shrink_clip_rect(area);
                 let ui = &mut content;
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.world.sound_tab,false,"Art");
-                    ui.selectable_value(&mut self.world.sound_tab,true,"Sounds");
+                    ui.selectable_value(&mut self.world.sound_tab,false,crate::gui::i18n::tr("Art"));
+                    ui.selectable_value(&mut self.world.sound_tab,true,crate::gui::i18n::tr("Sounds"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Close").clicked() {self.world.open=false;}
+                        if ui.small_button(crate::gui::i18n::tr("Close")).clicked() {self.world.open=false;}
                     });
                 });
                 if self.world.sound_tab {
@@ -57,18 +57,18 @@ impl App {
                     return;
                 }
                 let Some((info, d))=self.info.as_deref().zip(self.detail.as_ref()) else {
-                    ui.weak("Open an artwork recording and select a tick.");
+                    ui.weak(crate::gui::i18n::tr("Open an artwork recording and select a tick."));
                     return;
                 };
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.world.hud_tab, false, "Level")
-                        .on_hover_text("Select level artwork and sky. Double-click to pick the frontmost artwork in either tab.");
+                    ui.selectable_value(&mut self.world.hud_tab, false, crate::gui::i18n::tr("Level"))
+                        .on_hover_text(crate::gui::i18n::tr("Select level artwork and sky. Double-click to pick the frontmost artwork in either tab."));
                     ui.selectable_value(&mut self.world.hud_tab, true, "HUD")
-                        .on_hover_text("Select the game HUD, screen filters, pointing hand and pause menu. Double-click to pick across tabs.");
+                        .on_hover_text(crate::gui::i18n::tr("Select the game HUD, screen filters, pointing hand and pause menu. Double-click to pick across tabs."));
                 });
                 if self.world.hud_tab {
                     let Some(movies) = info.assets.as_deref().map(|b| &b.manifest.movies) else {
-                        ui.weak("No screen artwork available.");
+                        ui.weak(crate::gui::i18n::tr("No screen artwork available."));
                         return;
                     };
                     let pause_detail = self.playback.pause_detail(d).unwrap_or(d);
@@ -79,9 +79,9 @@ impl App {
                         self.world.pause_selected = true;
                     } else {
                         ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(&mut self.world.pause_selected, false, "Screen");
-                            ui.selectable_value(&mut self.world.pause_selected, true, "Pause menu")
-                                .on_hover_text("Browse pause menu symbols. Placements require a recorded in-game pause.");
+                            ui.selectable_value(&mut self.world.pause_selected, false, crate::gui::i18n::tr("Screen"));
+                            ui.selectable_value(&mut self.world.pause_selected, true, crate::gui::i18n::tr("Pause menu"))
+                                .on_hover_text(crate::gui::i18n::tr("Browse pause menu symbols. Placements require a recorded in-game pause."));
                         });
                     }
                     let selected = if self.world.pause_selected {
@@ -93,14 +93,14 @@ impl App {
                         self.world.screen_controls(ui, (d.context, d.tick));
                     }
                     let Some((w, sample)) = selected else {
-                        ui.weak("No matching screen artwork at this tick.");
+                        ui.weak(crate::gui::i18n::tr("No matching screen artwork at this tick."));
                         return;
                     };
                     if self.world.pause_selected && sample.tree.nodes.is_empty() {
-                        ui.weak("No pause menu placements recorded at this tick. Browse Symbols to preview the artwork.");
+                        ui.weak(crate::gui::i18n::tr("No pause menu placements recorded at this tick. Browse Symbols to preview the artwork."));
                     }
                     if !self.settings.hud {
-                        ui.weak("HUD is off in Display.");
+                        ui.weak(crate::gui::i18n::tr("HUD is off in Display."));
                     }
                     self.world.objects(ui, w, &sample);
                     return;
@@ -109,24 +109,24 @@ impl App {
                 let Some((scene, w)) = info.assets.as_ref()
                     .and_then(|b| b.manifest.scenes.iter().find(|s| s.name==scene_name))
                     .and_then(|s| s.world.as_ref().map(|w|(s,w))) else {
-                    ui.label("This scene has no embedded symbol library.");
-                    ui.weak("Choose File → Auto artwork to load artwork from installed packs. Older recordings can lack placement samples.");
+                    ui.label(crate::gui::i18n::tr("This scene has no embedded symbol library."));
+                    ui.weak(crate::gui::i18n::tr("Choose File → Auto artwork to load artwork from installed packs. Older recordings can lack placement samples."));
                     return;
                 };
                 let sample=self.world.prepare(scene,w,d,info);
                 if !self.settings.artwork {
-                    ui.weak("Level artwork is off in Display.");
+                    ui.weak(crate::gui::i18n::tr("Level artwork is off in Display."));
                 }
                 if let Some((sky, sky_sample)) = info.assets.as_deref()
                     .and_then(|b| self.world.sky_sample(&b.manifest.movies, w, &sample))
                 {
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.world.sky_selected, false, "Scene");
-                        ui.selectable_value(&mut self.world.sky_selected, true, "Sky");
+                        ui.selectable_value(&mut self.world.sky_selected, false, crate::gui::i18n::tr("Scene"));
+                        ui.selectable_value(&mut self.world.sky_selected, true, crate::gui::i18n::tr("Sky"));
                     });
                     if self.world.sky_selected {
                         if !self.settings.sky {
-                            ui.weak("Sky is off in Display.");
+                            ui.weak(crate::gui::i18n::tr("Sky is off in Display."));
                         }
                         self.world.objects(ui, sky, &sky_sample);
                         return;
@@ -691,11 +691,11 @@ impl Browser {
         };
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut lib.placements, false, "Symbols")
-                .on_hover_text("A checkbox controls every copy of the symbol.");
-            ui.selectable_value(&mut lib.placements, true, "Placements")
-                .on_hover_text("Filter by each placement’s own checkbox. A disabled symbol or parent may still hide it. Switch to Symbols to filter all copies at once.");
-            if ui.small_button("Reset visibility").clicked() {
+            ui.selectable_value(&mut lib.placements, false, crate::gui::i18n::tr("Symbols"))
+                .on_hover_text(crate::gui::i18n::tr("A checkbox controls every copy of the symbol."));
+            ui.selectable_value(&mut lib.placements, true, crate::gui::i18n::tr("Placements"))
+                .on_hover_text(crate::gui::i18n::tr("Filter by each placement’s own checkbox. A disabled symbol or parent may still hide it. Switch to Symbols to filter all copies at once."));
+            if ui.small_button(crate::gui::i18n::tr("Reset visibility")).clicked() {
                 hidden.clear();
                 blocked.clear();
                 if self.hud_tab && !self.pause_selected {
@@ -706,9 +706,9 @@ impl Browser {
         });
         lib.rows(w, sample);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut lib.kind, 0, "All");
-            ui.selectable_value(&mut lib.kind, 1, "Sprites");
-            ui.selectable_value(&mut lib.kind, 2, "Shapes");
+            ui.selectable_value(&mut lib.kind, 0, crate::gui::i18n::tr("All"));
+            ui.selectable_value(&mut lib.kind, 1, crate::gui::i18n::tr("Sprites"));
+            ui.selectable_value(&mut lib.kind, 2, crate::gui::i18n::tr("Shapes"));
         });
         let mut reset_scroll = std::mem::take(&mut lib.reset_scroll);
         if !self.hud_tab || self.pause_selected {
@@ -729,7 +729,7 @@ impl Browser {
                         .desired_width((ui.available_width() - 52.).max(70.)),
                 )
                 .changed();
-            if ui.small_button("Clear").clicked() {
+            if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                 lib.query.clear();
                 reset_scroll = true;
             }
@@ -775,14 +775,14 @@ impl Browser {
                 "Every copy of each matching symbol"
             };
             if ui
-                .small_button("Show matches")
+                .small_button(crate::gui::i18n::tr("Show matches"))
                 .on_hover_text(hint)
                 .clicked()
             {
                 bulk = Some(true);
             }
             if ui
-                .small_button("Hide matches")
+                .small_button(crate::gui::i18n::tr("Hide matches"))
                 .on_hover_text(hint)
                 .clicked()
             {
@@ -790,7 +790,7 @@ impl Browser {
             }
         });
         if lib.reveal && lib.selected.is_some_and(|sel| !lib.visibility.includes(&sel.check())) {
-            ui.weak("Selected artwork is filtered out. Press Show all to reveal it.");
+            ui.weak(crate::gui::i18n::tr("Selected artwork is filtered out. Press Show all to reveal it."));
         }
         if lib.placements && !sample.status.is_empty() {
             ui.weak(sample.status);
@@ -918,7 +918,7 @@ impl Browser {
                                 ui.strong(format!("{kind} #{}", sel.id));
                                 let mut disabled = blocked.contains(&sel.id);
                                 if dropdown::Cursor::new(ui)
-                                    .checkbox(ui, &mut disabled, "Disable all of this type")
+                                    .checkbox(ui, &mut disabled, crate::gui::i18n::tr("Disable all of this type"))
                                     .changed()
                                 {
                                     // The Symbols tab owns this switch. Keep placement overrides intact.
@@ -980,7 +980,7 @@ impl Browser {
         let width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             if root == 0 {
-                ui.strong("Artwork preview");
+                ui.strong(crate::gui::i18n::tr("Artwork preview"));
             } else {
                 ui.strong(format!("Preview #{root}"));
                 if lib.tracks.len() > 1 {
@@ -1033,10 +1033,10 @@ impl Browser {
                 ui.monospace(counter);
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("First").clicked() {
+                if ui.button(crate::gui::i18n::tr("First")).clicked() {
                     p.seek(0);
                 }
-                if ui.button("Prev").clicked() {
+                if ui.button(crate::gui::i18n::tr("Prev")).clicked() {
                     p.step(false, count);
                 }
                 if ui
@@ -1049,10 +1049,10 @@ impl Browser {
                         p.play(now, count);
                     }
                 }
-                if ui.button("Next").clicked() {
+                if ui.button(crate::gui::i18n::tr("Next")).clicked() {
                     p.step(true, count);
                 }
-                ui.checkbox(&mut p.repeat, "Loop");
+                ui.checkbox(&mut p.repeat, crate::gui::i18n::tr("Loop"));
                 egui::ComboBox::from_id_salt("art-speed")
                     .width(50.)
                     .selected_text(format!("{}×", p.speed))

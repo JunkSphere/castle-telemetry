@@ -333,13 +333,13 @@ fn sound_switch(ui: &mut egui::Ui, muted: &mut BTreeSet<String>, c: &Cue) -> boo
     let available = identified(c);
     let mut enabled = available && !muted.contains(&c.id);
     let changed = ui.add_enabled(available, egui::Checkbox::new(&mut enabled, ""))
-        .on_hover_text("Include this sound in playback for every recording. Preview once works even when muted.")
-        .on_disabled_hover_text("No matching audio reference was recorded.")
+        .on_hover_text(crate::gui::i18n::tr("Include this sound in playback for every recording. Preview once works even when muted."))
+        .on_disabled_hover_text(crate::gui::i18n::tr("No matching audio reference was recorded."))
         .changed();
     if changed {
         set_audible(muted, c, enabled);
     }
-    if defaults::compact(ui, available && !enabled, "Unmute this sound in every recording.") {
+    if defaults::compact(ui, available && !enabled, crate::gui::i18n::tr("Unmute this sound in every recording.")) {
         set_audible(muted, c, true);
         return true;
     }
@@ -364,9 +364,9 @@ fn all_switch<'a>(
         }
     }
     let mut enabled = on && !off;
-    if ui.add_enabled(on||off,egui::Checkbox::new(&mut enabled,"All").indeterminate(on&&off))
-        .on_hover_text("Change only the sounds in this filtered list. The choice applies wherever the same audio appears.")
-        .on_disabled_hover_text("No identified sounds in this list.")
+    if ui.add_enabled(on||off,egui::Checkbox::new(&mut enabled,crate::gui::i18n::tr("All")).indeterminate(on&&off))
+        .on_hover_text(crate::gui::i18n::tr("Change only the sounds in this filtered list. The choice applies wherever the same audio appears."))
+        .on_disabled_hover_text(crate::gui::i18n::tr("No identified sounds in this list."))
         .changed() {
         for cue in available { set_audible(muted,cue,enabled); }
     }
@@ -446,7 +446,7 @@ impl App {
                 }
                 ui.add(
                     egui::Slider::new(&mut self.settings.audio_gain, 0.0..=1.0)
-                        .text("Volume")
+                        .text(crate::gui::i18n::tr("Volume"))
                         .fixed_decimals(2),
                 );
                 if defaults::button(
@@ -457,7 +457,7 @@ impl App {
                     self.settings.audio_gain = d.audio_gain;
                 }
             });
-            if ui.button("Stop sounds").clicked() {
+            if ui.button(crate::gui::i18n::tr("Stop sounds")).clicked() {
                 self.audio.stop();
                 self.playing = false;
             }
@@ -469,7 +469,7 @@ impl App {
                 if defaults::button(
                     ui,
                     self.settings.muted_sounds != d.muted_sounds,
-                    "Unmute every saved sound, including sounds outside this list.",
+                    crate::gui::i18n::tr("Unmute every saved sound, including sounds outside this list."),
                 ) {
                     self.settings.muted_sounds.clone_from(&d.muted_sounds);
                 }
@@ -483,28 +483,28 @@ impl App {
             &mut self.settings.match_sound_speed,
             d.match_sound_speed,
             "Match speed and pitch",
-        ).on_hover_text("Music and effects slow down and sound lower, or speed up and sound higher. Previews stay at 1×.");
+        ).on_hover_text(crate::gui::i18n::tr("Music and effects slow down and sound lower, or speed up and sound higher. Previews stay at 1×."));
         checkbox(
             ui,
             &mut self.settings.restart_music_mid_level,
             d.restart_music_mid_level,
             "Restart music mid-level",
-        ).on_hover_text("When starting or resuming playback after a loop began, play it from the beginning. Studio waits for the track if it is still loading. Leave this off to hear music only when playback reaches a recorded start.");
+        ).on_hover_text(crate::gui::i18n::tr("When starting or resuming playback after a loop began, play it from the beginning. Studio waits for the track if it is still loading. Leave this off to hear music only when playback reaches a recorded start."));
         if self.settings.play_sounds && self.settings.match_sound_speed {
             ui.weak(format!("Music and effects play at {}× with pitch changes.", self.speed));
         } else if self.settings.play_sounds && self.speed > 1. {
-            ui.label("Muted above 1×. Enable Match speed and pitch to hear fast playback.");
+            ui.label(crate::gui::i18n::tr("Muted above 1×. Enable Match speed and pitch to hear fast playback."));
         } else if !compact {
-            ui.weak("By default, clips play at their original speed and mute above 1×. Seeking starts at the selected tick.");
+            ui.weak(crate::gui::i18n::tr("By default, clips play at their original speed and mute above 1×. Seeking starts at the selected tick."));
         }
         if !compact {
-            ui.weak("These are game requests. Speaker output, in-game master settings and mixer limits are unknown. Only matching local pack files can play.");
+            ui.weak(crate::gui::i18n::tr("These are game requests. Speaker output, in-game master settings and mixer limits are unknown. Only matching local pack files can play."));
         }
         if !self.audio.notice.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.audio.notice);
         }
         if self.info.as_ref().is_some_and(|info| info.audio.is_empty()) {
-            ui.label("This recording has no tick-scoped sound events. Enable sounds=1 for a new recording.");
+            ui.label(crate::gui::i18n::tr("This recording has no tick-scoped sound events. Enable sounds=1 for a new recording."));
             return;
         }
     }
@@ -537,7 +537,7 @@ impl App {
             ui.add(egui::Label::new(label).extend());
             for (label, item) in [("Previous sound", prev), ("Next sound", next)] {
                 if ui
-                    .add_enabled(item.is_some(), egui::Button::new(label))
+                    .add_enabled(item.is_some(), egui::Button::new(crate::gui::i18n::tr(label)))
                     .clicked()
                     && let Some(((_, t), _)) = item
                     && let Ok(i) = self
@@ -560,8 +560,8 @@ impl App {
                     cue.track.unwrap_or_default(), cue.asset
                 )).on_hover_text(&cue.id);
                 if let Ok(i) = self.indices.binary_search_by_key(&start, |&i| info.ticks[i].tick)
-                    && ui.button("Go to music start")
-                        .on_hover_text("Jump to the recorded request and press Play to hear the track from the start.")
+                    && ui.button(crate::gui::i18n::tr("Go to music start"))
+                        .on_hover_text(crate::gui::i18n::tr("Jump to the recorded request and press Play to hear the track from the start."))
                         .clicked()
                 {
                     self.audio.stop();
@@ -574,14 +574,14 @@ impl App {
         ui.separator();
         let reset = self.audio.requests.show(ui, self.settings.muted_sounds.iter().cloned());
         let Some(cues) = info.audio.get(&(ctx, tick)) else {
-            ui.weak("No audio requests on this tick.");
+            ui.weak(crate::gui::i18n::tr("No audio requests on this tick."));
             return;
         };
         let visible: Vec<_> = cues.iter().enumerate()
             .filter(|(_, cue)| matches_visibility(&self.audio.requests, cue))
             .collect();
         if visible.is_empty() {
-            ui.weak("No matching sound starts. Show all includes unavailable sounds and control events.");
+            ui.weak(crate::gui::i18n::tr("No matching sound starts. Show all includes unavailable sounds and control events."));
             return;
         }
         if visible.iter().any(|(_, cue)| cue.start()) {
@@ -617,11 +617,11 @@ impl App {
                     ui.label(&cue.asset).on_hover_text(&cue.id);
                     if cue.start() {
                         if cue.repeat {
-                            ui.label("Loop");
+                            ui.label(crate::gui::i18n::tr("Loop"));
                         }
                         if !identified(cue) {
-                            ui.weak("Unavailable");
-                        } else if ui.button("Preview once").clicked() {
+                            ui.weak(crate::gui::i18n::tr("Unavailable"));
+                        } else if ui.button(crate::gui::i18n::tr("Preview once")).clicked() {
                             self.audio.selected_request = Some((ctx, tick, i));
                             list_focus::claim(ui.ctx(), "sound-requests");
                             self.held = None;
@@ -637,7 +637,7 @@ impl App {
                         }
                         if !cue.music() {
                             ui.monospace(format!("Volume {}  ·  Pan {:+}", cue.volume, cue.pan))
-                                .on_hover_text("Volume runs from 0 to 1. Pan runs from −1 (left) to +1 (right).");
+                                .on_hover_text(crate::gui::i18n::tr("Volume runs from 0 to 1. Pan runs from −1 (left) to +1 (right)."));
                         }
                     } else if !cue.music()
                         && let Some(arg) = cue.arg
@@ -1012,7 +1012,7 @@ fn request_summary(ui: &mut egui::Ui, tick: u64, requests: usize, last: u64, max
         let label = egui::RichText::new(format!("Tick {tick}{separator}{requests} requests"))
             .monospace().strong();
         ui.add(egui::Label::new(label).wrap())
-            .on_hover_text("Includes controls such as pan and stop. The list counts starts. Open the main Sounds view for the event order.");
+            .on_hover_text(crate::gui::i18n::tr("Includes controls such as pan and stop. The list counts starts. Open the main Sounds view for the event order."));
     });
 }
 
@@ -1096,7 +1096,7 @@ impl SoundList {
 impl App {
     pub(super) fn sound_library(&mut self, ui: &mut egui::Ui, command: &str) {
         if self.info.is_none() || self.indices.get(self.cursor).is_none() {
-            ui.weak("Open a recording and choose a tick.");
+            ui.weak(crate::gui::i18n::tr("Open a recording and choose a tick."));
             return;
         }
         self.sound_controls(ui, true);
@@ -1119,14 +1119,14 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for (id, name) in ["Scene", "Tick", "Context"].into_iter().enumerate() {
                 reset_scroll |= ui
-                    .selectable_value(&mut list.scope, id as u8, name)
+                    .selectable_value(&mut list.scope, id as u8, crate::gui::i18n::tr(name))
                     .changed();
             }
         });
         ui.horizontal_wrapped(|ui| {
             for (id, name) in ["All types", "Music", "Effects"].into_iter().enumerate() {
                 reset_scroll |= ui
-                    .selectable_value(&mut list.kind, id as u8, name)
+                    .selectable_value(&mut list.kind, id as u8, crate::gui::i18n::tr(name))
                     .changed();
             }
         });
@@ -1150,11 +1150,11 @@ impl App {
             reset_scroll |= ui
                 .add(
                     egui::TextEdit::singleline(&mut list.filter)
-                        .hint_text("Search names or SHA-256")
+                        .hint_text(crate::gui::i18n::tr("Search names or SHA-256"))
                         .desired_width((ui.available_width() - spare).max(24.)),
                 )
                 .changed();
-            if !list.filter.is_empty() && ui.small_button("Clear").clicked() {
+            if !list.filter.is_empty() && ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                 list.filter.clear();
                 reset_scroll = true;
             }
@@ -1173,9 +1173,9 @@ impl App {
             ui,
             &mut self.settings.sound_key_preview,
             defaults::settings().sound_key_preview,
-            "Preview on ↑ / ↓",
+            crate::gui::i18n::tr("Preview on ↑ / ↓"),
         )
-        .on_hover_text("While paused, select a row and use the list navigation shortcuts to hear the next sound.")
+        .on_hover_text(crate::gui::i18n::tr("While paused, select a row and use the list navigation shortcuts to hear the next sound."))
         .changed() && list.selected.is_some() {
             list.focused = true;
             list_focus::claim(ui.ctx(), "sound-library");
@@ -1211,7 +1211,7 @@ impl App {
                 if ui
                     .add_enabled(
                         identified(&r.cue),
-                        egui::Button::new("Preview once"),
+                        egui::Button::new(crate::gui::i18n::tr("Preview once")),
                     )
                     .clicked()
                 {
@@ -1221,7 +1221,7 @@ impl App {
                 }
                 for (name, to) in [("Previous", prev), ("Next", next)] {
                     if ui
-                        .add_enabled(to.is_some(), egui::Button::new(name))
+                        .add_enabled(to.is_some(), egui::Button::new(crate::gui::i18n::tr(name)))
                         .clicked()
                     {
                         jump = to;
@@ -1229,12 +1229,12 @@ impl App {
                 }
             });
             if !identified(&r.cue) {
-                ui.weak("Missing audio reference");
+                ui.weak(crate::gui::i18n::tr("Missing audio reference"));
             }
         }
         ui.separator();
         if visible.is_empty() {
-            ui.weak("No matching starts in this range.");
+            ui.weak(crate::gui::i18n::tr("No matching starts in this range."));
             return;
         }
         ui.horizontal(|ui| {
@@ -1245,7 +1245,7 @@ impl App {
             );
             ui.small(format!("{} sounds", visible.len()));
         });
-        ui.small("Highlighted sounds start on this tick.");
+        ui.small(crate::gui::i18n::tr("Highlighted sounds start on this tick."));
         let height = ui.spacing().interact_size.y;
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(next) = next_row {

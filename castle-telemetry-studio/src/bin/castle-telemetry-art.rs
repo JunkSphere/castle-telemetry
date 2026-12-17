@@ -2,7 +2,10 @@
 //! Startup never accepts paths or process IDs from command-line arguments.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use castle_telemetry_studio::{artwork, update};
-use std::{env, ffi::OsString, fs::File, path::{Path, PathBuf}, process::ExitCode};
+use std::{
+    env, ffi::OsString, fs::File, io::Read,
+    path::{Component, Path, PathBuf}, process::ExitCode,
+};
 
 #[cfg(windows)]
 mod startup;
@@ -63,31 +66,84 @@ fn plain(path: &Path, directory: bool) -> bool {
     if directory { meta.is_dir() } else { meta.is_file() }
 }
 
+fn helper_directory(path: &Path) -> bool {
+    path.file_name().is_some_and(|name|
+        name.eq_ignore_ascii_case("plugins") || name.eq_ignore_ascii_case("CastleTelemetry"))
+}
+
+fn local_folder(path: &Path) -> bool {
+    if !path.is_absolute() || path.file_name().is_none()
+        || path.components().collect::<PathBuf>().as_os_str() != path.as_os_str()
+        || path.components().any(|part| matches!(part, Component::ParentDir))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        if !startup::local_drive(path) { return false; }
+        for part in path.components() {
+            if let Component::Normal(name) = part {
+                let bytes = name.as_encoded_bytes();
+                if bytes.contains(&b':') || bytes.ends_with(b" ") || bytes.ends_with(b".") {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn plain_tree(dir: &Path) -> bool {
+    local_folder(dir) && dir.ancestors().collect::<Vec<_>>().iter().rev().all(|p| plain(p, true))
+}
+
+// Read the same bounded UTF-8 setting as the recorder, independently of the
+// log argument. A second copy of the game does not inherit this destination.
+fn recording_folder(game: &Path, marker: Option<&Path>) -> Option<PathBuf> {
+    let default = game.join("telemetry-logs");
+    let Some(path) = marker else { return Some(default) };
+    if !local_folder(path.parent()?) { return None; }
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(default),
+        Ok(meta) if meta.len() <= 2048 && plain_tree(path.parent()?) && plain(path, false) => (),
+        _ => return None,
+    }
+    let mut text = String::new();
+    File::open(path).ok()?.take(2049).read_to_string(&mut text).ok()?;
+    if text.len() > 2048 || text.contains('\0') { return None; }
+    let mut lines = text.lines();
+    let owner = lines.next()?;
+    let plugins = game.join("plugins");
+    if !plugins.as_os_str().eq_ignore_ascii_case(owner) { return Some(default); }
+    let dir = lines.next()?;
+    if lines.next().is_some() || dir.contains(['\r', '"']) || dir.encode_utf16().count() > 190 {
+        return None;
+    }
+    local_folder(Path::new(dir)).then(|| PathBuf::from(dir))
+}
+
 fn exit_log(helper: &Path, log: &Path) -> Option<File> {
-    let plugins = helper.parent()?;
-    let game = plugins.parent()?;
-    let logs = game.join("telemetry-logs");
+    let marker = update::game_check_path().map(|p| p.with_file_name("recorder-folders.txt"));
+    exit_log_at(helper, log, marker.as_deref())
+}
+
+fn exit_log_at(helper: &Path, log: &Path, marker: Option<&Path>) -> Option<File> {
+    let home = helper.parent()?;
+    let game = home.parent()?;
     let name = log.file_name()?.to_str()?;
-    // Reject nonlocal roots and require the exact path *before* any filesystem
-    // lookup. Path equality by itself normalises /./ and trailing separators.
-    if !helper.is_absolute()
-        || !helper.file_name()?.eq_ignore_ascii_case(HELPER)
-        || !plugins.file_name()?.eq_ignore_ascii_case("plugins")
+    if !helper.file_name()?.eq_ignore_ascii_case(HELPER)
+        || !helper_directory(home)
         || !recording_name(name)
-        || log.as_os_str() != logs.join(name).as_os_str()
-        || helper.components().any(|part| matches!(part, std::path::Component::ParentDir))
-        || helper.components().collect::<PathBuf>().as_os_str() != helper.as_os_str()
+        || !plain_tree(home) || !plain(helper, false)
+        || !plain(&game.join("castle.exe"), false)
     {
         return None;
     }
-    #[cfg(windows)]
-    if !startup::local_drive(helper) { return None; }
-    // Check from the root down so a junction is rejected before following it.
-    let parents: Vec<_> = game.ancestors().collect();
-    if !parents.iter().rev().all(|p| plain(p, true))
-        || !plain(plugins, true) || !plain(helper, false)
-        || !plain(&game.join("castle.exe"), false)
-        || !plain(&logs, true) || !plain(log, false)
+    // Require the exact approved path before touching the recording. Path
+    // equality by itself normalises /./ and trailing separators.
+    let logs = recording_folder(game, marker)?;
+    if log.as_os_str() != logs.join(name).as_os_str()
+        || !plain_tree(&logs) || !plain(log, false)
     {
         return None;
     }
@@ -124,15 +180,15 @@ fn notice(current: &str, available: &str) -> Option<String> {
 
 #[cfg(any(windows, test))]
 fn matches_game(helper: &std::path::Path, image: &std::path::Path) -> bool {
-    let Some(plugins) = helper.parent() else {
+    let Some(home) = helper.parent() else {
         return false;
     };
-    let Some(root) = plugins.parent() else {
+    let Some(root) = home.parent() else {
         return false;
     };
     helper.is_absolute()
         && image.is_absolute()
-        && plugins.file_name().is_some_and(|n| n.eq_ignore_ascii_case("plugins"))
+        && helper_directory(home)
         && image.file_name().is_some_and(|n| n.eq_ignore_ascii_case("castle.exe"))
         && root.join("castle.exe").canonicalize().is_ok_and(|expected| {
             image.canonicalize().is_ok_and(|actual| actual == expected)
@@ -292,6 +348,56 @@ mod tests {
             fs::remove_dir(&logs).unwrap();
             symlink(tmp.path(), &logs).unwrap();
             assert!(exit_log(&helper, &log).is_none());
+        }
+    }
+
+    #[test]
+    fn installed_helper_uses_only_the_configured_games_recording_folder() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("My Game");
+        let plugins = game.join("plugins");
+        let home = game.join("CastleTelemetry");
+        let normal = game.join("telemetry-logs");
+        let custom = temp.path().join("Sessões 录像");
+        for dir in [&home, &plugins, &normal, &custom] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let marker = temp.path().join("recorder-folders.txt");
+        let helper = home.join(HELPER);
+        fs::write(&helper, b"helper").unwrap();
+        fs::write(game.join("castle.exe"), b"game").unwrap();
+        for path in [normal.join(LOG), custom.join(LOG)] {
+            fs::write(path, b"recording").unwrap();
+        }
+        let accepts = |dir: &Path| exit_log_at(&helper, &dir.join(LOG), Some(&marker)).is_some();
+        assert!(accepts(&normal) && !accepts(&custom));
+        let setting = format!("{}\r\n{}\r\n", plugins.display(), custom.display());
+        fs::write(&marker, &setting).unwrap();
+        assert!(!accepts(&normal) && accepts(&custom));
+        assert!(matches_game(&helper, &game.join("castle.exe")));
+        fs::write(&marker, format!("{}\n{}", temp.path().join("plugins").display(), custom.display())).unwrap();
+        assert!(accepts(&normal) && !accepts(&custom));
+        for bad in [
+            format!("{setting}extra"),
+            format!("{}\nrelative", plugins.display()),
+            format!("{}\n{}", plugins.display(), game.join("..").join("Sessões 录像").display()),
+            format!("{}\n{}\0", plugins.display(), custom.display()),
+            "x".repeat(2049),
+        ] {
+            fs::write(&marker, bad).unwrap();
+            assert!(!accepts(&normal) && !accepts(&custom));
+        }
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("redirect");
+            std::os::unix::fs::symlink(&custom, &link).unwrap();
+            fs::write(&marker, format!("{}\n{}", plugins.display(), link.display())).unwrap();
+            assert!(!accepts(&link));
+            fs::remove_file(&marker).unwrap();
+            fs::write(temp.path().join("config"), setting).unwrap();
+            std::os::unix::fs::symlink(temp.path().join("config"), &marker).unwrap();
+            assert!(!accepts(&custom));
         }
     }
 

@@ -32,6 +32,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    // Windows Setup invokes this explicitly after writing the payload.
+    // Ordinary launches must never reset a user's preferences.
+    #[cfg(all(windows, feature = "gui"))]
+    #[command(hide = true)]
+    ConfigureInstall(gui::setup::Options),
     /// Audit the actual Studio scene and actor resolution paths without opening a window.
     #[cfg(feature = "gui")]
     AuditRender {
@@ -163,6 +168,8 @@ enum Command {
 fn run() -> Result<()> {
     let args = Args::parse();
     match args.command {
+        #[cfg(all(windows, feature = "gui"))]
+        Some(Command::ConfigureInstall(options)) => options.run()?,
         #[cfg(feature = "gui")]
         Some(Command::AuditRender { file, output, jobs }) => gui::audit(&file, &output, jobs)?,
         Some(Command::PackMod { data, name, output }) => {

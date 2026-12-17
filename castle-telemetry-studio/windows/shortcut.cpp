@@ -15,7 +15,7 @@
 namespace {
 constexpr wchar_t Name[] = L"\\Castle Telemetry Studio.lnk";
 constexpr wchar_t Marker[] = L"Open Castle Telemetry Studio (managed by Castle Telemetry)";
-enum Action { Query, Install, Remove, Refresh, RefreshIcon };
+enum Action { Query, Install, Remove, Refresh, RemoveInstalled, RefreshIcon };
 
 constexpr wchar_t AppID[] = L"CastleCrashersCommunity.CastleTelemetryStudio";
 // System.AppUserModel property IDs. Use the same explicit ID for the window
@@ -101,13 +101,15 @@ int manage(const wchar_t* programs, const wchar_t* target, int action, const wch
     bool currentIcon = false;
     if (icon && wcslen(icon) >= MAX_PATH) icon = nullptr;
     int state = inspect(path, old, owner, icon, &currentIcon);
+    if (action == RemoveInstalled && state != 1) return 0;
     if (state < 0 || action == Query || (!state && action != Install)) return state;
-    if (action == Remove) {
+    if (target && !wcsncmp(target, L"\\\\?\\", 4)) target += 4;
+    if (action == RemoveInstalled && (!target || _wcsicmp(target, old))) return 0;
+    if (action == Remove || action == RemoveInstalled) {
         if (!DeleteFileW(path)) return -1;
         SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW, path, nullptr);
         return 0;
     }
-    if (target && !wcsncmp(target, L"\\\\?\\", 4)) target += 4;
     wchar_t folder[MAX_PATH] = {};
     if (!studio(target, folder)) return -1;
     if (action == Refresh && CompareStringOrdinal(owner, -1, folder, -1, TRUE) != CSTR_EQUAL) return 0;
@@ -158,7 +160,7 @@ int manage(const wchar_t* programs, const wchar_t* target, int action, const wch
 } // namespace
 
 extern "C" int ct_studio_shortcut(const wchar_t* target, int action, const wchar_t* icon) {
-    if (action < Query || action > Refresh) return -1;
+    if (action < Query || action > RemoveInstalled) return -1;
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
     PWSTR programs = nullptr;

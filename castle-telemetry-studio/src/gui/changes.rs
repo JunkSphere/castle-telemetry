@@ -193,7 +193,7 @@ impl Panel {
                             .desired_width(132.)
                             .hint_text("Filter fields"),
                     );
-                    if ui.small_button("Clear").clicked() {
+                    if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                         self.search.clear()
                     }
                 });

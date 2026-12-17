@@ -33,8 +33,8 @@ impl History {
     }
 
     pub(super) fn button(&mut self, ui: &mut egui::Ui, enabled: bool) {
-        self.requested |= ui.add_enabled(enabled && !self.stack.is_empty(), egui::Button::new("Undo"))
-            .on_hover_text("Undo the last Studio settings change (Ctrl+Z)").clicked();
+        self.requested |= ui.add_enabled(enabled && !self.stack.is_empty(), egui::Button::new(crate::gui::i18n::tr("Undo")))
+            .on_hover_text(crate::gui::i18n::tr("Undo the last Studio settings change (Ctrl+Z)")).clicked();
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::Path;
 
 #[derive(Clone, Copy)]
 #[repr(i32)]
-enum Action { Query, Create, Remove, Refresh }
+enum Action { Query, Create, Remove, Refresh, RemoveInstalled }
 
 fn shortcut(path: &Path, action: Action) -> Result<bool, String> {
     use std::os::windows::ffi::OsStrExt;
@@ -26,6 +26,21 @@ fn shortcut(path: &Path, action: Action) -> Result<bool, String> {
 
 pub(super) fn refresh(exe: &Path) -> Result<bool, String> {
     shortcut(exe, Action::Refresh)
+}
+
+pub(super) fn install(exe: &Path, enabled: bool) -> Result<(), String> {
+    if enabled {
+        // Always request creation, even if a managed link already points at
+        // a different copy of Studio. A fresh installation can change folders.
+        shortcut(exe, Action::Create)?;
+    } else if matches!(shortcut(exe, Action::Query), Ok(true)) {
+        shortcut(exe, Action::Remove)?;
+    }
+    Ok(())
+}
+
+pub(super) fn uninstall(exe: &Path) -> Result<(), String> {
+    shortcut(exe, Action::RemoveInstalled).map(|_| ())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -141,24 +156,24 @@ impl Shortcut {
     pub fn prompt(&mut self, ctx: &egui::Context) {
         if !self.offer { return; }
         let mut open = true;
-        egui::Window::new("Find Studio in Windows Search")
+        egui::Window::new(crate::gui::i18n::tr("Find Studio in Windows Search"))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open).collapsible(false).resizable(false).default_width(400.)
             .show(ctx, |ui| {
-                ui.label("Add a Start menu shortcut for Castle Telemetry Studio? It will follow in-app updates.");
-                ui.weak("You can change this later in Settings → Shortcuts.");
+                ui.label(crate::gui::i18n::tr("Add a Start menu shortcut for Castle Telemetry Studio? It will follow in-app updates."));
+                ui.weak(crate::gui::i18n::tr("You can change this later in Settings → Shortcuts."));
                 let mut skip = self.suppress;
-                if ui.checkbox(&mut skip, "Don’t ask again").changed() {
+                if ui.checkbox(&mut skip, crate::gui::i18n::tr("Don’t ask again")).changed() {
                     self.remember(skip);
                 }
                 if !self.notice.is_empty() {
                     ui.colored_label(ui.visuals().warn_fg_color, &self.notice);
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Create shortcut").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Create shortcut")).clicked() {
                         self.change_enabled(true);
                     }
-                    if ui.button("Not now").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Not now")).clicked() {
                         self.offer = false;
                     }
                 });
@@ -179,18 +194,18 @@ impl Shortcut {
         match status {
             Ok(enabled) => {
                 let mut next = *enabled;
-                if defaults::checkbox(ui, &mut next, false, "Show Studio in Windows Search").changed() {
+                if defaults::checkbox(ui, &mut next, false, crate::gui::i18n::tr("Show Studio in Windows Search")).changed() {
                     self.change_enabled(next);
                 }
-                ui.weak("Adds Castle Telemetry Studio to your Start menu. Studio updates this shortcut when you install a new version.");
+                ui.weak(crate::gui::i18n::tr("Adds Castle Telemetry Studio to your Start menu. Studio updates this shortcut when you install a new version."));
             }
             Err(e) => {
                 ui.colored_label(ui.visuals().warn_fg_color, e.as_str());
-                if ui.button("Check shortcut again").clicked() { self.clear(); }
+                if ui.button(crate::gui::i18n::tr("Check shortcut again")).clicked() { self.clear(); }
             }
         }
         let mut skip = self.suppress;
-        if defaults::checkbox(ui, &mut skip, false, "Don’t ask again about the Start menu shortcut").changed()
+        if defaults::checkbox(ui, &mut skip, false, crate::gui::i18n::tr("Don’t ask again about the Start menu shortcut")).changed()
             && self.remember(skip) && skip
         {
             self.offer = false;

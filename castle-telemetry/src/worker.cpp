@@ -11,6 +11,8 @@
 #include "camera.hpp"
 #include "inputs.hpp"
 #include <bcrypt.h>
+#include <fcntl.h>
+#include <io.h>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -441,6 +443,78 @@ static std::string stats(uint64_t seq,const char* type,bool low_space=false) {
         ",\"rng_file_errors\":"+num(rng_counters.file_errors.load())+",\"rng_profile_samples\":"+num(rng_counters.samples.load())+
         ",\"rng_profile_qpc\":"+num(rng_counters.sample_qpc.load())+",\"rng_profile_max_qpc\":"+num(rng_counters.sample_max_qpc.load())+"}\n";
 }
+// Setup writes two UTF-8 lines: the installed plugins directory, then the
+// chosen log directory. A different game installation keeps its own default.
+// The destination must already be a local, ordinary directory. Never silently
+// switch drives when a chosen recording disk is disconnected.
+static bool local_recordings(const std::wstring& path) {
+    if(path.size()<=3||path.size()>190||path[1]!=L':'||path[2]!=L'\\'||
+       !((path[0]>=L'A'&&path[0]<=L'Z')||(path[0]>=L'a'&&path[0]<=L'z'))||
+       path.find_first_of(L"/:\"<>|*?\r\n",2)!=std::wstring::npos)return false;
+    const UINT kind=GetDriveTypeW(path.substr(0,3).c_str());
+    if(kind!=DRIVE_FIXED&&kind!=DRIVE_REMOVABLE&&kind!=DRIVE_RAMDISK)return false;
+    size_t start=3;
+    for(;;){
+        const size_t slash=path.find(L'\\',start);
+        const auto part=path.substr(start,slash-start);
+        if(part.empty()||part.back()==L'.'||part.back()==L' ')return false;
+        const DWORD a=GetFileAttributesW(path.substr(0,slash).c_str());
+        if(a==INVALID_FILE_ATTRIBUTES||!(a&FILE_ATTRIBUTE_DIRECTORY)||(a&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+        if(slash==std::wstring::npos)return true;
+        start=slash+1;
+    }
+}
+static bool recording_directory(const std::wstring& plugins,std::wstring& outdir) {
+    wchar_t local[MAX_PATH];
+    const DWORD used=GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH);
+    if(!used||used>=MAX_PATH)return true;
+    const auto file=std::wstring(local)+L"\\CastleTelemetryStudio\\recorder-folders.txt";
+    const HANDLE config=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+        OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(config==INVALID_HANDLE_VALUE){
+        const DWORD err=GetLastError();
+        return err==ERROR_FILE_NOT_FOUND||err==ERROR_PATH_NOT_FOUND;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    char bytes[2048];
+    DWORD n=0;
+    const bool ok=GetFileInformationByHandle(config,&info)&&
+        !(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&
+        !info.nFileSizeHigh&&info.nFileSizeLow>0&&info.nFileSizeLow<=sizeof(bytes)&&
+        ReadFile(config,bytes,info.nFileSizeLow,&n,nullptr)&&n==info.nFileSizeLow;
+    CloseHandle(config);
+    if(!ok||memchr(bytes,0,n))return false;
+    std::wstring text(n,L'\0');
+    const int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes,n,text.data(),n);
+    if(!size)return false;
+    text.resize(size);
+    const auto next=text.find(L'\n');
+    if(next==std::wstring::npos)return false;
+    auto owner=text.substr(0,next);
+    if(!owner.empty()&&owner.back()==L'\r')owner.pop_back();
+    if(owner.empty()||plugins.empty())return false;
+    const auto here=plugins.substr(0,plugins.size()-1);
+    if(CompareStringOrdinal(owner.c_str(),-1,here.c_str(),-1,TRUE)!=CSTR_EQUAL)return true;
+    auto logs=text.substr(next+1);
+    if(!logs.empty()&&logs.back()==L'\n'){
+        logs.pop_back();
+        if(!logs.empty()&&logs.back()==L'\r')logs.pop_back();
+    }
+    if(!local_recordings(logs))return false;
+    outdir=logs;
+    return true;
+}
+// A generated recording name must never replace an existing file.
+static FILE* new_recording(const wchar_t* path) {
+    const HANDLE h=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return nullptr;
+    const int fd=_open_osfhandle(reinterpret_cast<intptr_t>(h),_O_BINARY|_O_WRONLY);
+    if(fd==-1){CloseHandle(h);return nullptr;}
+    FILE* file=_fdopen(fd,"wb");
+    if(!file)_close(fd);
+    return file;
+}
+
 DWORD WINAPI worker(void*) {
     LARGE_INTEGER freq;QueryPerformanceFrequency(&freq);qpc_frequency=uint64_t(freq.QuadPart);
     wchar_t path[32768];DWORD len=GetModuleFileNameW(self_module,path,32768);if(!len||len>=32768)return 1;
@@ -458,6 +532,10 @@ DWORD WINAPI worker(void*) {
     if(!GetPrivateProfileIntW(L"telemetry",L"enabled",1,ini.c_str()))return 0;
     audio_data=exe_path.substr(0,exe_slash+1)+L"data/";
     std::wstring outdir=exe_path.substr(0,exe_slash+1)+L"telemetry-logs";
+    if(!recording_directory(dir,outdir)){
+        OutputDebugStringW(L"CastleTelemetry: configured recording directory unavailable\n");
+        return 2;
+    }
     if(!CreateDirectoryW(outdir.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS){OutputDebugStringW(L"CastleTelemetry: cannot create output directory\n");return 2;}
     DiskGuard space;
     auto available=[&](uint64_t& bytes){
@@ -477,7 +555,7 @@ DWORD WINAPI worker(void*) {
     SYSTEMTIME st;GetSystemTime(&st);wchar_t leaf[128];
     swprintf(leaf,128,L"\\telemetry-%04u%02u%02uT%02u%02u%02u-%lu-%llu.cctlog",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond,GetCurrentProcessId(),(unsigned long long)qpc());
     std::wstring logpath=outdir+leaf;
-    FILE* disk=_wfopen(logpath.c_str(),L"wb");if(!disk){OutputDebugStringW(L"CastleTelemetry: cannot open log\n");return 3;}
+    FILE* disk=new_recording(logpath.c_str());if(!disk){OutputDebugStringW(L"CastleTelemetry: cannot create a new log\n");return 3;}
     // Only the writer formats/compresses data. Hooks retain their bounded rings.
     static char disk_buffer[1<<20];setvbuf(disk,disk_buffer,_IOFBF,sizeof(disk_buffer));
     LogSink sink;if(!sink.open(disk)){OutputDebugStringW(L"CastleTelemetry: cannot initialize compressed log\n");return 3;}

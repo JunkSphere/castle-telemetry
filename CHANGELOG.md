@@ -1,6 +1,13 @@
 # Castle Telemetry changelog
 
-[0.8.2](#082-unreleased) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.0](#090-unreleased) · [0.8.2](#082-unreleased) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.0 (unreleased)
+
+- Windows Setup offers per-user installation, repair and uninstall. The first installation resets Studio and recorder preferences. Recordings and custom packs stay in place.
+- Choose British or American English, Spanish, Portuguese, French, German, Russian or Simplified Chinese in Setup or Studio.
+- The recorder and optional shared loader stay with the game. Setup installs the artwork helper in the CastleTelemetry subfolder outside plugins.
+- Studio flags unsupported recordings. On Windows, you can review a confirmed unsupported log before sending it to the Recycle Bin.
 
 ## 0.8.2 (unreleased)
 

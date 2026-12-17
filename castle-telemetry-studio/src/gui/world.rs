@@ -918,8 +918,8 @@ impl Browser {
             && art
         {
             ui.horizontal(|ui|{
-                ui.weak("No recorded map placements");
-                ui.checkbox(&mut self.map_preview,"Preview map artwork").on_hover_text("Art library preview only. This shows the first authored frame without any recorded positions or route.");
+                ui.weak(crate::gui::i18n::tr("No recorded map placements"));
+                ui.checkbox(&mut self.map_preview,crate::gui::i18n::tr("Preview map artwork")).on_hover_text(crate::gui::i18n::tr("Art library preview only. This shows the first authored frame without any recorded positions or route."));
             });
             if self.map_preview {
                 if let Some(tile) = self.tile(ui.ctx(), w, (id, id, 0)) {
@@ -935,7 +935,7 @@ impl Browser {
                         opacity: 1.,
                     });
                 } else {
-                    ui.label("Preview unavailable for this map.");
+                    ui.label(crate::gui::i18n::tr("Preview unavailable for this map."));
                 }
             }
             return rendered;
@@ -1179,7 +1179,7 @@ impl Browser {
             }
             if missing > 0 {
                 ui.weak(format!("{missing} unavailable"))
-                    .on_hover_text("Missing shapes or unrecorded nested frames. Raster errors are counted only for artwork prepared for this view.");
+                    .on_hover_text(crate::gui::i18n::tr("Missing shapes or unrecorded nested frames. Raster errors are counted only for artwork prepared for this view."));
             }
         });
         layers.sort_by_key(|l| l.depth);

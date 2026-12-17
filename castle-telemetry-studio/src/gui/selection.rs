@@ -49,7 +49,7 @@ impl Selection {
         let response = response
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
             .on_hover_text(
-                "Drag the left or right marker to preview that endpoint. Both ticks are included.",
+                crate::gui::i18n::tr("Drag the left or right marker to preview that endpoint. Both ticks are included."),
             );
         let at = |i| tick_center(track, i, n);
         let mut jump = None;
@@ -171,8 +171,8 @@ impl App {
         let active = self.selection.is_some();
         let button = ui.add_enabled(
             !self.busy && !self.indices.is_empty(),
-            egui::Button::new("Export selection").selected(active),
-        ).on_hover_text("Save an inclusive range. The copy keeps recorded events and available verified artwork.");
+            egui::Button::new(crate::gui::i18n::tr("Export selection")).selected(active),
+        ).on_hover_text(crate::gui::i18n::tr("Save an inclusive range. The copy keeps recorded events and available verified artwork."));
         let clicked = if let Some(nav) = nav {
             let chosen = nav.activate(ui, &button, false);
             if chosen { ui.close(); }
@@ -215,13 +215,13 @@ impl App {
                             .range(tick(0)..=tick(n - 1))
                             .speed(1.),
                     )
-                    .on_hover_text("Enter a tick number or drag to adjust")
+                    .on_hover_text(crate::gui::i18n::tr("Enter a tick number or drag to adjust"))
                     .changed()
                 {
                     jump = Some(s.set(side, nearest(&self.indices, info, v)));
                 }
                 if ui
-                    .small_button("Set here")
+                    .small_button(crate::gui::i18n::tr("Set here"))
                     .on_hover_text(format!("Set {name} to the current tick"))
                     .clicked()
                 {
@@ -235,10 +235,10 @@ impl App {
                 }
                 ui.separator();
             }
-            if ui.button("Current scene").clicked() {
+            if ui.button(crate::gui::i18n::tr("Current scene")).clicked() {
                 s = self.current_scene_range();
             }
-            if ui.button("All ticks").clicked() {
+            if ui.button(crate::gui::i18n::tr("All ticks")).clicked() {
                 s = Selection {
                     lo: 0,
                     hi: n - 1,
@@ -255,12 +255,12 @@ impl App {
             let summary = egui::RichText::new(format!("{count} {ticks} · inclusive")).strong();
             ui.add_sized([sample.size().x.ceil(), size.y], egui::Label::new(summary).extend());
             if info.assets.as_ref().is_some_and(|art| art.pack_preview.is_some()) {
-                ui.weak("The local artwork preview stays out of the exported selection.");
+                ui.weak(crate::gui::i18n::tr("The local artwork preview stays out of the exported selection."));
             }
             save = ui
-                .add_enabled(!self.busy, egui::Button::new("Save selection…"))
+                .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Save selection…")))
                 .clicked();
-            close = ui.button("Close").clicked();
+            close = ui.button(crate::gui::i18n::tr("Close")).clicked();
         });
         self.selection = (!close).then_some(s);
         if let Some(i) = jump {
@@ -274,9 +274,9 @@ impl App {
             let (first, last) = (tick(s.lo), tick(s.hi));
             let name = format!("selection-c{}-{first}-{last}.cctlog", self.context);
             if let Some(mut path) = rfd::FileDialog::new()
-                .set_title("Save selection as a new recording")
+                .set_title(crate::gui::i18n::tr("Save selection as a new recording"))
                 .set_file_name(name)
-                .add_filter("Telemetry", &["cctlog"])
+                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
                 .save_file()
             {
                 if path.extension().is_none() {

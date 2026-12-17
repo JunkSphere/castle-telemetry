@@ -291,8 +291,8 @@ impl Guide {
     }
     fn select_input(&mut self, plugins: Option<&Path>) {
         let mut picker = rfd::FileDialog::new()
-            .set_title("Choose the interrupted .cctlog from telemetry-logs")
-            .add_filter("Telemetry", &["cctlog"]);
+            .set_title(crate::gui::i18n::tr("Choose the interrupted .cctlog from telemetry-logs"))
+            .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"]);
         if let Some(folder) = recording_folder::initial(plugins, true)
             .or_else(|| self.input.parent().map(Path::to_owned))
         {
@@ -306,7 +306,7 @@ impl Guide {
     }
     fn select_data(&mut self) {
         let mut picker = rfd::FileDialog::new()
-            .set_title("Select CastleCrashers → data containing the matching PAKs");
+            .set_title(crate::gui::i18n::tr("Select CastleCrashers → data containing the matching PAKs"));
         if let Some(folder) = &self.data {
             picker = picker.set_directory(folder);
         }
@@ -316,8 +316,8 @@ impl Guide {
     }
     fn select_output(&mut self) {
         let mut picker = rfd::FileDialog::new()
-            .set_title("Save a new recording without replacing the original")
-            .add_filter("Telemetry", &["cctlog"]);
+            .set_title(crate::gui::i18n::tr("Save a new recording without replacing the original"))
+            .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"]);
         if let Some(folder) = self.output.parent() {
             picker = picker.set_directory(folder);
         }
@@ -353,7 +353,7 @@ impl Guide {
             if ui
                 .add_enabled(
                     !self.input.as_os_str().is_empty(),
-                    egui::Button::new("Save as…"),
+                    egui::Button::new(crate::gui::i18n::tr("Save as…")),
                 )
                 .clicked()
             {
@@ -361,11 +361,11 @@ impl Guide {
             }
         });
         Self::path(ui, &self.output);
-        ui.weak("Studio opens the new copy and keeps the original unchanged.");
+        ui.weak(crate::gui::i18n::tr("Studio opens the new copy and keeps the original unchanged."));
     }
     fn content(&mut self, ui: &mut egui::Ui, plugins: Option<&Path>) {
         if self.step == Step::Recover {
-            ui.label("Wait for Castle Crashers to exit. Studio verifies the saved data and creates a new copy. The last complete tick may be earlier than the crash.");
+            ui.label(crate::gui::i18n::tr("Wait for Castle Crashers to exit. Studio verifies the saved data and creates a new copy. The last complete tick may be earlier than the crash."));
             ui.add_space(8.);
             ui.strong("1   Interrupted recording");
             ui.label(r"Choose the original .cctlog from CastleCrashers\telemetry-logs, or the copy you downloaded.");
@@ -382,23 +382,23 @@ impl Guide {
             Self::path(ui, &self.input);
             self.output_row(ui, "2   Recovered copy");
             ui.add_space(6.);
-            ui.label("If artwork is missing, Studio will offer to load it from your packs after recovery.");
+            ui.label(crate::gui::i18n::tr("If artwork is missing, Studio will offer to load it from your packs after recovery."));
             return;
         }
         if self.step == Step::Finished {
             if self.attached {
-                ui.label("Your original .cctlog is unchanged. Share it with anyone who has the same packs.");
-                ui.small("Studio caches artwork locally for faster reopening. Use Settings → Recordings → Clear artwork cache to free that space.");
+                ui.label(crate::gui::i18n::tr("Your original .cctlog is unchanged. Share it with anyone who has the same packs."));
+                ui.small(crate::gui::i18n::tr("Studio caches artwork locally for faster reopening. Use Settings → Recordings → Clear artwork cache to free that space."));
             } else if self.result.is_some() {
-                ui.label("The new copy is open. Share this file with anyone who has the matching packs. The original is unchanged.");
+                ui.label(crate::gui::i18n::tr("The new copy is open. Share this file with anyone who has the matching packs. The original is unchanged."));
             } else {
-                ui.label("The new recording is open.");
+                ui.label(crate::gui::i18n::tr("The new recording is open."));
             }
             Self::path(ui, &self.input);
             if let Some(r) = &self.result {
                 ui.label(r.summary());
                 if !r.details.is_empty() {
-                    ui.collapsing("Artwork details", |ui| {
+                    ui.collapsing(crate::gui::i18n::tr("Artwork details"), |ui| {
                         for line in &r.details {
                             ui.label(line);
                         }
@@ -407,9 +407,9 @@ impl Guide {
                 if !r.skipped.is_empty() {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "Some artwork was skipped. Check the matching mod or game files.",
+                        crate::gui::i18n::tr("Some artwork was skipped. Check the matching mod or game files."),
                     );
-                    ui.collapsing("Show skipped artwork", |ui| {
+                    ui.collapsing(crate::gui::i18n::tr("Show skipped artwork"), |ui| {
                         for reason in &r.skipped {
                             ui.label(reason);
                         }
@@ -419,38 +419,38 @@ impl Guide {
                 if let Some(note) = &self.recovered {
                     ui.label(note);
                 }
-                ui.label("You can open Auto artwork later to add or refresh artwork.");
+                ui.label(crate::gui::i18n::tr("You can open Auto artwork later to add or refresh artwork."));
             }
             return;
         }
         if let Some(note) = &self.recovered {
             ui.label(note);
-            ui.label("The recovered copy is open. You can continue without artwork and add it later.");
+            ui.label(crate::gui::i18n::tr("The recovered copy is open. You can continue without artwork and add it later."));
         }
         if self.step == Step::Artwork {
-            ui.strong("Installed resource packs");
-            ui.label("The first load can take a while. Studio caches artwork on this computer so the recording opens faster next time.");
+            ui.strong(crate::gui::i18n::tr("Installed resource packs"));
+            ui.label(crate::gui::i18n::tr("The first load can take a while. Studio caches artwork on this computer so the recording opens faster next time."));
             cache_location::show_destination(ui);
-            ui.label("This adds 0 bytes to your .cctlog. Share the original recording with anyone who has the same packs.");
-            ui.small("If artwork is missing from the packs, you can check the original game files before deciding whether to make a separate copy.");
+            ui.label(crate::gui::i18n::tr("This adds 0 bytes to your .cctlog. Share the original recording with anyone who has the same packs."));
+            ui.small(crate::gui::i18n::tr("If artwork is missing from the packs, you can check the original game files before deciding whether to make a separate copy."));
             Self::path(ui, &self.input);
             return;
         }
         if let Some(offer) = &self.preview {
             ui.colored_label(ui.visuals().warn_fg_color, offer.to_string());
-            ui.label("A script change alone can change a PAK hash. Images, positions and animations in a preview may differ from the recording.");
-            ui.label("Use the installed artwork as a preview, or check the original game files below for an exact match.");
-            ui.small("Studio caches the preview locally for this recording. Reopening it uses that preview. Exports leave it out and analysis ignores the substitute scripts.");
+            ui.label(crate::gui::i18n::tr("A script change alone can change a PAK hash. Images, positions and animations in a preview may differ from the recording."));
+            ui.label(crate::gui::i18n::tr("Use the installed artwork as a preview, or check the original game files below for an exact match."));
+            ui.small(crate::gui::i18n::tr("Studio caches the preview locally for this recording. Reopening it uses that preview. Exports leave it out and analysis ignores the substitute scripts."));
         } else if let Some(message) = &self.pack_issue {
-            ui.strong("Artwork unavailable from packs");
+            ui.strong(crate::gui::i18n::tr("Artwork unavailable from packs"));
             ui.add(egui::Label::new(message).wrap().selectable(true));
-            ui.label("You can keep using the original recording without artwork or check the game files for missing resources.");
+            ui.label(crate::gui::i18n::tr("You can keep using the original recording without artwork or check the game files for missing resources."));
         } else {
-            ui.label("Refresh the artwork in a separate copy using the game files from this recording.");
+            ui.label(crate::gui::i18n::tr("Refresh the artwork in a separate copy using the game files from this recording."));
         }
         Self::path(ui, &self.input);
         ui.separator();
-        ui.strong("Game data folder");
+        ui.strong(crate::gui::i18n::tr("Game data folder"));
         ui.label(r"Choose CastleCrashers\data from the same game or mod. Studio compares the PAK files with the hashes in this recording before you decide whether to build a copy.");
         if ui
             .button(if self.data.is_some() {
@@ -465,24 +465,24 @@ impl Guide {
         if let Some(p) = &self.data {
             Self::path(ui, p);
         } else {
-            ui.weak("Default Steam location");
+            ui.weak(crate::gui::i18n::tr("Default Steam location"));
             Self::path(ui, Path::new(STEAM_DATA));
         }
         if let Some(check) = &self.check {
             ui.separator();
-            ui.strong("PAK hash results");
+            ui.strong(crate::gui::i18n::tr("PAK hash results"));
             if check.allowed {
                 ui.label(&check.summary);
             } else {
                 ui.colored_label(ui.visuals().warn_fg_color, &check.summary);
-                ui.label("Choose another folder or restore the matching files and check again.");
+                ui.label(crate::gui::i18n::tr("Choose another folder or restore the matching files and check again."));
             }
         }
         if self.approved() {
             self.output_row(ui, "Shareable copy with artwork");
-            ui.small("Where possible, Studio uses the installed packs and adds only missing resources to this copy. Anyone opening it will need the same packs.");
+            ui.small(crate::gui::i18n::tr("Where possible, Studio uses the installed packs and adds only missing resources to this copy. Anyone opening it will need the same packs."));
         } else {
-            ui.weak("Checking files does not create or change a recording.");
+            ui.weak(crate::gui::i18n::tr("Checking files does not create or change a recording."));
         }
         if let Some(check) = &self.check {
             ui.separator();
@@ -560,10 +560,10 @@ impl App {
                 });
                 match guide.step {
                     Step::Artwork => {
-                        ui.weak("Loading artwork from packs. The original recording stays unchanged.");
+                        ui.weak(crate::gui::i18n::tr("Loading artwork from packs. The original recording stays unchanged."));
                     }
                     Step::Folder if !guide.approved() => {
-                        ui.weak("Comparing PAK hashes. No copy will be saved.");
+                        ui.weak(crate::gui::i18n::tr("Comparing PAK hashes. No copy will be saved."));
                     }
                     _ => Self::file_guide_destination(ui, &guide.output),
                 }
@@ -582,14 +582,14 @@ impl App {
                     if let Some(err) = &guide.error {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
-                            "Studio could not finish this step.",
+                            crate::gui::i18n::tr("Studio could not finish this step."),
                         );
                         ui.add(egui::Label::new(err).wrap().selectable(true));
                     }
                 });
             ui.separator();
             if guide.step == Step::Finished {
-                if ui.button("View recording").clicked() {
+                if ui.button(crate::gui::i18n::tr("View recording")).clicked() {
                     close = true;
                 }
                 return;
@@ -606,7 +606,7 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 if guide.step == Step::Folder && guide.preview.is_some() {
-                    use_preview = ui.add_enabled(!self.busy, egui::Button::new("Use pack artwork anyway")).clicked();
+                    use_preview = ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Use pack artwork anyway"))).clicked();
                 }
                 let action = match guide.step {
                     Step::Recover => "Recover copy",
@@ -658,7 +658,7 @@ impl App {
         self.guide = Some(guide);
     }
     fn file_guide_destination(ui: &mut egui::Ui, output: &Path) {
-        ui.weak("Saving a new copy");
+        ui.weak(crate::gui::i18n::tr("Saving a new copy"));
         Guide::path(ui, output);
     }
 }
@@ -1002,36 +1002,36 @@ impl App {
                 ui.set_min_width(ui.available_width());
                 if let Some(offer) = &preview {
                     ui.colored_label(ui.visuals().warn_fg_color, offer.to_string());
-                    ui.label("Even a script edit changes a PAK hash. The preview may show different artwork or animations.");
-                    ui.label("Use the pack for a local preview, or check the original game files for an exact match.");
-                    ui.small("Studio reuses the preview for this recording. Exports omit preview artwork and analysis ignores the substitute scripts.");
+                    ui.label(crate::gui::i18n::tr("Even a script edit changes a PAK hash. The preview may show different artwork or animations."));
+                    ui.label(crate::gui::i18n::tr("Use the pack for a local preview, or check the original game files for an exact match."));
+                    ui.small(crate::gui::i18n::tr("Studio reuses the preview for this recording. Exports omit preview artwork and analysis ignores the substitute scripts."));
                 } else {
-                    ui.label("Studio can prepare the artwork from your installed packs and keep it on this computer for faster reopening.");
+                    ui.label(crate::gui::i18n::tr("Studio can prepare the artwork from your installed packs and keep it on this computer for faster reopening."));
                 }
-                ui.label("The first load can take a while. You can switch tabs while it runs. Your .cctlog stays unchanged.");
+                ui.label(crate::gui::i18n::tr("The first load can take a while. You can switch tabs while it runs. Your .cctlog stays unchanged."));
                 cache_location::show_destination(ui);
-                ui.small("Change the folder in Settings → Recordings. You can also prepare artwork later in File → Auto artwork.");
+                ui.small(crate::gui::i18n::tr("Change the folder in Settings → Recordings. You can also prepare artwork later in File → Auto artwork."));
                 if let Some(p) = &state.copy {
-                    ui.strong("Existing artwork copy");
+                    ui.strong(crate::gui::i18n::tr("Existing artwork copy"));
                     Guide::path(ui, p);
                 }
             });
             ui.separator();
-            if ui.checkbox(&mut hide, "Do not ask again").changed() {
+            if ui.checkbox(&mut hide, crate::gui::i18n::tr("Do not ask again")).changed() {
                 self.settings.show_artwork_notice = !hide;
                 self.settings.save();
             }
             ui.horizontal_wrapped(|ui| {
                 if preview.is_some() {
-                    build = ui.add_enabled(!self.busy, egui::Button::new("Use pack artwork anyway")).clicked();
-                    check = ui.add_enabled(!self.busy, egui::Button::new("Check game files…")).clicked();
+                    build = ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Use pack artwork anyway"))).clicked();
+                    check = ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Check game files…"))).clicked();
                 } else {
-                    build = ui.add_enabled(!self.busy, egui::Button::new("Cache artwork now")
+                    build = ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Cache artwork now"))
                         .fill(ui.visuals().selection.bg_fill)).clicked();
                 }
-                dismiss = ui.button("Continue without artwork").clicked();
+                dismiss = ui.button(crate::gui::i18n::tr("Continue without artwork")).clicked();
                 if state.copy.is_some() {
-                    open = ui.add_enabled(!self.busy, egui::Button::new("Open artwork copy")).clicked();
+                    open = ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Open artwork copy"))).clicked();
                 }
             });
         });

@@ -37,17 +37,18 @@ impl Edition {
     }
     pub(crate) fn location_in(self, dir: &Path) -> PathBuf {
         if let Self::Mod(id) = self {
-            let folder = dir.join("resource_packs");
+            let folder = crate::mod_pack::pack_directory_for(dir);
             return crate::mod_pack::discover(&folder)
                 .remove(&self)
                 .unwrap_or_else(|| {
                     folder.join(format!("castle-mod-missing--{}.cctpack", hex(&id)))
                 });
         }
-        let bundled = dir.join("resource_packs").join(self.name());
+        let packs = crate::mod_pack::pack_directory_for(dir);
+        let bundled = packs.join(self.name());
         let legacy = dir.join(self.name());
         if self == Self::Troll512v0614 && !bundled.exists() {
-            let previous = dir.join("resource_packs/castle-cctrollmod-5.1.2.cctpack");
+            let previous = packs.join("castle-cctrollmod-5.1.2.cctpack");
             if previous.is_file() {
                 return previous;
             }
@@ -103,7 +104,7 @@ impl Pack {
         };
         Self::open_edition(&path, id).with_context(|| {
             format!(
-                "Extract {} into resource_packs next to the Studio EXE or ask for a self-contained copy. Cannot use {}",
+                "Extract {} into your resource pack folder or ask for a self-contained copy. Cannot use {}",
                 id.name(),
                 path.display()
             )
@@ -218,7 +219,7 @@ impl Pack {
         f.read_exact(&mut page)?;
         ensure!(
             hex(&Sha256::digest(&page)) == hash,
-            "Corrupt shared image. Replace the matching file in the resource_packs folder next to Studio."
+            "Corrupt shared image. Replace the matching file in your resource pack folder."
         );
         Ok(page)
     }

@@ -64,14 +64,14 @@ impl Check {
                 report.outside
             ));
         }
-        ui.label("This checks the game’s Mersenne Twister (MT19937) sequence. A match cannot prove a run was unmodified.");
-        ui.small("Seeds, reseeds and initial snapshots are starting assumptions. Coherence tests what follows them. It cannot establish the original seed or whether the script requested the right bound.");
-        ui.collapsing("What is checked?",|ui|{
-            ui.label("Studio follows the shared Mersenne Twister generator in stream order across all contexts. It compares outputs and tick indices to the seeded or checkpointed state, then compares all 624 words at the next checkpoint.");
-            ui.label("For a known bound above one, Studio pairs the call with its native draw and checks the masked remainder. Undefined, zero and one return zero without a draw. String conversion and gaps are marked incomplete.");
-            ui.label("Ranges include both endpoints. A range filters the results after the full pass. Unscoped findings are shown as coverage warnings in a range. Missing evidence does not prove a mismatch.");
+        ui.label(crate::gui::i18n::tr("This checks the game’s Mersenne Twister (MT19937) sequence. A match cannot prove a run was unmodified."));
+        ui.small(crate::gui::i18n::tr("Seeds, reseeds and initial snapshots are starting assumptions. Coherence tests what follows them. It cannot establish the original seed or whether the script requested the right bound."));
+        ui.collapsing(crate::gui::i18n::tr("What is checked?"),|ui|{
+            ui.label(crate::gui::i18n::tr("Studio follows the shared Mersenne Twister generator in stream order across all contexts. It compares outputs and tick indices to the seeded or checkpointed state, then compares all 624 words at the next checkpoint."));
+            ui.label(crate::gui::i18n::tr("For a known bound above one, Studio pairs the call with its native draw and checks the masked remainder. Undefined, zero and one return zero without a draw. String conversion and gaps are marked incomplete."));
+            ui.label(crate::gui::i18n::tr("Ranges include both endpoints. A range filters the results after the full pass. Unscoped findings are shown as coverage warnings in a range. Missing evidence does not prove a mismatch."));
         });
-        if ui.button("Copy report").clicked() {
+        if ui.button(crate::gui::i18n::tr("Copy report")).clicked() {
             use std::fmt::Write;
             let scope = range.map_or("Entire recording".to_owned(), |(c, l, h)| {
                 format!("Context {c}, ticks {l}–{h}")
@@ -98,7 +98,7 @@ impl Check {
         }
         if !report.rows.is_empty() {
             ui.separator();
-            ui.small("Select a tick to inspect the RNG record. Hover for details.");
+            ui.small(crate::gui::i18n::tr("Select a tick to inspect the RNG record. Hover for details."));
             let focus = "rng-coherence-findings";
             let mut area = egui::ScrollArea::vertical().max_height(260.);
             let step = list_focus::step(ui.ctx(), focus);

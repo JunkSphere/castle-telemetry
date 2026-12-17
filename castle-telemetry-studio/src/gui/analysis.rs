@@ -2,20 +2,20 @@ use super::*;
 mod combined;
 use castle_telemetry_studio::analysis::{Instance, NAME, Report};
 fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, coherent: bool) {
-    if ui.add_enabled(!report.players.is_empty(), egui::Button::new("Copy table"))
-        .on_hover_text("Copy this session’s critical hits and verification results to the clipboard.")
+    if ui.add_enabled(!report.players.is_empty(), egui::Button::new(crate::gui::i18n::tr("Copy table")))
+        .on_hover_text(crate::gui::i18n::tr("Copy this session’s critical hits and verification results to the clipboard."))
         .clicked()
     {
         ui.ctx().copy_text(combined::copy_critical(report, ctx, model && coherent));
     }
     if !model {
-        ui.label("Recorded crit indicators only. No recognised damage rule and weapon table for this source.");
+        ui.label(crate::gui::i18n::tr("Recorded crit indicators only. No recognised damage rule and weapon table for this source."));
     } else if !coherent {
-        ui.label("Chance test unavailable. Check RNG coherence for this range.");
+        ui.label(crate::gui::i18n::tr("Chance test unavailable. Check RNG coherence for this range."));
     } else {
-        ui.small("Studio checks the applied weapon at damage dispatch against f_WeaponStats. Appearance alone cannot qualify a roll. See Analysis → Weapon stats for details.");
+        ui.small(crate::gui::i18n::tr("Studio checks the applied weapon at damage dispatch against f_WeaponStats. Appearance alone cannot qualify a roll. See Analysis → Weapon stats for details."));
     }
-    ui.label("Counts include melee events at 0 HP.");
+    ui.label(crate::gui::i18n::tr("Counts include melee events at 0 HP."));
     if report.gaps > 0 {
         ui.colored_label(
             Color32::LIGHT_RED,
@@ -23,7 +23,7 @@ fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, cohe
         );
     }
     if report.players.is_empty() {
-        ui.label("No player samples in this range.");
+        ui.label(crate::gui::i18n::tr("No player samples in this range."));
     }
     for p in &report.players {
         let c = &p.critical;
@@ -77,7 +77,7 @@ fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, cohe
                     c.expected
                 ));
             } else {
-                ui.label("No verified rolls. No test performed.");
+                ui.label(crate::gui::i18n::tr("No verified rolls. No test performed."));
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -103,8 +103,8 @@ fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, cohe
     if !model || !coherent {
         return;
     }
-    ui.small("Under the supported rule a zero on the first matched melee roll is a crit. The editable example works with raw recorded fields and does not apply this panel’s reference checks.");
-    ui.small("Two-sided test at 5%, assuming independent rolls. The range covers the middle 95% of counts. Repeatedly searching ranges can turn up unusual results by chance.");
+    ui.small(crate::gui::i18n::tr("Under the supported rule a zero on the first matched melee roll is a crit. The editable example works with raw recorded fields and does not apply this panel’s reference checks."));
+    ui.small(crate::gui::i18n::tr("Two-sided test at 5%, assuming independent rolls. The range covers the middle 95% of counts. Repeatedly searching ranges can turn up unusual results by chance."));
 }
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Kind {
@@ -204,7 +204,7 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
     }
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("{} s   ·   30 Hz", r.seconds));
-        if ui.add_enabled(!r.players.is_empty(), egui::Button::new("Copy table")).clicked() {
+        if ui.add_enabled(!r.players.is_empty(), egui::Button::new(crate::gui::i18n::tr("Copy table"))).clicked() {
             ui.ctx().copy_text(
                 grid.iter()
                     .enumerate().map(|(i, r)| format!("{}\t{}", if i == 0 { "Context".into() } else { ctx.to_string() }, r.join("\t")))
@@ -222,7 +222,7 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
                 for (i, row) in grid.iter().enumerate() {
                     for cell in row {
                         if i == 0 {
-                            ui.strong(cell);
+                            ui.strong(crate::gui::i18n::tr(cell));
                         } else {
                             ui.monospace(cell);
                         }
@@ -232,26 +232,26 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
             });
     });
     if r.players.is_empty() {
-        ui.label("No usable player readings in this interval.");
+        ui.label(crate::gui::i18n::tr("No usable player readings in this interval."));
     }
     if zero {
         if direct {
-            ui.label("At 0 HP uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit.");
+            ui.label(crate::gui::i18n::tr("At 0 HP uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit."));
         } else {
-            ui.label("This recording has no pre-hit measurement. The 0 → 0 column is an estimate.");
+            ui.label(crate::gui::i18n::tr("This recording has no pre-hit measurement. The 0 → 0 column is an estimate."));
         }
         ui.weak("0 → 0 ticks counts credited damage when all traced targets were at zero in both adjacent snapshots. Mixed ticks are excluded.");
     } else {
-        ui.label("DPS divides enemy HP removed by the full selected time. Finishing hits count up to the HP left. Hits at zero count for nothing.");
-        ui.weak("Raw dealt includes excess damage. HP gained and lost are changes in player health between ticks.");
+        ui.label(crate::gui::i18n::tr("DPS divides enemy HP removed by the full selected time. Finishing hits count up to the HP left. Hits at zero count for nothing."));
+        ui.weak(crate::gui::i18n::tr("Raw dealt includes excess damage. HP gained and lost are changes in player health between ticks."));
         if r.players.iter().any(|p| p.number_hits > 0) {
-            ui.weak("Where post-hit HP was unavailable, Studio capped the recorded damage number at the enemy’s pre-hit HP.");
+            ui.weak(crate::gui::i18n::tr("Where post-hit HP was unavailable, Studio capped the recorded damage number at the enemy’s pre-hit HP."));
         }
         if r.players.iter().any(|p| p.unmeasured_hits > 0) {
-            ui.colored_label(Color32::LIGHT_YELLOW,"Some calls lacked a confirmed target or damage measurement. See Measurement coverage.");
+            ui.colored_label(Color32::LIGHT_YELLOW,crate::gui::i18n::tr("Some calls lacked a confirmed target or damage measurement. See Measurement coverage."));
         }
     }
-    ui.collapsing("Measurement coverage", |ui| {
+    ui.collapsing(crate::gui::i18n::tr("Measurement coverage"), |ui| {
         ui.label(format!(
             "{} partial samples. A dash means unavailable.",
             r.gaps
@@ -266,7 +266,7 @@ fn combat(ui: &mut egui::Ui, ctx: u32, r: &Report, zero: bool, direct: bool) {
                 p.slot, p.measured_hits, p.number_hits, p.unmeasured_hits
             ));
         }
-        ui.weak("Counter resets, missing actors and custom scripts can reduce coverage.");
+        ui.weak(crate::gui::i18n::tr("Counter resets, missing actors and custom scripts can reduce coverage."));
     });
 }
 type Jump = (u32, u64, u64, u64);
@@ -303,9 +303,9 @@ fn row(ui: &mut egui::Ui, entry: MatchRow<'_>, jump: &mut Option<Jump>) {
     let e = entry.event;
     ui.horizontal(|ui| {
         if e.verified {
-            ui.colored_label(Color32::from_rgb(95, 214, 168), "Observed");
+            ui.colored_label(Color32::from_rgb(95, 214, 168), crate::gui::i18n::tr("Observed"));
         } else {
-            ui.colored_label(Color32::from_rgb(251, 195, 105), "Candidate");
+            ui.colored_label(Color32::from_rgb(251, 195, 105), crate::gui::i18n::tr("Candidate"));
         }
         ui.strong(format!(
             "E{} #{}  →  E{} #{}",
@@ -345,7 +345,7 @@ fn row(ui: &mut egui::Ui, entry: MatchRow<'_>, jump: &mut Option<Jump>) {
             };
             if ui
                 .small_button(label)
-                .on_hover_text("Go to the first matching tick inside the selection.")
+                .on_hover_text(crate::gui::i18n::tr("Go to the first matching tick inside the selection."))
                 .clicked()
             {
                 *jump = Some((e.context, entry.first, e.slot, e.uid));
@@ -411,10 +411,10 @@ impl App {
         self.analysis = Window { kind, open: true, ..Default::default() };
     }
     pub(super) fn analysis_menu(&mut self, ui: &mut egui::Ui) {
-        super::navigation::toolbar_menu(ui, "Analysis", |ui| {
+        super::navigation::toolbar_menu(ui, crate::gui::i18n::tr("Analysis"), |ui| {
             let mut nav = dropdown::Cursor::new(ui);
             for (title, code) in [("Graphs…", false), ("Custom analysis…", true)] {
-                let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(title));
+                let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(crate::gui::i18n::tr(title)));
                 if nav.activate(ui, &row, false) {
                     self.open_graph(code);
                     ui.close();
@@ -430,7 +430,7 @@ impl App {
                 Kind::Items,
                 Kind::Carry,
             ] {
-                let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(kind.title()));
+                let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(crate::gui::i18n::tr(kind.title())));
                 if nav.activate(ui, &row, false) {
                     self.activate_analysis(kind);
                     ui.close();
@@ -467,7 +467,7 @@ impl App {
         let baseline = info.references.resolve(self.mod_choice);
         let a = &info.analysis;
         let choice = &mut self.analysis_scope;
-        let title = s.kind.title();
+        let title = crate::gui::i18n::tr(s.kind.title());
         let mut show_code = false;
         let mut rng_jump = None;
         let body = |ui: &mut egui::Ui| {
@@ -488,13 +488,13 @@ impl App {
             if s.kind == Kind::Carry && (!choice.all || a.role_evidence) {
                 ui.horizontal_wrapped(|ui| {
                     if !choice.all {
-                        ui.radio_value(&mut s.spawned_only, false, "Active in range")
-                            .on_hover_text("Include a strafer already affected on the first selected tick.");
-                        ui.radio_value(&mut s.spawned_only, true, "Spawned in range")
-                            .on_hover_text("Only count a replacement if it first spawned inside the selected ticks.");
+                        ui.radio_value(&mut s.spawned_only, false, crate::gui::i18n::tr("Active in range"))
+                            .on_hover_text(crate::gui::i18n::tr("Include a strafer already affected on the first selected tick."));
+                        ui.radio_value(&mut s.spawned_only, true, crate::gui::i18n::tr("Spawned in range"))
+                            .on_hover_text(crate::gui::i18n::tr("Only count a replacement if it first spawned inside the selected ticks."));
                     }
                     if a.role_evidence {
-                        ui.checkbox(&mut s.confirmed, "Observed only");
+                        ui.checkbox(&mut s.confirmed, crate::gui::i18n::tr("Observed only"));
                     }
                 });
             }
@@ -504,11 +504,11 @@ impl App {
                 rng_jump = s.coherence.show(ui, &info.coherence, range);
                 return;
             }
-            if s.kind != Kind::Gear && ui.small_button("Show / edit code")
-                .on_hover_text("Open an editable example for the same selection. Examples use recorded fields and may omit built-in reference checks.")
+            if s.kind != Kind::Gear && ui.small_button(crate::gui::i18n::tr("Show / edit code"))
+                .on_hover_text(crate::gui::i18n::tr("Open an editable example for the same selection. Examples use recorded fields and may omit built-in reference checks."))
                 .clicked() { show_code = true; }
             if a.limited {
-                ui.colored_label(Color32::YELLOW, "Coverage limit reached. Results may be incomplete.");
+                ui.colored_label(Color32::YELLOW, crate::gui::i18n::tr("Coverage limit reached. Results may be incomplete."));
             }
             if s.kind != Kind::Carry {
                 let kind = s.kind;
@@ -621,7 +621,7 @@ impl App {
                     rows.len() - seen
                 ));
                 if ui
-                    .add_enabled(!rows.is_empty(), egui::Button::new("Copy table"))
+                    .add_enabled(!rows.is_empty(), egui::Button::new(crate::gui::i18n::tr("Copy table")))
                     .clicked()
                 {
                     ui.ctx().copy_text(table(&rows));
@@ -641,7 +641,7 @@ impl App {
                 }
             }
             if !a.role_evidence {
-                ui.weak("Earlier recording. Movement and slot state match, but an unseen reset between occupants is possible.");
+                ui.weak(crate::gui::i18n::tr("Earlier recording. Movement and slot state match, but an unseen reset between occupants is possible."));
             }
             if rows.is_empty() {
                 ui.label(if !choice.all && !a.has_roles(ctx) {
@@ -650,9 +650,9 @@ impl App {
                     "No matching handoffs in the selection."
                 });
             }
-            ui.collapsing("How matches are checked", |ui| {
-                ui.label("A chaser or assist must move in that role, then die with wander active. A new strafer must inherit the direction on the same pooled object. The event continues until wander clears. Each qualifying successor has a separate row.");
-                ui.weak("Walk goes to the original movement. Spawn selects the strafer. Last shows the final matching tick. In range jumps to the first selected tick of a partial match. Evidence buttons can jump outside the range. A scene change or recording gap can end observation.");
+            ui.collapsing(crate::gui::i18n::tr("How matches are checked"), |ui| {
+                ui.label(crate::gui::i18n::tr("A chaser or assist must move in that role, then die with wander active. A new strafer must inherit the direction on the same pooled object. The event continues until wander clears. Each qualifying successor has a separate row."));
+                ui.weak(crate::gui::i18n::tr("Walk goes to the original movement. Spawn selects the strafer. Last shows the final matching tick. In range jumps to the first selected tick of a partial match. Evidence buttons can jump outside the range. A scene change or recording gap can end observation."));
             });
             let mut area = egui::ScrollArea::both();
             let focus = "carry-results";
@@ -786,14 +786,14 @@ struct DropFilter {
 impl DropFilter {
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut self.first_only, false, "Present in range");
-            ui.radio_value(&mut self.first_only, true, "First seen in range");
+            ui.radio_value(&mut self.first_only, false, crate::gui::i18n::tr("Present in range"));
+            ui.radio_value(&mut self.first_only, true, crate::gui::i18n::tr("First seen in range"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Item, source, scene or UID")
+                    .hint_text(crate::gui::i18n::tr("Item, source, scene or UID"))
                     .desired_width(190.),
             );
-            if ui.small_button("Clear").clicked() {
+            if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                 self.query.clear()
             }
         });
@@ -843,7 +843,7 @@ impl DropView {
         }
         ui.horizontal_wrapped(|ui|{
             ui.strong(format!("{} of {} drops   ·   {new} first seen   ·   {} already present",found.len(),r.rows.len(),found.len()-new));
-            if ui.add_enabled(!found.is_empty(),egui::Button::new("Copy table")).clicked(){
+            if ui.add_enabled(!found.is_empty(),egui::Button::new(crate::gui::i18n::tr("Copy table"))).clicked(){
                 use std::fmt::Write;
                 let mut table=String::from("Context\tScene\tFirst seen\tLast seen\tIn range from\tIn range to\tUID\tSlot\tItem\tSource\tSelection\tActor UID\tFirst X\tFirst Y\tCalls (nearest first)\n");
                 let safe=|s:&str|{let mut text=s.replace(['\t','\r','\n']," ");if text.trim_start().starts_with(['=','+','-','@']){text.insert(0,'\'')}text};
@@ -854,7 +854,7 @@ impl DropView {
             }
         });
         if !r.vanilla {
-            ui.weak("Using recorded item numbers and caller names. No vanilla item table applied.");
+            ui.weak(crate::gui::i18n::tr("Using recorded item numbers and caller names. No vanilla item table applied."));
         }
         if r.incomplete > 0 {
             ui.colored_label(
@@ -867,7 +867,7 @@ impl DropView {
         }
         ui.weak(format!("One entry per recorded item life. {} HUD copies excluded. First and last observations do not prove a pickup.",r.hud_copies));
         if found.is_empty() {
-            ui.label("No matching item observations.");
+            ui.label(crate::gui::i18n::tr("No matching item observations."));
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -875,14 +875,14 @@ impl DropView {
                 ui.label(format!("{source} × {count}"));
             }
         });
-        ui.collapsing("Totals by item", |ui| {
+        ui.collapsing(crate::gui::i18n::tr("Totals by item"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (key, count) in items {
                     ui.monospace(format!("{key} × {count}"));
                 }
             });
         });
-        ui.weak("Select a tick to inspect the drop. Source comes from the checkout call chain. Unknown means the log lacks that evidence.");
+        ui.weak(crate::gui::i18n::tr("Select a tick to inspect the drop. Source comes from the checkout call chain. Unknown means the log lacks that evidence."));
         ui.separator();
         let focus = ("drop-results", ctx);
         let mut area = egui::ScrollArea::both();

@@ -95,15 +95,15 @@ impl NameTags {
     ) {
         const ID: &str = "player-name-tags";
         if self.selected.is_some_and(|slot| !filter.includes(&Check::NameTag(slot))) {
-            ui.weak("Selected name tag is filtered out. Press Show all to reveal it.");
+            ui.weak(crate::gui::i18n::tr("Selected name tag is filtered out. Press Show all to reveal it."));
         }
         let slots: Vec<_> = self.slots.iter().copied()
             .filter(|&slot| filter.includes(&Check::NameTag(slot)))
             .collect();
         if filter.includes(&Check::NameTags) {
             let mut enabled = !self.disabled;
-            if ui.checkbox(&mut enabled, "Player name tags").on_hover_text(
-                "Show the game's level-start names, shadows and arrows. Individual choices are kept."
+            if ui.checkbox(&mut enabled, crate::gui::i18n::tr("Player name tags")).on_hover_text(
+                crate::gui::i18n::tr("Show the game's level-start names, shadows and arrows. Individual choices are kept.")
             ).changed() {
                 self.disabled = !enabled;
                 if self.selected.is_none_or(|slot| !slots.contains(&slot)) {
@@ -123,7 +123,7 @@ impl NameTags {
                 let row = ui.horizontal(|ui| {
                     let mut visible = !self.hidden.contains(&slot);
                     let changed = ui.checkbox(&mut visible, "")
-                        .on_hover_text("Show this player's level-start name and arrow across scenes.")
+                        .on_hover_text(crate::gui::i18n::tr("Show this player's level-start name and arrow across scenes."))
                         .changed();
                     if changed {
                         if visible { self.hidden.remove(&slot); }
@@ -139,7 +139,7 @@ impl NameTags {
                     }
                 });
                 row.response.container_context_menu(|ui| {
-                    if dropdown::Cursor::new(ui).checkbox(ui, &mut self.disabled, "Disable all of this type").changed() {
+                    if dropdown::Cursor::new(ui).checkbox(ui, &mut self.disabled, crate::gui::i18n::tr("Disable all of this type")).changed() {
                         ui.close();
                     }
                 });

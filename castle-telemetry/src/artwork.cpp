@@ -13,13 +13,27 @@ static std::wstring as_name(const char* text) {
     while(*text)out.push_back(static_cast<unsigned char>(*text++));
     return folded(out);
 }
-// Never search PATH or run an older helper from the same folder.
+// Setup keeps the helper out of the game loader's plugins directory.
+// Portable installations still keep the pair together. Neither path comes
+// from a preference, the process working directory or a script.
 static std::wstring matching_helper(const std::wstring& plugins) {
     if(plugins.empty() || plugins.find_last_of(L"\\/")!=plugins.size()-1)return {};
-    const std::wstring file=plugins+CT_ARTWORK_HELPER;
-    const DWORD a=GetFileAttributesW(file.c_str());
-    if(a==INVALID_FILE_ATTRIBUTES||(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return {};
-    return file;
+    auto regular=[](const std::wstring& file){
+        const DWORD a=GetFileAttributesW(file.c_str());
+        return a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
+    };
+    const auto dir=plugins.substr(0,plugins.size()-1);
+    const auto slash=dir.find_last_of(L"\\/");
+    if(slash!=std::wstring::npos && folded(dir.substr(slash+1))==L"plugins"){
+        const auto folder=dir.substr(0,slash+1)+L"CastleTelemetry";
+        const DWORD a=GetFileAttributesW(folder.c_str());
+        if(a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_DIRECTORY)&&!(a&FILE_ATTRIBUTE_REPARSE_POINT)){
+            const auto installed=folder+L"\\"+CT_ARTWORK_HELPER;
+            if(regular(installed))return installed;
+        }
+    }
+    const auto portable=plugins+CT_ARTWORK_HELPER;
+    return regular(portable)?portable:std::wstring{};
 }
 void Artwork::index(const std::wstring& dir,unsigned depth) {
     if(limited_)return;

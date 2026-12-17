@@ -55,9 +55,9 @@ impl Choice {
         let visit = |s: &scenes::SceneSpan| (at(s.start), at(s.end - 1));
         let current = scenes.iter().find(|s| (s.start..s.end).contains(&cursor)).map(visit);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.all, true, "Entire recording");
-            ui.selectable_value(&mut self.all, false, "Tick range");
-            if ui.add_enabled(current.is_some(), egui::Button::new("Current scene")).clicked() {
+            ui.selectable_value(&mut self.all, true, crate::gui::i18n::tr("Entire recording"));
+            ui.selectable_value(&mut self.all, false, crate::gui::i18n::tr("Tick range"));
+            if ui.add_enabled(current.is_some(), egui::Button::new(crate::gui::i18n::tr("Current scene"))).clicked() {
                 self.all = false;
                 self.context = Some(ctx);
                 (self.start, self.end) = current.unwrap_or(whole);
@@ -92,19 +92,19 @@ impl Choice {
                         }
                     }
                 });
-            if ui.button("Whole context").clicked() { (self.start, self.end) = whole; }
+            if ui.button(crate::gui::i18n::tr("Whole context")).clicked() { (self.start, self.end) = whole; }
         });
         let size = tick_input_size(ui, whole.1);
         ui.horizontal_wrapped(|ui| {
-            ui.label("From");
+            ui.label(crate::gui::i18n::tr("From"));
             ui.add_sized(size, egui::DragValue::new(&mut self.start).range(whole.0..=whole.1));
-            if ui.small_button("Start here").clicked() { self.start = at(cursor); }
-            ui.label("To");
+            if ui.small_button(crate::gui::i18n::tr("Start here")).clicked() { self.start = at(cursor); }
+            ui.label(crate::gui::i18n::tr("To"));
             ui.add_sized(size, egui::DragValue::new(&mut self.end).range(whole.0..=whole.1));
-            if ui.small_button("End here").clicked() { self.end = at(cursor); }
-            ui.weak("Inclusive");
+            if ui.small_button(crate::gui::i18n::tr("End here")).clicked() { self.end = at(cursor); }
+            ui.weak(crate::gui::i18n::tr("Inclusive"));
         });
-        if !self.valid_bounds() { ui.label("The start must be at or before the end."); }
+        if !self.valid_bounds() { ui.label(crate::gui::i18n::tr("The start must be at or before the end.")); }
     }
 }
 

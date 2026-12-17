@@ -20,6 +20,7 @@ mod guides;
 mod hitboxes;
 mod hurt_targets;
 mod inspect;
+mod i18n;
 mod label_options;
 mod labels;
 mod list_focus;
@@ -43,6 +44,8 @@ mod mod_estimate;
 mod selection;
 mod split;
 mod scope;
+#[cfg(any(windows, test))]
+pub(crate) mod setup;
 mod visibility_filter;
 #[cfg(windows)]
 mod shortcut;
@@ -503,6 +506,7 @@ enum Reply {
     ArtChecked(artwork::FolderCheck),
     ArtAttached(Arc<Info>, Box<artwork::Report>, Option<Arc<game_font::Atlas>>, egui::Context),
     Interrupted(PathBuf, String),
+    Unsupported(log_browser::Review),
     Detail(Detail, pages::Textures),
     Ahead(usize, Option<(Detail, pages::Textures)>),
     PauseFrame(usize, Option<Detail>),
@@ -564,17 +568,19 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             let mut next = match Session::open_for_load(&path, &load, &mut progress) {
                                 Ok(next) => next,
                                 Err(e) if load.cancelled() => return Err(e),
-                                Err(e)
-                                    if path
-                                        .extension()
-                                        .is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
+                                Err(e) => {
+                                    if let Some(review) = log_browser::Review::unsupported(&path) {
+                                        return Ok(Reply::Unsupported(review));
+                                    }
+                                    if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("cctlog"))
                                         && path.is_file()
                                         && !container::Container::open_with_load(&path, &load)
-                                            .is_ok_and(|c| c.clean) =>
-                                {
-                                    return Ok(Reply::Interrupted(path, format!("{e:#}")));
+                                            .is_ok_and(|c| c.clean)
+                                    {
+                                        return Ok(Reply::Interrupted(path, format!("{e:#}")));
+                                    }
+                                    return Err(e);
                                 }
-                                Err(e) => return Err(e),
                             };
                             if use_cache && next.info.assets.is_none()
                                 && !next.info.incomplete_container && !next.info.ticks.is_empty()
@@ -940,7 +946,11 @@ impl App {
         Self::with_settings(ctx, path, primary, Settings::load())
     }
     fn with_settings(ctx: egui::Context, path: Option<PathBuf>, primary: bool, settings: Settings) -> Self {
-        if primary { ctx.set_visuals(egui::Visuals::dark()); }
+        if primary {
+            #[cfg(windows)]
+            i18n::install_fonts(&ctx);
+            ctx.set_visuals(egui::Visuals::dark());
+        }
         let load = container::LoadControl::default();
         let (tx, rx) = spawn(ctx.clone(), load.clone());
         let mut app = Self {
@@ -1068,14 +1078,14 @@ impl App {
             .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
         {
             if let Some(out) = rfd::FileDialog::new()
-                .set_title("Convert legacy capture to a new compressed file")
+                .set_title(crate::gui::i18n::tr("Convert legacy capture to a new compressed file"))
                 .set_file_name(
                     path.with_extension("cctlog")
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy(),
                 )
-                .add_filter("Telemetry", &["cctlog"])
+                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
                 .save_file()
             {
                 self.work(Work::Convert(path, out));
@@ -1162,6 +1172,14 @@ impl App {
                     return;
                 }
                 Reply::Progress(s) => self.status = s,
+                Reply::Unsupported(review) => {
+                    self.documents.loading = None;
+                    self.busy = false;
+                    self.playing = false;
+                    self.error = true;
+                    self.status = review.message().into();
+                    self.log_browser.unsupported(review);
+                }
                 Reply::Interrupted(path, message) => {
                     self.busy = false;
                     self.playing = false;
@@ -1330,11 +1348,11 @@ impl App {
         {
             ui.horizontal_wrapped(|ui|{
                 ui.colored_label(egui::Color32::from_rgb(202,126,25),report["summary"].as_str().unwrap_or("Recovered recording"))
-                    .on_hover_text("Last verified boundary on disk. The game may have continued beyond this point. See Session for recovery details.");
-                if info.assets.is_none() && ui.add_enabled(!self.busy, egui::Button::new("Add artwork…").small()).clicked() {
+                    .on_hover_text(crate::gui::i18n::tr("Last verified boundary on disk. The game may have continued beyond this point. See Session for recovery details."));
+                if info.assets.is_none() && ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Add artwork…")).small()).clicked() {
                     self.start_artwork();
                 }
-                if ui.small_button("Go to last verified tick").clicked()
+                if ui.small_button(crate::gui::i18n::tr("Go to last verified tick")).clicked()
                    && let (Some(c),Some(t))=(report["last_context"].as_u64(),report["last_tick"].as_u64()){
                     if c!=self.context as u64 {self.select_context(c as u32);}
                     if let Ok(pos)=self.indices.binary_search_by_key(&t,|&i|info.ticks[i].tick){
@@ -1355,8 +1373,8 @@ impl App {
                 .show_ui(ui, |ui| {
                     let mut nav = dropdown::Cursor::new(ui);
                     ui.set_min_width(260.);
-                    ui.strong("Gameplay contexts");
-                    if playable==0{ui.weak("No world snapshots. Showing all contexts.");}
+                    ui.strong(crate::gui::i18n::tr("Gameplay contexts"));
+                    if playable==0{ui.weak(crate::gui::i18n::tr("No world snapshots. Showing all contexts."));}
                     for id in info.gameplay_contexts(){
                         let d=&info.context_details[&id];
                         let levels=d.levels.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
@@ -1381,21 +1399,21 @@ impl App {
                             if !is_world(id){nav.select_value(ui, &mut self.context,id,format!("Auxiliary {id} · no world snapshots"));}
                         }
                     }
-                }).response.on_hover_text("A context is one ActionScript runtime and root lifetime. It can span several scenes. Auxiliary contexts have no world snapshots.");
+                }).response.on_hover_text(crate::gui::i18n::tr("A context is one ActionScript runtime and root lifetime. It can span several scenes. Auxiliary contexts have no world snapshots."));
             if self.context != old {
                 self.select_context(self.context);
             }
             if ui
-                .button(if self.playing { "Pause" } else { "Play" })
+                .button(crate::gui::i18n::tr(if self.playing { "Pause" } else { "Play" }))
                 .clicked()
             {
                 self.toggle_play();
             }
-            if ui.button("Previous tick").clicked() {
+            if ui.button(crate::gui::i18n::tr("Previous tick")).clicked() {
                 self.cursor = self.cursor.saturating_sub(1);
                 self.playing = false;
             }
-            if ui.button("Next tick").clicked() {
+            if ui.button(crate::gui::i18n::tr("Next tick")).clicked() {
                 self.cursor = (self.cursor + 1).min(self.indices.len() - 1);
                 self.playing = false;
             }
@@ -1411,17 +1429,17 @@ impl App {
                     }
                 });
             let normal = defaults::settings().ui.speed;
-            if defaults::compact(ui, self.speed != normal, "Restore normal playback speed") {
+            if defaults::compact(ui, self.speed != normal, crate::gui::i18n::tr("Restore normal playback speed")) {
                 self.speed = normal;
                 self.play_at = Instant::now();
                 self.play_cursor = self.cursor;
             }
-            ui.label("Index");
+            ui.label(crate::gui::i18n::tr("Index"));
             let last = self.indices.len() - 1;
             let size = tick_input_size(ui, last);
             if ui
                 .add_sized(size, egui::DragValue::new(&mut self.cursor).range(0..=last))
-                .on_hover_text("Recorded tick index")
+                .on_hover_text(crate::gui::i18n::tr("Recorded tick index"))
                 .changed()
             {
                 self.playing = false;
@@ -1507,7 +1525,7 @@ impl App {
                 .partition_point(|s| s.start <= self.cursor)
                 .saturating_sub(1);
             if ui
-                .add_enabled(visit > 0, egui::Button::new("Previous scene"))
+                .add_enabled(visit > 0, egui::Button::new(crate::gui::i18n::tr("Previous scene")))
                 .clicked()
             {
                 self.cursor = self.scenes[visit - 1].start;
@@ -1516,7 +1534,7 @@ impl App {
             if ui
                 .add_enabled(
                     visit + 1 < self.scenes.len(),
-                    egui::Button::new("Next scene"),
+                    egui::Button::new(crate::gui::i18n::tr("Next scene")),
                 )
                 .clicked()
             {
@@ -1555,9 +1573,9 @@ impl App {
             ui.separator();
             let selected = &info.ticks[self.indices[self.cursor]];
             let label = match selected.insane_mode() {
-                Some(true) => egui::RichText::new("Insane mode").strong(),
-                Some(false) => egui::RichText::new("Normal mode"),
-                None => egui::RichText::new("Mode unknown").weak(),
+                Some(true) => egui::RichText::new(crate::gui::i18n::tr("Insane mode")).strong(),
+                Some(false) => egui::RichText::new(crate::gui::i18n::tr("Normal mode")),
+                None => egui::RichText::new(crate::gui::i18n::tr("Mode unknown")).weak(),
             };
             ui.label(label).on_hover_text(format!(
                 "Recorded difficulty at tick {} (_root.insane_mode). Missing values stay unknown.",
@@ -1642,8 +1660,10 @@ impl App {
             ("Readouts",&mut s.player_inputs,d.player_inputs,"Player inputs","Buttons the game read from each player on this tick."),
         ];
         for group in ["Actors and items","Animation and height","Combat and effects","Scenery and HUD","Readouts"] {
-            let all = attributes::matches_words(&self.attribute_search,group);
+            let all = attributes::matches_words(&self.attribute_search,group)
+                || attributes::matches_words(&self.attribute_search, crate::gui::i18n::tr(group));
             let mut rows=choices.iter_mut().filter(|(g,_,_,label,_)|*g==group && (all || attributes::matches_words(&self.attribute_search, label)
+                || attributes::matches_words(&self.attribute_search, crate::gui::i18n::tr(label))
                 || (searching && type_filters::types(info, label)
                     .is_some_and(|(_, kinds)| type_filters::matches(kinds, search)))
                 || attributes::matches_words(
@@ -1661,7 +1681,7 @@ impl App {
                     },
                 ))).peekable();
             if rows.peek().is_none(){continue}
-            let mut header=egui::CollapsingHeader::new(egui::RichText::new(group).strong())
+            let mut header=egui::CollapsingHeader::new(egui::RichText::new(crate::gui::i18n::tr(group)).strong())
                 .id_salt(("display-group",group)).default_open(group == "Actors and items");
             if searching {header=header.open(Some(true));}
             header.show(ui,|ui|{
@@ -1671,7 +1691,7 @@ impl App {
                     } else {
                         let r=defaults::compact_checkbox(ui, value, *default, label);changed|=r.changed();
                         nav.add(("display", *label), &r);
-                        if !hint.is_empty(){r.on_hover_text(*hint);}
+                        if !hint.is_empty(){r.on_hover_text(crate::gui::i18n::tr(hint));}
                     }
                 }
             });
@@ -1680,16 +1700,16 @@ impl App {
     }
     fn raw_fields(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
-        ui.label("Fields in raw records");
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search recorded fields"));
+        ui.label(crate::gui::i18n::tr("Fields in raw records"));
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(crate::gui::i18n::tr("Search recorded fields")));
         if let Some(info) = &self.info {
             let refreshed = self.raw_filter.show(ui, self.settings.hidden.iter().cloned());
             ui.horizontal(|ui| {
-                if ui.small_button("Enable all").on_hover_text("Enable every raw field, including filtered rows.").clicked() {
+                if ui.small_button(crate::gui::i18n::tr("Enable all")).on_hover_text(crate::gui::i18n::tr("Enable every raw field, including filtered rows.")).clicked() {
                     self.settings.hidden.clear();
                     changed = true;
                 }
-                if ui.small_button("Disable all").on_hover_text("Disable every raw field, including filtered rows.").clicked() {
+                if ui.small_button(crate::gui::i18n::tr("Disable all")).on_hover_text(crate::gui::i18n::tr("Disable every raw field, including filtered rows.")).clicked() {
                     self.settings.hidden = info.fields.clone();
                     changed = true;
                 }
@@ -1701,7 +1721,7 @@ impl App {
                 .filter(|s| self.raw_filter.includes(s) && (query.is_empty() || s.to_lowercase().contains(&query)))
                 .collect();
             if fields.is_empty() {
-                ui.weak("No matching raw fields.");
+                ui.weak(crate::gui::i18n::tr("No matching raw fields."));
             }
             const LIST: &str = "fields";
             let (previous, moved) = inspect::row_selection(ui.ctx(), LIST, &fields, |name| egui::Id::unique(name));
@@ -1744,14 +1764,14 @@ impl App {
             ui.centered_and_justified(|ui| {
                 if let Some(info) = &self.info {
                     if info.ticks.is_empty() {
-                        if ui.button("View recording diagnostics in Session").clicked() {
+                        if ui.button(crate::gui::i18n::tr("View recording diagnostics in Session")).clicked() {
                             self.tab = 4;
                         }
                     } else {
-                        ui.label("Loading selected tick…");
+                        ui.label(crate::gui::i18n::tr("Loading selected tick…"));
                     }
                 } else {
-                    ui.label("Open a recording to explore player and enemy positions.");
+                    ui.label(crate::gui::i18n::tr("Open a recording to explore player and enemy positions."));
                 }
             });
             return;
@@ -1761,10 +1781,10 @@ impl App {
             .get(self.cursor)
             .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick));
         playback_row(ui, "positions-tick", |ui| {
-            let game = ui.toggle_value(&mut self.settings.gameplay_only, "Gameplay only")
-                .on_hover_text("Hide Studio annotations, guides and markers. Keep recorded game artwork, effects and HUD.");
+            let game = ui.toggle_value(&mut self.settings.gameplay_only, crate::gui::i18n::tr("Gameplay only"))
+                .on_hover_text(crate::gui::i18n::tr("Hide Studio annotations, guides and markers. Keep recorded game artwork, effects and HUD."));
             let default = defaults::settings().gameplay_only;
-            let reset = defaults::compact(ui, self.settings.gameplay_only != default, "Restore gameplay display");
+            let reset = defaults::compact(ui, self.settings.gameplay_only != default, crate::gui::i18n::tr("Restore gameplay display"));
             if reset { self.settings.gameplay_only = default; }
             if game.changed() || reset {
                 self.settings.save();
@@ -1868,7 +1888,7 @@ impl App {
         let mut fit_level = false;
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(bounds.is_some(), egui::Button::new("Centre on camera"))
+                .add_enabled(bounds.is_some(), egui::Button::new(crate::gui::i18n::tr("Centre on camera")))
                 .clicked()
             {
                 self.fit_camera = false;
@@ -1878,28 +1898,28 @@ impl App {
             if ui
                 .add_enabled(
                     bounds.is_some() || self.fit_camera,
-                    egui::Button::new("Fit camera").selected(self.fit_camera),
+                    egui::Button::new(crate::gui::i18n::tr("Fit camera")).selected(self.fit_camera),
                 )
-                .on_hover_text("Follow the recorded camera and show only what fits inside it. Click again for the wider view.")
-                .on_disabled_hover_text("No camera bounds were recorded for this tick.")
+                .on_hover_text(crate::gui::i18n::tr("Follow the recorded camera and show only what fits inside it. Click again for the wider view."))
+                .on_disabled_hover_text(crate::gui::i18n::tr("No camera bounds were recorded for this tick."))
                 .clicked()
             {
                 self.fit_camera = !self.fit_camera;
                 self.follow = true;
                 self.fit = true;
             }
-            if ui.button("Fit all entities").clicked() {
+            if ui.button(crate::gui::i18n::tr("Fit all entities")).clicked() {
                 self.fit_camera = false;
                 self.follow = false;
                 self.fit = true;
             }
-            if level_bounds.is_some() && ui.button("Fit level").clicked() {
+            if level_bounds.is_some() && ui.button(crate::gui::i18n::tr("Fit level")).clicked() {
                 self.fit_camera = false;
                 self.follow = false;
                 fit_level = true;
                 self.fit = true;
             }
-            if ui.checkbox(&mut self.follow, "Follow camera").changed() {
+            if ui.checkbox(&mut self.follow, crate::gui::i18n::tr("Follow camera")).changed() {
                 self.fit_camera = false;
                 self.fit = self.follow;
             }
@@ -1914,7 +1934,7 @@ impl App {
                 self.span = (self.span / 1.25).max(10.);
             }
             ui.add(
-                egui::Label::new(egui::RichText::new("Drag to pan • scroll to zoom").weak())
+                egui::Label::new(egui::RichText::new(crate::gui::i18n::tr("Drag to pan • scroll to zoom")).weak())
                     .truncate(),
             );
         });
@@ -1924,17 +1944,17 @@ impl App {
             if self.follow {
                 self.center = [(b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5];
             }
-            ui.add_visible(!clean, egui::Label::new(egui::RichText::new("Customise the camera frame and attack hitboxes in Overlays. Enable Screen shake in Display for camera rotation.").weak()).truncate());
+            ui.add_visible(!clean, egui::Label::new(egui::RichText::new(crate::gui::i18n::tr("Customise the camera frame and attack hitboxes in Overlays. Enable Screen shake in Display for camera rotation.")).weak()).truncate());
         } else if map {
             ui.add_visible(!clean, egui::Label::new(egui::RichText::new(
-                "Map viewport unavailable on this tick. Fit level shows the full artwork."
+                crate::gui::i18n::tr("Map viewport unavailable on this tick. Fit level shows the full artwork.")
             ).weak()));
         } else {
             ui.add_visible(
                 !clean,
                 egui::Label::new(
                     egui::RichText::new(
-                        "Camera not recorded or invalid for this tick. Showing world positions.",
+                        crate::gui::i18n::tr("Camera not recorded or invalid for this tick. Showing world positions."),
                     )
                     .color(ui.visuals().warn_fg_color),
                 )
@@ -2643,8 +2663,8 @@ impl App {
         }
         if self.tab == 1 {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.raw_entities, false, "Values");
-                ui.selectable_value(&mut self.raw_entities, true, "Raw records");
+                ui.selectable_value(&mut self.raw_entities, false, crate::gui::i18n::tr("Values"));
+                ui.selectable_value(&mut self.raw_entities, true, crate::gui::i18n::tr("Raw records"));
             });
             if !self.raw_entities {
                 self.entity_table(ui);
@@ -2674,7 +2694,7 @@ impl App {
                             }else{ui.label("No script archive embedded. Use Auto artwork on the full recording with the matching data folder.");}
                         }
                         if let Some(compacted)=header.get("compact_copy"){
-                            ui.strong("Compact copy");
+                            ui.strong(crate::gui::i18n::tr("Compact copy"));
                             ui.label(format!("{} auxiliary RNG boundaries removed. Capture counters describe the original file.",compacted["removed_rng_markers"].as_u64().unwrap_or_default()));
                         }
                         if !header["splash_magic"].is_null() || !info.effect_samples.is_empty() {
@@ -2789,7 +2809,7 @@ impl App {
                 .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick))
                 != Some(d.tick)
             {
-                ui.weak("Loading selected tick…");
+                ui.weak(crate::gui::i18n::tr("Loading selected tick…"));
                 return;
             }
             if self.tab == 3 {
@@ -2805,7 +2825,7 @@ impl App {
                         if let Some(name)=names::at(&d.records,slot){ui.strong(format!("P{slot}   {name}"));}
                     }
                     let buttons=session::input_summary(d);
-                    if buttons.is_empty(){ui.weak("No active player on this tick");}
+                    if buttons.is_empty(){ui.weak(crate::gui::i18n::tr("No active player on this tick"));}
                     for p in buttons{
                         egui::Frame::group(ui.style()).show(ui,|ui|{
                             ui.set_min_width(ui.available_width());
@@ -2918,6 +2938,7 @@ fn record_header(
 }
 impl App {
     fn render(&mut self, ui: &mut egui::Ui) {
+        i18n::activate(self.settings.ui.language.as_deref());
         self.start_settings_frame(ui.ctx());
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
@@ -2947,7 +2968,7 @@ impl App {
                             }
                         });
                         ui.add(
-                            egui::Label::new(egui::RichText::new(&self.status).color(
+                            egui::Label::new(egui::RichText::new(crate::gui::i18n::tr(&self.status)).color(
                                 if self.error {
                                     ui.visuals().error_fg_color
                                 } else {
@@ -3017,7 +3038,7 @@ impl App {
                 .vscroll(true)
                 .default_width(455.)
                 .show(ui.ctx(), |ui| {
-                    if ui.button("Check for updates").clicked(){self.updates.check(ui.ctx(),true)}
+                    if ui.button(crate::gui::i18n::tr("Check for updates")).clicked(){self.updates.check(ui.ctx(),true)}
                     ui.label("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound.");
                     ui.strong("Recover and add artwork");
                     ui.label("After the game exits, choose Recover log… and pick the interrupted .cctlog. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork.");
@@ -3038,7 +3059,7 @@ impl App {
                     ui.label("The game saves gameplay recordings only. In Settings → Recordings, choose whether Studio loads artwork on open. Studio caches generated artwork locally so it can reopen the recording faster. Clearing the artwork cache keeps your recordings and packs.");
                     ui.label("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. If some PAKs were missing, share the copy Studio built from your verified data folder. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
                     ui.separator();
-                    ui.strong("Art library");
+                    ui.strong(crate::gui::i18n::tr("Art library"));
                     ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, pause menu, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
                     ui.label("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices.");
                     ui.label("In Display → Guides → Entity labels, expand a category to choose recorded types. Search by name or add “labels” to find only label options. Label choices leave sprites and health bars unchanged.");

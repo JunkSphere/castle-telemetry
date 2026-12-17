@@ -28,6 +28,8 @@ fn base_colours(light: bool) -> Swatches {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(super) struct Layout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) language: Option<String>,
     pub sidebar: bool,
     pub status: bool,
     pub timeline: bool,
@@ -69,6 +71,7 @@ impl Default for Layout {
     fn default() -> Self {
         let [panel, window, text, accent, canvas, grid, plot, inactive] = base_colours(false);
         Self {
+            language: None,
             sidebar: true,
             status: true,
             timeline: true,
@@ -208,7 +211,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
 pub(super) fn commands(fields: &[Field]) -> Vec<(String, String)> {
     let mut rows = COMMANDS
         .iter()
-        .map(|&(group, key, name)| (key.to_owned(), format!("{group}  /  {name}")))
+        .map(|&(group, key, name)| (key.to_owned(), format!("{}  /  {}", crate::gui::i18n::tr(group), crate::gui::i18n::tr(name))))
         .collect::<Vec<_>>();
     for k in TOGGLES {
         rows.push((
@@ -217,7 +220,7 @@ pub(super) fn commands(fields: &[Field]) -> Vec<(String, String)> {
         ))
     }
     for (key, name) in label_options::TYPES {
-        rows.push((format!("label.{key}"), format!("Labels  /  {name}")))
+        rows.push((format!("label.{key}"), format!("{}  /  {}", crate::gui::i18n::tr("Labels"), crate::gui::i18n::tr(name))))
     }
     for (n, k) in ["Melee", "Projectile", "Magic", "Explosion", "Fire"]
         .iter()
@@ -424,7 +427,7 @@ impl App {
         });
     }
     pub(super) fn config_menu(&mut self, ui: &mut egui::Ui) {
-        super::navigation::toolbar_menu(ui, "View", |ui| {
+        super::navigation::toolbar_menu(ui, crate::gui::i18n::tr("View"), |ui| {
             let mut nav = dropdown::Cursor::controls(ui);
             let d = &reset::settings().ui;
             let u = &mut self.settings.ui;
@@ -434,37 +437,37 @@ impl App {
                 (&mut u.file_tools, d.file_tools, "Quick actions"),
                 (&mut u.status, d.status, "Status bar"),
             ] {
-                let row = reset::checkbox(ui, value, default, label);
+                let row = reset::checkbox(ui, value, default, crate::gui::i18n::tr(label));
                 nav.control(ui, &row);
             }
             ui.separator();
-            let art = reset::checkbox(ui, &mut self.world.open, d.art, "Art and sound library");
+            let art = reset::checkbox(ui, &mut self.world.open, d.art, crate::gui::i18n::tr("Art and sound library"));
             nav.control(ui, &art);
             if art.changed() && self.world.open {
                 self.tab = 0;
             }
             ui.horizontal(|ui| {
-                let live = ui.selectable_label(self.live_visible(), "Live values");
+                let live = ui.selectable_label(self.live_visible(), crate::gui::i18n::tr("Live values"));
                 if nav.activate(ui, &live, false) {
                     self.tab = 0;
                     self.live.mode = Some(!self.live_visible());
                 }
-                if reset::button(ui, self.live.mode != d.values, "Restore automatic visibility") {
+                if reset::button(ui, self.live.mode != d.values, crate::gui::i18n::tr("Restore automatic visibility")) {
                     self.live.mode = d.values;
                 }
             });
-            let targets = reset::checkbox(ui, &mut self.targets.open, false, "Hitbox targets");
+            let targets = reset::checkbox(ui, &mut self.targets.open, false, crate::gui::i18n::tr("Hitbox targets"));
             nav.control(ui, &targets);
             if targets.changed() && self.targets.open {
                 self.tab = 0;
                 self.settings.hitboxes = true;
             }
-            let swap = reset::checkbox(ui, &mut self.settings.ui.swap, d.swap, "Swap left and right panels");
+            let swap = reset::checkbox(ui, &mut self.settings.ui.swap, d.swap, crate::gui::i18n::tr("Swap left and right panels"));
             nav.control(ui, &swap);
             ui.separator();
             let presets = ui.horizontal(|ui| self.settings.ui.schemes(ui)).inner;
             nav.control(ui, &presets);
-            let reset = ui.button("Reset layout");
+            let reset = ui.button(crate::gui::i18n::tr("Reset layout"));
             if nav.activate(ui, &reset, false) {
                 self.reset_layout();
                 ui.close();
@@ -515,7 +518,7 @@ impl App {
             }
             let stem = info.path.file_stem().unwrap_or_default().to_string_lossy();
             if let Some(path) = rfd::FileDialog::new()
-                .set_title("Save a new artwork recording")
+                .set_title(crate::gui::i18n::tr("Save a new artwork recording"))
                 .set_file_name(format!(
                     "{stem}-{}.cctlog",
                     match pack {
@@ -525,7 +528,7 @@ impl App {
                         Some(_) => "troll-mod-5.1.2",
                     }
                 ))
-                .add_filter("Telemetry", &["cctlog"])
+                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
                 .save_file()
             {
                 self.work(Work::Vanilla(info.path.clone(), path, pack))
@@ -546,12 +549,12 @@ impl App {
         let mut open = true;
         let background_loading = self.background_loading();
         let mut save = false;
-        egui::Window::new("Studio settings").collapsible(false).id(egui::Id::unique("studio_preferences"))
+        egui::Window::new(crate::gui::i18n::tr("Studio settings")).collapsible(false).id(egui::Id::unique("studio_preferences"))
           .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false)
           .show(ctx,|ui|{
             ui.horizontal_wrapped(|ui| {
                 for (i, title) in ["Appearance", "Shortcuts", "Sharing", "Recordings"].iter().enumerate() {
-                    if ui.selectable_value(&mut self.prefs.tab, i, *title).changed() {
+                    if ui.selectable_value(&mut self.prefs.tab, i, crate::gui::i18n::tr(title)).changed() {
                         self.prefs.cleanup.reset();
                         self.prefs.cache_location = Default::default();
                         self.prefs.listen = None;
@@ -568,31 +571,31 @@ impl App {
                 1=>self.key_editor(ui),
                 3=>{egui::ScrollArea::vertical().id_salt("settings-recordings").show(ui, |ui| {
                     let current = self.info.as_ref().map(|i| i.path.as_path());
-                    ui.heading("Opening recordings");
+                    ui.heading(crate::gui::i18n::tr("Opening recordings"));
                     self.opening.reopen_options(ui, current);
                     ui.separator();
-                    ui.heading("Artwork");
+                    ui.heading(crate::gui::i18n::tr("Artwork"));
                     self.opening.options(ui, false, current);
                     reset::checkbox(
                         ui, &mut self.settings.show_artwork_notice,
-                        reset::settings().show_artwork_notice, "Ask to cache artwork when none is available",
+                        reset::settings().show_artwork_notice, crate::gui::i18n::tr("Ask to cache artwork when none is available"),
                     );
                     ui.separator();
-                    ui.heading("Artwork cache");
+                    ui.heading(crate::gui::i18n::tr("Artwork cache"));
                     self.prefs.cache_location.settings(ui, self.busy || self.playing || background_loading);
-                    ui.label("Studio keeps up to 512 MiB of generated artwork for up to 30 days. Clearing it leaves your recordings, open tabs and installed packs intact.");
+                    ui.label(crate::gui::i18n::tr("Studio keeps up to 512 MiB of generated artwork for up to 30 days. Clearing it leaves your recordings, open tabs and installed packs intact."));
                     self.prefs.cleanup.ui(ui, self.updates.game_plugins(), current, self.busy || self.playing || background_loading);
                 });},
                 _=>{
-                    ui.heading("Share a Studio profile");
-                    ui.label("Includes layout, colours, shortcuts, playback speed, overlays, pinned fields, display filters and split size. Custom field names may identify a mod.");
-                    ui.weak("Recordings, artwork, input history and DLL configuration stay separate.");
+                    ui.heading(crate::gui::i18n::tr("Share a Studio profile"));
+                    ui.label(crate::gui::i18n::tr("Includes layout, colours, shortcuts, playback speed, overlays, pinned fields, display filters and split size. Custom field names may identify a mod."));
+                    ui.weak(crate::gui::i18n::tr("Recordings, artwork, input history and DLL configuration stay separate."));
                     ui.separator();
                     ui.horizontal_wrapped(|ui|{
-                        if ui.button("Export settings…").clicked() && let Some(p)=rfd::FileDialog::new().set_file_name("castle-settings.json").add_filter("Studio profile",&["json"]).save_file(){
+                        if ui.button(crate::gui::i18n::tr("Export settings…")).clicked() && let Some(p)=rfd::FileDialog::new().set_file_name("castle-settings.json").add_filter(crate::gui::i18n::tr("Studio profile"),&["json"]).save_file(){
                             self.prefs.notice=match self.settings.encode_profile().and_then(|v|write_json(&p,&v)){Ok(())=>"Profile exported.".into(),Err(e)=>format!("Export failed · {e}")};
                         }
-                        if ui.button("Import settings…").clicked() && let Some(p)=rfd::FileDialog::new().add_filter("Studio profile",&["json"]).pick_file(){
+                        if ui.button(crate::gui::i18n::tr("Import settings…")).clicked() && let Some(p)=rfd::FileDialog::new().add_filter(crate::gui::i18n::tr("Studio profile"),&["json"]).pick_file(){
                             self.prefs.pending = None;
                             match Settings::import(&p) {
                                 Ok(s) => {
@@ -602,7 +605,7 @@ impl App {
                                 Err(e) => self.prefs.notice = format!("Import failed · {e}"),
                             }
                         }
-                        if ui.button("Restore defaults…").clicked() {
+                        if ui.button(crate::gui::i18n::tr("Restore defaults…")).clicked() {
                             self.prefs.pending = Some(PendingProfile::Defaults);
                             self.prefs.notice.clear();
                         }
@@ -627,7 +630,7 @@ impl App {
                                 self.prefs.notice = "Profile applied.".into();
                                 save = true;
                             }
-                            if ui.button("Cancel").clicked() { self.prefs.pending = None; }
+                            if ui.button(crate::gui::i18n::tr("Cancel")).clicked() { self.prefs.pending = None; }
                         });
                     }
                 }
@@ -636,12 +639,12 @@ impl App {
             ui.separator();
             ui.horizontal_wrapped(|ui|{
                 self.prefs.history.button(ui, !self.updates.working());
-                if ui.button("Recording settings (INI)…").on_hover_text("Edit what the game plugin records.").clicked(){
+                if ui.button(crate::gui::i18n::tr("Recording settings (INI)…")).on_hover_text(crate::gui::i18n::tr("Edit what the game plugin records.")).clicked(){
                     self.prefs.open=false;
                     self.prefs.listen=None;
                     self.open_recorder();
                 }
-                if !self.prefs.notice.is_empty(){ui.label(&self.prefs.notice);}else{ui.weak("Changes apply immediately and save when you close Settings.");}
+                if !self.prefs.notice.is_empty(){ui.label(crate::gui::i18n::tr(&self.prefs.notice));}else{ui.weak(crate::gui::i18n::tr("Changes apply immediately and save when you close Settings."));}
             });
         });
         if !open || save || !self.prefs.open {
@@ -660,15 +663,16 @@ impl App {
     fn appearance(&mut self, ui: &mut egui::Ui) {
         let d = &reset::settings().ui;
         let u = &mut self.settings.ui;
-        ui.strong("Colours");
+        i18n::picker(ui, &mut u.language);
+        ui.strong(crate::gui::i18n::tr("Colours"));
         ui.horizontal_wrapped(|ui| { u.schemes(ui); });
         u.edit_swatches(ui);
         ui.separator();
-        ui.strong("Layout and playback");
+        ui.strong(crate::gui::i18n::tr("Layout and playback"));
         ui.horizontal_wrapped(|ui| {
             let mut value = self.prefs.zoom_preview.unwrap_or(u.zoom);
             let response = ui.add(egui::Slider::new(&mut value, 0.75..=1.75)
-                .step_by(0.05).fixed_decimals(2).text("UI scale"));
+                .step_by(0.05).fixed_decimals(2).text(crate::gui::i18n::tr("UI scale")));
             // Rescaling the pointer and slider mid-drag makes them chase each other.
             let editing = response.dragged()
                 || (response.is_pointer_button_down_on() && !response.drag_stopped());
@@ -678,53 +682,53 @@ impl App {
                 self.prefs.zoom_preview = None;
                 u.zoom = value;
             }
-            if reset::button(ui, u.zoom != d.zoom, "Restore 100% scale") {
+            if reset::button(ui, u.zoom != d.zoom, crate::gui::i18n::tr("Restore 100% scale")) {
                 self.prefs.zoom_preview = None;
                 u.zoom = d.zoom;
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut u.delay_ms, 50..=1000).text("Hold delay (ms)"));
+            ui.add(egui::Slider::new(&mut u.delay_ms, 50..=1000).text(crate::gui::i18n::tr("Hold delay (ms)")));
             if reset::button(ui, u.delay_ms != d.delay_ms, format!("Restore {} ms", d.delay_ms)) {
                 u.delay_ms = d.delay_ms;
             }
         });
-        reset::checkbox(ui, &mut u.compact, d.compact, "Compact spacing");
-        reset::checkbox(ui, &mut u.swap, d.swap, "Put the checklist on the right and art on the left");
-        reset::checkbox(ui, &mut u.art_click, d.art_click, "Select artwork by clicking it in Positions");
-        reset::checkbox(ui, &mut u.sidebar, d.sidebar, "Show checklist panel");
-        reset::checkbox(ui, &mut u.timeline, d.timeline, "Show timeline");
-        reset::checkbox(ui, &mut u.status, d.status, "Show status bar");
-        reset::checkbox(ui, &mut u.file_tools, d.file_tools, "Show quick actions");
-        reset::checkbox(ui, &mut self.world.open, d.art, "Show art and sound library");
+        reset::checkbox(ui, &mut u.compact, d.compact, crate::gui::i18n::tr("Compact spacing"));
+        reset::checkbox(ui, &mut u.swap, d.swap, crate::gui::i18n::tr("Put the checklist on the right and art on the left"));
+        reset::checkbox(ui, &mut u.art_click, d.art_click, crate::gui::i18n::tr("Select artwork by clicking it in Positions"));
+        reset::checkbox(ui, &mut u.sidebar, d.sidebar, crate::gui::i18n::tr("Show checklist panel"));
+        reset::checkbox(ui, &mut u.timeline, d.timeline, crate::gui::i18n::tr("Show timeline"));
+        reset::checkbox(ui, &mut u.status, d.status, crate::gui::i18n::tr("Show status bar"));
+        reset::checkbox(ui, &mut u.file_tools, d.file_tools, crate::gui::i18n::tr("Show quick actions"));
+        reset::checkbox(ui, &mut self.world.open, d.art, crate::gui::i18n::tr("Show art and sound library"));
         ui.horizontal_wrapped(|ui| {
-            ui.label("Library tab");
-            ui.selectable_value(&mut self.world.sound_tab, false, "Art");
-            ui.selectable_value(&mut self.world.sound_tab, true, "Sounds");
-            if reset::button(ui, self.world.sound_tab != d.sound_tab, "Restore the Art tab") {
+            ui.label(crate::gui::i18n::tr("Library tab"));
+            ui.selectable_value(&mut self.world.sound_tab, false, crate::gui::i18n::tr("Art"));
+            ui.selectable_value(&mut self.world.sound_tab, true, crate::gui::i18n::tr("Sounds"));
+            if reset::button(ui, self.world.sound_tab != d.sound_tab, crate::gui::i18n::tr("Restore the Art tab")) {
                 self.world.sound_tab = d.sound_tab;
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut u.art_width, 176. ..=760.).integer().text("Art library width"));
+            ui.add(egui::Slider::new(&mut u.art_width, 176. ..=760.).integer().text(crate::gui::i18n::tr("Art library width")));
             if reset::button(ui, u.art_width != d.art_width, format!("Restore {} points", d.art_width)) {
                 u.art_width = d.art_width;
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Live values");
-            ui.selectable_value(&mut self.live.mode, None, "Auto");
-            ui.selectable_value(&mut self.live.mode, Some(true), "Show");
-            ui.selectable_value(&mut self.live.mode, Some(false), "Hide");
-            if reset::button(ui, self.live.mode != d.values, "Restore automatic visibility") {
+            ui.label(crate::gui::i18n::tr("Live values"));
+            ui.selectable_value(&mut self.live.mode, None, crate::gui::i18n::tr("Auto"));
+            ui.selectable_value(&mut self.live.mode, Some(true), crate::gui::i18n::tr("Show"));
+            ui.selectable_value(&mut self.live.mode, Some(false), crate::gui::i18n::tr("Hide"));
+            if reset::button(ui, self.live.mode != d.values, crate::gui::i18n::tr("Restore automatic visibility")) {
                 self.live.mode = d.values;
             }
         });
         ui.separator();
-        if ui.button("Reset layout").clicked() {
+        if ui.button(crate::gui::i18n::tr("Reset layout")).clicked() {
             self.reset_layout();
         }
-        ui.small("Use Overlays for per-category line and fill opacity.");
+        ui.small(crate::gui::i18n::tr("Use Overlays for per-category line and fill opacity."));
     }
 
     fn key_editor(&mut self, ui: &mut egui::Ui) {
@@ -733,19 +737,19 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.prefs.search)
-                    .hint_text("Search commands or attribute names")
+                    .hint_text(crate::gui::i18n::tr("Search commands or attribute names"))
                     .desired_width(265.),
             );
-            if ui.button("Clear").clicked() {
+            if ui.button(crate::gui::i18n::tr("Clear")).clicked() {
                 self.prefs.search.clear();
             }
-            ui.checkbox(&mut self.prefs.assigned_only, "Assigned only");
-            if ui.button("Reset shortcuts").clicked() {
+            ui.checkbox(&mut self.prefs.assigned_only, crate::gui::i18n::tr("Assigned only"));
+            if ui.button(crate::gui::i18n::tr("Reset shortcuts")).clicked() {
                 self.settings.ui.bindings = defaults();
                 self.prefs.listen = None;
             }
         });
-        ui.weak("Select a command name to browse the list. Click its shortcut to assign a key combination. Escape cancels. Reassigning a key clears the old binding.");
+        ui.weak(crate::gui::i18n::tr("Select a command name to browse the list. Click its shortcut to assign a key combination. Escape cancels. Reassigning a key clears the old binding."));
         let mut rows = commands(&self.reference_fields);
         // A profile can contain a shortcut for a mod field absent from this
         // recording. Keep the binding accessible so it can still be cleared.
@@ -802,7 +806,7 @@ impl App {
                                 self.prefs.notice.clear();
                                 ui.ctx().memory_mut(|m| m.stop_text_input());
                             }
-                            if ui.small_button("Clear").clicked() {
+                            if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                                 self.settings.ui.bindings.remove(key);
                                 self.prefs.listen = None;
                                 select = true;
@@ -1756,7 +1760,7 @@ impl Layout {
             .show(ui, |ui| {
                 for (i, name) in names.into_iter().enumerate() {
                     ui.color_edit_button_srgb(&mut palette[i]);
-                    ui.label(name);
+                    ui.label(crate::gui::i18n::tr(name));
                     let [r, g, b] = base[i];
                     if reset::button(
                         ui,
@@ -1774,14 +1778,14 @@ impl Layout {
             self.edit_colours(palette);
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(self.swatches() != base, egui::Button::new("Reset colours"))
+            if ui.add_enabled(self.swatches() != base, egui::Button::new(crate::gui::i18n::tr("Reset colours")))
                 .on_hover_text(format!("Restore all eight colours to {theme}."))
                 .clicked()
             {
                 self.edit_colours(base);
             }
-            if ui.button("Randomise colours")
-                .on_hover_text("Generate a new palette. Reset colours returns to the original preset.")
+            if ui.button(crate::gui::i18n::tr("Randomise colours"))
+                .on_hover_text(crate::gui::i18n::tr("Generate a new palette. Reset colours returns to the original preset."))
                 .clicked()
             {
                 self.randomise_colours(random_swatches());
@@ -1789,16 +1793,17 @@ impl Layout {
             }
             reset::checkbox(
                 ui, &mut self.intelligent_randomise,
-                reset::settings().ui.intelligent_randomise, "Intelligent randomise",
-            ).on_hover_text("Try light and dark palettes with contrasting text, buttons and timeline labels. Untick to randomise every colour freely.");
+                reset::settings().ui.intelligent_randomise, crate::gui::i18n::tr("Intelligent randomise"),
+            ).on_hover_text(crate::gui::i18n::tr("Try light and dark palettes with contrasting text, buttons and timeline labels. Untick to randomise every colour freely."));
         });
     }
 
     fn schemes(&mut self, ui: &mut egui::Ui) -> egui::Response {
         let (name, base) = self.preset_colours();
         let edited = self.swatches() != base;
-        let title = if edited { format!("{name} (edited)") } else { name.to_owned() };
-        let combo = egui::ComboBox::from_label("Presets")
+        let visible = crate::gui::i18n::tr(name);
+        let title = if edited { format!("{visible} ({})", crate::gui::i18n::tr("edited")) } else { visible.to_owned() };
+        let combo = egui::ComboBox::from_label(crate::gui::i18n::tr("Presets"))
             .selected_text(title)
             .width(230.)
             .height(310.)
@@ -1818,7 +1823,7 @@ impl Layout {
                     let width = ui.available_width().max(198.);
                     let response = ui.add_sized(
                         [width, 24.],
-                        egui::Button::selectable(active, "").left_text(label),
+                        egui::Button::selectable(active, "").left_text(crate::gui::i18n::tr(label)),
                     );
                     if nav.activate(ui, &response, active) {
                         picked = Some(label);

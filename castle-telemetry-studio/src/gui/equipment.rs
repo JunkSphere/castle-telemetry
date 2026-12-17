@@ -164,7 +164,7 @@ pub(super) fn details(ui: &mut egui::Ui, r: &Row) {
     super::playback_row(ui, "equipment-source", |ui| {
         let verdict = ui.strong(r.verdict.label());
         if r.verdict == Verdict::NoRule {
-            verdict.on_hover_text("The selected reference has no comparison row for this applied weapon ID. The Recorded column still shows the observed stats. This does not indicate a mismatch.");
+            verdict.on_hover_text(crate::gui::i18n::tr("The selected reference has no comparison row for this applied weapon ID. The Recorded column still shows the observed stats. This does not indicate a mismatch."));
         }
         ui.label(a.source.label());
         if let Some(t) = a.assigned_at {
@@ -172,18 +172,18 @@ pub(super) fn details(ui: &mut egui::Ui, r: &Row) {
         }
     });
     if let Some(frame) = r.span.sample.last_draw_frame {
-        ui.small(format!("Last recorded draw frame {frame}")).on_hover_text("The last frame selected by f_Weapon. A hidden weapon or repaint can differ from the weapon field.");
+        ui.small(format!("Last recorded draw frame {frame}")).on_hover_text(crate::gui::i18n::tr("The last frame selected by f_Weapon. A hidden weapon or repaint can differ from the weapon field."));
     }
     if r.display_differs {
-        ui.small("The displayed item differs from the stat source. Props and costumes can use this intentionally.");
+        ui.small(crate::gui::i18n::tr("The displayed item differs from the stat source. Props and costumes can use this intentionally."));
     }
     match a.source {
         Source::Activation => {
-            ui.small("The call preceded activation on this tick. Studio matched the inactive slot, object and allocation cookie to the new ID.");
+            ui.small(crate::gui::i18n::tr("The call preceded activation on this tick. Studio matched the inactive slot, object and allocation cookie to the new ID."));
         }
         Source::Conflict => {
             ui.small(
-                "A missing argument, incompatible trace or invalid timestamp prevents attribution.",
+                crate::gui::i18n::tr("A missing argument, incompatible trace or invalid timestamp prevents attribution."),
             );
         }
         _ => {}
@@ -202,7 +202,7 @@ pub(super) fn details(ui: &mut egui::Ui, r: &Row) {
             ui.monospace(format!("{path}   {} = {}", w.field, w.value));
         }
         ui.weak(
-            "These values occur in the script. A match alone cannot establish which branch ran.",
+            crate::gui::i18n::tr("These values occur in the script. A match alone cannot establish which branch ran."),
         );
     }
     // Inspect shares this grid with the report. Allow the recorded float to
@@ -215,12 +215,12 @@ pub(super) fn details(ui: &mut egui::Ui, r: &Row) {
             .striped(true)
             .min_col_width(32.)
             .show(ui, |ui| {
-                ui.strong("Stat");
+                ui.strong(crate::gui::i18n::tr("Stat"));
                 ui.add_sized(
                     [recorded_width, 0.],
-                    egui::Label::new(egui::RichText::new("Recorded").strong()),
+                    egui::Label::new(egui::RichText::new(crate::gui::i18n::tr("Recorded")).strong()),
                 );
-                ui.strong("Base");
+                ui.strong(crate::gui::i18n::tr("Base"));
                 ui.end_row();
                 for (i, k) in FIELDS.iter().enumerate() {
                     let warn = r.differences.contains(k);
@@ -310,9 +310,9 @@ impl Panel {
         index: &Equipment,
         model: Baseline<'_>,
     ) -> Option<(Role, u64, u64, u64)> {
-        ui.small("Display is the actor’s weapon field. Applied is the ID passed to f_WeaponStats. Base values come from the selected MAIN. Level scripts can change them later.");
+        ui.small(crate::gui::i18n::tr("Display is the actor’s weapon field. Applied is the ID passed to f_WeaponStats. Base values come from the selected MAIN. Level scripts can change them later."));
         if model.stats().is_none() {
-            ui.weak("No recognised weapon table for this source. The recorded IDs and stats are still available.");
+            ui.weak(crate::gui::i18n::tr("No recognised weapon table for this source. The recorded IDs and stats are still available."));
         }
         ui.horizontal_wrapped(|ui| {
             for (i, s) in [
@@ -334,9 +334,9 @@ impl Panel {
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
                     .desired_width(208.)
-                    .hint_text("Slot, tick, scene, stat or function"),
+                    .hint_text(crate::gui::i18n::tr("Slot, tick, scene, stat or function")),
             );
-            if ui.small_button("Clear").clicked() {
+            if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                 self.query.clear();
             }
         });
@@ -353,9 +353,9 @@ impl Panel {
                 counts.intervals, counts.total, counts.actors
             ));
             if ui
-                .add_enabled(!self.shown.is_empty(), egui::Button::new("Copy table").small())
+                .add_enabled(!self.shown.is_empty(), egui::Button::new(crate::gui::i18n::tr("Copy table")).small())
                 .on_hover_text(
-                    "Copy the filtered rows with recorded and expected values for a spreadsheet",
+                    crate::gui::i18n::tr("Copy the filtered rows with recorded and expected values for a spreadsheet"),
                 )
                 .clicked()
             {
@@ -375,7 +375,7 @@ impl Panel {
         });
         let mut jump = None;
         if self.shown.is_empty() {
-            ui.weak("No samples match this range and filter.");
+            ui.weak(crate::gui::i18n::tr("No samples match this range and filter."));
             return None;
         }
         let initial = self.selected.is_none();
@@ -442,7 +442,7 @@ impl Panel {
                 for (label, tick) in [("First", row.span.start), ("Last", row.span.end)] {
                     if ui
                         .button(format!("{label} · {tick}"))
-                        .on_hover_text("Pause and inspect this actor at the selected tick")
+                        .on_hover_text(crate::gui::i18n::tr("Pause and inspect this actor at the selected tick"))
                         .clicked()
                     {
                         jump = Some((s.role, tick, s.slot, s.uid));

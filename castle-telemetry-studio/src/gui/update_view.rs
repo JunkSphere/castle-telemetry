@@ -142,7 +142,7 @@ impl Panel {
         let path = game_check_path();
         let mut next = self.game_check;
         if ui.add_enabled_ui(path.is_some(), |ui| {
-            defaults::checkbox(ui, &mut next, false, "Check when Castle Crashers starts").changed()
+            defaults::checkbox(ui, &mut next, false, crate::gui::i18n::tr("Check when Castle Crashers starts")).changed()
         }).inner
             && let Some(p) = &path
         {
@@ -161,12 +161,12 @@ impl Panel {
             }
         }
         if path.is_none() {
-            ui.weak("Game startup checks need access to the local Windows settings folder.");
+            ui.weak(crate::gui::i18n::tr("Game startup checks need access to the local Windows settings folder."));
         }
         if !self.game_check_error.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.game_check_error);
         }
-        ui.weak("The helper checks GitHub even when Studio is closed. When an update is available, you can keep playing or ask the game to close and review the update in Studio. Older helpers only show a notice.");
+        ui.weak(crate::gui::i18n::tr("The helper checks GitHub even when Studio is closed. When an update is available, you can keep playing or ask the game to close and review the update in Studio. Older helpers only show a notice."));
     }
 
     pub(super) fn game_plugins(&self) -> Option<&std::path::Path> {
@@ -498,9 +498,9 @@ impl Panel {
     fn details(&mut self, ui: &mut egui::Ui) -> bool {
         let mut check = false;
         if let Some(done) = &self.done {
-            ui.heading("Update installed");
+            ui.heading(crate::gui::i18n::tr("Update installed"));
             ui.label(
-                "The files have been verified. Restart Studio to reload the packs and program.",
+                crate::gui::i18n::tr("The files have been verified. Restart Studio to reload the packs and program."),
             );
             for path in &done.backups {
                 ui.label(format!("Backup folder  {}", path.display()));
@@ -517,16 +517,16 @@ impl Panel {
             ui.heading(format!("Castle Telemetry {PRODUCT} to {}", setup.version()));
             ui.strong(format!("Windows installer · {} MB", setup.size().div_ceil(1_000_000)));
             if setup.resets_preferences() {
-                ui.colored_label(ui.visuals().warn_fg_color, "Fresh start · Installation resets all user settings");
-                ui.label("Choose your language, folders and preferences again in Setup. Installing replaces previous Studio settings, shortcuts and recorder preferences. Recordings and custom packs stay in place.");
+                ui.colored_label(ui.visuals().warn_fg_color, crate::gui::i18n::tr("Fresh start · Installation resets all user settings"));
+                ui.label(crate::gui::i18n::tr("Choose your language, folders and preferences again in Setup. Installing replaces previous Studio settings, shortcuts and recorder preferences. Recordings and custom packs stay in place."));
             }
-            ui.label("Close Castle Crashers first. Studio checks the installer’s size and SHA-256 against the official GitHub release. It closes only after Setup starts.");
-            ui.label("Review the choices in Setup before installing. You can cancel there and keep your current version.");
+            ui.label(crate::gui::i18n::tr("Close Castle Crashers first. Studio checks the installer’s size and SHA-256 against the official GitHub release. It closes only after Setup starts."));
+            ui.label(crate::gui::i18n::tr("Review the choices in Setup before installing. You can cancel there and keep your current version."));
             if let Ok(path) = Setup::location() {
                 ui.separator();
-                ui.strong("Saved installer");
+                ui.strong(crate::gui::i18n::tr("Saved installer"));
                 ui.label(path.display().to_string());
-                ui.weak("Run this file again to repair the installation. The next verified installer replaces this copy.");
+                ui.weak(crate::gui::i18n::tr("Run this file again to repair the installation. The next verified installer replaces this copy."));
             }
             return false;
         }
@@ -547,16 +547,16 @@ impl Panel {
         ui.add_space(3.);
         let before = self.prefs.clone();
         defaults::checkbox(ui, &mut self.prefs.startup, Preferences::default().startup,
-            "Check when Studio starts and ask before updating");
-        ui.label("Studio checks public releases on GitHub. The check sends no recordings, player names, local paths or settings. Only release information is fetched before you approve.");
+            crate::gui::i18n::tr("Check when Studio starts and ask before updating"));
+        ui.label(crate::gui::i18n::tr("Studio checks public releases on GitHub. The check sends no recordings, player names, local paths or settings. Only release information is fetched before you approve."));
         ui.separator();
         self.game_startup_option(ui);
         ui.separator();
-        ui.strong("Game plugins");
+        ui.strong(crate::gui::i18n::tr("Game plugins"));
         ui.add_enabled_ui(self.rx.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Choose folder…").on_hover_text("Select CastleCrashers or its plugins folder").clicked() {
-                    let mut picker = rfd::FileDialog::new().set_title("Choose CastleCrashers or its plugins folder");
+                if ui.button(crate::gui::i18n::tr("Choose folder…")).on_hover_text(crate::gui::i18n::tr("Select CastleCrashers or its plugins folder")).clicked() {
+                    let mut picker = rfd::FileDialog::new().set_title(crate::gui::i18n::tr("Choose CastleCrashers or its plugins folder"));
                     if let Some(dir) = &self.prefs.plugins {
                         picker = picker.set_directory(dir);
                     }
@@ -571,9 +571,9 @@ impl Panel {
                         }
                     }
                 }
-                check |= ui.checkbox(&mut self.prefs.update_plugins, "Update game plugins").changed();
+                check |= ui.checkbox(&mut self.prefs.update_plugins, crate::gui::i18n::tr("Update game plugins")).changed();
                 let default = Preferences::default().update_plugins;
-                if defaults::button(ui, self.prefs.update_plugins != default, "Default · Update game plugins") {
+                if defaults::button(ui, self.prefs.update_plugins != default, crate::gui::i18n::tr("Default · Update game plugins")) {
                     self.prefs.update_plugins = default;
                     check = true;
                 }
@@ -586,31 +586,31 @@ impl Panel {
             ui.label(path.display().to_string());
         }
         if !self.prefs.update_plugins {
-            ui.weak("Only the Studio folder will be updated. The installed game plugins stay as they are. Studio remembers your folder and the startup check is unchanged.");
+            ui.weak(crate::gui::i18n::tr("Only the Studio folder will be updated. The installed game plugins stay as they are. Studio remembers your folder and the startup check is unchanged."));
         } else if self.prefs.plugins.is_none() {
-            ui.colored_label(ui.visuals().warn_fg_color, "No game folder found. Choose the folder above to include the installed recorder and helper. Until then only the Studio folder will be updated.");
+            ui.colored_label(ui.visuals().warn_fg_color, crate::gui::i18n::tr("No game folder found. Choose the folder above to include the installed recorder and helper. Until then only the Studio folder will be updated."));
         } else {
-            ui.weak("Includes the recorder DLL and helper in this folder. Close Castle Crashers before installing. Your INI, loader and other plugins stay in place.");
+            ui.weak(crate::gui::i18n::tr("Includes the recorder DLL and helper in this folder. Close Castle Crashers before installing. Your INI, loader and other plugins stay in place."));
         }
         ui.separator();
-        ui.strong("What will change");
+        ui.strong(crate::gui::i18n::tr("What will change"));
         ui.add_enabled_ui(!self.working, |ui| {
             defaults::checkbox(ui, &mut self.prefs.keep_backups, Preferences::default().keep_backups,
-                "Keep backups after updating");
+                crate::gui::i18n::tr("Keep backups after updating"));
         });
         self.record_edit(before);
         if self.prefs.keep_backups {
-            ui.weak("Previous versions of replaced files stay in telemetry-update-backups for manual recovery.");
+            ui.weak(crate::gui::i18n::tr("Previous versions of replaced files stay in telemetry-update-backups for manual recovery."));
         } else {
-            ui.weak("Studio keeps temporary copies for rollback until installation succeeds. Existing backups stay in place.");
+            ui.weak(crate::gui::i18n::tr("Studio keeps temporary copies for rollback until installation succeeds. Existing backups stay in place."));
         }
-        ui.label("After approval, Studio downloads the changed files and new official packs and checks their SHA-256 hashes. If partial downloads are unavailable it may fetch the entire ZIP.");
-        ui.label("Your recordings, custom packs and game data stay in place. Studio needs write access and never asks for administrator rights.");
+        ui.label(crate::gui::i18n::tr("After approval, Studio downloads the changed files and new official packs and checks their SHA-256 hashes. If partial downloads are unavailable it may fetch the entire ZIP."));
+        ui.label(crate::gui::i18n::tr("Your recordings, custom packs and game data stay in place. Studio needs write access and never asks for administrator rights."));
         if let Some(plan) = &self.plan {
             ui.separator();
-            ui.strong("Files to update");
+            ui.strong(crate::gui::i18n::tr("Files to update"));
             for (path, _) in &plan.obsolete_helpers {
-                ui.strong("Remove obsolete helper after a successful update");
+                ui.strong(crate::gui::i18n::tr("Remove obsolete helper after a successful update"));
                 ui.label(path.display().to_string());
             }
             for c in &plan.changes {
@@ -632,20 +632,20 @@ impl Panel {
         let mut action = None;
         if self.done.is_some() {
             if ui
-                .add_enabled(!busy, egui::Button::new("Restart Studio").selected(true))
+                .add_enabled(!busy, egui::Button::new(crate::gui::i18n::tr("Restart Studio")).selected(true))
                 .clicked()
             {
                 action = Some(Action::Restart);
             }
             if let Some(path) = current {
-                ui.checkbox(&mut self.reopen_recording, "Reopen current recording")
+                ui.checkbox(&mut self.reopen_recording, crate::gui::i18n::tr("Reopen current recording"))
                     .on_hover_text(path.display().to_string());
             }
         } else if self.working {
             if !self.note.starts_with("Installing") {
                 if self.cancel.load(Ordering::Relaxed) {
-                    ui.label("Cancelling download…");
-                } else if ui.button("Cancel download").clicked() {
+                    ui.label(crate::gui::i18n::tr("Cancelling download…"));
+                } else if ui.button(crate::gui::i18n::tr("Cancel download")).clicked() {
                     self.cancel.store(true, Ordering::Relaxed);
                 }
             }
@@ -656,10 +656,10 @@ impl Panel {
             let narrow = has_plan && ui.available_width() < 440.;
             let other = |ui: &mut egui::Ui| {
                 let check = ui
-                    .add_enabled(can_check, egui::Button::new("Check for updates"))
+                    .add_enabled(can_check, egui::Button::new(crate::gui::i18n::tr("Check for updates")))
                     .clicked();
                 ui.hyperlink_to(
-                    "Release notes",
+                    crate::gui::i18n::tr("Release notes"),
                     "https://github.com/JunkSphere/castle-telemetry/releases/latest",
                 );
                 check
@@ -699,7 +699,7 @@ impl Panel {
             });
         }
         if busy && !self.working {
-            ui.label("Pause playback and finish any file operations to update.");
+            ui.label(crate::gui::i18n::tr("Pause playback and finish any file operations to update."));
         }
         for issue in [&self.error, &self.config_error] {
             if !issue.is_empty() {
@@ -738,7 +738,7 @@ impl Panel {
         let mut action = None;
         let bounds = ctx.content_rect();
         let size = egui::vec2(600., (bounds.height() * 0.86).min(608.)).min(bounds.size());
-        let window = egui::Window::new("Studio updates")
+        let window = egui::Window::new(crate::gui::i18n::tr("Studio updates"))
             .collapsible(false)
             .resizable(true)
             .open(&mut open)

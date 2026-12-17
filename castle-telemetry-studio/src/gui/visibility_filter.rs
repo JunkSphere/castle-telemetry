@@ -56,8 +56,8 @@ impl<K: Ord> Filter<K> {
                     "Use each row’s own checkbox. Changes stay in the list until you press a filter again. Press the selected filter to refresh."
                 };
                 if ui
-                    .selectable_label(self.enabled == mode, title)
-                    .on_hover_text(hint)
+                    .selectable_label(self.enabled == mode, crate::gui::i18n::tr(title))
+                    .on_hover_text(crate::gui::i18n::tr(hint))
                     .clicked()
                 {
                     pressed = Some(mode);

@@ -150,7 +150,7 @@ fn inline_reset(ui: &mut egui::Ui, changed: bool, hint: &str) -> bool {
 fn pin_field(
     ui: &mut egui::Ui, field: &Field, pins: &mut BTreeSet<Field>, nav: &mut CheckRows,
 ) -> bool {
-    let text = field.pin_name();
+    let text = if field.pin_name() == field.name() { field.name() } else { crate::gui::i18n::tr(field.pin_name()) };
     let mut enabled = pins.contains(field);
     let default = defaults::settings().attributes.contains(field);
     let toggle = if ui.layout().main_dir == egui::Direction::LeftToRight {
@@ -167,7 +167,7 @@ fn pin_field(
     let toggle = toggle.on_hover_ui(|ui| {
         ui.label(format!("Show {} on the map and in the table", field.caption()));
         if let Some(hint) = field.pin_hint() {
-            ui.small(hint);
+            ui.small(crate::gui::i18n::tr(hint));
         }
     });
     nav.add(("pin", field), &toggle);
@@ -219,11 +219,11 @@ fn weapon_details(
         let line = format!("Display {visual}   Applied {stat}");
         egui::ScrollArea::horizontal().id_salt("inspect-equipment").show(ui, |ui| {
             ui.add(egui::Label::new(line).extend())
-                .on_hover_text("Display is the appearance field. Applied is the observed f_WeaponStats argument. A later bonus can change individual values.");
+                .on_hover_text(crate::gui::i18n::tr("Display is the appearance field. Applied is the observed f_WeaponStats argument. A later bonus can change individual values."));
             if let Some(frame) = draw && !beefy {
                 let text = format!("Last draw frame {frame} · tick {}", rec["weapon_draw_tick"]);
                 ui.add(egui::Label::new(text).extend())
-                    .on_hover_text("Selector frame observed after f_Weapon. A repaint or mod may use a different numbering scheme.");
+                    .on_hover_text(crate::gui::i18n::tr("Selector frame observed after f_Weapon. A repaint or mod may use a different numbering scheme."));
             }
         });
     }
@@ -263,7 +263,7 @@ fn display_pins(
         return false;
     }
     ui.separator();
-    ui.strong("Label and table values").on_hover_text("Enabled fields are pinned to labels and the entity table.");
+    ui.strong(crate::gui::i18n::tr("Label and table values")).on_hover_text(crate::gui::i18n::tr("Enabled fields are pinned to labels and the entity table."));
     // Capture every field, including ones outside the current search and
     // collapsed groups. Identically named properties and records stay distinct.
     filter.show(
@@ -275,28 +275,28 @@ fn display_pins(
         visible.retain(|field| filter.includes(field));
         absent.retain(|field| filter.includes(field));
         if visible.is_empty() && absent.is_empty() {
-            ui.weak("No matching fields.");
+            ui.weak(crate::gui::i18n::tr("No matching fields."));
         }
     }
     let mut changed = false;
     let searching = !search.is_empty();
     if !searching {
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("HP only").clicked() {
+            if ui.small_button(crate::gui::i18n::tr("HP only")).clicked() {
                 *pins = health_fields();
                 changed = true;
             }
-            if ui.small_button("Clear pins").clicked() {
+            if ui.small_button(crate::gui::i18n::tr("Clear pins")).clicked() {
                 pins.clear();
                 changed = true;
             }
         });
         if !has_log {
-            ui.weak("Open a recording for measured values.");
+            ui.weak(crate::gui::i18n::tr("Open a recording for measured values."));
         }
     }
     let mut section = |group: &str, title: &str, rows: &[&Field]| {
-        let mut header = egui::CollapsingHeader::new(RichText::new(title).strong())
+        let mut header = egui::CollapsingHeader::new(RichText::new(crate::gui::i18n::tr(title)).strong())
             .id_salt(("pin-group", group, searching))
             .default_open(matches!(group, "Targeting" | "Vitals and position"));
         if searching {
@@ -305,10 +305,10 @@ fn display_pins(
         header.show(ui, |ui| {
             match group {
                 "Vanilla reference" => {
-                    ui.weak("These fields are absent from this recording. Pin them for a future run.");
+                    ui.weak(crate::gui::i18n::tr("These fields are absent from this recording. Pin them for a future run."));
                 }
                 "Additional fields in this log" => {
-                    ui.weak("These fields come from the recording and are outside the Vanilla reference.");
+                    ui.weak(crate::gui::i18n::tr("These fields come from the recording and are outside the Vanilla reference."));
                 }
                 _ => {}
             }
@@ -408,9 +408,9 @@ impl App {
 
     pub(super) fn checklist(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.sidebar, Sidebar::Display, "Display");
-            ui.selectable_value(&mut self.sidebar, Sidebar::Inspect, "Inspect");
-            ui.selectable_value(&mut self.sidebar, Sidebar::Raw, "Raw fields");
+            ui.selectable_value(&mut self.sidebar, Sidebar::Display, crate::gui::i18n::tr("Display"));
+            ui.selectable_value(&mut self.sidebar, Sidebar::Inspect, crate::gui::i18n::tr("Inspect"));
+            ui.selectable_value(&mut self.sidebar, Sidebar::Raw, crate::gui::i18n::tr("Raw fields"));
         });
         ui.separator();
         match self.sidebar {
@@ -420,10 +420,10 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.attribute_search)
-                            .hint_text("Search fields and options")
+                            .hint_text(crate::gui::i18n::tr("Search fields and options"))
                             .desired_width((ui.available_width() - 70.).max(60.)),
                     );
-                    if ui.small_button("Clear").clicked() {
+                    if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                         self.attribute_search.clear();
                     }
                 });
@@ -456,7 +456,7 @@ impl App {
         let restore = |ui: &mut egui::Ui, settings: &mut Settings| {
             let hidden = settings.hidden_placements.len();
             if hidden > 0 && ui.small_button(format!("Restore hidden placements ({hidden})"))
-            .on_hover_text("Clear individual exclusions in this recording. Type filters stay unchanged.")
+            .on_hover_text(crate::gui::i18n::tr("Clear individual exclusions in this recording. Type filters stay unchanged."))
             .clicked()
             {
                 settings.hidden_placements.clear();
@@ -465,7 +465,7 @@ impl App {
         };
         let Some(mut id) = self.selected else {
             restore(ui, &mut self.settings);
-            ui.label("Click a marker, a label or a row in Entities to follow its values.");
+            ui.label(crate::gui::i18n::tr("Click a marker, a label or a row in Entities to follow its values."));
             return;
         };
         let Some(detail) = &self.detail else { return };
@@ -488,13 +488,13 @@ impl App {
         let mut clear = false;
         ui.horizontal_wrapped(|ui| {
             changed |= ui
-                .selectable_value(&mut self.settings.by_slot, false, follow_label)
-                .on_hover_text("Follow the recorded UID, even if its slot changes.")
+                .selectable_value(&mut self.settings.by_slot, false, crate::gui::i18n::tr(follow_label))
+                .on_hover_text(crate::gui::i18n::tr("Follow the recorded UID, even if its slot changes."))
                 .changed();
             ui.add_enabled_ui(slot.is_some(), |ui| {
                 changed |= ui
-                    .selectable_value(&mut self.settings.by_slot, true, "Follow slot")
-                    .on_hover_text("Follow this role and slot through changes of occupant.")
+                    .selectable_value(&mut self.settings.by_slot, true, crate::gui::i18n::tr("Follow slot"))
+                    .on_hover_text(crate::gui::i18n::tr("Follow this role and slot through changes of occupant."))
                     .changed();
             });
             let default = defaults::settings().by_slot;
@@ -502,7 +502,7 @@ impl App {
                 self.settings.by_slot = default;
                 changed = true;
             }
-            clear = ui.small_button("Clear").clicked();
+            clear = ui.small_button(crate::gui::i18n::tr("Clear")).clicked();
         });
         if clear {
             self.select_actor(None);
@@ -526,7 +526,7 @@ impl App {
                 ui.colored_label(ink, RichText::new(a.name()).strong().size(16.));
                 ui.weak(format!("Tick {}", detail.tick));
                 if !a.active() {
-                    ui.weak("Inactive");
+                    ui.weak(crate::gui::i18n::tr("Inactive"));
                 }
             });
             let mut visibility = CheckRows::default();
@@ -553,14 +553,14 @@ impl App {
                                     ui.monospace(format!("Body clip offset {y}"));
                                 }
                                 if a.role() != "projectile" {
-                                    ui.label("Visual height uses the sprite offset and scale. body_y is the signed physics value from the recording. A dash means unavailable.");
+                                    ui.label(crate::gui::i18n::tr("Visual height uses the sprite offset and scale. body_y is the signed physics value from the recording. A dash means unavailable."));
                                 }
                             });
                     }
                 });
             }
             if a.needs_live_bar() && !detail.records.iter().any(|r| r["event"] == "visual_tree" && r["uid"] == a.record["uid"]) {
-                ui.weak("This bar’s fill was not recorded. Enable Health bars in Display to see recorded HP separately.");
+                ui.weak(crate::gui::i18n::tr("This bar’s fill was not recorded. Enable Health bars in Display to see recorded HP separately."));
             }
             let frame = if self.settings.animations || a.effect() {
                 a.animation
@@ -621,7 +621,7 @@ impl App {
                                 &f.pose.label
                             });
                             if f.tile.blank {
-                                ui.weak("Blank frame");
+                                ui.weak(crate::gui::i18n::tr("Blank frame"));
                             }
                         } else {
                             ui.strong(if rule.source_id().starts_with("actor-portrait-") {
@@ -657,7 +657,7 @@ impl App {
                 weapon_details(ui, a, row.as_ref(), model.label());
             }
             if matches!(a.id, Identity::Sample { .. }) {
-                ui.weak("No stable ID for this sample");
+                ui.weak(crate::gui::i18n::tr("No stable ID for this sample"));
             }
         }
         if let Some(slot) = slot.filter(|_| self.settings.by_slot) {
@@ -680,7 +680,7 @@ impl App {
                     ("First tick", runs.current, false),
                     ("Next ID", runs.next, false),
                 ] {
-                    let button = ui.add_enabled(run.is_some(), egui::Button::new(label).small());
+                    let button = ui.add_enabled(run.is_some(), egui::Button::new(crate::gui::i18n::tr(label)).small());
                     if let Some(run) = run {
                         let tick = if last { run.last } else { run.first };
                         if button
@@ -708,12 +708,12 @@ impl App {
                             .filter(|(s, r, _)| (*s, *r) == (slot, run))
                         {
                             comparison = actors(reference).into_iter().next();
-                            ui.monospace("Previous → now    = same");
-                            ui.checkbox(&mut self.equal_only, "Only matching values");
+                            ui.monospace(crate::gui::i18n::tr("Previous → now    = same"));
+                            ui.checkbox(&mut self.equal_only, crate::gui::i18n::tr("Only matching values"));
                         } else if !self.busy && self.requested_reference == Some((slot, run)) {
-                            ui.weak("Previous sample unavailable.");
+                            ui.weak(crate::gui::i18n::tr("Previous sample unavailable."));
                         } else {
-                            ui.weak("Loading previous sample…");
+                            ui.weak(crate::gui::i18n::tr("Loading previous sample…"));
                             if !self.busy {
                                 load = Some((slot, run));
                             }
@@ -723,7 +723,7 @@ impl App {
                     ui.weak(format!("Last seen #{} at tick {}", run.uid, run.last));
                 }
             } else if actor.is_some() {
-                ui.weak("No prior ID available for this slot.");
+                ui.weak(crate::gui::i18n::tr("No prior ID available for this slot."));
             }
         } else if actor.is_none() {
             ui.label(match id {
@@ -751,7 +751,7 @@ impl App {
                 }
             }
             ui.add(
-                egui::TextEdit::singleline(&mut self.actor_search).hint_text("Search this actor"),
+                egui::TextEdit::singleline(&mut self.actor_search).hint_text(crate::gui::i18n::tr("Search this actor")),
             );
             let refreshed = self.inspect_pin_filter.show(
                 ui,
@@ -798,7 +798,7 @@ impl App {
                     if group != field.group() {
                         group = field.group();
                         ui.separator();
-                        ui.strong(group);
+                        ui.strong(crate::gui::i18n::tr(group));
                     }
                     let mut value = RichText::new(&text).monospace();
                     if field.is_health() {
@@ -812,8 +812,8 @@ impl App {
                         ui.add_space((left + name_width - ui.cursor().left()).max(0.));
                         let graph_left = ui.cursor().left();
                         if cell.and_then(super::graphs::numeric).is_some() {
-                            if ui.small_button("Graph")
-                                .on_hover_text("Plot this value for the followed actor or slot")
+                            if ui.small_button(crate::gui::i18n::tr("Graph"))
+                                .on_hover_text(crate::gui::i18n::tr("Plot this value for the followed actor or slot"))
                                 .clicked()
                             {
                                 chart = super::graphs::for_actor(a, field, self.settings.by_slot);
@@ -823,18 +823,18 @@ impl App {
                         ui.add(egui::Label::new(value).extend().selectable(true))
                             .on_hover_ui(|ui| {
                                 if let Some(v) = prior {
-                                    ui.strong("Previous");
+                                    ui.strong(crate::gui::i18n::tr("Previous"));
                                     ui.monospace(serde_json::to_string_pretty(v).unwrap_or_default());
                                 }
                                 if let Some(v) = cell {
-                                    ui.strong("Current");
+                                    ui.strong(crate::gui::i18n::tr("Current"));
                                     ui.monospace(serde_json::to_string_pretty(v).unwrap_or_default());
                                 }
                             });
                     });
                 }
                 if nav.0.is_empty() {
-                    ui.weak("No matching fields for this actor.");
+                    ui.weak(crate::gui::i18n::tr("No matching fields for this actor."));
                 }
                 nav.finish(ui, "inspect-fields");
             });
@@ -878,10 +878,10 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.entity_search)
                     .desired_width(155.)
-                    .hint_text("Role, slot or UID"),
+                    .hint_text(crate::gui::i18n::tr("Role, slot or UID")),
             );
-            ui.checkbox(&mut self.all_columns, "All attributes");
-            if ui.button("Choose values").clicked() {
+            ui.checkbox(&mut self.all_columns, crate::gui::i18n::tr("All attributes"));
+            if ui.button(crate::gui::i18n::tr("Choose values")).clicked() {
                 self.sidebar = Sidebar::Display;
             }
         });
@@ -907,7 +907,7 @@ impl App {
             )
         });
         if rows.is_empty() {
-            ui.weak("No matching entities at this tick. Check the role and inactive object filters in Display.");
+            ui.weak(crate::gui::i18n::tr("No matching entities at this tick. Check the role and inactive object filters in Display."));
             return;
         }
         let fields: Vec<_> = self
@@ -961,7 +961,7 @@ fn draw_table(
     let moved = list_focus::moved(ui.ctx(), LIST, index, rows.len());
     let mut clicked = moved.map(|i| rows[i].id);
     let selected = clicked.or(selected);
-    ui.weak("Click a row to inspect the entity across ticks. Scroll sideways for more columns.");
+    ui.weak(crate::gui::i18n::tr("Click a row to inspect the entity across ticks. Scroll sideways for more columns."));
     egui::ScrollArea::horizontal()
         .id_salt("comparison-columns")
         .show(ui, |ui| {

@@ -9,7 +9,7 @@ pub(super) fn settings() -> &'static Settings {
 
 pub(super) fn button(ui: &mut egui::Ui, changed: bool, hint: impl Into<egui::WidgetText>) -> bool {
     let hint = hint.into();
-    ui.add_enabled(changed, egui::Button::new("Default").small())
+    ui.add_enabled(changed, egui::Button::new(crate::gui::i18n::tr("Default")).small())
         .on_hover_text(hint.clone())
         .on_disabled_hover_text(hint)
         .clicked()
@@ -23,13 +23,13 @@ pub(super) fn compact(ui: &mut egui::Ui, changed: bool, hint: impl Into<egui::Wi
 
 pub(super) fn compact_space(ui: &egui::Ui) -> f32 {
     let text = ui.painter().layout_no_wrap(
-        "Default".into(), egui::TextStyle::Small.resolve(ui.style()), ui.visuals().text_color(),
+        crate::gui::i18n::tr("Default").into(), egui::TextStyle::Small.resolve(ui.style()), ui.visuals().text_color(),
     );
     text.size().x.ceil() + 2. * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
 }
 
 fn description(default: bool) -> &'static str {
-    if default { "Default · On" } else { "Default · Off" }
+    crate::gui::i18n::tr(if default { "Default · On" } else { "Default · Off" })
 }
 
 pub(super) fn checkbox(

@@ -21,6 +21,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       needed: ${{ steps.version.outputs.needed }}
+      setup: ${{ steps.version.outputs.setup }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -42,6 +43,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          python3 -c 'import sys; print("setup=" + str(tuple(map(int,sys.argv[1].split("."))) >= (0,9,0)).lower())' "$version" >> "$GITHUB_OUTPUT"
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name')
           if grep -Fqx "v$version" <<< "$releases"$'\n'"$tags"; then
@@ -101,10 +103,17 @@ jobs:
           export CT_RELEASE_DIR="$PWD/releases/$VERSION"
           cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_zip_ranges --nocapture
           mkdir release-assets
-          cp "$CT_RELEASE_DIR"/castle-telemetry-{windows.zip,update.json} release-assets/
+          # Older clients must not apply a 0.9 ZIP over a portable install.
+          # The helper still uses its index to authenticate an installed Studio.
+          index=castle-telemetry-update.json
+          if [[ "${{ steps.version.outputs.setup }}" == true ]]; then
+            index=castle-telemetry-installed.json
+          fi
+          cp "$CT_RELEASE_DIR"/castle-telemetry-windows.zip release-assets/
+          cp "$CT_RELEASE_DIR"/castle-telemetry-update.json "release-assets/$index"
           python3 build-dependencies/release_notes.py "$VERSION" > release-assets/RELEASE_NOTES.md
           cd release-assets
-          sha256sum castle-telemetry-windows.zip castle-telemetry-update.json RELEASE_NOTES.md > SHA256SUMS
+          sha256sum castle-telemetry-windows.zip "$index" RELEASE_NOTES.md > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.version.outputs.needed == 'true'
         with:
@@ -114,11 +123,47 @@ jobs:
           retention-days: 3
           compression-level: 0
 
-  draft:
+  setup:
     needs: build
-    if: needs.build.outputs.needed == 'true'
+    if: needs.build.outputs.needed == 'true' && needs.build.outputs.setup == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-build
+          path: release-assets
+      - name: Collect published release metadata for automatic plugin migration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/JunkSphere/castle-telemetry/releases?per_page=100" > "$env:RUNNER_TEMP/published.json"
+      - name: Verify the ZIP, compile Setup and test install, repair and uninstall
+        env:
+          CT_RELEASE_HISTORY: ${{ runner.temp }}/published.json
+          VERSION: ${{ needs.build.outputs.version }}
+        run: python build-dependencies/build_installer.py "$env:VERSION" release-assets --smoke-test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-setup
+          path: |
+            release-assets/castle-telemetry-setup.exe
+            release-assets/SETUP_SHA256
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  draft:
+    needs: [build, setup]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.build.outputs.needed == 'true' &&
+      ((needs.build.outputs.setup == 'true' && needs.setup.result == 'success') ||
+       (needs.build.outputs.setup == 'false' && needs.setup.result == 'skipped'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -126,7 +171,12 @@ jobs:
         with:
           name: windows-build
           path: release-assets
-      - name: Attach the two assets to a new draft for review
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.build.outputs.setup == 'true'
+        with:
+          name: windows-setup
+          path: release-assets
+      - name: Attach the verified assets to a new draft for review
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -135,6 +185,13 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           sha256sum -c SHA256SUMS
-          gh release create "v$VERSION" castle-telemetry-windows.zip castle-telemetry-update.json \
+          files=(castle-telemetry-windows.zip)
+          if [[ "${{ needs.build.outputs.setup }}" == true ]]; then
+            sha256sum -c SETUP_SHA256
+            files+=(castle-telemetry-installed.json castle-telemetry-setup.exe)
+          else
+            files+=(castle-telemetry-update.json)
+          fi
+          gh release create "v$VERSION" "${files[@]}" \
             -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
             --title "Castle Telemetry $VERSION" --notes-file RELEASE_NOTES.md

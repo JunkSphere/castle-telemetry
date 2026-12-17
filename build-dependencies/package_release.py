@@ -160,10 +160,14 @@ def source_files():
     result.extend((p,'build-dependencies/'+name) for p,name in optional)
     for n in ['README.md','BUILDING.md','PUBLISHING.md','FEATURES.md','CHANGELOG.md','RELEASE_NOTES.md','LICENSE','.gitignore','.gitattributes']:
         result.append((root/n,n))
-    for name in ['package_release.py','release_notes.py','packs.json','update_index.py','prepare_pack.py','build_playback.py','make_examples.py','restore_packs.py','tight_zip.py','START_HERE.md.in','SOURCE_README.md.in','Rebuild-artwork.cmd.in']:
+    for name in ['package_release.py','build_installer.py','localize_studio.py','release_notes.py','packs.json','update_index.py','prepare_pack.py','build_playback.py','make_examples.py','restore_packs.py','tight_zip.py','START_HERE.md.in','SOURCE_README.md.in','Rebuild-artwork.cmd.in']:
         result.append((guides/name,'build-dependencies/'+name))
     if (guides/'pack-source.txt').is_file():
         result.append((guides/'pack-source.txt','build-dependencies/pack-source.txt'))
+    installer = root/'installer'
+    for path in sorted(installer.rglob('*')):
+        if path.is_file() and not path.is_symlink() and path.suffix.lower() in {'.iss', '.isl', '.isi', '.ico', '.bmp', '.md', '.txt'}:
+            result.append((path,path.relative_to(root).as_posix()))
     workflow=root/'.github/workflows/windows-release.yml'
     if workflow.is_file():
         result.append((workflow,'.github/workflows/windows-release.yml'))
