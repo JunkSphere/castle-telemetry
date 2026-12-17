@@ -347,7 +347,7 @@ fn metadata_requires_matching_github_tag_and_digests() {
         prerelease: false,
         assets: vec![
             Asset {
-                name: MANIFEST.into(),
+                name: INSTALLED_MANIFEST.into(),
                 digest: Some(format!("sha256:{}", sha(&buf))),
                 size: buf.len() as u64,
                 state: "uploaded".into(),
@@ -617,4 +617,56 @@ fn startup_rejects_expandable_paths_before_the_desktop_handoff() {
     let path = install.studio.with_file_name("castle-telemetry-studio-v9.1.0.exe");
     fs::write(&path, b"updated studio").unwrap();
     assert!(super::startup::prepare(path, &helper, &fixture().0).is_err());
+}
+
+#[test]
+fn setup_helper_lives_outside_plugins_and_can_offer_verified_studio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = install(tmp.path());
+    let folder = local.plugins.unwrap();
+    let (old_dll, old_helper) = plugin_pair(&folder).unwrap();
+    let dll = folder.join("castle-telemetry-v9.1.0.dll");
+    fs::rename(old_dll, &dll).unwrap();
+    assert!(plugin_pair(&folder).is_err());
+    let helper = folder.parent().unwrap().join("CastleTelemetry/castle-telemetry-art-v9.1.0.exe");
+    fs::create_dir(helper.parent().unwrap()).unwrap();
+    fs::write(&helper, b"updated helper").unwrap();
+    assert_eq!(plugin_pair(&folder).unwrap(), (dll, helper.clone()));
+    let (release, _) = fixture();
+    let path = local.studio.with_file_name("castle-telemetry-studio-v9.1.0.exe");
+    fs::write(&path, b"updated studio").unwrap();
+    assert!(startup::prepare(path.clone(), &old_helper, &release).is_err());
+    let handoff = startup::prepare(path, &helper, &release).unwrap();
+    handoff.open_update(|_, args, _| {
+        assert!(args.to_string_lossy().contains(folder.to_str().unwrap()));
+        true
+    }).unwrap();
+}
+
+#[test]
+fn retire_only_pinned_orphans_after_success_and_honour_backups() {
+    for keep in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = install(tmp.path());
+        let plugins = local.plugins.as_ref().unwrap();
+        let known = plugins.join("castle-telemetry-art-v0.7.9.exe");
+        let unknown = plugins.join("castle-telemetry-art-v0.7.8.exe");
+        fs::write(&known, b"known helper").unwrap();
+        fs::write(&unknown, b"unrecognised").unwrap();
+        let (_, active) = plugin_pair(plugins).unwrap();
+        let h = sha(b"known helper");
+        let hashes = format!("castle-telemetry-art-v0.7.9.exe {h}\ncastle-telemetry-art-v0.7.8.exe {h}");
+        let (release, net) = fixture();
+        let mut plan = Plan::make(release, local.clone()).unwrap();
+        plan.obsolete_helpers = obsolete(plugins, &active, [9,1,0], &hashes).unwrap();
+        assert_eq!(plan.obsolete_helpers, vec![(known.clone(), h)]);
+        assert!(plan.apply_with_backups(&net, &AtomicBool::new(true), keep, |_| {}).is_err());
+        assert!(known.exists());
+        let done = plan.apply_with_backups(&net, &AtomicBool::new(false), keep, |_| {}).unwrap();
+        assert!(!known.exists());
+        assert_eq!(fs::read(unknown).unwrap(), b"unrecognised");
+        assert!(plugin_pair(plugins).is_ok());
+        assert_eq!(done.backups.iter().any(|dir| dir.join(known.file_name().unwrap()).exists()), keep);
+        assert!(done.leftovers.is_empty());
+    }
 }

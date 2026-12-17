@@ -8,7 +8,7 @@ pub fn game_check_path() -> Option<PathBuf> {
     local_path(&base).then(|| base.join("CastleTelemetryStudio/game-update-check.enabled"))
 }
 
-fn local_path(path: &Path) -> bool {
+pub(super) fn local_path(path: &Path) -> bool {
     if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
         return false;
     }
@@ -102,12 +102,17 @@ impl StartupStudio {
 }
 
 pub(super) fn prepare(exe: PathBuf, helper: &Path, installed: &Release) -> Result<StartupStudio> {
-    let plugins = helper.parent().context("Missing plugins directory")?;
-    let (_, expected) = plugin_pair(plugins)?;
+    let parent = helper.parent().context("Missing helper directory")?;
+    let plugins = if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("CastleTelemetry")) {
+        parent.parent().context("Missing game folder")?.join("plugins")
+    } else {
+        parent.to_owned()
+    };
+    let (_, expected) = plugin_pair(&plugins)?;
     ensure!(expected == helper, "Unexpected game helper");
     // Explorer receives literal paths. Fall back to the manual instructions
     // before offering to close the game if shell expansion could change one.
-    for path in [exe.as_path(), plugins] {
+    for path in [exe.as_path(), plugins.as_path()] {
         ensure!(
             !path.as_os_str().as_encoded_bytes().iter().any(|&b| matches!(b, b'%' | b'"' | 0)),
             "Unsupported path for a desktop update"
@@ -117,7 +122,7 @@ pub(super) fn prepare(exe: PathBuf, helper: &Path, installed: &Release) -> Resul
         .context("No Studio in the release")?;
     ensure!(exe.file_name() == Some(std::ffi::OsStr::new(&entry.name)), "Unexpected Studio filename");
     let studio = StartupStudio {
-        exe, plugins: plugins.to_owned(), digest: entry.sha256.clone(), size: entry.size,
+        exe, plugins, digest: entry.sha256.clone(), size: entry.size,
     };
     studio.verified_file()?;
     Ok(studio)
@@ -137,8 +142,8 @@ pub fn startup_studio(net: &impl Source, latest: &Release) -> Result<StartupStud
     let g: Github = serde_json::from_slice(&document(
         net, "api.github.com", &format!("/repos/{OWNER}/releases/tags/{tag}"),
     )?)?;
-    ensure!(g.tag_name == tag && g.item(MANIFEST)?.0 <= DOC_MAX, "Unexpected installed version");
-    let release = decode(&g, &document(net, "github.com", &asset(&tag, MANIFEST))?)?;
+    ensure!(g.tag_name == tag, "Unexpected installed version");
+    let release = archive(net, &g)?;
     prepare(exe, &helper, &release)
 }
 

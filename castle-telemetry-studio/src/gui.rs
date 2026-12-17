@@ -3066,6 +3066,10 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(windows)]
         self.home_icon.close_taskbar();
+        // The installer owns the settings from this point onward.
+        if self.updates.setup_started() {
+            return;
+        }
         self.sync_layout();
         self.settings.save();
     }
