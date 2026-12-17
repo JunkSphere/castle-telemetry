@@ -79,7 +79,11 @@ jobs:
                   print(trace.read_text(encoding='utf-8-sig',errors='replace')[-4100:])
                   result.check_returncode()
           def uninstall():
+              print('Installed files', [f.name for f in app.iterdir()])
               subprocess.run([app/'unins000.exe',*quiet],check=True,timeout=120)
+              for _ in range(100):
+                  if not (app/'unins000.exe').exists(): break
+                  time.sleep(0.1)
           def handler(kind):
               return read('Software\\Classes\\CastleTelemetryStudio.'+kind+r'\shell\open\command')
           install(setup)
@@ -97,6 +101,8 @@ jobs:
           assert read(r'Software\Classes\.cctpart')=='Unrelated.Application'
           assert handler('Log') is None and handler('Demo') is None and handler('Part') is None
           print('Verified version transition, existing handler and uninstall')
+          app = test/'Viewer opt out'
+          args[4] = f'/DIR={app}'
           install(setup,'/TASKS=!associations')
           assert handler('Log') is None
           install(setup,'/CTRepair')
