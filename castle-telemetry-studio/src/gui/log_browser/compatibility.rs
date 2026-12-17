@@ -105,7 +105,7 @@ fn preview(f: &mut File) -> Option<Preview> {
     let meta: serde_json::Value = serde_json::from_slice(&bytes[..end]).ok()?;
     Some(Preview {
         // Match Info::demo even if someone renamed the file.
-        demo: meta["event"] == "session" && meta["demo"] == true,
+        demo: meta["event"] == "session" && castle_telemetry_studio::demo::is_demo_header(&meta),
         issue: session(&meta),
     })
 }

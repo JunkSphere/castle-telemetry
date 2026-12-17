@@ -10,6 +10,10 @@ use std::{collections::BTreeSet, io::{BufWriter, Write}, path::Path};
 
 pub const EXTENSION: &str = "cctdemo";
 
+pub fn is_demo_header(header: &Value) -> bool {
+    header["demo"] == true || header["demo_conversion"].is_object()
+}
+
 /// Filename hints for dialogs. Only the recorded session can identify the mode.
 pub fn extension(path: &Path) -> &'static str {
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(EXTENSION)) {
@@ -218,6 +222,7 @@ mod tests {
         assert_eq!(report.ticks, 2);
         let mut demo = Session::open(&out, |_| {})?;
         assert!(demo.info.demo_without_rng());
+        assert_eq!(demo.info.capture.kind, crate::verification::Kind::Demo);
         assert_eq!(demo.info.ticks.len(), 2);
         assert_eq!(demo.info.artwork_bytes, 0);
         let mut found = false;
@@ -239,6 +244,7 @@ mod tests {
         selection(&mut session, 2, 8, 8, &clip, &[], |_| {})?;
         let cut = Session::open(&clip, |_| {})?;
         assert!(cut.info.demo_without_rng());
+        assert_eq!(cut.info.capture.kind, crate::verification::Kind::Demo);
         assert_eq!(cut.info.ticks.len(), 1);
         assert_eq!((cut.info.ticks[0].context, cut.info.ticks[0].tick), (2,8));
         assert!(copy(&src,&src,&[],|_|{}).is_err());

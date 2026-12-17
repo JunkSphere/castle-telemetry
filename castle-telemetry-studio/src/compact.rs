@@ -64,7 +64,7 @@ fn tracks(c: &mut Container) -> Result<(BTreeMap<u32, Track>, bool)> {
                 meta["compact_copy"].is_null(),
                 "This is already a compact copy"
             );
-            demo = meta["demo"] == true;
+            demo = crate::demo::is_demo_header(&meta);
             header = true;
         }
         if let Some(n) = row.seq {

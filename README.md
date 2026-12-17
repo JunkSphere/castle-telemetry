@@ -142,6 +142,8 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 
+The status beside the viewer tabs shows whether the open file qualifies for verification or is a Demo. Click it to open **Session**. Studio lists missing requirements and capture problems. **Unconfirmed** means an older log lacks enough information for the check. The check covers the recorded data. It cannot prove that a run was unmodified.
+
 To convert any supported log, choose **Export → Save as Demo…**. For a clip, choose **Export selection**, set both ends and select **Save as Demo…**. Studio keeps the original log. **Conversion is one-way.** You cannot turn a Demo back into a log or a Verification.
 
 Use **Save as** to create a separate INI file. The plugin reads `CastleCrashers\plugins\castle-telemetry.ini` when the game starts. Changes affect future recordings. The **Display** checklist only changes playback.
