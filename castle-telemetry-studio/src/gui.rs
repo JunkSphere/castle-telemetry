@@ -485,6 +485,13 @@ enum Work {
         Option<castle_telemetry_studio::vanilla::Edition>,
     ),
     Demo(PathBuf, Option<(u32, u64, u64)>),
+    // Resolve the labels on the UI thread, where the language is selected.
+    Compress {
+        input: PathBuf,
+        output: PathBuf,
+        progress: &'static str,
+        saved: &'static str,
+    },
     Compact(PathBuf, PathBuf),
     Convert(PathBuf, PathBuf),
     Extract(PathBuf),
@@ -696,6 +703,24 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                 castle_telemetry_studio::demo::copy(&reader.info.path, &out, &[], progress)?
                             };
                             Reply::Done(report.message(&out))
+                        }
+                        Work::Compress { input, output, progress, saved } => {
+                            let report = castle_telemetry_studio::compression::copy(
+                                &input, &output, |s| {
+                                    let text = match s.strip_prefix("Compressing recording") {
+                                        Some(suffix) => format!("{progress}{suffix}"),
+                                        None => s.to_owned(),
+                                    };
+                                    let _ = otx.send(Reply::Progress(text));
+                                    ctx.request_repaint();
+                                },
+                            )?;
+                            Reply::Done(format!(
+                                "{saved} · {:.2} MB → {:.2} MB · {}",
+                                report.before as f64 / 1_000_000.,
+                                report.after as f64 / 1_000_000.,
+                                output.display(),
+                            ))
                         }
                         Work::Compact(path, out) => {
                             castle_telemetry_studio::compact::copy(&path, &out, |s| {
@@ -1063,6 +1088,7 @@ impl App {
             Work::Open(..) => "Checking container and split parts…",
             Work::Convert(..) => "Converting legacy recording…",
             Work::Demo(..) => crate::gui::i18n::tr("Converting to Demo…"),
+            Work::Compress { progress, .. } => progress,
             Work::PackArt(_, Some(_)) => "Rechecking preview resources…",
             Work::PackArt(_, None) => "Checking for cached artwork…",
             _ => "Working…",

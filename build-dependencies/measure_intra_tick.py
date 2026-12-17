@@ -126,6 +126,7 @@ def demo(ticks, actors, writes, multi_page=False):
 
 # CCTLOG01/02 frame layout and recorder defaults, see log_sink.cpp.
 LIMIT = 1024 * 1024
+ARCHIVE_LIMIT = 8 * LIMIT
 FRAME = struct.Struct("<4IQII")
 
 
@@ -192,6 +193,57 @@ def decode_prediction(data, raw):
     return bytes(result)
 
 
+def decode_counters(data, raw):
+    """Restore Studio's codec 3 timing and sequence columns, exactly as recorded."""
+    if not 0 < len(data) <= raw <= ARCHIVE_LIMIT:
+        raise ValueError("Invalid counter frame size.")
+    keys = (b',"qpc":', b',"seq":', b',"tick":')
+    mask = (1 << 64) - 1
+
+    def varint(pos, end):
+        value = 0
+        for shift in range(0, 64, 7):
+            if pos == end:
+                break
+            byte = data[pos]
+            pos += 1
+            if (shift == 63 and byte > 1) or (shift and byte == 0):
+                break
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value, pos
+        raise ValueError("Invalid counter varint.")
+
+    # Each column is length-prefixed. A truncated delta must never read
+    # bytes from the next column, or from the remaining literal JSON.
+    offsets, ends, previous = [], [], [0, 0, 0]
+    start = 0
+    for _ in keys:
+        size, start = varint(start, len(data))
+        if size > len(data) - start:
+            raise ValueError("Truncated counter column.")
+        offsets.append(start)
+        start += size
+        ends.append(start)
+
+    result = bytearray()
+    for marker in re.compile(rb"[\x01-\x03]").finditer(data, start):
+        field = data[marker.start()] - 1
+        value, offsets[field] = varint(offsets[field], ends[field])
+        # QPC can go backwards. Signed ZigZag deltas wrap modulo 2^64.
+        previous[field] = (previous[field] + ((value >> 1) ^ -(value & 1))) & mask
+        literal = keys[field] + str(previous[field]).encode("ascii")
+        if len(result) + marker.start() - start + len(literal) > raw:
+            raise ValueError("Counter frame exceeds its declared length.")
+        result.extend(data[start:marker.start()])
+        result.extend(literal)
+        start = marker.end()
+    if offsets != ends or len(result) + len(data) - start != raw:
+        raise ValueError("Invalid counter frame length or unused counter data.")
+    result.extend(data[start:])
+    return bytes(result)
+
+
 def frames(source, codec):
     # Yield data one frame at a time. Neither recording contents nor its name
     # appears in the output, even when validation fails.
@@ -199,6 +251,7 @@ def frames(source, codec):
     if header not in (struct.pack("<8sII", b"CCTLOG01", 1, 16), struct.pack("<8sII", b"CCTLOG02", 2, 16)):
         raise ValueError("Expected a complete CCTLOG01 or CCTLOG02 file.")
     decoder = codec.ZstdDecompressor(max_window_size=4096)
+    archive = codec.ZstdDecompressor(max_window_size=ARCHIVE_LIMIT)
     sequence = 0
     while True:
         h = source.read(FRAME.size)
@@ -212,7 +265,8 @@ def frames(source, codec):
             if encoding or raw or stored or crc or source.read(1):
                 raise ValueError("Invalid final frame.")
             return
-        if (stream > header[8]+1 or encoding > (2 if stream == 1 else 1) or not 0 < raw <= LIMIT
+        limit = ARCHIVE_LIMIT if encoding == 3 else LIMIT
+        if (stream > header[8]+1 or encoding > (3 if stream == 1 else 1) or not 0 < raw <= limit
                 or not 0 < stored <= LIMIT+65536):
             raise ValueError("Unsupported frame format or size.")
         data = source.read(stored)
@@ -222,9 +276,12 @@ def frames(source, codec):
             size = codec.frame_content_size(data)
             if size not in (-1, codec.CONTENTSIZE_UNKNOWN) and not 0 < size <= raw:
                 raise ValueError("Invalid zstd frame size.")
-            data = decoder.decompress(data, max_output_size=raw, allow_extra_data=False)
+            reader = archive if encoding == 3 else decoder
+            data = reader.decompress(data, max_output_size=raw, allow_extra_data=False)
             if encoding == 2:
                 data = decode_prediction(data, raw)
+            elif encoding == 3:
+                data = decode_counters(data, raw)
         if len(data) != raw or zlib.crc32(data) != crc:
             raise ValueError("Frame length or checksum mismatch.")
         yield stream, data, stored
