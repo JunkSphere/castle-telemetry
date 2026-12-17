@@ -12,6 +12,7 @@
 - Logs use `.cctlog`. A **Verification** meets all the supplied capture requirements, with extra fields allowed. Studio warns when a requirement is disabled and still lets you save settings for an ordinary log.
 - Click the recording status beside the viewer tabs to see the verification checks in **Session**. Older logs with insufficient information are marked **Unconfirmed**.
 - Choose **Demo** explicitly for predictive playback in `.cctdemo`. **Export → Save as Demo…** converts any supported log or a selected tick range. The original stays in place. A Demo cannot be converted back into a log.
+- **Export → Save compressed copy…** keeps every recorded value in logs, Verifications and Demos. Demo exports use this compression automatically. These copies require Studio 0.9.0 or later.
 - For Demos with embedded artwork, **Compact copy** can replace matching resources with verified pack references.
 - Inspect enemy arrivals in a recording with the source tool `build-dependencies/enemy_spawns.py`. It reports first sightings separately when a spawn call is missing.
 
