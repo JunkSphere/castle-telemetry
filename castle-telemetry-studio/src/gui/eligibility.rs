@@ -313,7 +313,7 @@ impl App {
         let mut focus = self.targets.focus;
         let mut jump = None;
 
-        egui::Window::new("Hitbox targets").id(egui::Id::unique("target_checks"))
+        egui::Window::new(crate::gui::i18n::tr("Hitbox targets")).id(egui::Id::unique("target_checks"))
           .open(&mut self.targets.open).default_width(468.).default_height(370.).resizable(true).vscroll(true).hscroll(true)
           .show(ctx,|ui|{
             let Some((d,info))=self.detail.as_ref().zip(self.info.as_deref())else{ui.weak("Open a recording to inspect attack checks.");return};

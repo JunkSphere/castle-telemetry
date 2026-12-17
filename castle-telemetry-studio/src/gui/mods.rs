@@ -42,7 +42,7 @@ impl App {
                     ui.close();
                 }
             };
-            option(ui, Select::Auto, "Auto-detect mod");
+            option(ui, Select::Auto, crate::gui::i18n::tr("Auto-detect mod"));
             ui.small(&refs.reason);
             weapon_notice(ui, refs);
             ui.separator();
@@ -57,9 +57,9 @@ impl App {
                     });
                 }
                 if refs.embedded.is_some() {
-                    option(ui, Select::Embedded, "Embedded MAIN (from log)");
+                    option(ui, Select::Embedded, crate::gui::i18n::tr("Embedded MAIN (from log)"));
                 }
-                option(ui, Select::Recorded, "Recorded only");
+                option(ui, Select::Recorded, crate::gui::i18n::tr("Recorded only"));
             });
             ui.separator();
             let base=refs.resolve(self.mod_choice);

@@ -121,7 +121,7 @@ impl Editor {
                 self.request(Change::Load(Some(path)));
             }
             if ui.button("Choose game folder…").on_hover_text("Open the installed INI, or prepare one beside the game plugins.").clicked()
-                && let Some(p)=rfd::FileDialog::new().set_title("Choose CastleCrashers or its plugins folder").pick_folder(){
+                && let Some(p)=rfd::FileDialog::new().set_title(crate::gui::i18n::tr("Choose CastleCrashers or its plugins folder")).pick_folder(){
                 if let Some(path)=game_ini(&p) {
                     self.request(Change::Load(Some(path)));
                 }else{self.problem="Choose the CastleCrashers folder containing castle.exe and plugins, or its plugins folder.".into();}
@@ -307,7 +307,7 @@ impl Editor {
                 ui.horizontal_wrapped(|ui|{
                     if !locked {
                         if target && ui.add_enabled(enabled && (dirty||creating),egui::Button::new("Save INI")).clicked(){self.save(false);}
-                        if ui.add_enabled(enabled,egui::Button::new("Save as…")).clicked(){self.save(true);}
+                        if ui.add_enabled(enabled,egui::Button::new(crate::gui::i18n::tr("Save as…"))).clicked(){self.save(true);}
                         if ui.add_enabled(dirty,egui::Button::new("Undo all edits")).clicked(){
                             self.draft.as_mut().unwrap().revert();self.note.clear();self.problem.clear();
                         }
@@ -316,7 +316,7 @@ impl Editor {
                     } else if ui.button("Use defaults in draft").on_hover_text("Restore standard values. Keep comments and unknown settings. Review before saving.").clicked(){
                         self.draft.as_mut().unwrap().reset();self.tab=Tab::Preview;self.note="Standard values restored in the draft. Review before saving.".into();
                     }
-                    if ui.button("Close").clicked(){close=true;}
+                    if ui.button(crate::gui::i18n::tr("Close")).clicked(){close=true;}
                 });
                 if !self.problem.is_empty(){
                     ui.colored_label(ui.visuals().error_fg_color,&self.problem);

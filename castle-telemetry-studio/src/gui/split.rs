@@ -62,12 +62,12 @@ impl Dialog {
         let modal = egui::Modal::new(egui::Id::unique("split_for_sharing")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 64.).clamp(270., 394.));
             ui.spacing_mut().item_spacing.y = 7.;
-            ui.heading("Split for sharing");
+            ui.heading(crate::gui::i18n::tr("Split for sharing"));
             let file = self.path.file_name().unwrap_or_default().to_string_lossy();
             ui.add(egui::Label::new(file.as_ref()).truncate())
                 .on_hover_text(self.path.display().to_string());
             let edit = ui.horizontal_wrapped(|ui| {
-                ui.label("Maximum per part");
+                ui.label(crate::gui::i18n::tr("Maximum per part"));
                 let mut edit = egui::TextEdit::singleline(&mut self.text)
                     .desired_width(112.)
                     .hint_text("19")
@@ -82,7 +82,7 @@ impl Dialog {
                     edit.state.store(ctx, edit.response.id);
                 }
                 ui.label("MB");
-                if defaults::button(ui, self.text != as_mb(parts::DEFAULT_LIMIT), "Restore 19 MB per part") {
+                if defaults::button(ui, self.text != as_mb(parts::DEFAULT_LIMIT), crate::gui::i18n::tr("Restore 19 MB per part")) {
                     self.text = as_mb(parts::DEFAULT_LIMIT);
                     self.focus = true;
                     ctx.request_repaint();
@@ -110,13 +110,13 @@ impl Dialog {
                     ui.colored_label(ui.visuals().warn_fg_color, message);
                 }
             }
-            ui.weak("The limit includes each file header. Keep all parts together and open any one to load the recording.");
+            ui.weak(crate::gui::i18n::tr("The limit includes each file header. Keep all parts together and open any one to load the recording."));
             ui.horizontal(|ui| {
-                let choose = ui.add_enabled(preview.is_ok(), egui::Button::new("Choose folder…"));
+                let choose = ui.add_enabled(preview.is_ok(), egui::Button::new(crate::gui::i18n::tr("Choose folder…")));
                 if (choose.clicked() || submit) && let Ok((limit, _)) = preview {
                     action = Action::Choose(limit);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::gui::i18n::tr("Cancel")).clicked() {
                     action = Action::Cancel;
                 }
             });
@@ -154,7 +154,7 @@ impl App {
             Action::Edit => {}
             Action::Choose(limit) => {
                 if let Some(parent) = rfd::FileDialog::new()
-                    .set_title("Choose a destination for the new folder of parts")
+                    .set_title(crate::gui::i18n::tr("Choose a destination for the new folder of parts"))
                     .pick_folder()
                 {
                     let id = SystemTime::now().duration_since(UNIX_EPOCH)

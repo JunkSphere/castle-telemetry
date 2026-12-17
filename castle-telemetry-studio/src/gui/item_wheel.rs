@@ -76,12 +76,12 @@ impl Wheels {
             .filter(|wheel| current && filter.includes(&Check::Wheel(wheel.key)))
             .collect();
         if current && self.selected.is_some_and(|k| !filter.includes(&Check::Wheel(k))) {
-            ui.weak("Selected wheel is filtered out. Press Show all to reveal it.");
+            ui.weak(crate::gui::i18n::tr("Selected wheel is filtered out. Press Show all to reveal it."));
         }
         if filter.includes(&Check::ItemWheels) {
             let mut show = !self.disabled;
-            if ui.checkbox(&mut show, "Item wheels").on_hover_text(
-                "Control all recorded item wheels. Each wheel keeps its own checkbox and filter state."
+            if ui.checkbox(&mut show, crate::gui::i18n::tr("Item wheels")).on_hover_text(
+                crate::gui::i18n::tr("Control all recorded item wheels. Each wheel keeps its own checkbox and filter state.")
             ).changed() {
                 self.disabled = !show;
                 if !wheels.iter().any(|wheel| self.selected == Some(wheel.key)) {
@@ -101,7 +101,7 @@ impl Wheels {
                 let row = ui.horizontal(|ui| {
                     let mut visible = !self.hidden.contains(&wheel.key);
                     let changed = ui.checkbox(&mut visible, "")
-                        .on_hover_text("Show this item wheel when Item wheels is enabled.")
+                        .on_hover_text(crate::gui::i18n::tr("Show this item wheel when Item wheels is enabled."))
                         .changed();
                     if changed {
                         if visible { self.hidden.remove(&wheel.key); }
@@ -116,7 +116,7 @@ impl Wheels {
                     }
                 });
                 row.response.container_context_menu(|ui| {
-                    if dropdown::Cursor::new(ui).checkbox(ui, &mut self.disabled, "Disable all of this type").changed() {
+                    if dropdown::Cursor::new(ui).checkbox(ui, &mut self.disabled, crate::gui::i18n::tr("Disable all of this type")).changed() {
                         ui.close();
                     }
                 });

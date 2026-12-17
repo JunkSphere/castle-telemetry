@@ -1,4 +1,7 @@
-//! Read-only recording picker. Both directory reads and estimates stay off the UI thread.
+//! Recording picker with explicit, individual review of unsupported files. Both directory reads and estimates stay off the UI thread.
+mod compatibility;
+use compatibility::Issue;
+pub(super) use compatibility::Review;
 use super::{egui, list_focus};
 use std::{
     fs,
@@ -15,16 +18,18 @@ enum Kind {
     Original,
     Part,
     Legacy,
+    Unavailable,
 }
 impl Kind {
     fn label(self) -> &'static str {
-        match self {
+        crate::gui::i18n::tr(match self {
             Self::All => "All",
             Self::Art => "Artwork",
             Self::Original => "Original",
             Self::Part => "Split",
             Self::Legacy => "JSONL",
-        }
+            Self::Unavailable => "Unsupported",
+        })
     }
 }
 struct Entry {
@@ -37,6 +42,18 @@ struct Entry {
     estimate: Option<String>,
     paired: bool,
     original: Option<PathBuf>,
+    review: Option<Review>,
+}
+impl Entry {
+    fn issue(&self) -> Option<Issue> {
+        if let Some(r) = &self.review { return Some(r.issue); }
+        if self.kind == Kind::Legacy { return Some(Issue::Json); }
+        self.original.as_ref().map(|_| Issue::Art)
+    }
+
+    fn unavailable(&self) -> bool {
+        self.issue().is_some_and(Issue::unavailable)
+    }
 }
 
 // The recorder's timestamp is in UTC. For renamed recordings use the
@@ -184,7 +201,9 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
             }
             let modified = meta.modified().ok();
             let date = date(&name, modified);
+            let review = if kind == Kind::Legacy { None } else { Review::detect(&path) };
             entries.push(Entry {
+                review,
                 path,
                 kind,
                 search: format!("{lower} {date}"),
@@ -211,7 +230,7 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
         .collect();
     // A similar file name alone is not enough to hide the original.
     for i in 0..entries.len() {
-        if entries[i].kind != Kind::Art {
+        if entries[i].kind != Kind::Art || entries[i].unavailable() {
             continue;
         }
         let p = &entries[i].path;
@@ -220,6 +239,7 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
             .and_then(|s| s.to_str())
             .and_then(artwork_stem)
             && let Some(&j) = originals.get(&dir.join(format!("{stem}.cctlog")))
+            && !entries[j].unavailable()
             && super::file_guide::looks_related(&entries[j].path, p).unwrap_or(false)
         {
             entries[i].original = Some(entries[j].path.clone());
@@ -248,10 +268,18 @@ pub(super) struct Browser {
     issue: Option<String>,
     reset_scroll: bool,
     focus_search: bool,
+    review: Option<Review>,
+    confirm: bool,
+    feedback: Option<&'static str>,
 }
 impl Browser {
     pub(super) fn is_open(&self) -> bool {
-        self.open
+        self.open || self.review.is_some()
+    }
+    pub(super) fn unsupported(&mut self, review: Review) {
+        self.confirm = false;
+        self.feedback = None;
+        self.review = Some(review);
     }
     pub(super) fn launch(&mut self, initial: Option<PathBuf>) {
         *self = Self {
@@ -291,7 +319,7 @@ impl Browser {
                 }
             });
         if let Err(e) = worker {
-            self.issue = Some(format!("Could not start recording search. {e}"));
+            self.issue = Some(format!("{} {e}", crate::gui::i18n::tr("Could not start recording search.")));
             return;
         }
         self.loading = true;
@@ -319,6 +347,8 @@ impl Browser {
                     // Group copies in the default view, but let the user find
                     // a paired copy by searching for its actual filename.
                     e.original.is_none() || !q.is_empty()
+                } else if self.filter == Kind::Unavailable {
+                    e.unavailable()
                 } else {
                     e.kind == self.filter
                 }) && e.search.contains(&q)
@@ -334,7 +364,7 @@ impl Browser {
                     match res {
                         Ok(rows) => self.rows = rows,
                         Err(e) => {
-                            self.issue = Some(format!("Cannot read the recording folder. {e}"))
+                            self.issue = Some(format!("{} {e}", crate::gui::i18n::tr("Cannot read the recording folder.")))
                         }
                     }
                     self.filter_rows();
@@ -346,7 +376,7 @@ impl Browser {
                     self.work = None;
                     if self.loading {
                         self.issue =
-                            Some("Recording search stopped. Choose Refresh to retry.".into());
+                            Some(crate::gui::i18n::tr("Recording search stopped. Choose Refresh to retry.").into());
                     }
                     self.loading = false;
                 }
@@ -363,6 +393,9 @@ impl Browser {
     ) -> Option<PathBuf> {
         let i = self.matches[pos];
         let e = &mut self.rows[i];
+        if e.unavailable() {
+            e.estimate = Some("—".into());
+        }
         if e.estimate.is_none()
             && let Some(tx) = &self.work
             && tx.try_send((i, e.path.clone())).is_ok()
@@ -420,8 +453,9 @@ impl Browser {
             } else {
                 "Unknown"
             });
+        let name = if name == "Unknown" { crate::gui::i18n::tr("Unknown") } else { name };
         let local = if e.date.is_empty() {
-            "Unknown date".to_owned()
+            crate::gui::i18n::tr("Unknown date").to_owned()
         } else {
             format!(
                 "{}/{}/{}{}",
@@ -431,17 +465,23 @@ impl Browser {
                 &e.date[10..]
             )
         };
+        let issue = e.issue();
         let when = local.as_str();
         if wide {
             cell(0., 0.5, 12., when, false);
             cell(0., 0.5, 30., &file, true);
-            cell(0.5, 0.75, 21., name, false);
+            if let Some(issue) = issue {
+                cell(0.5, 0.75, 12., name, false);
+                cell(0.5, 0.75, 30., issue.label(), true);
+            } else {
+                cell(0.5, 0.75, 21., name, false);
+            }
             cell(0.75, 0.875, 21., e.kind.label(), false);
             cell(0.875, 1., 21., &size(e.size), true);
         } else {
             cell(0., 0.56, 12., when, false);
             cell(0., 0.56, 30., &file, true);
-            cell(0.56, 1., 12., name, false);
+            cell(0.56, 1., 12., if e.unavailable() { Kind::Unavailable.label() } else { name }, false);
             cell(
                 0.56,
                 1.,
@@ -455,16 +495,66 @@ impl Browser {
             self.selected = pos;
         }
         let open = response.double_clicked();
+        let hint = issue.map_or(hint, Issue::note);
         response.on_hover_text(format!(
-            "{}\n{when} UTC  ·  {} bytes\nEstimated mod   {name}\n{hint}",
+            "{}\n{when} UTC  ·  {} B\n{}   {name}\n{hint}",
             e.path.display(),
-            e.size
+            e.size,
+            crate::gui::i18n::tr("Estimated mod")
         ));
         open.then(|| e.path.clone())
     }
+    // A directly opened file and a browser selection share this review.
+    // Enter on a selected row can only show the review, never confirm removal.
+    fn review_dialog(&mut self, ctx: &egui::Context) {
+        let Some(review) = &self.review else { return };
+        let mut keep = false;
+        let mut recycle = false;
+        let modal = egui::Modal::new(egui::Id::unique("unsupported_recording")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 54.).clamp(230., 460.));
+            ui.heading(crate::gui::i18n::tr("Unsupported recording"));
+            ui.label(review.message());
+            ui.add(egui::Label::new(review.path.display().to_string()).selectable(true).wrap());
+            if let Some(note) = self.feedback {
+                ui.label(crate::gui::i18n::tr(note));
+                keep = ui.button(crate::gui::i18n::tr("Close")).clicked();
+            } else if self.confirm {
+                ui.strong(crate::gui::i18n::tr("Move only this file to the Recycle Bin?"));
+                ui.horizontal_wrapped(|ui| {
+                    keep = ui.button(crate::gui::i18n::tr("Keep file")).clicked();
+                    recycle = ui.button(crate::gui::i18n::tr("Move to Recycle Bin")).clicked();
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    keep = ui.button(crate::gui::i18n::tr("Keep file")).clicked();
+                    if cfg!(windows) && review.removable() && ui.button(crate::gui::i18n::tr("Delete…")).clicked() {
+                        self.confirm = true;
+                    }
+                });
+            }
+        });
+        if keep || modal.should_close() {
+            self.review = None;
+            self.feedback = None;
+            self.confirm = false;
+        } else if recycle {
+            self.confirm = false;
+            self.feedback = Some(if review.recycle() {
+                "Moved to the Recycle Bin."
+            } else {
+                "Could not confirm recycling. Check the file and refresh the list."
+            });
+            if self.open { self.refresh(); }
+        }
+    }
+
     /// The flag is set only when the user explicitly requests the original
     /// of a paired recording. Ordinary gameplay logs use the opening preference.
     pub(super) fn show(&mut self, ctx: &egui::Context) -> Option<(PathBuf, bool)> {
+        if self.review.is_some() {
+            self.review_dialog(ctx);
+            return None;
+        }
         if !self.open {
             return None;
         }
@@ -472,6 +562,7 @@ impl Browser {
         let mut close = false;
         let mut choice = None;
         let mut explicit_original = false;
+        let mut unsupported = None;
         let mut browse = false;
         let mut change = false;
         let rect = ctx.content_rect();
@@ -479,14 +570,14 @@ impl Browser {
             ui.set_width((rect.width()-54.).clamp(230.,780.));
             ui.spacing_mut().item_spacing.y=6.;
             ui.horizontal_wrapped(|ui|{
-                ui.heading("Open recording");
+                ui.heading(crate::gui::i18n::tr("Open recording"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    browse=ui.button("File Explorer…").on_hover_text("Choose a recording anywhere on this computer").clicked();
+                    browse=ui.button(crate::gui::i18n::tr("File Explorer…")).on_hover_text(crate::gui::i18n::tr("Choose a recording anywhere on this computer")).clicked();
                 });
             });
             ui.horizontal(|ui|{
-                change=ui.button("Folder…").clicked();
-                if ui.add_enabled(!self.loading&&self.folder.is_some(),egui::Button::new("Refresh")).clicked(){self.refresh()}
+                change=ui.button(crate::gui::i18n::tr("Folder…")).clicked();
+                if ui.add_enabled(!self.loading&&self.folder.is_some(),egui::Button::new(crate::gui::i18n::tr("Refresh"))).clicked(){self.refresh()}
                 if let Some(p)=&self.folder{
                     ui.add(egui::Label::new(p.display().to_string()).truncate()).on_hover_text(p.display().to_string());
                 }
@@ -504,30 +595,30 @@ impl Browser {
             } else {
                 step
             };
-            let edit=ui.add(egui::TextEdit::singleline(&mut self.query).id(search_id).desired_width(f32::INFINITY).hint_text("Search by file name or date"));
+            let edit=ui.add(egui::TextEdit::singleline(&mut self.query).id(search_id).desired_width(f32::INFINITY).hint_text(crate::gui::i18n::tr("Search by file name or date")));
             if std::mem::take(&mut self.focus_search) {
                 list_focus::claim(ctx, "recording_list");
                 edit.request_focus();
             }
             let mut changed=edit.changed();
             ui.horizontal_wrapped(|ui| {
-                for kind in [Kind::All, Kind::Art, Kind::Original, Kind::Part, Kind::Legacy] {
+                for kind in [Kind::All, Kind::Art, Kind::Original, Kind::Part, Kind::Legacy, Kind::Unavailable] {
                     changed |= ui.selectable_value(&mut self.filter,kind,kind.label()).changed();
                 }
-                if !self.query.is_empty() && ui.button("Clear").clicked(){self.query.clear();changed=true}
+                if !self.query.is_empty() && ui.button(crate::gui::i18n::tr("Clear")).clicked(){self.query.clear();changed=true}
             });
             if changed{ self.filter_rows(); }
             ui.separator();
-            let height=(rect.height()-292.).clamp(65.,370.);
+            let height=(rect.height()-345.).clamp(65.,370.);
             if self.loading{
-                ui.horizontal(|ui|{ui.spinner();ui.label("Finding recordings…");});
+                ui.horizontal(|ui|{ui.spinner();ui.label(crate::gui::i18n::tr("Finding recordings…"));});
                 ctx.request_repaint_after(Duration::from_millis(50));
             }else if let Some(msg)=&self.issue{
                 ui.colored_label(ui.visuals().warn_fg_color,msg);
             }else if self.matches.is_empty(){
-                ui.label(if self.folder.is_none() {"Choose a recording folder or open a file in File Explorer."}
+                ui.label(crate::gui::i18n::tr(if self.folder.is_none() {"Choose a recording folder or open a file in File Explorer."}
                    else if self.rows.is_empty() {"No recordings found in this folder."}
-                   else {"No matches. Try a different date, file name or filter."});
+                   else {"No matches. Try a different date, file name or filter."}));
             }else{
 
                 self.selected=self.selected.saturating_add_signed(step).min(self.matches.len()-1);
@@ -538,23 +629,28 @@ impl Browser {
                     scroll=scroll.vertical_scroll_offset((self.selected as f32*pitch+pitch*0.5-height*0.5).max(0.));
                 }
                 let wide=ui.available_width()>=550.;
-                let heading=if wide{"Date (UTC) and file name"}else{"Date (UTC)"};
+                let heading=crate::gui::i18n::tr(if wide{"Date (UTC) and file name"}else{"Date (UTC)"});
                 let title=if wide{format!("{}   ·   {heading}", self.matches.len())}else{heading.into()};
-                let hint="Estimate from the first recorded file hashes and installed resource packs. Open the recording for full detection.";
+                let hint=crate::gui::i18n::tr("Estimate from the first recorded file hashes and installed resource packs. Open the recording for full detection.");
                 let (header,resp)=ui.allocate_exact_size(egui::vec2(ui.available_width(),18.),egui::Sense::hover());
-                let date_hint="Recorded date in UTC or file modification date if renamed. Newest first.";
+                let date_hint=crate::gui::i18n::tr("Recorded date in UTC or file modification date if renamed. Newest first.");
                 let head=|x:f32,text:&str| {
                     ui.painter().text(egui::pos2(header.left()+x*header.width()+6.,header.center().y),egui::Align2::LEFT_CENTER,text,egui::TextStyle::Small.resolve(ui.style()),ui.visuals().weak_text_color());
                 };
                 head(0., &title);
-                head(if wide {0.5}else{0.56}, "Estimated mod");
-                if wide {head(0.75,"Type");head(0.875,"Size");}
+                head(if wide {0.5}else{0.56}, crate::gui::i18n::tr("Estimated mod"));
+                if wide {head(0.75,crate::gui::i18n::tr("Type"));head(0.875,crate::gui::i18n::tr("Size"));}
                 resp.on_hover_text(format!("{date_hint}\n{hint}"));
                 scroll.show_rows(ui,row_height,self.matches.len(),|ui,range|{
                     for pos in range{
                         if let Some(path)=self.paint_row(ui,pos,row_height,wide,hint){
                             explicit_original=false;
-                            choice=Some(path);
+                            let row = &self.rows[self.matches[pos]];
+                            if row.unavailable() {
+                                unsupported = row.review.clone();
+                            } else {
+                                choice=Some(path);
+                            }
                         }
                     }
                 });
@@ -563,9 +659,24 @@ impl Browser {
             let selected=self.matches.get(self.selected).map(|&i|&self.rows[i]);
             if let Some(e)=selected{
                 ui.add(egui::Label::new(e.path.display().to_string()).truncate()).on_hover_text(e.path.display().to_string());
-                if e.kind==Kind::Part{ui.small("Keep all parts together. Studio checks every part when opening.");}
+                if let Some(issue) = e.issue() {
+                    if issue.unavailable() {
+                        ui.colored_label(ui.visuals().warn_fg_color, issue.note());
+                    } else {
+                        ui.small(issue.note());
+                    }
+                } else if e.paired {
+                    ui.small(Issue::Art.note());
+                } else if e.kind==Kind::Part{ui.small(crate::gui::i18n::tr("Keep all parts together. Studio checks every part when opening."));}
             }
             ui.horizontal_wrapped(|ui|{
+                if let Some(e) = selected.filter(|e| e.unavailable()) {
+                    if ui.button(crate::gui::i18n::tr("Review file…")).clicked() || enter {
+                        unsupported = e.review.clone();
+                    }
+                    close = ui.button(crate::gui::i18n::tr("Cancel")).clicked();
+                    return;
+                }
                 let title=match selected.map(|e|e.kind){
                     Some(Kind::Art)=>"Open artwork copy",
                     Some(Kind::Original)=>"Open recording",
@@ -573,28 +684,32 @@ impl Browser {
                     _=>"Open",
                 };
 
-                if ui.add_enabled(selected.is_some(),egui::Button::new(title).fill(ui.visuals().selection.bg_fill)).clicked() || enter {
+                if ui.add_enabled(selected.is_some(),egui::Button::new(crate::gui::i18n::tr(title)).fill(ui.visuals().selection.bg_fill)).clicked() || enter {
                     explicit_original=false;
                     choice=selected.map(|e|e.path.clone());
                 }
                 if let Some(row) = selected.filter(|e| e.kind == Kind::Original) {
-                    if ui.button("Open original").on_hover_text("Skip artwork for this recording").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Open original")).on_hover_text(crate::gui::i18n::tr("Skip artwork for this recording")).clicked() {
                         explicit_original = true;
                         choice = Some(row.path.clone());
                     }
                     if row.paired && let Some(copy) = self.rows.iter().find(|e| e.original.as_ref() == Some(&row.path))
-                        && ui.button("Open artwork copy").on_hover_text(copy.path.display().to_string()).clicked()
+                        && ui.button(crate::gui::i18n::tr("Open artwork copy")).on_hover_text(copy.path.display().to_string()).clicked()
                     {
                         choice = Some(copy.path.clone());
                     }
                 }
-                if let Some(raw)=selected.and_then(|e|e.original.as_ref()) && ui.button("Open original").on_hover_text(raw.display().to_string()).clicked(){
+                if let Some(raw)=selected.and_then(|e|e.original.as_ref()) && ui.button(crate::gui::i18n::tr("Open original")).on_hover_text(raw.display().to_string()).clicked(){
                     explicit_original=true;
                     choice=Some(raw.clone());
                 }
-                close=ui.button("Cancel").clicked();
+                close=ui.button(crate::gui::i18n::tr("Cancel")).clicked();
             });
         });
+        if let Some(review) = unsupported {
+            self.unsupported(review);
+            return None;
+        }
         if browse || change {
             let mut picker = rfd::FileDialog::new();
             if let Some(p) = &self.folder {
@@ -602,10 +717,10 @@ impl Browser {
             }
             if browse {
                 choice = picker
-                    .set_title("Open recording")
-                    .add_filter("Telemetry", &["cctlog", "cctpart", "jsonl"])
+                    .set_title(crate::gui::i18n::tr("Open recording"))
+                    .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog", "cctpart", "jsonl"])
                     .pick_file();
-            } else if let Some(p) = picker.set_title("Choose a recording folder").pick_folder() {
+            } else if let Some(p) = picker.set_title(crate::gui::i18n::tr("Choose a recording folder")).pick_folder() {
                 self.launch(Some(p));
                 return None;
             }
@@ -752,6 +867,30 @@ mod tests {
         assert_eq!(copy.original.as_ref(), Some(&raw));
         assert_eq!(artwork_stem("session-art-updated-3"), Some("session"));
         assert_eq!(artwork_stem("session-part-2"), None);
+    }
+
+    #[test]
+    fn unsupported_filter_separates_readable_legacy_and_interrupted_logs() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("unsupported.cctlog");
+        let mut w = container::Writer::new(Vec::new()).unwrap();
+        w.frame(1, b"{\"event\":\"session\",\"schema\":8}\n").unwrap();
+        fs::write(&path, w.finish().unwrap()).unwrap();
+        fs::write(temp.path().join("convert.jsonl"), b"{}").unwrap();
+        fs::write(temp.path().join("partial.cctlog"), b"CCTLOG01").unwrap();
+        let mut browser = Browser {
+            open: true,
+            rows: scan(temp.path()).unwrap(),
+            filter: Kind::Unavailable,
+            ..Default::default()
+        };
+        browser.filter_rows();
+        assert_eq!(browser.matches.len(), 1);
+        assert_eq!(browser.rows[browser.matches[0]].path, path);
+        let review = browser.rows[browser.matches[0]].review.clone().unwrap();
+        browser.unsupported(review);
+        assert!(browser.is_open() && !browser.confirm);
+        assert!(path.is_file());
     }
 
     #[test]

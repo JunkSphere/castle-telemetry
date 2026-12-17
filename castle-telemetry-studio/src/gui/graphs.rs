@@ -603,7 +603,7 @@ fn context_picker(ui: &mut egui::Ui, info: &Info, results: &mut Results) {
             total.contexts, total.samples, total.series, total.markers
         ))
         .on_hover_text(
-            "Auxiliary contexts are excluded. Each script runs independently for each session.",
+            crate::gui::i18n::tr("Auxiliary contexts are excluded. Each script runs independently for each session."),
         );
     }
     if results.products.len() <= 1 {
@@ -615,9 +615,9 @@ fn context_picker(ui: &mut egui::Ui, info: &Info, results: &mut Results) {
         if results.products.iter().any(|p| !p.lines.is_empty())
             && ui.add_enabled(
                 results.products.iter().any(Product::has_visible_values),
-                egui::Button::new("Copy all contexts").small(),
+                egui::Button::new(crate::gui::i18n::tr("Copy all contexts")).small(),
             ).on_hover_text(
-                "Copy visible series in every context, including context IDs."
+                crate::gui::i18n::tr("Copy visible series in every context, including context IDs.")
             ).clicked()
         {
             ui.ctx().copy_text(copy_values(&results.products));
@@ -787,7 +787,7 @@ impl Panel {
     }
     fn load(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Analysis", &["ctcalc", "txt"])
+            .add_filter(crate::gui::i18n::tr("Analysis"), &["ctcalc", "txt"])
             .pick_file()
         {
             match (|| -> Result<String> {
@@ -817,18 +817,18 @@ fn plot(ui: &mut egui::Ui, out: &mut Product, cur: Option<u64>, zero: &mut bool)
         return None;
     }
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(zero, "Include zero");
-        if ui.small_button("All").clicked() {
+        ui.checkbox(zero, crate::gui::i18n::tr("Include zero"));
+        if ui.small_button(crate::gui::i18n::tr("All")).clicked() {
             for s in &mut out.lines {
                 s.hidden = false
             }
         }
-        if ui.small_button("None").clicked() {
+        if ui.small_button(crate::gui::i18n::tr("None")).clicked() {
             for s in &mut out.lines {
                 s.hidden = true
             }
         }
-        ui.weak("Hover for values  ·  Click to seek");
+        ui.weak(crate::gui::i18n::tr("Hover for values  ·  Click to seek"));
     });
     egui::ScrollArea::vertical()
         .id_salt(("graph-lines", out.context))
@@ -1009,13 +1009,13 @@ fn plot(ui: &mut egui::Ui, out: &mut Product, cur: Option<u64>, zero: &mut bool)
     jump
 }
 fn help(ui: &mut egui::Ui, source: &str) {
-    ui.collapsing("Language and variables",|ui|{
-    ui.label("Start with one source. Use let for a local value, state for each group’s memory. Conditions after when apply to the rest of this sample. Names are case-sensitive.");
+    ui.collapsing(crate::gui::i18n::tr("Language and variables"),|ui|{
+    ui.label(crate::gui::i18n::tr("Start with one source. Use let for a local value, state for each group’s memory. Conditions after when apply to the rest of this sample. Names are case-sensitive."));
     ui.monospace("let hurt = max(-delta(health), 0)\nstate total = coalesce(total, 0) + coalesce(hurt, 0)\nplot loss = total\nmark big_hit = hurt > 50");
-    ui.label("Outputs use plot, mark, sum, mean, min, max or last followed by name = expression. Use test bound = success for independent critical rolls with chance 1/bound. A trial needs a 0 or 1 outcome.");
-    ui.label("Missing values propagate. Aggregates skip undefined samples and show — if none qualify. History resets on gaps and life changes for continuous series. Slots follow slot numbers across consecutive replacements. Event history counts events. A rate uses 30 ticks per second.");
+    ui.label(crate::gui::i18n::tr("Outputs use plot, mark, sum, mean, min, max or last followed by name = expression. Use test bound = success for independent critical rolls with chance 1/bound. A trial needs a 0 or 1 outcome."));
+    ui.label(crate::gui::i18n::tr("Missing values propagate. Aggregates skip undefined samples and show — if none qualify. History resets on gaps and life changes for continuous series. Slots follow slot numbers across consecutive replacements. Event history counts events. A rate uses 30 ticks per second."));
     ui.monospace("+ - * / % ^   == != < <= > >=   && || !\nabs sqrt min max clamp floor ceil round sin cos\nif(condition, yes, no)  defined(x)  coalesce(x, fallback)\nprev(x)  delta(x)  changed(x)  running(x)\nlag(x,n)   avg(x,n)   rolling(x,n)   rate(x,n)");
-    ui.label("Common fields include tick, context, seconds from selection start, duration in seconds, slot and uid when available. Booleans use 0 and 1. Use a fixed window size. Functions with memory update whenever their line runs.");
+    ui.label(crate::gui::i18n::tr("Common fields include tick, context, seconds from selection start, duration in seconds, slot and uid when available. Booleans use 0 and 1. Use a fixed window size. Functions with memory update whenever their line runs."));
     for (src,fields) in SOURCES{
         ui.horizontal_wrapped(|ui|{let label=format!("on {src}");if source.starts_with(&label){ui.strong(label);}else{ui.monospace(label);}ui.label(*fields);});
     }
@@ -1112,7 +1112,7 @@ impl App {
         let mut jump = None;
         let mut open = true;
         let mut launch = false;
-        egui::Window::new("Graphs and custom analysis")
+        egui::Window::new(crate::gui::i18n::tr("Graphs and custom analysis"))
             .id(egui::Id::unique("custom-calcs"))
             .collapsible(false)
             .resizable(true)
@@ -1146,33 +1146,33 @@ impl App {
                                 }
                             }
                         });
-                    ui.checkbox(&mut g.editor, "Show / edit code");
+                    ui.checkbox(&mut g.editor, crate::gui::i18n::tr("Show / edit code"));
                     if g.draft.as_ref().is_some_and(|draft| *draft != g.src)
-                        && ui.button("Restore draft").clicked()
+                        && ui.button(crate::gui::i18n::tr("Restore draft")).clicked()
                     {
                         g.restore_draft();
                     }
-                    if ui.button("Open code…").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Open code…")).clicked() {
                         g.load()
                     }
-                    if ui.button("Save code…").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Save code…")).clicked() {
                         g.save()
                     }
-                    if ui.button("Copy code").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Copy code")).clicked() {
                         ui.ctx().copy_text(g.src.clone());
                     }
-                    if ui.add_enabled(choice.valid_bounds(), egui::Button::new("Run")).clicked() {
+                    if ui.add_enabled(choice.valid_bounds(), egui::Button::new(crate::gui::i18n::tr("Run"))).clicked() {
                         launch = true
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Field");
+                    ui.label(crate::gui::i18n::tr("Field"));
                     ui.add(
                         egui::TextEdit::singleline(&mut g.query)
                             .desired_width(170.)
-                            .hint_text("Search health, magic, wander…"),
+                            .hint_text(crate::gui::i18n::tr("Search health, magic, wander…")),
                     );
-                    ui.menu_button("Choose field", |ui| {
+                    ui.menu_button(crate::gui::i18n::tr("Choose field"), |ui| {
                         let mut nav = dropdown::Cursor::new(ui);
                         egui::ScrollArea::vertical()
                             .max_height(270.)
@@ -1196,8 +1196,8 @@ impl App {
                                             }
                                         }
                                         let copy = ui
-                                            .small_button("Copy")
-                                            .on_hover_text("Copy field name for use in an expression");
+                                            .small_button(crate::gui::i18n::tr("Copy"))
+                                            .on_hover_text(crate::gui::i18n::tr("Copy field name for use in an expression"));
                                         if nav.activate(ui, &copy, false) {
                                             ui.ctx().copy_text(token.clone());
                                             ui.close();
@@ -1207,7 +1207,7 @@ impl App {
                                 }
                             });
                     });
-                    ui.weak("Use Inspect → Graph for one actor.");
+                    ui.weak(crate::gui::i18n::tr("Use Inspect → Graph for one actor."));
                 });
                 if g.editor {
                     egui::ScrollArea::vertical()
@@ -1230,7 +1230,7 @@ impl App {
                     ui.ctx().request_repaint()
                 }
                 if let Some(deadline) = g.refresh {
-                    ui.weak("Selection changed. Updating…");
+                    ui.weak(crate::gui::i18n::tr("Selection changed. Updating…"));
                     ui.ctx().request_repaint_after(deadline.saturating_duration_since(Instant::now()));
                 }
                 if !g.notice.is_empty() {
@@ -1241,20 +1241,20 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(format!("Read {n} samples"));
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::gui::i18n::tr("Cancel")).clicked() {
                             g.job = None;
                         }
                     });
                 }
                 let Some(results) = &mut g.result else { return };
                 if choice != results.choice || g.src != results.src {
-                    ui.weak("Selection or code changed. Press Run to refresh.");
+                    ui.weak(crate::gui::i18n::tr("Selection or code changed. Press Run to refresh."));
                     return;
                 }
                 ui.separator();
                 context_picker(ui, &info, results);
                 if results.products.is_empty() {
-                    ui.label("No defined results. Check the source, field, condition and range.");
+                    ui.label(crate::gui::i18n::tr("No defined results. Check the source, field, condition and range."));
                     return;
                 }
                 let out = &mut results.products[results.selected];
@@ -1268,9 +1268,9 @@ impl App {
                     ));
                     if !out.lines.is_empty()
                         && ui
-                            .add_enabled(out.has_visible_values(), egui::Button::new("Copy values").small())
+                            .add_enabled(out.has_visible_values(), egui::Button::new(crate::gui::i18n::tr("Copy values")).small())
                             .on_hover_text(
-                                "Tab-separated context, series, tick and value. Gaps have no sample.",
+                                crate::gui::i18n::tr("Tab-separated context, series, tick and value. Gaps have no sample."),
                             )
                             .clicked()
                     {
@@ -1284,7 +1284,7 @@ impl App {
                     ));
                 }
                 if !out.has_output() {
-                    ui.label("No defined results. Check the source, field, condition and range.");
+                    ui.label(crate::gui::i18n::tr("No defined results. Check the source, field, condition and range."));
                 }
                 if !out.summaries.is_empty() {
                     let height = ui.text_style_height(&egui::TextStyle::Monospace);

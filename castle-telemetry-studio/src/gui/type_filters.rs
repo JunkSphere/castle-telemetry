@@ -69,8 +69,8 @@ impl Settings {
         let mut changed = false;
         if let Some(key) = placement(actor) {
             let mut show = !self.hidden_placements.contains(&key);
-            let r = defaults::compact_checkbox(ui, &mut show, true, "Show this placement")
-                .on_hover_text("Only this recorded instance, across ticks. The type filter also applies.");
+            let r = defaults::compact_checkbox(ui, &mut show, true, crate::gui::i18n::tr("Show this placement"))
+                .on_hover_text(crate::gui::i18n::tr("Only this recorded instance, across ticks. The type filter also applies."));
             nav.add(("placement", key), &r);
             if r.changed() {
                 if show {
@@ -81,7 +81,7 @@ impl Settings {
                 changed = true;
             }
         } else {
-            ui.weak("No recorded ID for individual visibility.");
+            ui.weak(crate::gui::i18n::tr("No recorded ID for individual visibility."));
         }
 
         let group = artwork_group(actor);
@@ -191,6 +191,11 @@ pub(super) fn row(
     }
     let mut changed = false;
     let partial = *on && hidden.contains_key(group);
+    let caption = if labels && !crate::gui::i18n::english() {
+        label.strip_suffix(" labels").unwrap_or(label)
+    } else {
+        label
+    };
     header.show_header(ui, |ui| {
         let edited = *on != default || partial;
         let mut result = ui.scope(|ui| {
@@ -199,9 +204,9 @@ pub(super) fn row(
                 ui.set_max_width((ui.available_width() - reserve).max(20.));
             }
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            ui.add(egui::Checkbox::new(on, label).indeterminate(partial))
+            ui.add(egui::Checkbox::new(on, crate::gui::i18n::tr(caption)).indeterminate(partial))
         }).inner;
-        if defaults::compact(ui, edited, "Restore this group and all its types") {
+        if defaults::compact(ui, edited, crate::gui::i18n::tr("Restore this group and all its types")) {
             *on = default;
             result.mark_changed();
         }
@@ -211,9 +216,9 @@ pub(super) fn row(
             changed = true;
         }
         result.on_hover_ui(|ui| {
-            ui.strong(label);
-            if !hint.is_empty() {ui.label(hint);}
-            ui.label("Expand to choose recorded types. The group tickbox switches every type off or on, including those hidden by a search.");
+            ui.strong(crate::gui::i18n::tr(caption));
+            if !hint.is_empty() {ui.label(crate::gui::i18n::tr(hint));}
+            ui.label(crate::gui::i18n::tr("Expand to choose recorded types. The group tickbox switches every type off or on, including those hidden by a search."));
             ui.label(COUNT_HELP);
         });
     }).body(|ui| {
@@ -235,9 +240,9 @@ pub(super) fn row(
                         ui.strong(format!("{label} · {text}"));
                         if text != title { ui.label(format!("Recorded as {title}")); }
                         if labels {
-                            ui.label("Changes only the Studio label for this type in this recording.");
+                            ui.label(crate::gui::i18n::tr("Changes only the Studio label for this type in this recording."));
                         } else {
-                            ui.label("Changes the display for this recording only.");
+                            ui.label(crate::gui::i18n::tr("Changes the display for this recording only."));
                         }
                         ui.label(COUNT_HELP);
                     })

@@ -6,7 +6,7 @@ mod packs;
 // Only track open toolbar menus. Colour previews, context menus and other
 // popups elsewhere in the app retain their own dismissal rules.
 pub(super) fn toolbar_menu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    let (button, menu) = egui::menu::MenuButton::new(title).ui(ui, content);
+    let (button, menu) = egui::menu::MenuButton::new(crate::gui::i18n::tr(title)).ui(ui, content);
     dismiss_on_leave(&button, menu.map(|inner| inner.response.rect));
     button
 }
@@ -78,11 +78,11 @@ impl App {
                 }),
                 _ => self.info.is_some(),
             };
-        let mut button = egui::Button::new(label);
+        let mut button = egui::Button::new(crate::gui::i18n::tr(label));
         if let Some(bind) = self.settings.ui.bindings.get(cmd) {
             button = button.shortcut_text(bind)
         }
-        let row = ui.add_enabled(ok, button).on_hover_text(hint);
+        let row = ui.add_enabled(ok, button).on_hover_text(crate::gui::i18n::tr(hint));
         if nav.activate(ui, &row, false) {
             ui.close();
             true
@@ -112,7 +112,7 @@ impl App {
             "auto" => self.start_artwork(),
             "extract" if self.info.is_some() => {
                 if let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Choose a destination for the original streams")
+                    .set_title(crate::gui::i18n::tr("Choose a destination for the original streams"))
                     .pick_folder()
                 {
                     self.work(Work::Extract(
@@ -137,9 +137,9 @@ impl App {
                                 path.file_stem().unwrap_or_default().to_string_lossy()
                             );
                             if let Some(out) = rfd::FileDialog::new()
-                                .set_title("Save a compact recording")
+                                .set_title(crate::gui::i18n::tr("Save a compact recording"))
                                 .set_file_name(name)
-                                .add_filter("Telemetry", &["cctlog"])
+                                .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
                                 .save_file()
                             {
                                 self.work(Work::Compact(path, out))
@@ -147,13 +147,13 @@ impl App {
                         }
                         "embed" => {
                             if let Some(manifest) = rfd::FileDialog::new()
-                                .set_title("Choose artwork manifests")
-                                .add_filter("Artwork manifest", &["json"])
+                                .set_title(crate::gui::i18n::tr("Choose artwork manifests"))
+                                .add_filter(crate::gui::i18n::tr("Artwork manifest"), &["json"])
                                 .pick_files()
                                 && let Some(out) = rfd::FileDialog::new()
-                                    .set_title("Save recording with embedded artwork")
+                                    .set_title(crate::gui::i18n::tr("Save recording with embedded artwork"))
                                     .set_file_name("session-with-art.cctlog")
-                                    .add_filter("Telemetry", &["cctlog"])
+                                    .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
                                     .save_file()
                             {
                                 self.work(Work::Bundle(path, manifest, out))
@@ -171,9 +171,16 @@ impl App {
         let mut action = None;
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = if self.settings.ui.compact { 21. } else { 26. };
+            // Leave room for longer translated top-level captions.
+            let (toolbar_min, actions_min) = if super::i18n::english() {
+                (765., 229.)
+            } else {
+                (1000., 380.)
+            };
+            let compact_menu = width < toolbar_min;
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 3.;
-                toolbar_menu(ui, "File", |ui| {
+                toolbar_menu(ui, crate::gui::i18n::tr("File"), |ui| {
                     let mut nav = dropdown::Cursor::new(ui);
                     ui.set_min_width(218.);
                     for (key, name, why) in [
@@ -197,7 +204,7 @@ impl App {
                         action=Some("recorder");
                     }
                     ui.separator();
-                    ui.strong("Recording artwork");
+                    ui.strong(crate::gui::i18n::tr("Recording artwork"));
                     for (key, name, why) in [
                         (
                             "auto",
@@ -216,7 +223,7 @@ impl App {
                     }
                 });
                 self.config_menu(ui);
-                toolbar_menu(ui, "Export", |ui| {
+                toolbar_menu(ui, crate::gui::i18n::tr("Export"), |ui| {
                     let mut nav = dropdown::Cursor::new(ui);
                     ui.set_min_width(246.);
                     self.selection_button(ui, Some(&mut nav));
@@ -237,7 +244,7 @@ impl App {
                         }
                     }
                     ui.separator();
-                    ui.strong("Sharing");
+                    ui.strong(crate::gui::i18n::tr("Sharing"));
                     if self.menu_action(
                         ui, &mut nav,
                         "split",
@@ -252,28 +259,28 @@ impl App {
                 self.analysis_menu(ui);
                 self.mod_menu(ui);
                 overlays::menu(ui, &mut self.settings);
-                if width >= 765. {
+                if !compact_menu {
                     ui.separator();
-                    if ui.button("Settings").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Settings")).clicked() {
                         self.prefs.open = true
                     }
-                    if ui.button("Help").clicked() {
+                    if ui.button(crate::gui::i18n::tr("Help")).clicked() {
                         self.show_help ^= true
                     }
                 } else {
-                    toolbar_menu(ui, "More", |ui| {
+                    toolbar_menu(ui, crate::gui::i18n::tr("More"), |ui| {
                         let mut nav = dropdown::Cursor::new(ui);
-                        let row = ui.button("Settings");
+                        let row = ui.button(crate::gui::i18n::tr("Settings"));
                         if nav.activate(ui, &row, false) {
                             self.prefs.open = true;
                             ui.close()
                         }
-                        let row = ui.button("Help");
+                        let row = ui.button(crate::gui::i18n::tr("Help"));
                         if nav.activate(ui, &row, false) {
                             self.show_help = true;
                             ui.close()
                         }
-                        let row = ui.button("Check for updates");
+                        let row = ui.button(crate::gui::i18n::tr("Check for updates"));
                         if nav.activate(ui, &row, false) {
                             self.updates.check(ui.ctx(), true);
                             ui.close()
@@ -281,19 +288,19 @@ impl App {
                     });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if width >= 765.
+                    if !compact_menu
                         && ui
-                            .button("Check for updates")
-                            .on_hover_text("Check GitHub releases and configure startup checks.")
+                            .button(crate::gui::i18n::tr("Check for updates"))
+                            .on_hover_text(crate::gui::i18n::tr("Check GitHub releases and configure startup checks."))
                             .clicked()
                     {
                         self.updates.check(ui.ctx(), true)
                     }
-                    if loaded && self.settings.ui.file_tools && ui.available_width() > 229. {
+                    if loaded && self.settings.ui.file_tools && ui.available_width() > actions_min {
                         ui.separator();
                         self.selection_button(ui, None);
                         if ui
-                            .add_enabled(!self.busy, egui::Button::new("Open recording…"))
+                            .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Open recording…")))
                             .clicked()
                         {
                             action = Some("open")
@@ -312,18 +319,18 @@ impl App {
     fn resource_menu(&mut self, ui: &mut egui::Ui) {
         let cache = ui.scope_id().with("resource-pack-inventory");
         let mut open = false;
-        toolbar_menu(ui, "Resource packs", |ui| {
+        toolbar_menu(ui, crate::gui::i18n::tr("Resource packs"), |ui| {
             open = true;
             ui.set_width((ui.ctx().content_rect().width() - 36.).clamp(260., 394.));
             let inventory = packs::inventory(ui, cache);
             packs::show(ui, &inventory);
             ui.separator();
             let mut nav = dropdown::Cursor::controls(ui);
-            let build = ui.add_enabled(!self.busy, egui::Button::new("Build resource pack from data folder…"));
+            let build = ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Build resource pack from data folder…")));
             if nav.activate(ui, &build, false) {
                 ui.close();
                 if let Some(folder) = rfd::FileDialog::new()
-                    .set_title("Select the mod’s data folder")
+                    .set_title(crate::gui::i18n::tr("Select the mod’s data folder"))
                     .pick_folder()
                 {
                     let dir = if folder
@@ -342,7 +349,7 @@ impl App {
                     self.pack_form = Some((folder, label));
                 }
             }
-            let updates = ui.button("Check for updates");
+            let updates = ui.button(crate::gui::i18n::tr("Check for updates"));
             if nav.activate(ui, &updates, false) {
                 self.updates.check(ui.ctx(), true);
                 ui.close()
@@ -352,10 +359,10 @@ impl App {
             };
             if let Some(label) = &cat.pack_preview {
                 ui.separator();
-                ui.strong("Local artwork preview");
+                ui.strong(crate::gui::i18n::tr("Local artwork preview"));
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(label).wrap());
-                    ui.add(egui::Label::new("Share the original log, or choose File → Auto artwork to build a copy from matching game files.").wrap());
+                    ui.add(egui::Label::new(crate::gui::i18n::tr("Share the original log, or choose File → Auto artwork to build a copy from matching game files.")).wrap());
                 });
                 return;
             }
@@ -366,7 +373,7 @@ impl App {
                 .count();
             let current = !cat.linked.packs.is_empty();
             ui.separator();
-            ui.strong("This recording");
+            ui.strong(crate::gui::i18n::tr("This recording"));
             if current {
                 let names = packs::requirements(&inventory, &cat.linked.packs);
                 let details = if cat.linked.playback_inputs > 0 {
@@ -379,10 +386,10 @@ impl App {
                     ui.add(egui::Label::new(details).wrap());
                 });
             } else {
-                ui.weak("Self-contained artwork");
+                ui.weak(crate::gui::i18n::tr("Self-contained artwork"));
             }
             ui.add_enabled_ui(cat.linked.playback_inputs == 0, |ui| {
-                let submenu = ui.menu_button("Save smaller copy", |ui| {
+                let submenu = ui.menu_button(crate::gui::i18n::tr("Save smaller copy"), |ui| {
                     let mut choices = dropdown::Cursor::new(ui);
                     let packs = inventory.iter().filter_map(|row| row.regular.as_ref());
                     let Some(base) = packs.clone().find(|r| r.id == Edition::Vanilla0614) else {
@@ -397,7 +404,7 @@ impl App {
                         let row = ui.add_enabled(
                             !self.busy && base.present && r.present,
                             egui::Button::new(format!("{name}…")),
-                        ).on_hover_text("Link only identical artwork. The original stays intact.");
+                        ).on_hover_text(crate::gui::i18n::tr("Link only identical artwork. The original stays intact."));
                         if choices.activate(ui, &row, false) {
                             ui.close();
                             self.vanilla_copy(Some(r.id))
@@ -407,7 +414,7 @@ impl App {
                 nav.control(ui, &submenu.response);
             });
             let standalone = ui.add_enabled(
-                !self.busy && current, egui::Button::new("Save self-contained copy…"),
+                !self.busy && current, egui::Button::new(crate::gui::i18n::tr("Save self-contained copy…")),
             );
             if nav.activate(ui, &standalone, false) {
                 ui.close();
@@ -425,7 +432,7 @@ impl App {
         let mut save = false;
         let mut cancel = false;
         let mut open = true;
-        egui::Window::new("Build resource pack")
+        egui::Window::new(crate::gui::i18n::tr("Build resource pack"))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
@@ -433,17 +440,17 @@ impl App {
                 ui.set_width(385.);
                 ui.label(dir.display().to_string());
                 ui.separator();
-                ui.label("Display name including version");
+                ui.label(crate::gui::i18n::tr("Display name including version"));
                 ui.text_edit_singleline(label);
-                ui.weak("For example, Troll Mod 5.1.2. Studio stores this name in the pack.");
+                ui.weak(crate::gui::i18n::tr("For example, Troll Mod 5.1.2. Studio stores this name in the pack."));
                 ui.horizontal(|ui| {
                     save = ui
                         .add_enabled(
                             !self.busy && !label.trim().is_empty() && label.len() <= 240,
-                            egui::Button::new("Build pack"),
+                            egui::Button::new(crate::gui::i18n::tr("Build pack")),
                         )
                         .clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(crate::gui::i18n::tr("Cancel")).clicked();
                 });
             });
         if save {
@@ -464,7 +471,7 @@ impl App {
                         ui.image((self.home_icon.id(), Vec2::splat(56.)));
                         ui.add_space(8.);
                     }
-                    ui.heading(if self.caching_art { "Preparing artwork" } else { "Opening recording" });
+                    ui.heading(crate::gui::i18n::tr(if self.caching_art { "Preparing artwork" } else { "Opening recording" }));
                     self.loading_progress(ui);
                 });
             });
@@ -483,15 +490,15 @@ impl App {
             ui.add_space(5.);
             if self.busy {
                 ui.spinner();
-                ui.label(&self.status);
+                ui.label(crate::gui::i18n::tr(&self.status));
                 return;
             }
-            ui.label("Drop a recording here or open one from your computer.");
+            ui.label(crate::gui::i18n::tr("Drop a recording here or open one from your computer."));
             ui.add_space(14.);
             if ui
                 .add_sized(
                     [200., 34.],
-                    egui::Button::new(egui::RichText::new("Open recording…").strong())
+                    egui::Button::new(egui::RichText::new(crate::gui::i18n::tr("Open recording…")).strong())
                         .selected(true),
                 )
                 .clicked()
@@ -499,11 +506,11 @@ impl App {
                 self.file_action("open")
             }
             ui.add_space(5.);
-            if ui.link("Recover an interrupted recording…").clicked() {
+            if ui.link(crate::gui::i18n::tr("Recover an interrupted recording…")).clicked() {
                 self.start_recovery()
             }
             ui.add_space(11.);
-            ui.weak("Supported files   .cctlog   ·   .cctpart   ·   .jsonl");
+            ui.weak(crate::gui::i18n::tr("Supported files   .cctlog   ·   .cctpart   ·   .jsonl"));
         });
     }
     pub(super) fn session_tabs(&mut self, ui: &mut egui::Ui) {
@@ -519,7 +526,7 @@ impl App {
                 "Unscoped / stats",
                 "Inputs",
                 "Sounds",
-            ];
+            ].map(crate::gui::i18n::tr);
             for (i, s) in labels.into_iter().enumerate().take(if w < 675. {
                 if w < 355. { 1 } else { 3 }
             } else {
@@ -535,7 +542,7 @@ impl App {
                     if self.tab >= first {
                         labels[self.tab]
                     } else {
-                        "More views"
+                        crate::gui::i18n::tr("More views")
                     },
                     |ui| {
                         let mut nav = dropdown::Cursor::new(ui);
@@ -556,14 +563,14 @@ impl App {
                             ui.checkbox(value, label)
                         }
                     };
-                    checkbox(&mut self.world.open, "Art library")
-                        .on_hover_text("Preview sprites and sounds on the right.");
+                    checkbox(&mut self.world.open, crate::gui::i18n::tr("Art library"))
+                        .on_hover_text(crate::gui::i18n::tr("Preview sprites and sounds on the right."));
                     let mut live = self.live_visible();
-                    if checkbox(&mut live, "Live values").changed() {
+                    if checkbox(&mut live, crate::gui::i18n::tr("Live values")).changed() {
                         self.live.mode = Some(live)
                     }
-                    if checkbox(&mut self.targets.open, "Hitbox targets")
-                        .on_hover_text("Check each candidate assuming contact.")
+                    if checkbox(&mut self.targets.open, crate::gui::i18n::tr("Hitbox targets"))
+                        .on_hover_text(crate::gui::i18n::tr("Check each candidate assuming contact."))
                         .changed() && self.targets.open
                     {
                         self.settings.hitboxes = true;
@@ -572,7 +579,7 @@ impl App {
                 if w >= 902. {
                     panels(ui)
                 } else {
-                    ui.menu_button("Panels", panels);
+                    ui.menu_button(crate::gui::i18n::tr("Panels"), panels);
                 }
             }
         });

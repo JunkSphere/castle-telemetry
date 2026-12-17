@@ -104,7 +104,7 @@ impl Cleanup {
     fn choose(&mut self) {
         self.reset();
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Select the telemetry-logs folder")
+            .set_title(crate::gui::i18n::tr("Select the telemetry-logs folder"))
             .pick_folder()
         {
             self.review_folder(path);
@@ -127,18 +127,18 @@ impl Cleanup {
             self.reset();
         }
         self.frame = Some(frame);
-        ui.small("Hold for 2 seconds to clear files. Release or move away to stop.");
+        ui.small(crate::gui::i18n::tr("Hold for 2 seconds to clear files. Release or move away to stop."));
         if self.cache.button(ui, !busy && self.review.is_none(), "Clear artwork cache") {
             self.notice = Some(artwork::cache::clear()
                 .map(|n| format!("Removed {n} cached artwork files."))
                 .map_err(|e| format!("Could not finish clearing the artwork cache. {e:#}")));
         }
         if busy {
-            ui.weak("Pause playback and wait for Studio to finish before clearing files.");
+            ui.weak(crate::gui::i18n::tr("Pause playback and wait for Studio to finish before clearing files."));
         }
         ui.horizontal_wrapped(|ui| {
             if self.review.is_none()
-                && ui.add_enabled(!busy, egui::Button::new("Clear telemetry logs…")).clicked()
+                && ui.add_enabled(!busy, egui::Button::new(crate::gui::i18n::tr("Clear telemetry logs…"))).clicked()
             {
                 if let Some(path) = hint(plugins, current) {
                     self.review_folder(path);
@@ -146,20 +146,20 @@ impl Cleanup {
                     self.choose();
                 }
             }
-            if ui.add_enabled(!busy, egui::Button::new("Choose telemetry-logs…")).clicked() {
+            if ui.add_enabled(!busy, egui::Button::new(crate::gui::i18n::tr("Choose telemetry-logs…"))).clicked() {
                 self.choose();
             }
         });
         if let Some(review) = &self.review {
-            ui.colored_label(ui.visuals().error_fg_color, "Permanently delete everything in this folder?");
+            ui.colored_label(ui.visuals().error_fg_color, crate::gui::i18n::tr("Permanently delete everything in this folder?"));
             ui.label(review.path.display().to_string());
             ui.strong(review.counts.describe());
-            ui.label("All files and subfolders will be deleted, including artwork copies and unrelated files. The telemetry-logs folder itself will remain. This cannot be undone.");
+            ui.label(crate::gui::i18n::tr("All files and subfolders will be deleted, including artwork copies and unrelated files. The telemetry-logs folder itself will remain. This cannot be undone."));
             if current.is_some_and(|p| p.starts_with(&review.path)) {
-                ui.colored_label(ui.visuals().error_fg_color, "This includes the recording open in Studio.");
+                ui.colored_label(ui.visuals().error_fg_color, crate::gui::i18n::tr("This includes the recording open in Studio."));
             }
-            ui.checkbox(&mut self.closed, "I confirm Castle Crashers is closed");
-            ui.small("Hold for 2 seconds to delete. Release or move away to stop.");
+            ui.checkbox(&mut self.closed, crate::gui::i18n::tr("I confirm Castle Crashers is closed"));
+            ui.small(crate::gui::i18n::tr("Hold for 2 seconds to delete. Release or move away to stop."));
             let enabled = !busy && self.closed && !review.tree.children.is_empty();
             if self.logs.button(ui, enabled, "Permanently clear telemetry logs") {
                 let mut removed = Counts::default();
@@ -169,7 +169,7 @@ impl Cleanup {
                     Ok(()) => Ok(format!("Deleted {}.", removed.describe())),
                     Err(e) => Err(format!("Stopped after deleting {}. {e:#}", removed.describe())),
                 });
-            } else if ui.button("Cancel").clicked() {
+            } else if ui.button(crate::gui::i18n::tr("Cancel")).clicked() {
                 self.reset();
                 self.notice = Some(Ok("Cancelled. No files were removed.".into()));
             }

@@ -1,0 +1,450 @@
+﻿; ISCC /DAppVersion=... /DPayloadDir=... installer\setup.iss
+#define Product "Castle Telemetry Studio"
+#define Studio "castle-telemetry-studio-v" + AppVersion + ".exe"
+#define Helper "castle-telemetry-art-v" + AppVersion + ".exe"
+#define Plugin "castle-telemetry-v" + AppVersion + ".dll"
+[Setup]
+AppId={{7D904902-E2E8-43F3-A2B9-F7FFEA056B58}
+AppName={#Product}
+AppVersion={#AppVersion}
+AppPublisher=Castle Crashers Community
+AppPublisherURL=https://github.com/JunkSphere/castle-telemetry
+AppSupportURL=https://github.com/JunkSphere/castle-telemetry/issues
+DefaultDirName={localappdata}\Programs\Castle Telemetry Studio
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=lowest
+LicenseFile=..\LICENSE
+UninstallDisplayIcon={app}\{#Studio}
+DisableProgramGroupPage=yes
+DisableDirPage=no
+DisableWelcomePage=no
+AlwaysShowDirOnReadyPage=yes
+ShowLanguageDialog=yes
+UsePreviousLanguage=yes
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+WizardStyle=modern
+WizardSizePercent=128,125
+Compression=lzma2/fast
+SolidCompression=no
+OutputBaseFilename=castle-telemetry-setup
+CloseApplications=no
+RestartApplications=no
+SetupMutex=CastleTelemetryStudioSetup
+
+[Languages]
+Name: "enGB"; MessagesFile: "compiler:Default.isl"
+Name: "enUS"; MessagesFile: "compiler:Default.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
+Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "zhCN"; MessagesFile: "{#PayloadDir}\ChineseSimplified.isl"
+
+[LangOptions]
+enGB.LanguageName=English (United Kingdom)
+enGB.LanguageID=$0809
+enUS.LanguageName=English (United States)
+enUS.LanguageID=$0409
+
+[CustomMessages]
+#include "messages.isi"
+
+[Tasks]
+Name: "startmenu"; Description: "{cm:SearchLink}"; GroupDescription: "{cm:Access}"
+Name: "desktop"; Description: "{cm:DesktopLink}"; GroupDescription: "{cm:Access}"; Flags: unchecked
+Name: "checkstudio"; Description: "{cm:CheckStudio}"; GroupDescription: "{cm:Opening}"; Flags: unchecked
+Name: "reopen"; Description: "{cm:Reopen}"; GroupDescription: "{cm:Opening}"
+Name: "cachedart"; Description: "{cm:CachedArt}"; GroupDescription: "{cm:Opening}"
+Name: "recorder"; Description: "{cm:Record}"; GroupDescription: "{cm:Game}"; Flags: unchecked
+Name: "recorder\loader"; Description: "{cm:Loader}"
+Name: "recorder\check"; Description: "{cm:CheckGame}"; Flags: unchecked
+Name: "recorder\cache"; Description: "{cm:CacheExit}"; Flags: unchecked
+Name: "recorder\updates"; Description: "{cm:UpdatePlugins}"
+
+[Dirs]
+Name: "{code:Folder|logs}"; Flags: uninsneveruninstall
+Name: "{code:Folder|cache}"; Flags: uninsneveruninstall
+Name: "{code:Folder|packs}"; Flags: uninsneveruninstall
+
+[Files]
+Source: "{#PayloadDir}\{#Studio}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\resource_packs\*.cctpack"; DestDir: "{code:Folder|packs}"; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\{#Plugin}"; DestDir: "{code:Folder|game}\plugins"; Check: WithRecorder; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\{#Helper}"; DestDir: "{code:Folder|game}\CastleTelemetry"; Check: WithRecorder; Flags: ignoreversion
+Source: "{#PayloadDir}\castle-telemetry.ini"; DestDir: "{code:Folder|game}\plugins"; Check: FreshIni; Flags: ignoreversion uninsneveruninstall
+Source: "{#PayloadDir}\cc-plugins\dinput8.dll"; DestDir: "{code:Folder|game}"; Check: WithLoader; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#PayloadDir}\cc-plugins\README.txt"; DestDir: "{app}\cc-plugins"; Flags: ignoreversion
+Source: "{#PayloadDir}\legacy-plugins.txt"; Flags: dontcopy
+Source: "{#PayloadDir}\NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: ApplyChoices
+
+[Icons]
+Name: "{userdesktop}\{#Product}"; Filename: "{app}\{#Studio}"; WorkingDir: "{app}"; Check: WithDesktop
+
+[Run]
+Filename: "{app}\{#Studio}"; Description: "{cm:LaunchProgram,{#Product}}"; Flags: postinstall nowait skipifsilent
+
+[UninstallRun]
+Filename: "{app}\{#Studio}"; Parameters: "configure-install --uninstall"; Flags: waituntilterminated skipifdoesntexist runhidden; RunOnceId: "StudioShortcut"
+
+[Code]
+var
+  GamePage, DataPage: TInputDirWizardPage;
+  Maintenance: TInputOptionWizardPage;
+  OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
+  Existing, Removing, Configured: Boolean;
+  Retired, Originals: TArrayOfString;
+
+function WithRecorder: Boolean;
+begin
+  if Existing then Result := GetPreviousData('Game', '') <> ''
+  else Result := WizardIsTaskSelected('recorder');
+end;
+
+function WithLoader: Boolean;
+begin
+  if Existing then Result := GetPreviousData('Loader', '') = '1'
+  else Result := WizardIsTaskSelected('recorder\loader');
+  Result := WithRecorder and Result;
+end;
+
+function WithDesktop: Boolean;
+begin
+  if Existing then Result := GetPreviousData('Desktop', '') = '1'
+  else Result := WizardIsTaskSelected('desktop');
+end;
+
+function Folder(Which: String): String;
+begin
+  if Which = 'game' then Result := GamePage.Values[0]
+  else if Which = 'packs' then Result := DataPage.Values[0]
+  else if Which = 'logs' then Result := DataPage.Values[1]
+  else Result := DataPage.Values[2];
+  Result := RemoveBackslashUnlessRoot(Trim(Result));
+  if (Which = 'cache') and (CompareText(ExtractFileName(Result), 'artwork-cache') <> 0) then
+    Result := AddBackslash(Result) + 'artwork-cache';
+end;
+
+function FreshIni: Boolean;
+begin
+  Result := WithRecorder and (not Existing or
+    not FileExists(Folder('game') + '\plugins\castle-telemetry.ini'));
+end;
+
+function LangCode: String;
+begin
+  Result := ActiveLanguage;
+  if Result = 'enGB' then Result := 'en-GB';
+  if Result = 'enUS' then Result := 'en-US';
+  if Result = 'zhCN' then Result := 'zh-CN';
+end;
+
+function Setting(Key, Def: String): String;
+begin
+  if Existing then Result := GetPreviousData(Key, Def)
+  else Result := ExpandConstant('{param:CT' + Key + '|' + Def + '}');
+end;
+
+function GameDefault: String;
+var Steam: String;
+begin
+  if not RegQueryStringValue(HKCU, 'Software\Valve\Steam', 'SteamPath', Steam) then
+    Steam := ExpandConstant('{commonpf32}\Steam');
+  StringChangeEx(Steam, '/', '\', True);
+  Result := RemoveBackslashUnlessRoot(Steam) + '\steamapps\common\CastleCrashers';
+end;
+
+procedure InitializeWizard;
+begin
+  OldDir := GetPreviousData('Studio', '');
+  OldVersion := GetPreviousData('Version', '');
+  OldUninstaller := OldDir + '\unins000.exe';
+  Existing := (OldDir <> '') and FileExists(OldUninstaller);
+  if Existing then WizardForm.DirEdit.Text := OldDir;
+  Maintenance := CreateInputOptionPage(wpWelcome, CustomMessage('Maintain'),
+    CustomMessage('Existing'), CustomMessage('MaintainHelp'), True, False);
+  if OldVersion = '{#AppVersion}' then Maintenance.Add(CustomMessage('Repair'))
+  else Maintenance.Add(CustomMessage('Upgrade'));
+  Maintenance.Add(CustomMessage('Remove'));
+  Maintenance.SelectedValueIndex := 0;
+  GamePage := CreateInputDirPage(wpSelectTasks, CustomMessage('Game'),
+    CustomMessage('GameWhere'), CustomMessage('GameInfo'), False, '');
+  GamePage.Add(CustomMessage('GameFolder'));
+  GamePage.Values[0] := Setting('Game', GameDefault);
+  DataPage := CreateInputDirPage(GamePage.ID, CustomMessage('Data'),
+    CustomMessage('DataWhere'), CustomMessage('DataInfo'), False, '');
+  DataPage.Add(CustomMessage('Packs'));
+  DataPage.Add(CustomMessage('Recordings'));
+  DataPage.Add(CustomMessage('Cache'));
+  PackDefault := AddBackslash(WizardDirValue) + 'resource_packs';
+  LogDefault := ExpandConstant('{userdocs}\Castle Telemetry\telemetry-logs');
+  DataPage.Values[0] := Setting('Packs', PackDefault);
+  DataPage.Values[1] := Setting('Recordings', LogDefault);
+  DataPage.Values[2] := Setting('Cache', ExpandConstant('{localappdata}\CastleTelemetryStudio\artwork-cache'));
+  if not Existing then WizardForm.SelectTasksLabel.Caption := CustomMessage('Fresh');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var Suggested: String;
+begin
+  if (CurPageID = DataPage.ID) and not Existing then begin
+    if DataPage.Values[0] = PackDefault then begin
+      PackDefault := AddBackslash(WizardDirValue) + 'resource_packs';
+      DataPage.Values[0] := PackDefault;
+    end;
+    if DataPage.Values[1] = LogDefault then begin
+      Suggested := ExpandConstant('{userdocs}\Castle Telemetry\telemetry-logs');
+      if WithRecorder then Suggested := Folder('game') + '\telemetry-logs';
+      DataPage.Values[1] := Suggested;
+      LogDefault := Suggested;
+    end;
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := ((PageID = Maintenance.ID) and not Existing) or
+    ((PageID = GamePage.ID) and not WithRecorder) or
+    (Existing and ((PageID = wpSelectDir) or (PageID = wpSelectTasks) or
+      (PageID = GamePage.ID) or (PageID = DataPage.ID) or (PageID = wpLicense)));
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var Code: Integer;
+begin
+  Result := True;
+  if (CurPageID = Maintenance.ID) and Existing and (Maintenance.SelectedValueIndex = 1) then begin
+    Result := False;
+    if MsgBox(CustomMessage('ConfirmRemove'), mbConfirmation, MB_YESNO) = IDYES then begin
+      Removing := Exec(OldUninstaller, '', OldDir, SW_SHOW, ewNoWait, Code);
+      if Removing then WizardForm.Close else MsgBox(SysErrorMessage(Code), mbError, MB_OK);
+    end;
+  end;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if Removing then Confirm := False;
+end;
+
+function UpdateReadyMemo(Space, NewLine, UserInfo, DirInfo, TypeInfo,
+  ComponentsInfo, GroupInfo, TasksInfo: String): String;
+begin
+  if Existing then Result := CustomMessage('MaintainHelp')
+  else Result := CustomMessage('Fresh') + NewLine + TasksInfo;
+  Result := Result + NewLine + NewLine + DirInfo + NewLine;
+  if WithRecorder then Result := Result + CustomMessage('GameFolder') + NewLine + Space + Folder('game') + NewLine;
+  Result := Result + CustomMessage('Packs') + NewLine + Space + Folder('packs') + NewLine +
+    CustomMessage('Recordings') + NewLine + Space + Folder('logs') + NewLine +
+    CustomMessage('Cache') + NewLine + Space + Folder('cache');
+end;
+
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  SetPreviousData(PreviousDataKey, 'Studio', ExpandConstant('{app}'));
+  SetPreviousData(PreviousDataKey, 'Version', '{#AppVersion}');
+  SetPreviousData(PreviousDataKey, 'Packs', Folder('packs'));
+  SetPreviousData(PreviousDataKey, 'Recordings', Folder('logs'));
+  SetPreviousData(PreviousDataKey, 'Cache', Folder('cache'));
+  if WithRecorder then SetPreviousData(PreviousDataKey, 'Game', Folder('game'))
+  else SetPreviousData(PreviousDataKey, 'Game', '');
+  if WithLoader then SetPreviousData(PreviousDataKey, 'Loader', '1');
+  if WithDesktop then SetPreviousData(PreviousDataKey, 'Desktop', '1');
+end;
+
+function FileAttributes(Name: String): Integer;
+ external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function IsLocal(Path: String; MaxLength: Integer): Boolean;
+var P: String; Attr: Integer;
+begin
+  Result := False;
+  if (Length(Path) < 4) or (Length(Path) > MaxLength) or
+    (Copy(Path, 2, 2) <> ':\') or (Pos('"',Path) <> 0) or
+    (Pos(':',Copy(Path,3,Length(Path))) <> 0) or
+    (CompareText(ExpandFileName(Path), Path) <> 0) then Exit;
+  P := Path;
+  while Length(P) > 3 do begin
+    if (Copy(P, Length(P), 1) = '.') or (Copy(P, Length(P), 1) = ' ') then Exit;
+    Attr := FileAttributes(P);
+    if (Attr <> -1) and ((Attr and $400) <> 0) then Exit;
+    P := ExtractFileDir(P);
+  end;
+  Result := True;
+end;
+
+function CanWrite(Path: String): Boolean;
+var Temp: String;
+begin
+  Result := False;
+  if not ForceDirectories(Path) then Exit;
+  try
+    Temp := GetTempFileName(Path);
+    Result := (Temp <> '') and DeleteFile(Temp);
+  except
+    Result := False;
+  end;
+end;
+
+function AppsRunning: Boolean;
+var Services, Processes: Variant;
+begin
+  Result := False;
+  try
+    Services := CreateOleObject('WbemScripting.SWbemLocator').ConnectServer('.', 'root\CIMV2');
+    Processes := Services.ExecQuery('SELECT Name FROM Win32_Process WHERE ' +
+      'Name LIKE ''castle-telemetry-studio-v%.exe'' OR Name LIKE ''castle-telemetry-art-v%.exe''' +
+      ' OR Name = ''castle.exe''');
+    Result := Processes.Count > 0;
+  except
+    Log(GetExceptionMessage);
+  end;
+end;
+
+function IsKnown(Path: String; var Releases: TArrayOfString): Boolean;
+var I: Integer; Key: String;
+begin
+  Result := False;
+  if not FileExists(Path) or not IsLocal(Path, 255) then Exit;
+  Key := ExtractFileName(Path) + ' ';
+  for I := 0 to GetArrayLength(Releases) - 1 do
+    if CompareText(Copy(Releases[I],1,Length(Key)),Key) = 0 then begin
+      Result := CompareText(Releases[I], Key + GetSHA256OfFile(Path)) = 0;
+      Exit;
+    end;
+end;
+
+procedure RestorePrevious;
+var I: Integer;
+begin
+  for I := 0 to GetArrayLength(Originals)-1 do
+    if not FileExists(Originals[I]) and FileExists(Retired[I]) then
+      RenameFile(Retired[I], Originals[I]);
+  SetArrayLength(Originals,0);
+  SetArrayLength(Retired,0);
+end;
+
+function StageOldRecorder(Dir: String; var Releases: TArrayOfString): String;
+var Item: TFindRec; Path, Staged: String; I: Integer;
+begin
+  Result := '';
+  if FindFirst(Dir + '\castle-telemetry-v*.dll', Item) then begin
+    try
+      repeat
+        if CompareText(Item.Name, '{#Plugin}') <> 0 then begin
+          Path := Dir + '\' + Item.Name;
+          Staged := Path + '.ct-setup-rollback';
+          if not IsKnown(Path,Releases) or FileExists(Staged) or not RenameFile(Path,Staged) then begin
+            Result := CustomMessage('Conflict') + #13#10 + Path;
+            Exit;
+          end;
+          I := GetArrayLength(Originals);
+          SetArrayLength(Originals,I+1);
+          SetArrayLength(Retired,I+1);
+          Originals[I] := Path;
+          Retired[I] := Staged;
+        end;
+      until not FindNext(Item);
+    finally
+      FindClose(Item);
+    end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var App, Packs, Logs, Cache, Game: String; Releases: TArrayOfString;
+begin
+  RestorePrevious;
+  Result := CustomMessage('CloseApps');
+  if AppsRunning then Exit;
+  Result := CustomMessage('BadFolder');
+  App := RemoveBackslashUnlessRoot(WizardDirValue);
+  Packs := Folder('packs');
+  Logs := Folder('logs');
+  Cache := Folder('cache');
+  Game := Folder('game');
+  if Existing and (CompareText(OldDir,App) <> 0) then Exit;
+  if not IsLocal(App,185) or not IsLocal(Packs,181) or not IsLocal(Logs,190) or not IsLocal(Cache,190) then Exit;
+  if (CompareText(Packs,Logs)=0) or (CompareText(Packs,Cache)=0) or (CompareText(Logs,Cache)=0) or
+     (CompareText(App,Logs)=0) or (CompareText(App,Cache)=0) or (CompareText(App,Packs)=0) then begin
+    Result := CustomMessage('SameFolder');
+    Exit;
+  end;
+  if WithRecorder then begin
+    if not IsLocal(Game,187) or not FileExists(Game + '\castle.exe') then begin
+      Result := CustomMessage('GameMissing');
+      Exit;
+    end;
+    if not IsLocal(Game + '\plugins',205) or not IsLocal(Game + '\CastleTelemetry',212) or
+       not IsLocal(Game + '\plugins\castle-telemetry.ini',240) or
+       not CanWrite(Game + '\plugins') or not CanWrite(Game + '\CastleTelemetry') or
+       (WithLoader and not FileExists(Game + '\dinput8.dll') and not CanWrite(Game)) then Exit;
+  end;
+  if not CanWrite(App) or not CanWrite(Packs) or not CanWrite(Cache) or not CanWrite(Logs) then Exit;
+  if WithRecorder then begin
+    ExtractTemporaryFile('legacy-plugins.txt');
+    if not LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'),Releases) then Exit;
+    Result := StageOldRecorder(Game + '\plugins',Releases);
+    if Result <> '' then RestorePrevious;
+  end else Result := '';
+end;
+
+procedure ApplyChoices;
+var Args: String; Code: Integer;
+begin
+  Args := 'configure-install';
+  if Existing then Args := Args + ' --repair'
+  else begin
+    Args := Args + ' --language ' + LangCode + ' --packs "' + Folder('packs') +
+      '" --recordings "' + Folder('logs') + '" --cache "' + Folder('cache') + '"';
+    if WizardIsTaskSelected('startmenu') then Args := Args + ' --start-menu';
+    if WizardIsTaskSelected('checkstudio') then Args := Args + ' --check-studio';
+    if not WizardIsTaskSelected('reopen') then Args := Args + ' --no-reopen';
+    if not WizardIsTaskSelected('cachedart') then Args := Args + ' --no-cached-art';
+    if WithRecorder then begin
+      Args := Args + ' --plugins "' + Folder('game') + '\plugins"';
+      if WizardIsTaskSelected('recorder\check') then Args := Args + ' --check-game';
+      if WizardIsTaskSelected('recorder\cache') then Args := Args + ' --cache-on-exit';
+      if not WizardIsTaskSelected('recorder\updates') then Args := Args + ' --no-plugin-updates';
+    end;
+  end;
+  if not Exec(ExpandConstant('{app}\{#Studio}'), Args, ExpandConstant('{app}'),
+        SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    RaiseException(CustomMessage('Failed') + ' (' + IntToStr(Code) + ')');
+  Configured := True;
+end;
+
+procedure RetireHelpers(Dir: String; var Releases: TArrayOfString);
+var Item: TFindRec; Path: String;
+begin
+  if FindFirst(Dir + '\castle-telemetry-art-v*.exe', Item) then begin
+    try
+      repeat
+        Path := Dir + '\' + Item.Name;
+        if (CompareText(Item.Name, '{#Helper}') <> 0) and IsKnown(Path,Releases) then
+          DeleteFile(Path);
+      until not FindNext(Item);
+    finally
+      FindClose(Item);
+    end;
+  end;
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+var I: Integer; Releases: TArrayOfString;
+begin
+  if (Step = ssPostInstall) and Configured and WithRecorder then begin
+    for I := 0 to GetArrayLength(Retired)-1 do DeleteFile(Retired[I]);
+    if LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'),Releases) then begin
+      RetireHelpers(Folder('game') + '\plugins', Releases);
+      RetireHelpers(Folder('game') + '\CastleTelemetry', Releases);
+    end;
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  if not Configured then RestorePrevious;
+end;

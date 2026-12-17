@@ -42,7 +42,8 @@ fn check_source(dir: &Path) -> Result<()> {
     ensure!(matches!(dir.components().next(), Some(Component::Prefix(p))
         if matches!(p.kind(), std::path::Prefix::Disk(_))), "Studio must be on a local drive");
     check_directory(dir)?;
-    check_directory(&dir.join("resource_packs")).context("Keep resource_packs beside Studio")
+    check_directory(&crate::mod_pack::pack_directory_for(dir))
+        .context("Cannot access the resource pack folder selected for Studio")
 }
 
 fn configure(file: &Path, studio: Option<&Path>) -> Result<()> {

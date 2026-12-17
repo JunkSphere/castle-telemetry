@@ -26,7 +26,9 @@ def render(version, history, template):
         body.append(f"<details>\n<summary>Castle Telemetry {v}</summary>\n\n"
                     f"{entries[v].strip()}\n\n</details>")
     tag = f"v{version}"
-    download = f"{REPO}/releases/download/{tag}/castle-telemetry-windows.zip"
+    asset = ("castle-telemetry-setup.exe" if number(version) >= (0, 9, 0)
+             else "castle-telemetry-windows.zip")
+    download = f"{REPO}/releases/download/{tag}/{asset}"
     result = template.replace("# Castle Telemetry for Windows",
                               f"## Castle Telemetry {version} for Windows\n\n"
                               f"[Download for Windows]({download})", 1)

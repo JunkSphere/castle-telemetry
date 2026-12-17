@@ -223,7 +223,7 @@ fn paint_controls(
 ) -> bool {
     let mut edited = false;
     ui.horizontal(|ui| {
-        edited |= ui.checkbox(enabled, name).changed();
+        edited |= ui.checkbox(enabled, crate::gui::i18n::tr(name)).changed();
         if defaults::button(ui, *enabled != default_enabled, format!("Restore the {name} checkbox.")) {
             *enabled = default_enabled;
         }
@@ -273,7 +273,7 @@ fn line_slider(
     default: f32,
 ) -> bool {
     ui.horizontal(|ui| {
-        let edited = ui.add_enabled(enabled, egui::Slider::new(value, range).text(name)).changed();
+        let edited = ui.add_enabled(enabled, egui::Slider::new(value, range).text(crate::gui::i18n::tr(name))).changed();
         if defaults::button(ui, *value != default, format!("Restore {name} to {default}.")) {
             *value = default;
         }
@@ -294,7 +294,7 @@ pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     // Browsing styles belongs to this popup, not to the settings or Undo.
     let selection = ui.make_persistent_id("overlay_editor_selection");
-    let (button, popup) = egui::menu::MenuButton::new("Overlays")
+    let (button, popup) = egui::menu::MenuButton::new(crate::gui::i18n::tr("Overlays"))
         .config(menu)
         .ui(ui, |ui| {
             let old = s.styles.clone();
@@ -323,7 +323,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
     ui.set_min_width(280.);
     ui.spacing_mut().slider_width = 84.;
     let d = &defaults::settings().styles;
-    ui.strong("Choose a style");
+    ui.strong(crate::gui::i18n::tr("Choose a style"));
     // A nested ComboBox competes with the enclosing menu for popup focus.
     // Keep all choices directly in the menu so a selection leaves it open.
     let mut nav = dropdown::Cursor::controls(ui);
@@ -338,7 +338,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
                     ORIGIN => ("Guides", "World origin (0, 0)"),
                     _ => ("Guides", name),
                 };
-                let row = ui.selectable_value(selected, id, name)
+                let row = ui.selectable_value(selected, id, crate::gui::i18n::tr(name))
                     .on_hover_text(format!(
                         "Edit the {name} style. Change visibility in Display → {section} → {control}."
                     ));
@@ -348,7 +348,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
                 }
             }
         });
-    ui.small("Show or hide overlays in Display.");
+    ui.small(crate::gui::i18n::tr("Show or hide overlays in Display."));
     ui.separator();
     let id = *selected;
     if (MELEE..=FIRE).contains(&id) {
@@ -356,10 +356,10 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
             ui,
             &mut style.enabled[id - MELEE],
             d.enabled[id - MELEE],
-            "Include this attack type",
+            crate::gui::i18n::tr("Include this attack type"),
         );
     } else if id >= BSP {
-        defaults::checkbox(ui, &mut style.custom[id - BSP], d.custom[id - BSP], "Use custom style");
+        defaults::checkbox(ui, &mut style.custom[id - BSP], d.custom[id - BSP], crate::gui::i18n::tr("Use custom style"));
     }
     let st = &mut style.items[id];
     let default = d.items[id];
@@ -377,10 +377,10 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
                     (Pattern::Dashed, "Dashed"),
                     (Pattern::Dotted, "Dotted"),
                 ] {
-                    edited |= ui.selectable_value(&mut st.pattern, p, label).changed();
+                    edited |= ui.selectable_value(&mut st.pattern, p, crate::gui::i18n::tr(label)).changed();
                 }
             });
-            if defaults::button(ui, st.pattern != default.pattern, "Restore the line pattern.") {
+            if defaults::button(ui, st.pattern != default.pattern, crate::gui::i18n::tr("Restore the line pattern.")) {
                 st.pattern = default.pattern;
             }
         });
@@ -393,7 +393,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
         }
     }
     if id < BSP || id == ORIGIN {
-        edited |= defaults::checkbox(ui, &mut st.label, default.label, "Show name").changed()
+        edited |= defaults::checkbox(ui, &mut st.label, default.label, crate::gui::i18n::tr("Show name")).changed()
             && st.label != default.label;
     }
     let (rect, _) = ui.allocate_exact_size(Vec2::new(228., 52.), egui::Sense::hover());
@@ -434,7 +434,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
     if edited && id >= BSP {
         style.custom[id - BSP] = true;
     }
-    if ui.button("Reset this style").clicked() {
+    if ui.button(crate::gui::i18n::tr("Reset this style")).clicked() {
         style.items[id] = default;
         if id >= BSP {
             style.custom[id - BSP] = false;

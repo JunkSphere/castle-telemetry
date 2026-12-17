@@ -36,9 +36,9 @@ fn name(path: &Path) -> String {
             &stamp[11..13],
             &stamp[13..15],
             if name.ends_with("-art") {
-                " · Art"
+                format!(" · {}", crate::gui::i18n::tr("Art"))
             } else {
-                ""
+                String::new()
             }
         );
     }
@@ -82,13 +82,13 @@ impl App {
         }
         ui.spinner();
         if self.load.cancelled() {
-            ui.label("Cancelling…");
+            ui.label(crate::gui::i18n::tr("Cancelling…"));
             return;
         }
-        ui.label(&self.status);
-        ui.label(stage_help(&self.status));
+        ui.label(crate::gui::i18n::tr(&self.status));
+        ui.label(crate::gui::i18n::tr(stage_help(&self.status)));
         ui.add_space(6.);
-        if ui.add_sized([112., 28.], egui::Button::new("Cancel")).clicked() {
+        if ui.add_sized([112., 28.], egui::Button::new(crate::gui::i18n::tr("Cancel"))).clicked() {
             self.load.cancel();
             ui.ctx().request_repaint();
         }
@@ -100,9 +100,9 @@ impl App {
         self.guide = None;
         self.documents.loading = None;
         if self.info.is_some() {
-            self.status = "Artwork loading cancelled. The recording is still open.".into();
+            self.status = crate::gui::i18n::tr("Artwork loading cancelled. The recording is still open.").into();
         } else if self.documents.others.is_empty() {
-            self.status = "Opening cancelled.".into();
+            self.status = crate::gui::i18n::tr("Opening cancelled.").into();
         } else {
             self.close_document(ctx, self.documents.slot);
         }
@@ -167,8 +167,12 @@ impl App {
                         doc.error = true;
                         doc.status.clone_from(message);
                     }
-                    Reply::Cancelled(_) => doc.status = "Cancelled".into(),
-                    _ => doc.status = "Ready to view".into(),
+                    Reply::Unsupported(review) => {
+                        doc.error = true;
+                        doc.status = review.message().into();
+                    }
+                    Reply::Cancelled(_) => doc.status = crate::gui::i18n::tr("Cancelled").into(),
+                    _ => doc.status = crate::gui::i18n::tr("Ready to view").into(),
                 }
                 doc.documents.pending = Some(reply);
                 break;
@@ -329,7 +333,7 @@ impl App {
                 ui.horizontal(|ui| {
                     add = ui
                         .add_enabled(!self.busy, egui::Button::new("+"))
-                        .on_hover_text("Open another recording in a tab")
+                        .on_hover_text(crate::gui::i18n::tr("Open another recording in a tab"))
                         .clicked();
                     ui.separator();
                     egui::ScrollArea::horizontal()
@@ -341,17 +345,20 @@ impl App {
                                     let doc = self.document(at);
                                     let path = doc.doc_path();
                                     let mut title =
-                                        path.map(name).unwrap_or_else(|| "Recording".into());
+                                        path.map(name).unwrap_or_else(|| crate::gui::i18n::tr("Recording").into());
                                     if doc.skip_artwork_prompt {
-                                        title.push_str(" · Original");
+                                        title.push_str(" · ");
+                                        title.push_str(crate::gui::i18n::tr("Original"));
                                     } else if doc.info.as_ref().and_then(|info| info.assets.as_ref())
                                         .is_some_and(|art| art.pack_preview.is_some())
                                     {
-                                        title.push_str(" · Art preview");
+                                        title.push_str(" · ");
+                                        title.push_str(crate::gui::i18n::tr("Art preview"));
                                     } else if doc.info.as_ref().is_some_and(|info| info.assets.is_some())
-                                        && !title.ends_with(" · Art")
+                                        && !title.strip_suffix(crate::gui::i18n::tr("Art")).is_some_and(|s| s.ends_with(" · "))
                                     {
-                                        title.push_str(" · Art");
+                                        title.push_str(" · ");
+                                        title.push_str(crate::gui::i18n::tr("Art"));
                                     }
                                     let loading = doc.indexing() && doc.documents.pending.is_none();
                                     let closable = !doc.busy || doc.documents.pending.is_some();
@@ -378,7 +385,7 @@ impl App {
                                         }
                                         if ui
                                             .add_enabled(closable, egui::Button::new("×").small())
-                                            .on_hover_text("Close recording  ·  Ctrl+W")
+                                            .on_hover_text(crate::gui::i18n::tr("Close recording  ·  Ctrl+W"))
                                             .clicked()
                                         {
                                             close = Some(at);

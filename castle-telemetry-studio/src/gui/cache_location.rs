@@ -13,7 +13,7 @@ fn display(ui: &mut egui::Ui, dir: &Path) {
 pub(super) fn show_destination(ui: &mut egui::Ui) {
     match cache::folder() {
         Ok(dir) => {
-            ui.small("Artwork cache folder");
+            ui.small(crate::gui::i18n::tr("Artwork cache folder"));
             display(ui, &dir);
         }
         Err(e) => { ui.colored_label(ui.visuals().warn_fg_color, format!("Cache unavailable. {e:#}")); }
@@ -102,7 +102,7 @@ impl Location {
 
     fn pick(&mut self) {
         if let Some(parent) = rfd::FileDialog::new()
-            .set_title("Choose where to keep the artwork-cache folder")
+            .set_title(crate::gui::i18n::tr("Choose where to keep the artwork-cache folder"))
             .pick_folder()
         {
             self.pending = Some(Some(parent));
@@ -127,9 +127,9 @@ impl Location {
         ui.group(|ui| {
             ui.strong(if selected.is_some() { "Selected cache folder" } else { "Suggested cache folder" });
             display(ui, &destination);
-            ui.label("Studio saves artwork here so recordings open faster. You can clear it without losing recordings or packs.");
+            ui.label(crate::gui::i18n::tr("Studio saves artwork here so recordings open faster. You can clear it without losing recordings or packs."));
             if current.is_some_and(|p| p != destination) {
-                ui.small("Existing cache files will stay in the previous folder.");
+                ui.small(crate::gui::i18n::tr("Existing cache files will stay in the previous folder."));
             }
             ui.horizontal_wrapped(|ui| {
                 let accept = if self.enabling { "Use this folder and enable" } else { "Use this folder" };
@@ -141,11 +141,11 @@ impl Location {
                     if let Err(e) = self.apply(change) {
                         self.notice = format!("Could not save the cache setting. {e:#}");
                     }
-                } else if ui.button("Choose folder…").clicked() {
+                } else if ui.button(crate::gui::i18n::tr("Choose folder…")).clicked() {
                     self.pick();
-                } else if selected.is_some() && ui.button("Default").clicked() {
+                } else if selected.is_some() && ui.button(crate::gui::i18n::tr("Default")).clicked() {
                     self.pending = Some(None);
-                } else if ui.button("Cancel").clicked() {
+                } else if ui.button(crate::gui::i18n::tr("Cancel")).clicked() {
                     *self = Self::default();
                 }
             });
@@ -154,7 +154,7 @@ impl Location {
 
     pub(super) fn settings(&mut self, ui: &mut egui::Ui, busy: bool) {
         let Ok(default) = cache::default_folder() else {
-            ui.label("Cannot find the default cache folder.");
+            ui.label(crate::gui::i18n::tr("Cannot find the default cache folder."));
             return;
         };
         let current = cache::folder();
@@ -163,7 +163,7 @@ impl Location {
             Ok(mut active) => {
                 let was_active = active;
                 if self.enabling { active = true; }
-                if defaults::checkbox(ui, &mut active, false, "Cache artwork when the game closes").changed() {
+                if defaults::checkbox(ui, &mut active, false, crate::gui::i18n::tr("Cache artwork when the game closes")).changed() {
                     if active {
                         self.pending = Some(current.as_ref().ok().filter(|p| **p != default).cloned());
                         self.enabling = true;
@@ -174,33 +174,33 @@ impl Location {
                         self.notice = format!("Could not turn off caching on exit. {e:#}");
                     }
                 }
-                ui.small("Requires both game plugins from 0.7.9 or later. After a normal exit the helper uses matching packs, even with Studio closed. Your recording stays unchanged.");
+                ui.small(crate::gui::i18n::tr("Requires both game plugins from 0.7.9 or later. After a normal exit the helper uses matching packs, even with Studio closed. Your recording stays unchanged."));
             }
             Err(e) => { ui.colored_label(ui.visuals().warn_fg_color, format!("Cannot read the game setting. {e:#}")); }
         }
         if self.pending.is_some() {
             ui.add_enabled_ui(!busy, |ui| self.review(ui, &default, current.as_deref().ok()));
-            if busy { ui.small("Pause playback and wait for loading to finish to confirm this folder."); }
+            if busy { ui.small(crate::gui::i18n::tr("Pause playback and wait for loading to finish to confirm this folder.")); }
         } else {
             show_destination(ui);
             ui.horizontal_wrapped(|ui| {
                 #[cfg(windows)]
                 if let Ok(dir) = &current {
                     if dir.is_dir() {
-                        if ui.button("Open cache folder").clicked()
+                        if ui.button(crate::gui::i18n::tr("Open cache folder")).clicked()
                             && let Err(e) = open_directory(dir)
                         {
                             self.notice = format!("Could not open the cache folder. {e}");
                         }
                     } else {
-                        ui.small("Studio creates this folder when it first saves artwork.");
+                        ui.small(crate::gui::i18n::tr("Studio creates this folder when it first saves artwork."));
                     }
                 }
-                if ui.add_enabled(!busy, egui::Button::new("Choose folder…")).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new(crate::gui::i18n::tr("Choose folder…"))).clicked() {
                     self.pick();
                 }
                 if ui.add_enabled(!busy && current.as_deref().ok() != Some(default.as_path()),
-                    egui::Button::new("Default")).clicked()
+                    egui::Button::new(crate::gui::i18n::tr("Default"))).clicked()
                 {
                     self.pending = Some(None);
                 }

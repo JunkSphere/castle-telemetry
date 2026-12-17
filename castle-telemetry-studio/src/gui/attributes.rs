@@ -164,10 +164,12 @@ impl Field {
         matches_words(
             search,
             &format!(
-                "{} {} {} {}",
+                "{} {} {} {} {} {}",
                 self.name(),
                 self.caption(),
+                self.pin_name(),
                 self.group(),
+                crate::gui::i18n::tr(self.group()),
                 alias
             ),
         )
@@ -272,11 +274,13 @@ impl Field {
 
     pub fn caption(&self) -> String {
         match self {
-            Self::Property(k) if k == "priority" => "Priority".into(),
+            Self::Property(k) if k == "priority" => crate::gui::i18n::tr("Priority").into(),
+            Self::Property(k) if self.pin_name() != k => crate::gui::i18n::tr(self.pin_name()).into(),
             Self::Property(_) => self.pin_name().into(),
             Self::Binding(k) => format!("button_{k}"),
             Self::Appearance(k) => format!("appearance.{k}"),
-            Self::Record(k) if k == "wander_cleared" => "Wander false seen".into(),
+            Self::Record(k) if k == "wander_cleared" => crate::gui::i18n::tr("Wander false seen").into(),
+            Self::Record(k) if self.pin_name() != k => crate::gui::i18n::tr(self.pin_name()).into(),
             Self::Record(_) if self.group() != "Record" => self.pin_name().into(),
             Self::Record(k) => format!("record.{k}"),
         }

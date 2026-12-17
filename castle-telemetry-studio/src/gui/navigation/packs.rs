@@ -145,7 +145,7 @@ fn status(ui: &mut egui::Ui, item: Option<&Item>, hint: &str) {
     } else {
         Color32::from_rgb(20, 109, 68)
     };
-    ui.colored_label(color, if present { "Found" } else { "Missing" }).on_hover_text(hint);
+    ui.colored_label(color, crate::gui::i18n::tr(if present { "Found" } else { "Missing" })).on_hover_text(hint);
 }
 
 pub(super) fn show(ui: &mut egui::Ui, rows: &[Row]) {
@@ -163,9 +163,9 @@ pub(super) fn show(ui: &mut egui::Ui, rows: &[Row]) {
                     .spacing([10., 5.])
                     .min_col_width(54.)
                     .show(ui, |ui| {
-                        ui.strong("Game or mod");
-                        ui.strong("Regular");
-                        ui.strong("Playback");
+                        ui.strong(crate::gui::i18n::tr("Game or mod"));
+                        ui.strong(crate::gui::i18n::tr("Regular"));
+                        ui.strong(crate::gui::i18n::tr("Playback"));
                         ui.end_row();
                         for row in rows {
                             let hint = row.hint();
@@ -187,9 +187,9 @@ pub(super) fn show(ui: &mut egui::Ui, rows: &[Row]) {
                     });
             });
         ui.separator();
-        ui.add(egui::Label::new("Hover over a row to see both file paths.").wrap());
+        ui.add(egui::Label::new(crate::gui::i18n::tr("Hover over a row to see both file paths.")).wrap());
         ui.add(egui::Label::new(egui::RichText::new(
-            "Keep pack files in resource_packs beside Studio."
+            format!("Resource packs · {}", castle_telemetry_studio::mod_pack::folder().unwrap_or_default().display())
         ).weak()).wrap());
     });
 }

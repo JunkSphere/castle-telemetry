@@ -13,6 +13,9 @@ struct History {
     last_file: Option<PathBuf>,
     #[serde(default)]
     opening: Opening,
+    // Explicitly chosen during Setup. Opening a shared recording must not
+    // redirect subsequent browsing to someone else's game folder.
+    preferred: Option<PathBuf>,
     logs: Option<PathBuf>,
     last_folder: Option<PathBuf>,
 }
@@ -63,15 +66,18 @@ impl History {
     ) -> Option<PathBuf> {
         // Start at the gameplay logs. The browser includes older artwork
         // subfolders in this view, even when they no longer receive new files.
-        plugins
-            .and_then(Path::parent)
-            .map(|dir| dir.join(LOGS))
-            .into_iter()
+        self.preferred.iter().cloned()
+            .chain(plugins.and_then(Path::parent).map(|dir| dir.join(LOGS)))
             .chain(self.logs.iter().cloned())
             .chain(steam_games.into_iter().map(|game| game.join(LOGS)))
             .chain(self.last_folder.iter().cloned())
             .find(|p| p.is_dir())
     }
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn fresh_settings(preferred: Option<PathBuf>, opening: Opening) -> anyhow::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&History { preferred, opening, ..History::default() })?)
 }
 
 pub(super) fn remember(path: &Path) {
@@ -121,6 +127,20 @@ pub(super) fn initial(plugins: Option<&Path>, _recovery: bool) -> Option<PathBuf
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn setup_folder_wins_over_stale_or_shared_log_locations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let custom = tmp.path().join("My replays");
+        let game = tmp.path().join("CastleCrashers");
+        fs::create_dir_all(game.join(LOGS)).unwrap();
+        fs::create_dir(&custom).unwrap();
+        let setup = fresh_settings(Some(custom.clone()), Opening::default()).unwrap();
+        let mut history: History = serde_json::from_slice(&setup).unwrap();
+        history.observe(&game.join(LOGS).join("shared.cctlog"));
+        assert_eq!(history.choose(Some(&game.join("plugins")), []), Some(custom));
+        assert!(history.last_file.is_none());
+    }
 
     #[test]
     fn open_at_gameplay_logs_even_if_older_artwork_exists() {
@@ -194,7 +214,7 @@ impl Opening {
             ui,
             &mut self.reopen,
             Self::default().reopen,
-            "Reopen the previous recording when Studio starts",
+            crate::gui::i18n::tr("Reopen the previous recording when Studio starts"),
         );
         self.save_if_changed(old, ui, current);
     }
@@ -206,15 +226,15 @@ impl Opening {
     ) {
         let old = *self;
         if prompt {
-            ui.strong("For future recordings");
+            ui.strong(crate::gui::i18n::tr("For future recordings"));
         }
         defaults::checkbox(
             ui,
             &mut self.artwork,
             Self::default().artwork,
-            "Use cached artwork when opening recordings",
+            crate::gui::i18n::tr("Use cached artwork when opening recordings"),
         );
-        ui.small("Reopen cached recordings without a prompt. Open original skips artwork for that recording.");
+        ui.small(crate::gui::i18n::tr("Reopen cached recordings without a prompt. Open original skips artwork for that recording."));
         self.save_if_changed(old, ui, current);
     }
     fn save_if_changed(
@@ -224,7 +244,7 @@ impl Opening {
         current: Option<&Path>,
     ) {
         if *self != old && self.persist(current).is_err() {
-            ui.colored_label(ui.visuals().error_fg_color, "Could not save the opening preferences.");
+            ui.colored_label(ui.visuals().error_fg_color, crate::gui::i18n::tr("Could not save the opening preferences."));
         }
     }
     pub(super) fn persist(&self, current: Option<&Path>) -> anyhow::Result<()> {

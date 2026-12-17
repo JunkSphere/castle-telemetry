@@ -30,8 +30,56 @@ pub(crate) fn studio_dir() -> Result<PathBuf> {
     Ok(std::env::current_exe()?.parent().context("No Studio directory")?.to_owned())
 }
 
+fn custom_folder(dir: &Path, prefs: &Path) -> Option<PathBuf> {
+    use std::io::Read;
+    #[derive(serde::Deserialize)]
+    struct Installation { studio: PathBuf, packs: Option<PathBuf> }
+    let file = fs::File::open(prefs).ok()?;
+    let installed: Installation = serde_json::from_reader(file.take(65536)).ok()?;
+    let path = installed.packs?;
+    if installed.studio != dir || path.file_name().is_none() || !path.is_absolute()
+        || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
+        if matches!(p.kind(), std::path::Prefix::Disk(_))) { return None; }
+    Some(path)
+}
+
+pub(crate) fn pack_directory_for(dir: &Path) -> PathBuf {
+    // Read once per process. A portable copy in another directory must keep
+    // using its own packs, including when opened after an installed copy.
+    static FOLDERS: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    if cfg!(windows) && !cfg!(test) {
+        let (studio, packs) = FOLDERS.get_or_init(|| {
+            let folder = std::env::var_os("LOCALAPPDATA")
+                .map(|base| PathBuf::from(base).join("CastleTelemetryStudio/installation.json"))
+                .and_then(|file| custom_folder(dir, &file))
+                .unwrap_or_else(|| dir.join("resource_packs"));
+            (dir.to_owned(), folder)
+        });
+        if studio == dir { return packs.clone(); }
+    }
+    dir.join("resource_packs")
+}
+
 pub fn folder() -> Result<PathBuf> {
-    Ok(studio_dir()?.join("resource_packs"))
+    Ok(pack_directory_for(&studio_dir()?))
+}
+
+#[test]
+fn setup_pack_choice_is_isolated_to_the_installed_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let install = tmp.path().join("Studio");
+    let packs = tmp.path().join("Shared packs");
+    let file = tmp.path().join("installation.json");
+    for choice in [packs.clone(), PathBuf::from("relative"), packs.join("../other")] {
+        let json = serde_json::json!({"studio":install, "packs":choice});
+        fs::write(&file, json.to_string()).unwrap();
+        assert_eq!(custom_folder(&install, &file), (choice == packs).then(|| packs.clone()));
+        assert_eq!(custom_folder(tmp.path(), &file), None);
+    }
 }
 // The two distributed add-ons have readable names. Pin each to its full
 // index digest. Locally built packs carry the digest in the filename.

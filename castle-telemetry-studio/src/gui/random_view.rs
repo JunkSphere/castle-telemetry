@@ -109,13 +109,13 @@ impl App {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(prev.is_some(), egui::Button::new("Previous roll"))
+                    .add_enabled(prev.is_some(), egui::Button::new(crate::gui::i18n::tr("Previous roll")))
                     .clicked()
                 {
                     seek = prev;
                 }
                 if ui
-                    .add_enabled(next.is_some(), egui::Button::new("Next roll"))
+                    .add_enabled(next.is_some(), egui::Button::new(crate::gui::i18n::tr("Next roll")))
                     .clicked()
                 {
                     seek = next;
@@ -127,7 +127,7 @@ impl App {
                 ));
             });
             ui.horizontal(|ui| {
-                let copy = ui.add_enabled(d.state.is_some(), egui::Button::new("Copy state").small());
+                let copy = ui.add_enabled(d.state.is_some(), egui::Button::new(crate::gui::i18n::tr("Copy state")).small());
                 if let Some(v) = &d.state {
                     if copy.clicked() {
                         ui.ctx().copy_text(v.to_string());
@@ -139,7 +139,7 @@ impl App {
                         d.state_phase
                     ));
                 } else {
-                    ui.weak("State unavailable at this boundary. Recorded calls are still listed.");
+                    ui.weak(crate::gui::i18n::tr("State unavailable at this boundary. Recorded calls are still listed."));
                 }
             });
         });
@@ -149,17 +149,17 @@ impl App {
                 info.verified_draws, info.verified_checkpoints, info.verified_ticks
             ));
             if !info.rng_clean {
-                ui.colored_label(Color32::GOLD, "See Session for coverage and warnings");
+                ui.colored_label(Color32::GOLD, crate::gui::i18n::tr("See Session for coverage and warnings"));
             }
         });
-        ui.weak("The game uses a Mersenne Twister (MT19937). Analysis → RNG coherence checks the entire sequence.");
-        ui.collapsing("How to read RNG",|ui|{
-            ui.label("Castle Crashers uses MT19937. The seed is the first of 624 words. Each subsequent word is the previous word multiplied by 69,069, keeping the lowest 32 bits. The generator twists the state at the boundary and tempers each output.");
-            ui.label("Calls show what ActionScript asked for and what the game returned. Next roll jumps to the next tick in this context with a recorded random(n) call.");
-            ui.label("One call can consume zero, one or several native outputs. Draws includes those same outputs and draws from other code. Do not add these counters together. Click a call to inspect the related draws.");
-            ui.label("Converted n is the integer captured after supported conversions. Effective bound is the bound used after zero handling. The displayed result comes from the game.");
-            ui.label("The MT index identifies the next position in the 624-word generator state. At the boundary the generator refreshes its words. A reseed can change the sequence. Studio checks saved states against recorded draws. The stream is shared, so another context may also advance it.");
-            ui.label("Parent means the nearest recorded ActionScript call. A missing parent or an unscoped event cannot be assigned to a particular actor. The number at the left is the RNG stream sequence, separate from gameplay sequence numbers.");
+        ui.weak(crate::gui::i18n::tr("The game uses a Mersenne Twister (MT19937). Analysis → RNG coherence checks the entire sequence."));
+        ui.collapsing(crate::gui::i18n::tr("How to read RNG"),|ui|{
+            ui.label(crate::gui::i18n::tr("Castle Crashers uses MT19937. The seed is the first of 624 words. Each subsequent word is the previous word multiplied by 69,069, keeping the lowest 32 bits. The generator twists the state at the boundary and tempers each output."));
+            ui.label(crate::gui::i18n::tr("Calls show what ActionScript asked for and what the game returned. Next roll jumps to the next tick in this context with a recorded random(n) call."));
+            ui.label(crate::gui::i18n::tr("One call can consume zero, one or several native outputs. Draws includes those same outputs and draws from other code. Do not add these counters together. Click a call to inspect the related draws."));
+            ui.label(crate::gui::i18n::tr("Converted n is the integer captured after supported conversions. Effective bound is the bound used after zero handling. The displayed result comes from the game."));
+            ui.label(crate::gui::i18n::tr("The MT index identifies the next position in the 624-word generator state. At the boundary the generator refreshes its words. A reseed can change the sequence. Studio checks saved states against recorded draws. The stream is shared, so another context may also advance it."));
+            ui.label(crate::gui::i18n::tr("Parent means the nearest recorded ActionScript call. A missing parent or an unscoped event cannot be assigned to a particular actor. The number at the left is the RNG stream sequence, separate from gameplay sequence numbers."));
         });
         ui.horizontal_wrapped(|ui| {
             for (i, name) in ["Calls", "Draws", "Seeds & boundaries", "All"]
@@ -168,8 +168,8 @@ impl App {
             {
                 ui.selectable_value(&mut p.mode, i as u8, *name);
             }
-            ui.checkbox(&mut p.raw, "Raw records");
-            if ui.small_button("Copy tick").clicked() {
+            ui.checkbox(&mut p.raw, crate::gui::i18n::tr("Raw records"));
+            if ui.small_button(crate::gui::i18n::tr("Copy tick")).clicked() {
                 ui.ctx().copy_text(
                     d.rng
                         .iter()
@@ -209,7 +209,7 @@ impl App {
             .position(|(v, _)| v["seq"].as_u64() == selected)
             .unwrap_or_default();
         if rows.is_empty() {
-            ui.weak("No matching entries on this tick. Try Draws, All or Next roll.");
+            ui.weak(crate::gui::i18n::tr("No matching entries on this tick. Try Draws, All or Next roll."));
         }
         const LIST: &str = "roll_rows";
         let moved = list_focus::moved(ui.ctx(), LIST, Some(current), rows.len());
@@ -245,12 +245,12 @@ impl App {
                 ui.strong(name);
                 let z=&v["decoded"];
                 let flags=v["flags"].as_u64().unwrap_or_default();
-                if flags&(2|4|128|256)!=0{ui.colored_label(Color32::GOLD,"Read fault, overlapping activity or incomplete evidence. Inspect flags before attributing this roll.");}
+                if flags&(2|4|128|256)!=0{ui.colored_label(Color32::GOLD,crate::gui::i18n::tr("Read fault, overlapping activity or incomplete evidence. Inspect flags before attributing this roll."));}
                 if z["mt_index_before"].is_number(){ui.monospace(format!("MT index  {} → {}     ·     Native calls  {} → {}",z["mt_index_before"],z["mt_index_after"],number(&z["native_calls_before"]),number(&z["native_calls_after"])));}
                 if v["event"]=="rng_random_n"{ui.label(format!("Converted n   {}      Effective bound   {}",number(&z["converted_n"]),number(&z["effective_bound"])));}
                 if let Some(call)=parent(v,d){
                     if ui.link(format!("View {}   ·   ActionScript call #{}",call["name"].as_str().unwrap_or("parent"),call["call_id"])).clicked(){goto=call["call_id"].as_u64();}
-                }else{ui.weak("No enclosing ActionScript call recorded here.");}
+                }else{ui.weak(crate::gui::i18n::tr("No enclosing ActionScript call recorded here."));}
                 if v["call_id"].as_u64().is_some_and(|c|c!=0){
                     for item in &d.rng{
                         if item["call_id"]==v["call_id"]&&item["seq"]!=v["seq"]&&matches!(item["event"].as_str(),Some("rng_draw"|"rng_random_n"))&&ui.link(describe(item,d)).clicked(){
@@ -262,7 +262,7 @@ impl App {
                 }
                 if p.raw{render_record(ui,v,&self.settings.hidden);}
             }
-            if let Some(s)=&d.state{ui.collapsing("Full state words",|ui|{
+            if let Some(s)=&d.state{ui.collapsing(crate::gui::i18n::tr("Full state words"),|ui|{
                 if let Some(filtered)=session::filter(s,"rng_state",&self.settings.hidden){ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());}
             });}
         });

@@ -69,7 +69,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     ui.push_id(key, |ui| {
         ui.horizontal_wrapped(|ui| {
             reset = ui
-                .add_enabled(value != default, egui::Button::new("Default").small())
+                .add_enabled(value != default, egui::Button::new(crate::gui::i18n::tr("Default")).small())
                 .on_hover_text(format!(
                     "Restore {key}={default} in this draft. Other rules stay unchanged."
                 ))
@@ -162,7 +162,7 @@ impl Editor {
                     .desired_width(255.)
                     .hint_text("Search all rules, INI keys or descriptions"),
             );
-            if ui.button("Clear").clicked() {
+            if ui.button(crate::gui::i18n::tr("Clear")).clicked() {
                 self.search.clear();
             }
             ui.weak(format!("{} rules", FIELDS.len()));
@@ -205,7 +205,7 @@ impl Editor {
                     .desired_width(195.)
                     .hint_text("Find an actor property"),
             );
-            if ui.button("Clear").clicked() {
+            if ui.button(crate::gui::i18n::tr("Clear")).clicked() {
                 self.property_search.clear();
             }
             if info.is_some() {
@@ -260,7 +260,7 @@ impl Editor {
                             }
                             ui.monospace(name);
                             if observed.is_some_and(|set| set.contains(name)) {
-                                ui.small("Recorded");
+                                ui.small(crate::gui::i18n::tr("Recorded"));
                             }
                         });
                     }

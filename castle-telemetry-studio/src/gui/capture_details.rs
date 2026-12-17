@@ -78,14 +78,14 @@ impl App {
         }
         let (label, explanation, expected) = reason(end_for(t, self.detail.as_ref()), map);
         if t.flags() == 2 && expected {
-            ui.weak(label).on_hover_text(explanation);
+            ui.weak(i18n::tr(label)).on_hover_text(i18n::tr(explanation));
         } else {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 if t.flags() == 2 {
-                    label
+                    i18n::tr(label)
                 } else {
-                    "Capture flags"
+                    i18n::tr("Capture flags")
                 },
             );
         }
@@ -133,7 +133,7 @@ impl App {
                 if t.flags()&bit==0 {continue}
                 unknown &= !bit;
                 let text=if bit==2 {reason(end,map).1}else{desc};
-                ui.horizontal_top(|ui|{ui.monospace(format!("0x{bit:X}"));ui.label(text);});
+                ui.horizontal_top(|ui|{ui.monospace(format!("0x{bit:X}"));ui.label(i18n::tr(text));});
             }
             if unknown!=0 {ui.label(format!("Unrecognised capture flags  0x{unknown:X}"));}
             if t.flags()==0 {ui.label("No capture flags on this tick.");}
@@ -145,14 +145,14 @@ impl App {
                     egui::Grid::new("capture_detail_table").spacing([18.,6.]).show(ui,|ui|{
                         for (key,label) in [("scene_status","Scene status"),("location","Location"),("world","World address"),("players","Player slots sampled"),("enemies","Enemy slots sampled"),("missing_slots","Missing slots"),("skipped_calls","Skipped calls"),("writes","Recorded writes"),("write_flags","Write flags")] {
                             if let Some(value)=v.get(key) {
-                                ui.label(label);
+                                ui.label(i18n::tr(label));
                                 ui.monospace(match value {Value::String(s)=>s.clone(),Value::Null=>"Unavailable".into(),_=>value.to_string()});
                                 ui.end_row();
                             }
                         }
                         for (key,label,bit) in [("display_tree","Level or map data",1024),("screen_tree","Screen and HUD data",2048)] {
-                            ui.label(label);
-                            ui.label(if t.flags()&bit!=0 {"Incomplete"} else if d.records.iter().any(|v|v["event"]==key) {"Present"} else {"No sample"});
+                            ui.label(i18n::tr(label));
+                            ui.label(i18n::tr(if t.flags()&bit!=0 {"Incomplete"} else if d.records.iter().any(|v|v["event"]==key) {"Present"} else {"No sample"}));
                             ui.end_row();
                         }
                     });
@@ -161,7 +161,7 @@ impl App {
             }
             ui.separator();
             ui.weak("Capture flags describe what the recorder could read. Dropped frames count ticks skipped by Studio during playback.");
-            if ui.button("Close").clicked(){self.capture_open=false;}
+            if ui.button(crate::gui::i18n::tr("Close")).clicked(){self.capture_open=false;}
         });
         self.capture_open &= open;
     }

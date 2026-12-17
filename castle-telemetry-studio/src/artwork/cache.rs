@@ -21,6 +21,11 @@ use std::{
 const BUDGET: u64 = 512 << 20;
 const MAX_AGE: Duration = Duration::from_secs(30 * 86400);
 const HEADER_LIMIT: u64 = 256 << 10;
+
+/// Setup uses the same local-drive and redirect checks as the cache picker.
+pub fn check_local_folder(path: &Path, create: bool) -> Result<bool> {
+    location::directory(path, create)
+}
 const PREFIX: &str = "studio-art-";
 const EXT: &str = ".ctcache";
 

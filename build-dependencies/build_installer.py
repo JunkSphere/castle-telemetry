@@ -1,0 +1,246 @@
+"""Build a single Windows setup executable from the checked portable payload.
+
+Run on Windows with Python 3.11+ and Inno Setup 6, e.g.
+    python build-dependencies/build_installer.py 0.9.0 releases/0.9.0
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+
+from update_index import LOADER_SHA256, OPTIONAL, verify_optional
+
+ROOT = Path(__file__).resolve().parents[1]
+ZIP = "castle-telemetry-windows.zip"
+SETUP = "castle-telemetry-setup.exe"
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage(version, assets, payload):
+    """Accept only this release's exact files. The loader is deliberately outside the update index."""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Expected a stable release version")
+    archive = assets / ZIP
+    index = assets / "castle-telemetry-installed.json"
+    if not index.exists():
+        # Local builds retain the original name until the ZIP range test has run.
+        index = assets / "castle-telemetry-update.json"
+    release = json.loads(index.read_text(encoding="utf-8"))
+    if (release["schema"] != 1 or release["version"] != version
+            or release["zip_size"] != archive.stat().st_size
+            or release["zip_sha256"] != sha256(archive)):
+        raise ValueError("The ZIP, version and update index do not match")
+    pins = json.loads((ROOT / "build-dependencies/packs.json").read_text(encoding="utf-8"))
+    if not pins or any(not re.fullmatch(r"castle-[A-Za-z0-9_.-]+\.cctpack", p)
+                       or ".." in p for p in pins):
+        raise ValueError("Invalid release pack pins")
+    required = {
+        f"castle-telemetry-studio-v{version}.exe": "studio",
+        f"plugins/castle-telemetry-v{version}.dll": "dll",
+        f"plugins/castle-telemetry-art-v{version}.exe": "helper",
+        "NOTICES.txt": "notices",
+        **{"resource_packs/" + p: "pack" for p in pins},
+    }
+    items = {item["name"]: item for item in release["files"]}
+    if len(items) != len(required) or len(release["files"]) != len(items):
+        raise ValueError("Wrong number of indexed binaries, notices or packs")
+    with zipfile.ZipFile(archive) as z:
+        expected = set(required) | OPTIONAL
+        if len(z.infolist()) != len(expected) or set(z.namelist()) != expected:
+            raise ValueError("Unexpected or missing Windows ZIP member")
+        for entry in z.infolist():
+            name = entry.filename
+            dst = payload / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if name in OPTIONAL:
+                verify_optional(z, entry)
+            else:
+                item = items[dst.name]
+                if item["kind"] != required[name] or entry.file_size != item["size"]:
+                    raise ValueError(f"Bad entry in release index: {name}")
+                if item["kind"] == "pack" and item["sha256"] != pins[dst.name]:
+                    raise ValueError(f"Unexpected resource pack: {name}")
+            with z.open(entry) as src, dst.open("xb") as out:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+            if name not in OPTIONAL and sha256(dst) != item["sha256"]:
+                raise ValueError(f"Damaged payload: {name}")
+    if sha256(payload / "cc-plugins/dinput8.dll") != LOADER_SHA256:
+        raise ValueError("Wrong loader after extraction")
+    shutil.copyfile(ROOT / "castle-telemetry/castle-telemetry.ini", payload / "castle-telemetry.ini")
+
+
+def language_file(payload):
+    # This translation from Inno Setup is not yet in all Windows compiler bundles.
+    source = "https://raw.githubusercontent.com/jrsoftware/issrc/dc47b555e51186bc4652ca88bbba6dfc04435b43/Files/Languages/ChineseSimplified.isl"
+    with urllib.request.urlopen(source, timeout=60) as response:
+        data = response.read(128 * 1024)
+    if hashlib.sha256(data).hexdigest() != "e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d":
+        raise ValueError("Unexpected Inno Setup translation")
+    (payload / "ChineseSimplified.isl").write_bytes(data)
+
+
+def previous_plugins(version, output, history=None):
+    """Only retire exact recorder/helper pairs published by this project.
+
+    Local builds have the reviewed pins. Release CI additionally supplies
+    public GitHub release metadata, including later 0.8 and installed versions.
+    """
+    def number(text):
+        return tuple(map(int, text.split(".")))
+
+    checked = (ROOT / "installer/legacy-plugins.txt").read_text(encoding="ascii")
+    lines = checked.splitlines()
+    for release in history or []:
+        tag = release["tag_name"]
+        if release["draft"] or release["prerelease"] or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+            continue
+        v = tag[1:]
+        if not (0, 8, 1) < number(v) < number(version):
+            continue
+        index = "castle-telemetry-installed.json" if number(v) >= (0, 9, 0) else "castle-telemetry-update.json"
+        assets = {a["name"]: a for a in release["assets"]}
+        meta = assets[index]
+        if not 0 < meta["size"] <= 1024 * 1024:
+            raise ValueError(f"Invalid release index size for {tag}")
+        url = f"https://github.com/JunkSphere/castle-telemetry/releases/download/{tag}/{index}"
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read(meta["size"] + 1)
+        if len(data) != meta["size"] or "sha256:" + hashlib.sha256(data).hexdigest() != meta["digest"]:
+            raise ValueError(f"Incorrect release index digest for {tag}")
+        doc = json.loads(data)
+        if (doc["version"] != v or doc["schema"] != 1
+                or doc["zip_size"] != assets[ZIP]["size"]
+                or "sha256:" + doc["zip_sha256"] != assets[ZIP]["digest"]):
+            raise ValueError(f"Release index and ZIP disagree for {tag}")
+        for kind, name in (("dll", f"castle-telemetry-v{v}.dll"), ("helper", f"castle-telemetry-art-v{v}.exe")):
+            matches = [f for f in doc["files"] if f["kind"] == kind]
+            if (len(matches) != 1 or matches[0]["name"] != name
+                    or not re.fullmatch("[a-f0-9]{64}", matches[0]["sha256"])):
+                raise ValueError(f"Missing or invalid {name} in published index")
+            lines.append(name + " " + matches[0]["sha256"])
+    output.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
+
+
+def compiler():
+    for key in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        if folder := os.environ.get(key):
+            candidate = Path(folder) / "Inno Setup 6/ISCC.exe"
+            if candidate.is_file():
+                return str(candidate)
+    if tool := shutil.which("ISCC.exe"):
+        return tool
+    raise FileNotFoundError("Install Inno Setup 6 or add ISCC.exe to PATH")
+
+
+def smoke_test(version, exe, payload):
+    """Exercise the real executable on a disposable Windows runner, including per-user state."""
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Use --smoke-test only on a disposable GitHub-hosted Windows runner")
+    folder = payload.parent / "Setup test"
+    app = folder / "Studio"
+    game = folder / "CastleCrashers"
+    packs = folder / "Custom packs"
+    logs = folder / "Player recordings"
+    cache = folder / "Art cache"
+    plugins = game / "plugins"
+    plugins.mkdir(parents=True)
+    (game / "castle.exe").write_bytes(b"Game placeholder")
+    quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+    install = [exe, *quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={game}",
+               f"/CTPacks={packs}", f"/CTRecordings={logs}", f"/CTCache={cache}",
+               r"/TASKS=recorder,recorder\loader"]
+    studio = f"castle-telemetry-studio-v{version}.exe"
+    plugin = f"castle-telemetry-v{version}.dll"
+    helper = f"castle-telemetry-art-v{version}.exe"
+    loader = game / "dinput8.dll"
+    managed = {
+        app / studio: payload / studio,
+        game / "CastleTelemetry" / helper: payload / "plugins" / helper,
+        plugins / plugin: payload / "plugins" / plugin,
+        **{packs / p.name: p for p in (payload / "resource_packs").glob("*.cctpack")},
+    }
+
+    def check_install():
+        for path, expected in managed.items():
+            if not path.is_file() or sha256(path) != sha256(expected):
+                raise ValueError(f"Missing or incorrect installed file: {path.name}")
+        if (plugins / helper).exists():
+            raise ValueError("The artwork helper was left in plugins")
+
+    subprocess.run(install, check=True, timeout=600)
+    check_install()
+    if sha256(loader) != LOADER_SHA256:
+        raise ValueError("Setup did not install the pinned cc-plugins loader")
+
+    # Model a shared loader replaced independently, and files never owned by Setup.
+    keep = [loader, app / "notes.txt", plugins / "other.dll", packs / "custom.cctpack",
+            cache / "user.txt", logs / "gameplay.cctlog"]
+    for path in keep:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"Keep this file")
+    (app / studio).write_bytes(b"Damaged application")
+    (plugins / plugin).unlink()
+    subprocess.run([*install, "/CTRepair"], check=True, timeout=600)
+    check_install()
+    if any(p.read_bytes() != b"Keep this file" for p in keep):
+        raise ValueError("Repair changed a shared or player-owned file")
+    subprocess.run([app / "unins000.exe", *quiet], check=True, timeout=300)
+    if any(p.exists() for p in managed):
+        raise ValueError("Uninstall left managed application files")
+    if any(p.read_bytes() != b"Keep this file" for p in keep):
+        raise ValueError("Uninstall changed a shared or player-owned file")
+    print("Verified installation, loader hash, repair and uninstall in a throwaway game folder")
+
+
+def build(version, assets, test=False):
+    if (assets / SETUP).exists():
+        raise FileExistsError(f"Remove the previous {SETUP} before building")
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        payload = work / "payload"
+        stage(version, assets, payload)
+        language_file(payload)
+        history = None
+        if test and (source := os.environ.get("CT_RELEASE_HISTORY")):
+            pages = json.loads(Path(source).read_text(encoding="utf-8-sig"))
+            history = [release for page in pages for release in page]
+        previous_plugins(version, payload / "legacy-plugins.txt", history)
+        out = work / "out"
+        out.mkdir()
+        subprocess.run([
+            compiler(), f"/DAppVersion={version}", f"/DPayloadDir={payload}",
+            f"/O{out}", f"/F{Path(SETUP).stem}", str(ROOT / "installer/setup.iss"),
+        ], check=True)
+        exe = out / SETUP
+        if set(out.iterdir()) != {exe} or not exe.is_file() or not 0 < exe.stat().st_size < 2**31:
+            raise ValueError("Expected one self-contained installer smaller than 2 GiB")
+        with exe.open("rb") as stream:
+            if stream.read(2) != b"MZ":
+                raise ValueError("Expected a Windows setup executable")
+        if test:
+            smoke_test(version, exe, payload)
+        shutil.move(exe, assets / SETUP)
+    digest = f"{sha256(assets / SETUP)}  {SETUP}\n"
+    (assets / "SETUP_SHA256").write_text(digest, encoding="ascii", newline="\n")
+    print(digest, end="")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version")
+    parser.add_argument("assets", type=Path)
+    parser.add_argument("--smoke-test", action="store_true",
+                        help="Install, repair and uninstall on a disposable GitHub-hosted Windows runner")
+    args = parser.parse_args()
+    build(args.version, args.assets.resolve(), args.smoke_test)

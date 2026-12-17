@@ -118,9 +118,9 @@ impl Settings {
         let default = defaults::settings().label_type_enabled(key);
         let changed = ui.horizontal_wrapped(|ui| {
             let partial = show && self.hidden_label_types.contains_key(key);
-            let mut toggle = ui.add(egui::Checkbox::new(&mut show, caption).indeterminate(partial))
-                .on_hover_text("Applies to every label of this type. Sprites, shadows and health bars are unchanged.");
-            if defaults::compact(ui, show != default || partial, "Restore this label type") {
+            let mut toggle = ui.add(egui::Checkbox::new(&mut show, crate::gui::i18n::tr(caption)).indeterminate(partial))
+                .on_hover_text(crate::gui::i18n::tr("Applies to every label of this type. Sprites, shadows and health bars are unchanged."));
+            if defaults::compact(ui, show != default || partial, crate::gui::i18n::tr("Restore this label type")) {
                 show = default;
                 toggle.mark_changed();
             }
@@ -154,7 +154,7 @@ impl Settings {
         };
         let changed = self.label_checkbox(ui, key, &format!("Show labels for all {name}"), nav);
         if self.gameplay_only {
-            ui.weak("Gameplay only hides all labels.");
+            ui.weak(crate::gui::i18n::tr("Gameplay only hides all labels."));
         }
         changed
     }
@@ -196,36 +196,36 @@ impl Settings {
             (|s| &mut s.screen_shake, d.screen_shake, "Screen shake", "camera rotation", "Apply recorded camera rotation around its stage pivot."),
         ];
         let mut filtered = rows.iter().copied().filter(|(_, _, name, terms, _)| {
-            guide_query.is_empty() || attributes::matches_words(&guide_query, &format!("{name} {terms}"))
+            guide_query.is_empty() || attributes::matches_words(&guide_query, &format!("{name} {terms} {}", crate::gui::i18n::tr(name)))
         }).peekable();
         if groups.is_empty() && filtered.peek().is_none() { return false; }
         let mut changed = false;
-        let mut header = egui::CollapsingHeader::new(egui::RichText::new("Guides").strong())
+        let mut header = egui::CollapsingHeader::new(egui::RichText::new(crate::gui::i18n::tr("Guides")).strong())
             .id_salt(("display-guides", !query.is_empty())).default_open(true);
         if !query.is_empty() { header = header.open(Some(true)); }
         header.show(ui, |ui| {
             for (value, default, name, _, hint) in filtered {
-                let r = defaults::compact_checkbox(ui, value(self), default, name).on_hover_text(hint);
+                let r = defaults::compact_checkbox(ui, value(self), default, crate::gui::i18n::tr(name)).on_hover_text(crate::gui::i18n::tr(hint));
                 nav.add(("guide", name), &r);
                 changed |= r.changed();
             }
             if groups.is_empty() { return; }
-            let mut labels = egui::CollapsingHeader::new("Entity labels")
+            let mut labels = egui::CollapsingHeader::new(crate::gui::i18n::tr("Entity labels"))
                 .id_salt(("entity-labels", !guide_query.is_empty()));
             if !guide_query.is_empty() { labels = labels.open(Some(true)); }
             labels.show(ui, |ui| {
                 if self.gameplay_only {
-                    ui.weak("Turn off Gameplay only to see entity labels.");
+                    ui.weak(crate::gui::i18n::tr("Turn off Gameplay only to see entity labels."));
                 } else {
-                    ui.weak("These controls change text only. Expand a category to choose recorded types.")
+                    ui.weak(crate::gui::i18n::tr("These controls change text only. Expand a category to choose recorded types."))
                         .on_hover_text(type_filters::COUNT_HELP);
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Enable all").clicked() {
+                    if ui.small_button(crate::gui::i18n::tr("Enable all")).clicked() {
                         self.show_all_labels();
                         changed = true;
                     }
-                    if ui.small_button("Disable all").clicked() {
+                    if ui.small_button(crate::gui::i18n::tr("Disable all")).clicked() {
                         self.hide_labels = true;
                         changed = true;
                     }

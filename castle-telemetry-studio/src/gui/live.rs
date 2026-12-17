@@ -26,11 +26,11 @@ impl App {
             .resizable(true)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.heading("Live values");
-                    if ui.small_button("Auto").clicked() {
+                    ui.heading(crate::gui::i18n::tr("Live values"));
+                    if ui.small_button(crate::gui::i18n::tr("Auto")).clicked() {
                         self.live.mode = None
                     }
-                    if ui.small_button("Hide").clicked() {
+                    if ui.small_button(crate::gui::i18n::tr("Hide")).clicked() {
                         self.live.mode = Some(false)
                     }
                 });
@@ -38,8 +38,8 @@ impl App {
                 // Decide the row from the available space, never the current tick.
                 let tick = format!("Tick {}", d.tick);
                 let same_row = ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.live.compare, false, "Focus");
-                    ui.selectable_value(&mut self.live.compare, true, "Compare");
+                    ui.selectable_value(&mut self.live.compare, false, crate::gui::i18n::tr("Focus"));
+                    ui.selectable_value(&mut self.live.compare, true, crate::gui::i18n::tr("Compare"));
                     let width = ui.painter().layout_no_wrap(
                         "Tick 88888888888888888888".into(),
                         egui::TextStyle::Body.resolve(ui.style()),
@@ -90,11 +90,11 @@ impl App {
                             }
                         });
                     let default = defaults::settings().by_slot;
-                    let toggle = ui.checkbox(&mut self.settings.by_slot, "By slot");
+                    let toggle = ui.checkbox(&mut self.settings.by_slot, crate::gui::i18n::tr("By slot"));
                     let reset = defaults::compact(
                         ui,
                         self.settings.by_slot != default,
-                        "Restore follow mode",
+                        crate::gui::i18n::tr("Restore follow mode"),
                     );
                     if reset {
                         self.settings.by_slot = default;
@@ -116,10 +116,10 @@ impl App {
                     current.into_iter().collect()
                 };
                 if columns.is_empty() {
-                    ui.weak("No sample on this tick. Select another actor or follow the slot.");
+                    ui.weak(crate::gui::i18n::tr("No sample on this tick. Select another actor or follow the slot."));
                 }
                 if self.settings.attributes.is_empty() {
-                    ui.weak("Choose fields in Display or Inspect.");
+                    ui.weak(crate::gui::i18n::tr("Choose fields in Display or Inspect."));
                 }
                 egui::ScrollArea::both()
                     .id_salt("live-table")
@@ -141,7 +141,7 @@ impl App {
                             .striped(true)
                             .spacing([13., 6.])
                             .show(ui, |ui| {
-                                ui.weak("Attribute");
+                                ui.weak(crate::gui::i18n::tr("Attribute"));
                                 for a in &columns {
                                     let selected = current.is_some_and(|c| c.id == a.id);
                                     let header = ui.add(
