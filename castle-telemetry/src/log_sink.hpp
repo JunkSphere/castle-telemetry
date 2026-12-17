@@ -10,9 +10,9 @@ namespace ct {
 class LogSink {
     FILE* file_=nullptr;
     void* compressor_=nullptr;
-    std::vector<unsigned char> pending_[2],compressed_;
+    std::vector<unsigned char> pending_[2],compressed_,predicted_,candidate_;
     uint64_t sequence_=0,written_=0;
-    bool failed_=false;
+    bool failed_=false,demo_=false;
     bool frame(unsigned stream);
 public:
     static constexpr uint32_t FrameLimit=1024*1024;
@@ -21,7 +21,7 @@ public:
     LogSink& operator=(const LogSink&)=delete;
     ~LogSink();
     // Takes ownership of file, even when initialization fails.
-    bool open(FILE* file);
+    bool open(FILE* file,bool demo=false);
     bool append(unsigned stream,const void* data,size_t size);
     bool flush();
     bool close();

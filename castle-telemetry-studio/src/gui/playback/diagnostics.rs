@@ -49,7 +49,7 @@ impl Timing {
         ui.label(format!("{} during fast playback or held arrows", self.accelerated));
         ui.label(format!("{} with less than 10 ms until the next recorded tick at 1× or slower", self.short));
         ui.label(format!("{} still loading when Studio tried to display them", self.pending));
-        ui.weak("These counts can overlap. Other skips can happen between screen refreshes.");
+        ui.weak(crate::gui::i18n::tr("These counts can overlap. Other skips can happen between screen refreshes."));
     }
 }
 

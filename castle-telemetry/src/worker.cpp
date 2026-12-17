@@ -63,6 +63,7 @@ void read_config(const wchar_t* ini) {
     config.name_batch=option(ini,L"name_batch",256,16,4096);
     config.call_budget=option(ini,L"call_budget",128,1,4096);
     config.snapshot_budget_us=option(ini,L"snapshot_budget_us",2000,100,10000);
+    config.demo=option(ini,L"demo",0,0,1)!=0;
     config.intra_tick=option(ini,L"intra_tick",1,0,1)!=0;
     config.role_evidence=option(ini,L"role_evidence",1,0,1)!=0;
     config.combat=option(ini,L"combat",1,0,1)!=0;
@@ -83,6 +84,7 @@ void read_config(const wchar_t* ini) {
     config.placement_budget_us=option(ini,L"placement_budget_us",0,0,UINT32_MAX);
     config.world_budget_us=option(ini,L"world_budget_us",0,0,UINT32_MAX);
     config.attributes.stat_arrays=option(ini,L"stat_arrays",1,0,1)!=0;
+    config.attributes.resistances=option(ini,L"resistances",0,0,1)!=0;
     config.attributes.enabled=option(ini,L"all_attributes",1,0,1)!=0;
     config.attributes.depth=option(ini,L"attribute_depth",0,0,4);
     config.attributes.children=option(ini,L"attribute_children",0,0,1)!=0;
@@ -260,7 +262,7 @@ static std::string encode(const Event& e,uint64_t seq) {
         if(e.display.valid)r+=",\"display_depth\":"+std::to_string(e.display.depth)+",\"display_visible\":"+(e.display.visible?"true":"false");
         if(e.measured)r+=",\"display_number\":"+std::to_string(e.shown)+",\"display_critical\":"+(e.critical?"true":"false");
         if((e.flags&EffectBits)&&e.name[0])r+=",\"fx_label\":"+quoted(e.name);
-        if(config.attributes.enabled&&!(e.flags&EffectBits))r+=",\"attrs\":"+attributes().finish(e.context,e.tick,e.uid,uint32_t(e.aux),uint32_t(e.parent_call));
+        if(config.attributes.collect()&&!(e.flags&EffectBits))r+=",\"attrs\":"+attributes().finish(e.context,e.tick,e.uid,uint32_t(e.aux),uint32_t(e.parent_call));
         break;
     case Kind::Appearance:
     case Kind::InputMapping:
@@ -558,7 +560,7 @@ DWORD WINAPI worker(void*) {
     FILE* disk=new_recording(logpath.c_str());if(!disk){OutputDebugStringW(L"CastleTelemetry: cannot create a new log\n");return 3;}
     // Only the writer formats/compresses data. Hooks retain their bounded rings.
     static char disk_buffer[1<<20];setvbuf(disk,disk_buffer,_IOFBF,sizeof(disk_buffer));
-    LogSink sink;if(!sink.open(disk)){OutputDebugStringW(L"CastleTelemetry: cannot initialize compressed log\n");return 3;}
+    LogSink sink;if(!sink.open(disk,config.demo)){OutputDebugStringW(L"CastleTelemetry: cannot initialize compressed log\n");return 3;}
     LogSink* f=&sink;StartupSink startup(f);
     Artwork artwork(exe_path.substr(0,exe_slash+1));
     std::string header="{\"event\":\"session\",\"schema\":1,\"build\":\"analysis-1\",\"role_evidence\":"+(std::string(config.role_evidence?"true":"false"))+",\"combat\":"+(config.combat?"true":"false")+",\"scenery\":"+(config.scenery?"true":"false")+",\"shutdown_mode\":\"normal_process_exit\",\"exit_wait_ms\":"+num(kExitWaitMs)+",\"entry_mode\":"+quoted(startup_origin)+",\"diagnostic_only\":"+(config.diagnostic_only?"true":"false")+",\"tick_basis\":\"native_root_advance_in_node_update\",\"scene_detection\":\"script_path_loader_and_function\",\"rng_enabled\":"+(config.rng_enabled?"true":"false")+",\"rng_format\":\"CCTRNG01\",\"container\":\"CCTLOG01\",\"compression\":\"zstd-2\",\"rng_stream\":2,\"qpc_frequency\":"+num(qpc_frequency)+",\"pid\":"+num(GetCurrentProcessId())+",\"expected_exe_sha256\":"+quoted(kExeHash)+",\"properties\":[";
@@ -568,6 +570,8 @@ DWORD WINAPI worker(void*) {
     header+=",\"player_names\":"+std::string(config.player_names?"true":"false");
     header+=",\"paranoid\":"+std::string(config.paranoid?"true":"false")+",\"screens\":"+(config.screens?"true":"false")+",\"hitboxes\":"+(config.hitboxes?"true":"false")+",\"flush_ms\":"+num(config.flush_ms);
     header+=",\"intra_tick\":"+std::string(config.intra_tick?"true":"false");
+    header+=",\"demo\":"+std::string(config.demo?"true":"false");
+    header+=",\"resistances\":"+std::string(config.attributes.resistances?"true":"false");
     header+=",\"enemy_parts\":"+std::string(config.motion&&config.enemy_parts?"true":"false");
     header+=",\"unnamed_frames\":"+std::string(config.motion&&config.unnamed_frames?"true":"false");
     header+=",\"stat_arrays\":"+std::string(config.attributes.stat_arrays?"true":"false");

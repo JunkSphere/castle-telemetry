@@ -117,7 +117,7 @@ pub(super) fn combat_totals(
     let t = totals(reports, zero, crit);
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("All players  ·  {} s", display(t.seconds)));
-        if !t.columns.is_empty() && ui.button("Copy totals").clicked() {
+        if !t.columns.is_empty() && ui.button(crate::gui::i18n::tr("Copy totals")).clicked() {
             let mut headers = vec!["Sessions", "With player samples", "Seconds", "Incomplete samples"];
             let mut values = vec![reports.len().to_string(), t.sessions.to_string(), display(t.seconds), t.gaps.to_string()];
             if crit {
@@ -135,7 +135,7 @@ pub(super) fn combat_totals(
         }
     });
     if t.sessions == 0 {
-        ui.label("No usable player readings in these sessions.");
+        ui.label(crate::gui::i18n::tr("No usable player readings in these sessions."));
         return;
     }
     egui::ScrollArea::horizontal().id_salt("all-combat-totals").show(ui, |ui| {
@@ -153,7 +153,7 @@ pub(super) fn combat_totals(
             t.verified_sessions, reports.len()
         ));
     } else if !zero {
-        ui.weak("DPS uses all players’ HP removed and counts each session’s duration once. A dash means the measurement is unavailable.");
+        ui.weak(crate::gui::i18n::tr("DPS uses all players’ HP removed and counts each session’s duration once. A dash means the measurement is unavailable."));
     }
     if t.columns.iter().any(|(_, text)| text.ends_with('*')) {
         ui.weak("* Measured subtotal. Some player readings or hit measurements are unavailable.");

@@ -4,9 +4,37 @@ mod document;
 mod rules;
 mod schema;
 
-use super::{egui, session::Info};
-use config::{DEFAULTS, Draft, NAME, TEMPLATE};
+use super::{egui, i18n::tr, session::Info};
+use config::{DEFAULTS, Draft, NAME, Preset, TEMPLATE};
 use std::path::{Path, PathBuf};
+
+#[cfg(any(windows, test))]
+pub(super) fn install_demo(path: &Path) -> anyhow::Result<()> {
+    // Fresh Setup has just installed this version's INI. A different file
+    // means something else changed it. Leave it untouched, as in the editor.
+    let mut d = Draft::new(Some(path.to_owned()))?;
+    anyhow::ensure!(
+        d.exists() && d.preview()?.replace("\r\n", "\n") == TEMPLATE.replace("\r\n", "\n"),
+        "Expected the freshly installed recorder INI."
+    );
+    d.apply(Preset::Demo);
+    d.save(path)
+}
+
+impl Preset {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Verification => tr("Verification"),
+            Self::Demo => tr("Demo"),
+        }
+    }
+    fn description(self) -> &'static str {
+        match self {
+            Self::Verification => tr("Record RNG, direct actor attributes and changes within each tick for analysis."),
+            Self::Demo => tr("Smaller recordings for playback. Keep combat and selected fields. Skip RNG and changes within each tick."),
+        }
+    }
+}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Tab {
@@ -29,6 +57,7 @@ pub(super) struct Editor {
     note: String,
     problem: String,
     confirm: Option<Change>,
+    proposed: Option<Preset>,
 }
 
 enum Change {
@@ -71,6 +100,7 @@ impl Editor {
         self.draft = None;
         self.tab = Tab::Rules;
         self.confirm = None;
+        self.proposed = None;
         self.request(Change::Load(resume.or_else(|| installed(plugins))));
         if self.draft.is_none() {
             self.draft = Some(Draft::new(None).expect("shipped INI"));
@@ -87,6 +117,7 @@ impl Editor {
     fn apply(&mut self, change: Change) {
         self.problem.clear();
         self.note.clear();
+        self.proposed = None;
         match change {
             Change::Close => {
                 self.open = false;
@@ -111,22 +142,80 @@ impl Editor {
         }
     }
 
+    fn modes(&mut self, ui: &mut egui::Ui) {
+        let current = self.draft.as_ref().unwrap().preset();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr("Recording mode"));
+            for preset in [Preset::Verification, Preset::Demo] {
+                let active = current == Some(preset);
+                if ui.selectable_label(active, preset.title())
+                    .on_hover_text(preset.description()).clicked() && !active
+                {
+                    self.proposed = Some(preset);
+                }
+            }
+            if current.is_none() {
+                ui.weak(tr("Custom"));
+            }
+            if ui.small_button(tr("Edit actor fields")).clicked() {
+                self.tab = Tab::Custom;
+            }
+        });
+        if let Some(mode) = current {
+            ui.small(mode.description());
+        } else {
+            ui.small(tr("Your settings differ from both presets. Select a mode to review the changes."));
+        }
+        ui.separator();
+    }
+
+    fn review_mode(&mut self, ui: &mut egui::Ui, mode: Preset) {
+        ui.heading(mode.title());
+        ui.label(mode.description());
+        ui.label(tr("These changes replace the listed values in your draft. Edit any rule before saving the INI."));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr("Apply to draft")).clicked() {
+                self.draft.as_mut().unwrap().apply(mode);
+                self.proposed = None;
+                self.tab = Tab::Rules;
+                self.group = 0;
+                self.search.clear();
+                self.problem.clear();
+                self.note.clear();
+            }
+            if ui.button(tr("Keep editing")).clicked() {
+                self.proposed = None;
+            }
+        });
+        ui.separator();
+        ui.strong(tr("INI key    Draft  →  Preset"));
+        egui::ScrollArea::vertical().id_salt("mode_changes").show(ui, |ui| {
+            let draft = &self.draft.as_ref().unwrap().values;
+            for (key, next) in mode.values() {
+                let current = &draft[key];
+                if current != next {
+                    ui.monospace(format!("{key}    {current}  →  {next}"));
+                }
+            }
+        });
+    }
+
     fn files(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("New INI").on_hover_text("Start a new file with the plugin defaults.").clicked(){
+            if ui.button(crate::gui::i18n::tr("New INI")).on_hover_text(crate::gui::i18n::tr("Start a new file with the plugin defaults.")).clicked(){
                 self.request(Change::Load(None));
             }
-            if ui.button("Open INI…").clicked()
-                && let Some(path)=rfd::FileDialog::new().add_filter("Recorder settings",&["ini"]).pick_file(){
+            if ui.button(crate::gui::i18n::tr("Open INI…")).clicked()
+                && let Some(path)=rfd::FileDialog::new().add_filter(crate::gui::i18n::tr("Recorder settings"),&["ini"]).pick_file(){
                 self.request(Change::Load(Some(path)));
             }
-            if ui.button("Choose game folder…").on_hover_text("Open the installed INI, or prepare one beside the game plugins.").clicked()
+            if ui.button(crate::gui::i18n::tr("Choose game folder…")).on_hover_text(crate::gui::i18n::tr("Open the installed INI, or prepare one beside the game plugins.")).clicked()
                 && let Some(p)=rfd::FileDialog::new().set_title(crate::gui::i18n::tr("Choose CastleCrashers or its plugins folder")).pick_folder(){
                 if let Some(path)=game_ini(&p) {
                     self.request(Change::Load(Some(path)));
                 }else{self.problem="Choose the CastleCrashers folder containing castle.exe and plugins, or its plugins folder.".into();}
             }
-            if let Some(d)=&self.draft && let Some(path)=d.path.clone() && ui.button("Reload").clicked() {
+            if let Some(d)=&self.draft && let Some(path)=d.path.clone() && ui.button(crate::gui::i18n::tr("Reload")).clicked() {
                 self.request(Change::Load(Some(path)));
             }
         });
@@ -135,7 +224,7 @@ impl Editor {
                 let prefix = if d.exists() { "Editing" } else { "New file" };
                 ui.small(format!("{prefix}   {}", p.display()));
             } else {
-                ui.small("New file   ·   Choose your game folder to edit its INI, or use Save as to create a copy.");
+                ui.small(crate::gui::i18n::tr("New file   ·   Choose your game folder to edit its INI, or use Save as to create a copy."));
             }
         }
         ui.separator();
@@ -145,8 +234,8 @@ impl Editor {
         let d = self.draft.as_mut().unwrap();
         let path = if as_copy || d.path.is_none() {
             let mut dialog = rfd::FileDialog::new()
-                .set_title("Save recorder settings")
-                .add_filter("Recorder settings", &["ini"])
+                .set_title(crate::gui::i18n::tr("Save recorder settings"))
+                .add_filter(crate::gui::i18n::tr("Recorder settings"), &["ini"])
                 .set_file_name(NAME);
             if let Some(dir) = d.path.as_deref().and_then(Path::parent) {
                 dialog = dialog.set_directory(dir);
@@ -224,7 +313,7 @@ impl Editor {
                             differences.len()
                         ))
                         .show(ui, |ui| {
-                            ui.small("INI key    Default  →  Draft");
+                            ui.small(crate::gui::i18n::tr("INI key    Default  →  Draft"));
                             for line in differences {
                                 ui.monospace(line);
                             }
@@ -248,10 +337,9 @@ impl Editor {
             return;
         }
         let mut open = true;
-        let mut close = false;
         let rect = ctx.content_rect();
-        let size = egui::vec2(738., 610.).min(rect.size() * 0.9);
-        egui::Window::new("Recording settings  ·  castle-telemetry.ini")
+        let size = egui::vec2(738., 678.).min(rect.size() * 0.9);
+        egui::Window::new(crate::gui::i18n::tr("Recording settings  ·  castle-telemetry.ini"))
             .id(egui::Id::unique("recorder_ini"))
             .collapsible(false)
             .open(&mut open)
@@ -261,14 +349,19 @@ impl Editor {
             .resizable(true)
             .show(ctx,|ui|{
                 if self.confirm.is_some(){
-                    ui.strong("Discard the unsaved changes to this INI?");
+                    ui.strong(crate::gui::i18n::tr("Discard the unsaved changes to this INI?"));
                     ui.horizontal(|ui|{
-                        if ui.button("Keep editing").clicked(){self.confirm=None;}
-                        if ui.button("Discard changes").clicked() && let Some(c)=self.confirm.take(){self.apply(c);}
+                        if ui.button(crate::gui::i18n::tr("Keep editing")).clicked(){self.confirm=None;}
+                        if ui.button(crate::gui::i18n::tr("Discard changes")).clicked() && let Some(c)=self.confirm.take(){self.apply(c);}
                     });
                     return;
                 }
+                if let Some(mode) = self.proposed {
+                    self.review_mode(ui, mode);
+                    return;
+                }
                 self.files(ui);
+                self.modes(ui);
                 ui.horizontal_wrapped(|ui|{
                     for (tab,title) in [(Tab::Rules,"Standard rules"),(Tab::Custom,"Custom rules"),(Tab::Preview,"INI preview"),(Tab::DefaultIni,"Default INI")] {
                         if ui.selectable_value(&mut self.tab,tab,title).changed(){self.note.clear();}
@@ -306,27 +399,26 @@ impl Editor {
                 let creating=target && !d.exists();
                 ui.horizontal_wrapped(|ui|{
                     if !locked {
-                        if target && ui.add_enabled(enabled && (dirty||creating),egui::Button::new("Save INI")).clicked(){self.save(false);}
+                        if target && ui.add_enabled(enabled && (dirty||creating),egui::Button::new(crate::gui::i18n::tr("Save INI"))).clicked(){self.save(false);}
                         if ui.add_enabled(enabled,egui::Button::new(crate::gui::i18n::tr("Save as…"))).clicked(){self.save(true);}
-                        if ui.add_enabled(dirty,egui::Button::new("Undo all edits")).clicked(){
+                        if ui.add_enabled(dirty,egui::Button::new(crate::gui::i18n::tr("Undo all edits"))).clicked(){
                             self.draft.as_mut().unwrap().revert();self.note.clear();self.problem.clear();
                         }
                         ui.strong(summary);
-                        if dirty {ui.weak("Unsaved");}
-                    } else if ui.button("Use defaults in draft").on_hover_text("Restore standard values. Keep comments and unknown settings. Review before saving.").clicked(){
-                        self.draft.as_mut().unwrap().reset();self.tab=Tab::Preview;self.note="Standard values restored in the draft. Review before saving.".into();
+                        if dirty {ui.weak(crate::gui::i18n::tr("Unsaved"));}
+                    } else if ui.add_enabled(self.draft.as_ref().unwrap().preset() != Some(Preset::Verification), egui::Button::new(crate::gui::i18n::tr("Use defaults in draft"))).on_hover_text(crate::gui::i18n::tr("Restore standard values. Keep comments and unknown settings. Review before saving.")).clicked(){
+                        self.proposed = Some(Preset::Verification);
                     }
-                    if ui.button(crate::gui::i18n::tr("Close")).clicked(){close=true;}
                 });
                 if !self.problem.is_empty(){
                     ui.colored_label(ui.visuals().error_fg_color,&self.problem);
                 }else if let Some(msg)=issue.filter(|_|!locked) {
                     ui.colored_label(ui.visuals().error_fg_color,msg);
                 }else if !self.note.is_empty(){ui.label(&self.note);}
-                else if locked {ui.weak("Viewing this file leaves your draft and installed settings unchanged.");}
+                else if locked {ui.weak(crate::gui::i18n::tr("Viewing this file leaves your draft and installed settings unchanged."));}
                 else{ui.weak("Save beside the DLL in CastleCrashers\\plugins. Changes apply on the next game launch.");}
             });
-        if close || !open {
+        if !open {
             self.request(Change::Close);
         }
     }

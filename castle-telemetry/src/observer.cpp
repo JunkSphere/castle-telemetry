@@ -458,7 +458,7 @@ static void __declspec(noinline) actor_set(void* self,void*,uint32_t name,const 
 // A cohort of pages and its entity envelope always come from the same context
 // owner. The worker checks ordinal continuity, UID and tick before accepting it.
 static __declspec(noinline) void collect_attributes(Context& c,Event& entity,uint64_t& spent) {
-    if(!config.attributes.enabled)return;
+    if(!config.attributes.collect())return;
     if(!entity.uid){entity.parent_call=AttributeNoIdentity;return;}
     const uint64_t limit=(qpc_frequency*config.attributes.budget_us)/1000000;
     if(spent>=limit){entity.parent_call=AttributeTime;return;}

@@ -13,6 +13,8 @@ enum AttrIssue:uint32_t {
 struct AttrConfig {
     bool enabled=true, children=false, stat_arrays=true;
     unsigned depth=0, limit=AttrLimit, budget_us=2500;
+    bool resistances=false;
+    bool collect() const {return enabled||resistances;}
 };
 struct AttrItem {
     uint16_t name,parent;
@@ -93,17 +95,33 @@ struct AttributeScanner {
     }
     void run(Addr obj) {
         if(!obj||obj>UINT32_MAX-0x140){issues|=AttributeRead;return;}
+        if(!cfg.enabled) {
+            // A targeted read must not enumerate unrelated actor or array fields.
+            if(!cfg.resistances||!stats[0]||!room())return;
+            Addr cell=0;
+            const auto status=table_find(memory,obj+4,stats[0],cell);
+            if(status==ReadStatus::Fault){issues|=AttributeRead;return;}
+            if(status!=ReadStatus::Ok)return;
+            const auto v=cell_value(memory,cell);
+            if(v.status==ReadStatus::Fault){issues|=AttributeRead;return;}
+            if(v.type!=Array||!v.object||v.object==obj)return;
+            if(v.object>UINT32_MAX-0x26){issues|=AttributeRead;return;}
+            put(0,stats[0],Own,v);
+            array(v.object,1);
+            return;
+        }
         table(obj+4,0,Own);
         if(cfg.children&&!(issues&(AttributeCap|AttributeTime)))children(obj);
-        if(!cfg.depth&&!cfg.children&&!cfg.stat_arrays)return;
+        if(!cfg.depth&&!cfg.children&&!cfg.stat_arrays&&!cfg.resistances)return;
         // Breadth first. Full direct fields take priority, and actor references
         // are always leaves. Follow only data objects and explicit child clips.
         for(unsigned i=0;i<count && !(issues&(AttributeCap|AttributeTime));++i) {
             auto& item=buf.items[i];const auto a=item.object;
             if(!a||a>UINT32_MAX-0x140||item.status!=uint8_t(ReadStatus::Ok))continue;
             const bool child=item.source==Child&&is_clip(item.type);
-            bool stat=cfg.stat_arrays&&!item.parent&&item.name&&item.type==Array&&
-                      (item.name==stats[0]||item.name==stats[1]||item.name==stats[2]);
+            bool stat=!item.parent&&item.name&&item.type==Array&&
+                      ((cfg.resistances&&item.name==stats[0])||
+                       (cfg.stat_arrays&&(item.name==stats[0]||item.name==stats[1]||item.name==stats[2])));
             if(!stat&&!child && (item.depth>=cfg.depth || (item.type!=Object&&item.type!=Array)))continue;
             bool cycle=a==obj;
             for(unsigned p=item.parent; p && !cycle;p=buf.items[p-1].parent)cycle=buf.items[p-1].object==a;

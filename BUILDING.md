@@ -14,7 +14,7 @@ cargo build --release --locked --bins --manifest-path castle-telemetry-studio/Ca
 python build-dependencies/package_release.py --rust-build-dir castle-telemetry-studio/target/release --without-packs
 ```
 
-The default build directory assumes `CARGO_TARGET_DIR` is unset. Supply the real release directory if you override it. The packager verifies architecture, version, titles and the embedded helper filename before writing a release. The user ZIP works without a custom INI. Studio embeds [the default INI](castle-telemetry/castle-telemetry.ini) at compile time. Keep both project folders together. Configure capture in **File → Recording settings (INI)**.
+The default build directory assumes `CARGO_TARGET_DIR` is unset. Supply the real release directory if you override it. The packager verifies architecture, version, titles and the embedded helper filename before writing a release. The `--without-packs` build is for local testing. Windows Setup needs the full ZIP and index described below. Studio embeds [the default INI](castle-telemetry/castle-telemetry.ini) at compile time. Setup uses the same file when installing the recorder. Keep both project folders together. Configure capture in **File → Recording settings (INI)**.
 
 ## Linux to Windows cross-build
 
@@ -48,15 +48,23 @@ The generated `.cctlog` files are ignored. Move them out of the examples folder 
 
 For the optional reference checks, put the four packs in `resource_packs` next to the test executable. Set `CT_BASELINES` to a folder containing `game/data`, `mods/crusades` and `mods/bossr` with the matching data trees. The campaign test also uses `report/source-check.csv`. The `published_mods` test expects `CT_PACK_DATA` to point at a folder with `crusades.json` and `bossr.json`. Each file maps lowercase relative PAK and audio paths, using forward slashes, to their SHA-256 digests. See [validation](castle-telemetry-studio/VALIDATION.md) for in-game tests.
 
+## Studio and Setup translations
+
+Studio’s [tab-separated catalogue](castle-telemetry-studio/src/gui/i18n.tsv) uses one row per original UI string. Keep columns in the order `en-GB`, `en-US`, `es`, `pt`, `fr`, `de`, `ru`, `zh-CN`. The first column is the exact British English key. An empty translation falls back to that key. Keep code, widget IDs, filenames, player names and recorded fields outside the lookup.
+
+Run `python build-dependencies/localize_studio.py` after adding keys for static widget text. Review its diff and use `i18n::tr` explicitly for captions chosen at runtime. Run `python build-dependencies/localize_studio.py --check` to check for duplicate keys, incorrect column counts and remaining recognised static captions. The normal GUI test suite includes the localisation tests. On Windows, verify Simplified Chinese with a local CJK font such as Microsoft YaHei installed.
+
+Setup uses [installer/messages.isi](installer/messages.isi) for custom messages and Inno Setup language files for standard wizard pages. Keep the language codes in [setup.iss](installer/setup.iss), Studio’s setup command and its language picker in sync.
+
 ## Prepare a release
 
-The packager checks the supplied cc-plugins loader against its pinned SHA-256. The ZIP includes it and the instructions under `cc-plugins` for manual installation. These two files are covered by the archive digest. The updater never writes either file to the game directory.
+The packager checks the supplied cc-plugins loader against its pinned SHA-256. The ZIP includes the loader and instructions under `cc-plugins`. The archive digest covers both files. Setup can install `dinput8.dll` beside `castle.exe` only when missing. The ZIP stores the versioned helper under `plugins` for compatibility. Setup installs it in `CastleCrashers\CastleTelemetry`, separate from the recorder DLL and INI in `CastleCrashers\plugins`.
 
 To reuse existing packs locally, run `python3 build-dependencies/restore_packs.py path/to/castle-telemetry-windows.zip` from the repository root. This requires an empty destination path. It checks each SHA-256 against `packs.json`. The Windows release workflow performs this step automatically.
 
 For a release with packs, put the exact `.cctpack` files listed in [packs.json](build-dependencies/packs.json) in an untracked `resource_packs` directory at the repository root. You can also pass `--resource-packs PATH`. Run the packaging command above with `--without-packs` removed. On Linux the optional `--max-compression` switch uses the system libdeflate shared library to write a smaller, standard Deflate ZIP.
 
-The standard command writes `castle-telemetry-windows.zip`, `castle-telemetry-update.json` and a community source backup under `releases/<version>`. Only the full build produces an update index. Run `--essentials-only` to omit the source backup. For an independent archive test, set `CT_RELEASE_DIR` to the absolute path of that release directory and run the following from the repository root.
+The standard command writes `castle-telemetry-windows.zip`, `castle-telemetry-update.json` and a community source backup under `releases/<version>`. Only the full build produces an update index. Keep its local name until after the ZIP tests. Run `--essentials-only` to omit the source backup. For an independent archive test, set `CT_RELEASE_DIR` to the absolute path of that release directory and run the following from the repository root.
 
 ```powershell
 cargo test --manifest-path castle-telemetry-studio/Cargo.toml --locked --lib --no-default-features -- --ignored release_zip_ranges --nocapture
@@ -64,4 +72,16 @@ cargo test --manifest-path castle-telemetry-studio/Cargo.toml --locked --lib --n
 
 To test an upgrade of a mock plugin pair and restore a missing Troll Mod pack, also set `CT_PACK_DIR` to the absolute path of the matching `resource_packs` folder and replace `release_zip_ranges` with `release_repair_and_install_existing_pair`. Both tests work on temporary files.
 
-Test the Windows archive in a clean folder. Check all pack names under **Resource packs**, open a sample and verify a fresh capture with the matching plugin and helper. Follow [Publishing on GitHub](PUBLISHING.md) to distribute the two assets and maintain the automatic update feed.
+## Build Windows Setup for 0.9 and later
+
+On Windows, install Inno Setup 6 with its language files and make `ISCC.exe` available on `PATH` or in the standard installation directory. Use Python 3.11 or later. For a cross-build, copy the full ZIP and matching index to the Windows machine and check out the same source revision. From the repository root, run the command with the version from Cargo.
+
+```powershell
+python build-dependencies/build_installer.py 0.9.0 releases/0.9.0
+```
+
+The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned Simplified Chinese language file and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.
+
+Local builds use [the reviewed list of older binaries](installer/legacy-plugins.txt). The release workflow adds later published recorder and helper hashes from the matching GitHub release indexes. It runs `--smoke-test` on a disposable GitHub-hosted Windows runner. The test installs to a mock game folder, exercises repair and uninstall, and checks that shared and user-owned files survive.
+
+For manual tests, use a disposable Windows account. **A fresh installation resets the account’s Studio preferences and the selected recorder INI.** Check playback without a game, a separate installation with the recorder, a custom recording path and a fresh capture. Verify your selected language in Setup and Studio, change it under **Settings → Appearance**, then test repair and removal. Follow [Publishing on GitHub](PUBLISHING.md) for the release asset names and update checks.

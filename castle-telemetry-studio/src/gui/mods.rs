@@ -12,7 +12,7 @@ fn weapon_note(detected: &str) -> Option<&'static str> {
 pub(super) fn weapon_notice(ui: &mut egui::Ui, refs: &Choices) {
     // Selecting a different reference for comparison doesn't change the log.
     if let Some(note) = weapon_note(refs.resolve(Select::Auto).label()) {
-        let text = egui::RichText::new(note).color(ui.visuals().warn_fg_color);
+        let text = egui::RichText::new(i18n::tr(note)).color(ui.visuals().warn_fg_color);
         ui.add(egui::Label::new(text).wrap());
     }
 }
@@ -24,14 +24,15 @@ impl App {
         };
         let refs = &info.references;
         let base = refs.resolve(self.mod_choice);
+        let label = if base.pack.is_some() { base.label() } else { i18n::tr(base.label()) };
         let current = if self.mod_choice == Select::Auto {
-            format!("Mod · {} (auto)", base.label())
+            format!("{} · {label} ({})", i18n::tr("Mod"), i18n::tr("Auto"))
         } else {
-            format!("Mod · {}", base.label())
+            format!("{} · {label}", i18n::tr("Mod"))
         };
-        super::navigation::toolbar_menu(ui, "Mod",|ui|{
+        super::navigation::toolbar_menu(ui, crate::gui::i18n::tr("Mod"),|ui|{
             ui.set_max_width(408.);
-            ui.strong("Analysis reference");ui.label(&current);
+            ui.strong(crate::gui::i18n::tr("Analysis reference"));ui.label(&current);
             // Auto sits above the scrolling packs, but they form a single list.
             let mut nav = dropdown::Cursor::new(ui);
             let mut option = |ui: &mut egui::Ui, choice: Select, label: &str| {
@@ -50,7 +51,7 @@ impl App {
                 let mut packs: Vec<_> = refs.packs.iter().collect();
                 packs.sort_by_cached_key(|p| super::navigation::pack_menu_key(p.id, &p.label));
                 for p in packs {
-                    let details=if p.has_profile {format!("{} / {} levels   ·   {} other files",p.levels,refs.levels,p.other)}else{"Artwork only".to_owned()};
+                    let details=if p.has_profile {format!("{} / {} levels   ·   {} other files",p.levels,refs.levels,p.other)}else{i18n::tr("Artwork only").to_owned()};
                     ui.horizontal_wrapped(|ui|{
                         option(ui, Select::Installed(p.id), &p.label);
                         ui.weak(details);
@@ -67,17 +68,17 @@ impl App {
             if let Some(candidate)=base.pack{
                 if !candidate.changed.is_empty() {
                     ui.label(format!("Different or unknown files · {}",candidate.changed.join(", ")));
-                    ui.small("Practice changes can keep the same baseline. The selected rules are an assumption.");
+                    ui.small(crate::gui::i18n::tr("Practice changes can keep the same baseline. The selected rules are an assumption."));
                 }
-                if !candidate.has_profile {ui.small("This older pack has no level hashes or rules. Analysis uses the recorded events.");}
+                if !candidate.has_profile {ui.small(crate::gui::i18n::tr("This older pack has no level hashes or rules. Analysis uses the recorded events."));}
             }
-            if base.embedded{ui.small("This code came from the log. Its identity cannot be independently confirmed here.");}
-            if refs.archive_issue{ui.small("The MAIN archive has no readable supported rule set.");}
+            if base.embedded{ui.small(crate::gui::i18n::tr("This code came from the log. Its identity cannot be independently confirmed here."));}
+            if refs.archive_issue{ui.small(crate::gui::i18n::tr("The MAIN archive has no readable supported rule set."));}
             if let Some(r)=base.rules{
                 ui.label(format!("{} inspected functions   ·   {} weapon entries",r.functions.len(),r.weapons.len()));
-                ui.small(if base.critical().is_some() {"Critical chance can be checked against the weapon table."}else{"No supported crit rule. Only reported crits are listed."});
+                ui.small(i18n::tr(if base.critical().is_some() {"Critical chance can be checked against the weapon table."}else{"No supported crit rule. Only reported crits are listed."}));
                 if let Some(script)=refs.embedded.as_ref().filter(|_|base.pack.is_some()){
-                    ui.collapsing("Compare archived functions",|ui|{
+                    ui.collapsing(crate::gui::i18n::tr("Compare archived functions"),|ui|{
                         for (name,h) in &r.functions{
                             let note=match script.functions.get(name){None=>"unavailable",Some(v)if v==h=>"matches",_=>"differs"};
                             ui.label(format!("{name}   ·   {note}"));
@@ -85,7 +86,7 @@ impl App {
                     });
                 }
             }
-            ui.small("This choice applies to this recording. Changing packs never replaces recorded events, pictures or sounds.");
+            ui.small(crate::gui::i18n::tr("This choice applies to this recording. Changing packs never replaces recorded events, pictures or sounds."));
         }).on_hover_text(&current);
     }
 }

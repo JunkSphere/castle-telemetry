@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -y libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
+          sudo apt-get install -y libzstd-dev libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnullvm
           python3 -m venv "$RUNNER_TEMP/tools"
           "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check pefile==2024.8.26
@@ -89,6 +89,10 @@ jobs:
           cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
           python3 build-dependencies/make_examples.py "$CARGO_TARGET_DIR/debug/castle-telemetry-studio"
           cargo test --locked --manifest-path "$MANIFEST"
+          python3 build-dependencies/measure_intra_tick.py --emit-demo --multi-page > "$RUNNER_TEMP/ctdemo.raw"
+          g++ -std=c++17 -O2 -DCT_SYSTEM_ZSTD castle-telemetry/tests/demo_codec.cpp castle-telemetry/src/log_sink.cpp -o "$RUNNER_TEMP/demo_codec" -lzstd
+          "$RUNNER_TEMP/demo_codec" "$RUNNER_TEMP/ctdemo"
+          CT_DEMO_FIXTURE="$RUNNER_TEMP/ctdemo" cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib demo_writer_round_trip -- --ignored --nocapture
       - name: Build Windows software and verify the finished ZIP
         if: steps.version.outputs.needed == 'true'
         run: |

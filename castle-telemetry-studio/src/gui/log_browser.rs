@@ -495,7 +495,7 @@ impl Browser {
             self.selected = pos;
         }
         let open = response.double_clicked();
-        let hint = issue.map_or(hint, Issue::note);
+        let hint = issue.map(Issue::note).unwrap_or(hint);
         response.on_hover_text(format!(
             "{}\n{when} UTC  ·  {} B\n{}   {name}\n{hint}",
             e.path.display(),

@@ -1,0 +1,369 @@
+"""Estimate the size of ordered property writes, without modifying a recording.
+
+Python 3.10+, python -m pip install zstandard
+python build-dependencies/measure_intra_tick.py
+python build-dependencies/measure_intra_tick.py --actors 6 --ticks 1800 --writes 1
+python build-dependencies/measure_intra_tick.py path/to/recording.cctlog
+
+--emit-demo prints only synthetic gameplay JSONL for other benchmarks. A real
+file is opened read-only and produces only aggregate counts and sizes.
+Both variants use classic zstd level 2 for gameplay, even for a Demo input.
+Other streams keep their existing size. Snapshot data, timestamps and sequence
+numbers stay unchanged. Use --emit-demo --no-writes to generate the matched
+snapshot-only workload for a separate test with the recorder's Demo encoder.
+"""
+import argparse
+import json
+from pathlib import Path
+import random
+import re
+import struct
+import sys
+import zlib
+
+
+def line(**fields):
+    return json.dumps(fields, separators=(",", ":")).encode("ascii") + b"\n"
+
+
+def float_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def demo(ticks, actors, writes, multi_page=False):
+    """Deterministic recorder-shaped events. The workload is a scenario, not a capture."""
+    rnd = random.Random(60209)
+    names = ["x", "y", "health", "active", "alive", "health_max", "body_y"]
+    yield line(event="session", schema=1, build="analysis-1", intra_tick=True,
+               qpc_frequency=10000000, properties=names, all_attributes=True,
+               screens=True, hitboxes=True, animation_frames=True, flush_ms=500)
+    seq = 0
+    values = [[47*i + 0.125, -173.25 - i, 950, True, True, 950, 0.0] for i in range(actors)]
+    # DrawNode's first 44 bytes are emitted by draw_hex. Keep most scenery static.
+    node = struct.Struct("<HHiHHHH6fI")
+    scenery = b"".join(node.pack(0, i+1, i, 1, 1, 0, 3, 1, 1, 0, 0, i*32, -42, 40+i)
+                       for i in range(26)).hex()
+    # Distinct pages repeat across ticks. Animate one clip per page to avoid
+    # making entire display records identical. first counts nodes, not pages.
+    pages = []
+    if multi_page:
+        for kind, count, base in (("display_tree", 4, 0), ("screen_tree", 3, 500)):
+            for page in range(count):
+                first = 26 * page
+                static = b"".join(node.pack(0, base+i+1, i, 1, 1, 0, 3, 1, 1, 0, 0,
+                                            i*11, -42-page, base+40+i)
+                                  for i in range(first, first+25))
+                pages.append((kind, first, int(page == count-1), base+first+26, static))
+    for tick in range(1, ticks + 1):
+        begin = 9870000000000 + tick * 333333 + rnd.randint(-4000, 4000)
+
+        def event(kind, stamp, flags=0, **fields):
+            nonlocal seq
+            seq += 1
+            return line(event=kind, seq=seq, qpc=stamp, context=10, thread=1204,
+                        tick=tick, flags=flags, **fields)
+
+        yield event("tick_begin", begin, root="0x0e003350")
+        changes = []
+        entities = []
+        for i, current in enumerate(values):
+            uid = 1021+i
+            old = current.copy()
+            for j in range(writes):
+                k = (0, 1, 6)[j % 3]
+                before = current[k]
+                current[k] = round(before + rnd.uniform(-3, 3), 5)
+                order = len(changes)+1
+                changes.append([order, begin+order*41+rnd.randrange(40), uid, names[k],
+                                [16, float_bits(before)], [16, float_bits(current[k])]])
+            if tick % 37 == i:
+                current[2] = max(0, current[2] - 13)
+            props = {}
+            delta = []
+            for j, (name, value) in enumerate(zip(names, current)):
+                is_float = isinstance(value, float)
+                kind = 16 if is_float else (2 if isinstance(value, bool) else 4)
+                bits = float_bits(value) if is_float else int(value)
+                props[name] = dict(status="ok", type=kind, raw_bits=f"0x{bits:08x}", value=value)
+                if tick == 1 or old[j] != value:
+                    delta.append([j+1, 1, kind, bits])
+            attrs = dict(count=len(names), changes=delta)
+            if tick == 1:
+                attrs["reset"] = True
+                if i == 0:
+                    attrs["names"] = [[j+1, name] for j, name in enumerate(names)]
+            entities.append(dict(uid=uid, properties=props, frame=tick % 237+1, frames=237,
+                                 body_frame=tick % 12+1, body_frames=12, facing="right",
+                                 x_scale=100, y_scale=100, attrs=attrs))
+        # within_tick.hpp batches at most 22 changes per detached event.
+        for j in range(0, len(changes), 22):
+            page = changes[j:j+22]
+            yield event("attribute_writes", page[-1][1], changes=page)
+        stamp = begin+250000
+        for i, actor in enumerate(entities):
+            yield event("entity", stamp, flags=int(i == 0), role="enemy" if i else "player",
+                        slot=i or 1, object=f"0x{0xe070000+i*512:08x}", allocation_cookie=331+i,
+                        **actor)
+            x, y = values[i][:2]
+            nodes = b"".join(node.pack(int(j != 0), 45+j, j, 1+(tick+j)%12, 12, 0, 3,
+                                       1, 1, 0, 0, x if not j else j, y if not j else -j, i*10+j)
+                             for j in range(6)).hex()
+            yield event("visual_tree", stamp+i, flags=1, uid=actor["uid"], first=0,
+                        nodes=nodes, colours="")
+        if multi_page:
+            for offset, (kind, first, flags, symbol, static) in enumerate(pages):
+                clip = node.pack(0, symbol, first+25, 1+(tick+symbol)%16, 16, 0, 3,
+                                 1, 1, 0, 0, first*11+(tick%60)/8, -75, 1000+symbol)
+                yield event(kind, stamp+100+offset, flags=flags, first=first,
+                            nodes=(static+clip).hex(), colours="")
+        else:
+            yield event("display_tree", stamp+100, flags=1, first=0, nodes=scenery, colours="")
+        yield event("tick_end", stamp+800, writes=len(changes), write_flags=0, scene="level1",
+                    scene_status="ok", scene_id=8, location="gameplay", world="0x0e007850",
+                    players=1, enemies=actors-1, missing_slots=0, skipped_calls=0, begin_qpc=begin,
+                    snapshot_qpc=2380, attribute_qpc=910, native_update_counter=tick)
+
+
+# CCTLOG01/02 frame layout and recorder defaults, see log_sink.cpp.
+LIMIT = 1024 * 1024
+FRAME = struct.Struct("<4IQII")
+
+
+class Counter:
+    def __init__(self, codec):
+        self.compressor = codec.ZstdCompressor(level=2)
+        self.buf = bytearray()
+        self.raw = self.packed = 0
+
+    def append(self, data):
+        self.raw += len(data)
+        self.buf.extend(data)
+        while len(self.buf) >= LIMIT:
+            self.flush(LIMIT)
+
+    def flush(self, count=None):
+        if self.buf:
+            chunk = self.buf[:count]
+            self.packed += FRAME.size + min(len(chunk), len(self.compressor.compress(chunk)))
+            del self.buf[:count]
+
+
+def decode_prediction(data, raw):
+    """Undo the recorder's frame-local Demo predictions before checking the CRC."""
+    source = memoryview(data)
+    cursor, tail, distance = 0, len(source), 0
+    result = bytearray()
+
+    def read():
+        nonlocal cursor
+        value = 0
+        for shift in (0, 7, 14, 21):
+            if cursor == tail:
+                break
+            byte = source[cursor]
+            cursor += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+        raise ValueError("Malformed Demo command.")
+
+    while cursor < tail:
+        token = read()
+        count, kind = divmod(token, 4)
+        if not count or len(result) + count > raw or kind == 3:
+            raise ValueError("Invalid Demo span.")
+        if kind == 0:
+            if count > tail - cursor:
+                raise ValueError("Short Demo literal.")
+            result.extend(source[tail - count:tail])
+            tail -= count
+        else:
+            if kind == 2:
+                delta = read()
+                if not delta:
+                    raise ValueError("Invalid Demo distance delta.")
+                distance += (delta + 1) // 2 if delta & 1 else -(delta // 2)
+            if not count <= distance <= len(result):
+                raise ValueError("Invalid Demo reference.")
+            start = len(result) - distance
+            result.extend(result[start:start + count])
+    if len(result) != raw:
+        raise ValueError("Invalid Demo length.")
+    return bytes(result)
+
+
+def frames(source, codec):
+    # Yield data one frame at a time. Neither recording contents nor its name
+    # appears in the output, even when validation fails.
+    header = source.read(16)
+    if header not in (struct.pack("<8sII", b"CCTLOG01", 1, 16), struct.pack("<8sII", b"CCTLOG02", 2, 16)):
+        raise ValueError("Expected a complete CCTLOG01 or CCTLOG02 file.")
+    decoder = codec.ZstdDecompressor(max_window_size=4096)
+    sequence = 0
+    while True:
+        h = source.read(FRAME.size)
+        if len(h) != FRAME.size:
+            raise ValueError("Recording is incomplete.")
+        stream, encoding, raw, stored, seq, crc, pad = FRAME.unpack(h)
+        sequence += 1
+        if pad or seq != sequence:
+            raise ValueError("Invalid frame sequence.")
+        if stream == 0:
+            if encoding or raw or stored or crc or source.read(1):
+                raise ValueError("Invalid final frame.")
+            return
+        if (stream > header[8]+1 or encoding > (2 if stream == 1 else 1) or not 0 < raw <= LIMIT
+                or not 0 < stored <= LIMIT+65536):
+            raise ValueError("Unsupported frame format or size.")
+        data = source.read(stored)
+        if len(data) != stored:
+            raise ValueError("Truncated frame.")
+        if encoding:
+            size = codec.frame_content_size(data)
+            if size not in (-1, codec.CONTENTSIZE_UNKNOWN) and not 0 < size <= raw:
+                raise ValueError("Invalid zstd frame size.")
+            data = decoder.decompress(data, max_output_size=raw, allow_extra_data=False)
+            if encoding == 2:
+                data = decode_prediction(data, raw)
+        if len(data) != raw or zlib.crc32(data) != crc:
+            raise ValueError("Frame length or checksum mismatch.")
+        yield stream, data, stored
+
+
+def demo_frames(args):
+    # The recorder flushes after the session header and approximately twice
+    # a second. Use 15 ticks between flushes for a nominal 30 Hz recording.
+    group = bytearray()
+    for row in demo(args.ticks, args.actors, args.writes, args.multi_page):
+        group.extend(row)
+        if (row.startswith(b'{"event":"session",') or
+                (row.startswith(b'{"event":"tick_end",') and json.loads(row)["tick"] % 15 == 0)):
+            yield 1, bytes(group), 0
+            group.clear()
+    if group:
+        yield 1, bytes(group), 0
+
+
+def snapshot_only(record, original):
+    # Only touch top-level counters added by worker.cpp. Check the transformation
+    # against the parsed record so a matching nested field can't skew the result.
+    kind = record["event"]
+    if kind == "attribute_writes":
+        return b""
+    if kind == "session":
+        if record.get("intra_tick") is not True:
+            raise ValueError("Use a recording made with intra_tick=1. Missing writes cannot be reconstructed.")
+        if record.get("paranoid"):
+            raise ValueError("VM audit mode forces intra_tick=1. Use a standard recording.")
+        expected = dict(record, intra_tick=False)
+        changed = re.sub(rb'("intra_tick"\s*:\s*)true', rb'\1false', original, count=1)
+    elif kind == "tick_end":
+        expected = {k: v for k, v in record.items() if k not in ("writes", "write_flags")}
+        changed = re.sub(rb',\s*"(?:writes|write_flags)"\s*:\s*[0-9]+', b"", original)
+    else:
+        return original
+    if json.loads(changed) != expected:
+        raise ValueError("Unrecognised session or tick metadata.")
+    return changed
+
+
+def compare(chunks, codec):
+    on, off = Counter(codec), Counter(codec)
+    carry = b""
+    writes = ticks = other = 0
+    session = False
+    for stream, data, stored in chunks:
+        if stream != 1:
+            other += FRAME.size + stored
+            continue
+        lines = (carry + data).split(b"\n")
+        carry = lines.pop()
+        if len(carry) > 2 * LIMIT:
+            raise ValueError("Unexpectedly long JSON line.")
+        for data_line in lines:
+            record = json.loads(data_line)
+            if not isinstance(record, dict) or "event" not in record:
+                raise ValueError("Invalid event.")
+            kind = record["event"]
+            original = data_line + b"\n"
+            on.append(original)
+            off.append(snapshot_only(record, original))
+            if kind == "session":
+                session = True
+            elif kind == "attribute_writes":
+                if not isinstance(record.get("changes"), list):
+                    raise ValueError("Unrecognised attribute_writes format.")
+                writes += len(record["changes"])
+            elif kind == "tick_end":
+                ticks += 1
+        # Short frames indicate writer flushes. Do not pad the smaller variant
+        # or force an extra flush at each 1 MiB boundary in the larger one.
+        if not carry and len(data) != LIMIT:
+            on.flush()
+            off.flush()
+    if carry or not session or not ticks:
+        raise ValueError("Expected a complete recording with gameplay ticks.")
+    on.flush()
+    off.flush()
+    return ticks, writes, on, off, other
+
+
+def measure(args, parser):
+    try:
+        import zstandard as codec
+    except ImportError:
+        parser.error("Install the measurement dependency with python -m pip install zstandard")
+    try:
+        if args.recording:
+            with args.recording.open("rb") as source:
+                results = compare(frames(source, codec), codec)
+            print("Local recording. Only aggregate counts are displayed.")
+        else:
+            results = compare(demo_frames(args), codec)
+            print(f"Synthetic scenario: actors={args.actors}, writes per actor per tick={args.writes}.")
+    except OSError:
+        parser.error("Could not read the local recording.")
+    except (codec.ZstdError, json.JSONDecodeError, UnicodeError, RecursionError):
+        parser.error("Unsupported or corrupt compressed or JSON data.")
+    except ValueError as exc:
+        parser.error(str(exc))
+    ticks, writes, on, off, other = results
+    print(f"{ticks} ticks, {writes} ordered changes. Classic zstd {'.'.join(map(str, codec.ZSTD_VERSION))}, level 2.")
+    print("Bytes                                off           on        extra    change")
+    shared = 16 + FRAME.size + other
+    for label, a, b in [
+        ("Gameplay raw", off.raw, on.raw),
+        ("Gameplay packed + headers", off.packed, on.packed),
+        ("CCTLOG incl. other streams", off.packed + shared, on.packed + shared),
+    ]:
+        print(f"{label:<27}{a:>13}{b:>13}{b-a:>13}{(b-a)/a:>+9.2%}")
+    print("This estimates the storage effect of removing write records, not CPU cost or live performance.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("recording", type=Path, nargs="?")
+    parser.add_argument("--ticks", type=int, default=1800, help="Synthetic tick count")
+    parser.add_argument("--actors", type=int, default=12, help="Synthetic actor count")
+    parser.add_argument("--writes", type=int, default=3, help="Property changes per actor and tick")
+    parser.add_argument("--multi-page", action="store_true", help="Include four level pages and three HUD pages per synthetic tick")
+    parser.add_argument("--emit-demo", action="store_true", help="Print synthetic JSONL instead of measurements")
+    parser.add_argument("--no-writes", action="store_true", help="Strip the trace from --emit-demo, preserving snapshots")
+    args = parser.parse_args()
+    if args.no_writes and not args.emit_demo:
+        parser.error("--no-writes requires --emit-demo")
+    if args.ticks < 1 or not 1 <= args.actors <= 64 or not 0 <= args.writes <= 64:
+        parser.error("Choose a positive tick count, 1–64 actors and 0–64 writes.")
+    if args.emit_demo:
+        if args.recording:
+            parser.error("--emit-demo does not accept a recording")
+        rows = demo(args.ticks, args.actors, args.writes, args.multi_page)
+        if args.no_writes:
+            rows = (snapshot_only(json.loads(row), row) for row in rows)
+        sys.stdout.buffer.writelines(rows)
+        return
+    measure(args, parser)
+
+
+if __name__ == "__main__":
+    main()

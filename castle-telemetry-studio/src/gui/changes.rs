@@ -112,7 +112,7 @@ fn legacy(ui: &mut egui::Ui, a: Actor<'_>) {
             ui.monospace(format!("wander at tick end   {v}"));
         }
     }
-    ui.weak("This tick has no ordered property trace. A new recording with intra_tick enabled is needed for write order.");
+    ui.weak(crate::gui::i18n::tr("This tick has no ordered property trace. A new recording with intra_tick enabled is needed for write order."));
 }
 
 impl Panel {
@@ -178,20 +178,20 @@ impl Panel {
                 if log.partial {
                     ui.colored_label(
                         Color32::YELLOW,
-                        "Incomplete write trace. Some changes may be missing.",
+                        crate::gui::i18n::tr("Incomplete write trace. Some changes may be missing."),
                     );
                 }
                 let Identity::Tracked { uid, .. } = id else {
-                    ui.label("This sample has no verified actor ID.");
+                    ui.label(crate::gui::i18n::tr("This sample has no verified actor ID."));
                     return;
                 };
                 ui.horizontal(|ui| {
-                    ui.strong("Changes");
-                    ui.checkbox(&mut self.all, "All actors");
+                    ui.strong(crate::gui::i18n::tr("Changes"));
+                    ui.checkbox(&mut self.all, crate::gui::i18n::tr("All actors"));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .desired_width(132.)
-                            .hint_text("Filter fields"),
+                            .hint_text(crate::gui::i18n::tr("Filter fields")),
                     );
                     if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                         self.search.clear()
@@ -210,7 +210,7 @@ impl Panel {
                 ui.add(egui::Label::new(egui::RichText::new(&summary).weak()).truncate())
                     .on_hover_text(summary);
                 if filtered.is_empty() {
-                    ui.label("No matching changes recorded.");
+                    ui.label(crate::gui::i18n::tr("No matching changes recorded."));
                 }
                 let names: BTreeMap<_, _> = attributes::actors(detail)
                     .iter()
@@ -266,7 +266,7 @@ impl Panel {
                                 ));
                         }
                     });
-                ui.weak("Direct script properties. Hover a change for timing and raw values.");
+                ui.weak(crate::gui::i18n::tr("Direct script properties. Hover a change for timing and raw values."));
             });
         self.open = open;
     }

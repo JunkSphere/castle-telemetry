@@ -176,7 +176,7 @@ impl Container {
                 }
                 ensure!(
                     (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
-                        && codec <= 1
+                        && (codec <= 1 || (codec == 2 && stream == 1))
                         && raw > 0
                         && raw <= MAX_FRAME
                         && stored > 0
@@ -653,7 +653,13 @@ impl Packet {
         let data = if f.codec == 0 {
             packed
         } else {
-            zstd::bulk::decompress(&packed, f.raw).context("Invalid Zstandard frame")?
+            let bytes = zstd::bulk::decompress(&packed, f.raw).context("Invalid Zstandard frame")?;
+            if f.codec == 2 {
+                decode_prediction(&bytes, f.raw)
+                    .with_context(|| format!("Invalid Demo frame at byte {}", f.offset))?
+            } else {
+                bytes
+            }
         };
         ensure!(
             data.len() == f.raw && crc32fast::hash(&data) == f.crc,
@@ -662,5 +668,149 @@ impl Packet {
         );
 
         Ok(data)
+    }
+}
+
+// Codec 2. See the recorder's demo_codec.hpp. Zstandard yields at most raw
+// bytes. Commands consume the front and literal runs consume the back. Every
+// reference is to complete, previously decoded bytes of this same frame.
+fn decode_prediction(mut input: &[u8], raw: usize) -> Result<Vec<u8>> {
+    fn varint(input: &mut &[u8]) -> Result<usize> {
+        let mut n = 0;
+        for shift in [0, 7, 14, 21] {
+            let (&byte, rest) = input.split_first().context("Missing Demo command")?;
+            *input = rest;
+            n |= usize::from(byte & 127) << shift;
+            if byte < 128 {
+                return Ok(n);
+            }
+        }
+        bail!("Oversized Demo command")
+    }
+
+    ensure!(input.len() <= raw && raw <= MAX_FRAME, "Invalid Demo size");
+    let mut data = Vec::with_capacity(raw);
+    let mut distance = 0usize;
+    while !input.is_empty() {
+        let command = varint(&mut input)?;
+        let count = command >> 2;
+        ensure!(count > 0 && count <= raw - data.len(), "Invalid Demo span");
+        match command & 3 {
+            0 => {
+                ensure!(count <= input.len(), "Short Demo literal");
+                let (rest, literal) = input.split_at(input.len() - count);
+                data.extend_from_slice(literal);
+                input = rest;
+            }
+            kind @ (1 | 2) => {
+                if kind == 2 {
+                    let delta = varint(&mut input)?;
+                    ensure!(delta != 0, "Invalid Demo distance delta");
+                    // Odd deltas increase the distance, even ones decrease it.
+                    distance = if delta & 1 == 1 {
+                        distance + delta.div_ceil(2)
+                    } else {
+                        distance.checked_sub(delta / 2).context("Invalid Demo distance")?
+                    };
+                }
+                ensure!(count <= distance && distance <= data.len(), "Invalid Demo reference");
+                let at = data.len() - distance;
+                data.extend_from_within(at..at + count);
+            }
+            _ => bail!("Unknown Demo command"),
+        }
+    }
+    ensure!(data.len() == raw, "Wrong Demo length");
+    Ok(data)
+}
+
+#[cfg(test)]
+mod demo_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    const RAW: &[u8] = b"abcdefghijklmnopqrstabcdefghij!!mnopqrstmnopqrstmnopqrst";
+    const PREDICTED: &[u8] = b"\x50\x2a\x27\x08\x21\x22\x18\x21!!abcdefghijklmnopqrst";
+
+    #[test]
+    fn prediction_bounds_and_distances() {
+        assert_eq!(decode_prediction(PREDICTED, RAW.len()).unwrap(), RAW);
+        for malformed in [
+            &[0][..],                // zero-length span
+            &[7],                   // reserved command
+            &[5],                   // missing previous distance
+            &[6, 1],                // reference before start
+            &[6, 2],                // negative distance
+            &[6, 0],                // empty delta
+            &[8, 0],                // truncated literal
+            &[4, 10, 1, b'a'],      // overlapping copy
+            &[128],                 // missing varint continuation
+            &[128, 128, 128, 128],  // oversized varint
+        ] {
+            assert!(decode_prediction(malformed, 256).is_err());
+        }
+        assert!(decode_prediction(PREDICTED, RAW.len() - 1).is_err());
+        assert!(decode_prediction(PREDICTED, RAW.len() + 1).is_err());
+        assert!(decode_prediction(PREDICTED, MAX_FRAME + 1).is_err());
+    }
+
+    #[test]
+    fn prediction_recovery_and_stream_restriction() {
+        let packed = zstd::bulk::compress(PREDICTED, 2).unwrap();
+        let mut writer = Writer::new(Vec::new()).unwrap();
+        writer.emit(1, 2, RAW, &packed).unwrap();
+        writer.emit(1, 2, RAW, &packed).unwrap();
+        let mut bytes = writer.finish().unwrap();
+        // Reject prediction for the binary RNG stream, even if the CRC is valid.
+        bytes[16] = 2;
+        assert!(Container::from_source(Box::new(Cursor::new(bytes.clone()))).is_err());
+        bytes[16] = 1;
+        bytes[16 + 32 + packed.len() + 24] ^= 1; // corrupt second frame's raw CRC
+        let mut reader = Container::from_source(Box::new(Cursor::new(bytes.clone()))).unwrap();
+        assert!(reader.frame(1).is_err());
+        let mut recovered = Container::scan(
+            Box::new(Cursor::new(bytes)),
+            true,
+            LoadControl::default(),
+        ).unwrap();
+        assert!(!recovered.clean);
+        assert_eq!(recovered.lengths, [RAW.len() as u64, 0, 0]);
+        assert_eq!(recovered.frame(0).unwrap().as_slice(), RAW);
+    }
+
+    #[test]
+    #[ignore = "Requires CT_DEMO_FIXTURE from castle-telemetry/tests/demo_codec.cpp"]
+    fn demo_writer_round_trip() -> Result<()> {
+        let path = std::env::var("CT_DEMO_FIXTURE")?;
+        let gameplay = std::fs::read(format!("{path}.raw"))?;
+        let rng = std::fs::read(format!("{path}.rng"))?;
+        let mut classic = Container::open(Path::new(&format!("{path}.classic")))?;
+        let mut demo = Container::open(Path::new(&format!("{path}.cctlog")))?;
+        assert!(classic.clean && demo.clean);
+        assert!(classic.frames.iter().all(|f| f.codec <= 1));
+        assert!(demo.frames.iter().any(|f| f.codec == 2));
+        assert_eq!(classic.frames.len(), demo.frames.len());
+        for (a, b) in classic.frames.iter().zip(&demo.frames) {
+            assert_eq!((a.raw, a.crc), (b.raw, b.crc));
+            assert!(b.stored <= a.stored);
+        }
+        let mut art = Writer::with_assets(Vec::new())?;
+        art.copy_recording(&mut demo)?;
+        art.frame(3, b"art")?;
+        let mut bundled = Container::from_source(Box::new(Cursor::new(art.finish()?)))?;
+        for file in [&mut classic, &mut demo, &mut bundled] {
+            for (stream, raw) in [gameplay.as_slice(), rng.as_slice()].into_iter().enumerate() {
+                assert_eq!(file.lengths[stream], raw.len() as u64);
+                // Reverse order also checks that no frame relies on its predecessor.
+                for id in file.stream_frames(stream).to_vec().into_iter().rev() {
+                    let f = &file.frames[id];
+                    let at = f.logical as usize;
+                    let expected = &raw[at..at + f.raw];
+                    assert_eq!(file.frame(id)?.as_slice(), expected);
+                }
+            }
+        }
+        assert_eq!(bundled.read_stream(2, 0, 3)?, b"art");
+        Ok(())
     }
 }
