@@ -1,4 +1,6 @@
 //! CCTLOG01 is a lossless, interleaved pair of independently compressed streams.
+pub mod compression;
+mod delta;
 mod predict;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -11,6 +13,9 @@ use std::{
 };
 pub const CHUNK: usize = 256 * 1024;
 pub const MAX_FRAME: usize = 1024 * 1024;
+// Codec 3 groups several pages. Never raise the limits for a single record,
+// an ordinary frame, an on-disk payload or a caller's logical range read.
+pub(crate) const COMPRESSED_BLOCK: usize = 8 * MAX_FRAME;
 pub trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 pub fn u32le(b: &[u8], n: usize) -> u32 {
@@ -67,6 +72,7 @@ pub struct Container {
     pub lengths: [u64; 3],
     cache: VecDeque<(usize, Arc<Vec<u8>>)>,
     cache_bytes: usize,
+    cache_limit: usize,
     pub warnings: Vec<String>,
     pub clean: bool,
 }
@@ -138,6 +144,7 @@ impl Container {
             lengths: [0; 3],
             cache: VecDeque::new(),
             cache_bytes: 0,
+            cache_limit: 8 * MAX_FRAME,
             warnings: vec![],
             clean: false,
         };
@@ -177,9 +184,9 @@ impl Container {
                 }
                 ensure!(
                     (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
-                        && (codec <= 1 || (codec == 2 && stream == 1))
+                        && (codec <= 1 || (matches!(codec, 2 | 3) && stream == 1))
                         && raw > 0
-                        && raw <= MAX_FRAME
+                        && raw <= (if codec == 3 { COMPRESSED_BLOCK } else { MAX_FRAME })
                         && stored > 0
                         && stored <= MAX_FRAME + 65536,
                     "Invalid or oversized frame at byte {offset}"
@@ -189,6 +196,10 @@ impl Container {
                     this.warnings
                         .push("Partial final frame payload discarded".into());
                     break;
+                }
+                if codec == 3 {
+                    // Keep adjacent blocks and RNG hot when a tick crosses a boundary.
+                    this.cache_limit = 3 * COMPRESSED_BLOCK;
                 }
                 let s = (stream - 1) as usize;
                 this.frames
@@ -264,7 +275,7 @@ impl Container {
             return Ok(data);
         }
         let data = self.packet(id)?.decode()?;
-        while self.cache_bytes + data.len() > 8 * 1024 * 1024 {
+        while self.cache_bytes + data.len() > self.cache_limit {
             if let Some((_, old)) = self.cache.pop_front() {
                 self.cache_bytes -= old.len();
             } else {
@@ -663,6 +674,7 @@ fn manifest_width_is_lossless() {
 }
 
 /// Compressed data and its already bounds-checked frame header.
+#[derive(Clone)]
 pub(crate) struct Packet {
     frame: Frame,
     packed: Vec<u8>,
@@ -674,7 +686,10 @@ impl Packet {
             packed
         } else {
             let bytes = zstd::bulk::decompress(&packed, f.raw).context("Invalid Zstandard frame")?;
-            if f.codec == 2 {
+            if f.codec == 3 {
+                delta::decode(&bytes, f.raw)
+                    .with_context(|| format!("Invalid compressed recording at byte {}", f.offset))?
+            } else if f.codec == 2 {
                 decode_prediction(&bytes, f.raw)
                     .with_context(|| format!("Invalid Demo frame at byte {}", f.offset))?
             } else {

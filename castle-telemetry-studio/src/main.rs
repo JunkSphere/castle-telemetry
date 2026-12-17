@@ -109,6 +109,14 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         fields: Vec<String>,
     },
+    /// Save a lossless copy of a log or Demo for Studio 0.9.0 or newer.
+    Compress {
+        /// Recording or any part of a complete set.
+        file: PathBuf,
+        /// New filename ending in .cctlog for logs or .cctdemo for Demos.
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Create a smaller copy, sampling redundant non-gameplay markers.
     Compact {
         file: PathBuf,
@@ -282,6 +290,11 @@ fn run() -> Result<()> {
                 castle_telemetry_studio::demo::copy(&file, &output, &fields, progress)?
             };
             println!("{}", result.message(&output));
+        }
+        Some(Command::Compress { file, output }) => {
+            let report =
+                castle_telemetry_studio::compression::copy(&file, &output, |s| eprintln!("{s}"))?;
+            println!("{}", report.message(&output));
         }
         Some(Command::Compact { file, output }) => {
             let result =

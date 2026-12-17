@@ -1,0 +1,271 @@
+//! Lossless offline compression. Only physical frame boundaries and encoding
+//! change. Never parse and serialise gameplay rows or rebuild RNG or artwork.
+use super::{COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, Writer, delta};
+use anyhow::{Context, Result, ensure};
+use std::{
+    io::{BufWriter, Seek, SeekFrom, Write},
+    path::Path,
+    thread,
+};
+
+pub struct Report {
+    pub before: u64,
+    pub after: u64,
+}
+
+impl Report {
+    pub fn message(&self, output: &Path) -> String {
+        format!(
+            "Compressed copy saved · {:.2} MB → {:.2} MB · {}",
+            self.before as f64 / 1e6, self.after as f64 / 1e6, output.display()
+        )
+    }
+}
+
+// Return only independently decodable frames that pass an exact round trip.
+// The source may split an integer or a UTF-8 sequence at either edge.
+fn pack(raw: &[u8]) -> Result<Option<Vec<u8>>> {
+    let Some(columns) = delta::encode(raw) else { return Ok(None) };
+    let stored = zstd::bulk::compress(&columns, 9)?;
+    if stored.len() >= raw.len() || stored.len() > MAX_FRAME + 65536 {
+        return Ok(None);
+    }
+    let decoded = zstd::bulk::decompress(&stored, raw.len())?;
+    ensure!(delta::decode(&decoded, raw.len())? == raw, "Compression round trip failed");
+    Ok(Some(stored))
+}
+
+impl<W: Write> Writer<W> {
+    pub(crate) fn compressed_frame(&mut self, raw: &[u8]) -> Result<()> {
+        ensure!(!raw.is_empty() && raw.len() <= COMPRESSED_BLOCK, "Invalid gameplay block");
+        if let Some(stored) = pack(raw)? {
+            self.emit(1, 3, raw, &stored)
+        } else {
+            // High-entropy data or no metadata. Keep the original frame bounds.
+            for chunk in raw.chunks(MAX_FRAME) {
+                self.demo_frame(chunk)?;
+            }
+            Ok(())
+        }
+    }
+
+    // Retain the original payload and CRC. Physical frame numbers can change.
+    fn preserve(&mut self, stream: u32, packet: Packet) -> Result<()> {
+        let codec = packet.frame.codec;
+        let raw = packet.clone().decode()?;
+        self.emit(stream, codec, &raw, &packet.packed)
+    }
+}
+
+enum Group {
+    Encoded(Vec<u8>, Vec<u8>),
+    Original(Vec<Packet>),
+}
+
+fn compress(packets: Vec<Packet>) -> Result<Group> {
+    let mut raw = Vec::with_capacity(packets.iter().map(|p| p.frame.raw).sum());
+    let mut original = 0;
+    for p in &packets {
+        original += 32 + p.packed.len();
+        raw.extend_from_slice(&p.clone().decode()?);
+    }
+    if let Some(stored) = pack(&raw)? && 32 + stored.len() < original {
+        return Ok(Group::Encoded(raw, stored));
+    }
+    Ok(Group::Original(packets))
+}
+
+// Group whole packets. The packet count cap bounds working memory even for
+// pathological files containing many one-byte frames.
+fn next_group(source: &mut Container, index: &mut usize) -> Result<Vec<Packet>> {
+    let mut packets = Vec::new();
+    let mut total = 0;
+    let mut stored = 0;
+    while let Some(&id) = source.stream_frames(0).get(*index) {
+        let frame = &source.frames[id];
+        if total + frame.raw > COMPRESSED_BLOCK || stored + frame.stored > COMPRESSED_BLOCK
+            || packets.len() >= 4096
+        {
+            break;
+        }
+        total += frame.raw;
+        stored += frame.stored;
+        packets.push(source.packet(id)?);
+        *index += 1;
+    }
+    Ok(packets)
+}
+
+fn transcode(
+    source: &mut Container, writer: &mut Writer<impl Write>, mut progress: impl FnMut(&str),
+) -> Result<()> {
+    // Order is significant within a logical stream only. Bounded batches avoid
+    // loading a long recording into RAM and keep output order deterministic.
+    let lanes = thread::available_parallelism().map_or(1, usize::from).clamp(1, 3);
+    let total = source.frames.len();
+    let mut last = None;
+    let mut update = |done: usize| {
+        let percent = done * 100 / total;
+        if last != Some(percent) {
+            progress(&format!("Compressing recording · {percent}%"));
+            last = Some(percent);
+        }
+    };
+    let mut done = 0;
+    update(done);
+    while done < source.stream_frames(0).len() {
+        thread::scope(|scope| -> Result<()> {
+            let mut jobs = Vec::new();
+            for _ in 0..lanes {
+                let packets = next_group(source, &mut done)?;
+                if packets.is_empty() { break; }
+                jobs.push(thread::Builder::new().spawn_scoped(scope, move || compress(packets))?);
+            }
+            for job in jobs {
+                match job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?? {
+                    Group::Encoded(raw, stored) => writer.emit(1, 3, &raw, &stored)?,
+                    Group::Original(packets) => {
+                        for packet in packets { writer.preserve(1, packet)?; }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        update(done);
+    }
+    for stream in [1, 2] {
+        for id in source.stream_frames(stream).to_vec() {
+            writer.preserve(stream as u32 + 1, source.packet(id)?)?;
+            done += 1;
+            update(done);
+        }
+    }
+    Ok(())
+}
+
+pub fn copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<Report> {
+    ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
+    let mut source = Container::open(input)?;
+    ensure!(source.clean && source.lengths[0] > 0, "Close or recover the recording before compressing it.");
+    let before = source.source.seek(SeekFrom::End(0))?;
+    // Split parts and renamed files need the embedded type, not the input filename.
+    let head = source.read_stream(0, 0, source.lengths[0].min(MAX_FRAME as u64) as usize)?;
+    let line = head.split(|&b| b == b'\n').next().context("Missing session header")?;
+    let session: serde_json::Value = serde_json::from_slice(line).context("Invalid session header")?;
+    ensure!(session["event"] == "session", "Expected a session header");
+    let ext = if crate::demo::is_demo_header(&session) { "cctdemo" } else { "cctlog" };
+    ensure!(output.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)),
+        "Save this recording as a .{ext} file.");
+
+    let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut file = tempfile::Builder::new().prefix(".cct-compress-").tempfile_in(dir)?;
+    {
+        let sink = BufWriter::new(file.as_file_mut());
+        let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
+        transcode(&mut source, &mut writer, progress)?;
+        writer.finish()?.flush()?;
+    }
+    file.as_file().sync_all()?;
+    let after = file.as_file().metadata()?.len();
+    let check = Container::from_source(Box::new(file.reopen()?))?;
+    ensure!(check.clean && check.lengths == source.lengths && after <= before,
+        "Incomplete compressed recording");
+    drop(check);
+    file.persist_noclobber(output).context("Could not save compressed copy")?;
+    Ok(Report { before, after })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::Cursor};
+
+    #[test]
+    fn split_log_preserves_interleaved_streams_and_random_access() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("test.cctlog");
+        let output = dir.path().join("compressed.CCTLOG");
+        let mut rows = b"{\"event\":\"session\",\"schema\":1,\"demo\":false}\n".to_vec();
+        for i in 1..=120_000u64 {
+            writeln!(rows, "{{\"event\":\"unknown\",\"seq\":{i},\"qpc\":{},\"tick\":{},\"exact\":-12.12345678912345}}",
+                1_234_567_890_123 + i * 19, i / 6)?;
+        }
+        let mut writer = Writer::with_assets(Vec::new())?;
+        let mut rng = Vec::new();
+        for (i, chunk) in rows.chunks(300_001).enumerate() {
+            writer.frame(1, chunk)?;
+            writer.frame(2, &i.to_le_bytes())?;
+            rng.extend_from_slice(&i.to_le_bytes());
+        }
+        writer.frame(3, b"embedded artwork")?;
+        let original = writer.finish()?;
+        fs::write(&input, &original)?;
+        let parts = crate::parts::split(&input, &dir.path().join("parts"), 130_000)?;
+        assert!(parts.len() > 1);
+        let report = copy(&parts[1], &output, |_| {})?;
+        assert_eq!(report.before, original.len() as u64);
+        assert!(report.after < report.before);
+        assert_eq!(fs::read(input)?, original);
+        let mut c = Container::open(&output)?;
+        let boundary = c.frames[0].raw;
+        assert_eq!(c.frames[0].codec, 3);
+        assert!(boundary > MAX_FRAME);
+        assert_eq!(c.read_stream(0, boundary as u64 - 5, 10)?, rows[boundary-5..boundary+5]);
+        assert_eq!(c.read_stream(1, 0, rng.len())?, rng);
+        assert_eq!(c.read_stream(2, 0, 16)?, b"embedded artwork");
+        for (n, bytes) in rows.chunks(MAX_FRAME).enumerate().rev() {
+            assert_eq!(c.read_stream(0, (n * MAX_FRAME) as u64, bytes.len())?, bytes);
+        }
+        let again = dir.path().join("again.cctlog");
+        let second = copy(&output, &again, |_| {})?;
+        assert!(second.after <= second.before);
+        assert!(copy(&output, &again, |_| {}).is_err());
+        assert!(copy(&output, &dir.path().join("wrong.cctdemo"), |_| {}).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn demos_stay_demos_and_damage_never_publishes_a_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("renamed.cctlog");
+        let dst = dir.path().join("saved.cctdemo");
+        let mut w = Writer::new(Vec::new())?;
+        w.frame(1, b"{\"event\":\"session\",\"demo\":true}\n")?;
+        w.frame(1, b"{\"event\":\"stopped\"}\n")?;
+        let original = w.finish()?;
+        fs::write(&src, &original)?;
+        assert!(copy(&src, &src, |_| {}).is_err());
+        assert!(copy(&src, &dir.path().join("log.cctlog"), |_| {}).is_err());
+        copy(&src, &dst, |_| {})?;
+        fs::remove_file(&dst)?;
+        let mut corrupt = original.clone();
+        let last = corrupt.len() - 33;
+        corrupt[last] ^= 1;
+        for invalid in [&original[..original.len()-32], &corrupt[..]] {
+            fs::write(&src, invalid)?;
+            assert!(copy(&src, &dst, |_| {}).is_err());
+            assert!(!dst.exists());
+            assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn codec_is_limited_to_gameplay_and_bounded_before_allocation() -> Result<()> {
+        let mut w = Writer::with_assets(Vec::new())?;
+        w.compressed_frame(&b"{\"event\":\"x\",\"qpc\":100,\"seq\":1,\"tick\":2}\n".repeat(1000))?;
+        let valid = w.finish()?;
+        assert_eq!(valid[20], 3);
+        for (at, n) in [(16, 2), (16, 3), (20, 4), (24, COMPRESSED_BLOCK as u32 + 1),
+                        (28, MAX_FRAME as u32 + 65537)] {
+            let mut bad = valid.clone();
+            bad[at..at+4].copy_from_slice(&n.to_le_bytes());
+            assert!(Container::from_source(Box::new(Cursor::new(bad))).is_err());
+        }
+        let mut bad = valid;
+        bad[40] ^= 1;
+        let mut c = Container::from_source(Box::new(Cursor::new(bad)))?;
+        assert!(c.read_stream(0, 0, 1).is_err());
+        Ok(())
+    }
+}

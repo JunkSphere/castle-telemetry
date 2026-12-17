@@ -202,6 +202,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Files", "extract", "Export original streams"),
     ("Files", "select", "Export selection"),
     ("Files", "save-demo", "Save as Demo…"),
+    ("Files", "compress", "Save compressed copy…"),
     ("Files", "compact", "Compact copy"),
     ("Files", "auto", "Auto artwork"),
     ("Files", "embed", "Embed artwork"),
@@ -1085,7 +1086,7 @@ impl App {
                 "damage" | "zero" | "crits" | "gear" | "rng-coherence" | "items" | "carry" if loaded => {
                     self.open_analysis(&cmd)
                 }
-                "open" | "recover" | "split" | "extract" | "auto" | "embed" | "compact" | "save-demo"
+                "open" | "recover" | "split" | "extract" | "auto" | "embed" | "compact" | "compress" | "save-demo"
                     if !self.busy
                         && (matches!(cmd.as_str(), "open" | "recover") || self.info.is_some()) =>
                 {

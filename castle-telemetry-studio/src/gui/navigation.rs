@@ -74,6 +74,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|s| !s.ticks.is_empty() || s.incomplete_container),
                 "save-demo" => self.info.as_ref().is_some_and(|i| i.closed && !i.ticks.is_empty() && !i.demo()),
+                "compress" => self.info.as_ref().is_some_and(|s| s.closed && !s.incomplete_container),
                 "compact" => self.info.as_ref().is_some_and(|s| s.can_compact()),
                 _ => self.info.is_some(),
             };
@@ -151,6 +152,26 @@ impl App {
                                 self.playing = false;
                                 self.held = None;
                                 self.work(Work::Demo(out, None))
+                            }
+                        }
+                        "compress" if info.closed && !info.incomplete_container => {
+                            // A part filename cannot tell us whether this is a Demo.
+                            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                            if let Some(mut output) = rfd::FileDialog::new()
+                                .set_title(i18n::tr("Save compressed copy…"))
+                                .set_file_name(format!("{stem}-compressed.{ext}"))
+                                .add_filter(i18n::tr("Telemetry"), &[ext])
+                                .save_file()
+                            {
+                                if output.extension().is_none() { output.set_extension(ext); }
+                                self.playing = false;
+                                self.held = None;
+                                self.work(Work::Compress {
+                                    input: path,
+                                    output,
+                                    progress: i18n::tr("Compressing recording"),
+                                    saved: i18n::tr("Compressed copy saved"),
+                                });
                             }
                         }
                         "compact" if info.can_compact() =>
@@ -260,6 +281,11 @@ impl App {
                             "save-demo",
                             "Save as Demo…",
                             "Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged.",
+                        ),
+                        (
+                            "compress",
+                            "Save compressed copy…",
+                            "Keep all recorded data, including verification evidence and embedded artwork. The copy requires Studio 0.9.0 or newer.",
                         ),
                         (
                             "compact",

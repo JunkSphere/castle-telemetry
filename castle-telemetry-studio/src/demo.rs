@@ -3,7 +3,7 @@
 mod art;
 mod filter;
 
-use crate::container::{Container, MAX_FRAME, Writer};
+use crate::container::{COMPRESSED_BLOCK, Container, MAX_FRAME, Writer};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{collections::BTreeSet, io::{BufWriter, Write}, path::Path};
@@ -64,7 +64,7 @@ fn convert(
     let mut state = filter::Filter::default();
     let (mut started, mut stopped) = (false, false);
     let (mut ticks, mut seq) = (0u64, 0u64);
-    let mut block = Vec::with_capacity(MAX_FRAME);
+    let mut block = Vec::with_capacity(COMPRESSED_BLOCK);
     let mut line = Vec::new();
     let total = c.lengths[0].max(1);
     let mut next = 0;
@@ -100,7 +100,7 @@ fn convert(
         serde_json::to_writer(&mut line, &Event {event: event.as_str().context("Invalid event")?, fields})?;
         line.push(b'\n');
         ensure!(line.len() <= MAX_FRAME, "Demo record exceeds 1 MiB");
-        if block.len() + line.len() > MAX_FRAME {
+        if block.len() + line.len() > COMPRESSED_BLOCK {
             dest.demo_frame(&block)?;
             block.clear();
         }
