@@ -90,8 +90,8 @@ impl App {
             );
         }
         if ui
-            .link("Inspect details")
-            .on_hover_text("Pause and explain the capture flags for the selected tick.")
+            .link(crate::gui::i18n::tr("Inspect details"))
+            .on_hover_text(crate::gui::i18n::tr("Pause and explain the capture flags for the selected tick."))
             .clicked()
         {
             self.playing = false;
@@ -125,7 +125,7 @@ impl App {
             })
         });
         let mut open = true;
-        egui::Window::new("Capture details").open(&mut open).collapsible(false)
+        egui::Window::new(crate::gui::i18n::tr("Capture details")).open(&mut open).collapsible(false)
             .default_width(420.).vscroll(true).show(ctx,|ui|{
             ui.strong(format!("Tick {} · {} · Context {}",t.tick,t.scene(),t.context));
             let mut unknown=t.flags();
@@ -136,11 +136,11 @@ impl App {
                 ui.horizontal_top(|ui|{ui.monospace(format!("0x{bit:X}"));ui.label(i18n::tr(text));});
             }
             if unknown!=0 {ui.label(format!("Unrecognised capture flags  0x{unknown:X}"));}
-            if t.flags()==0 {ui.label("No capture flags on this tick.");}
+            if t.flags()==0 {ui.label(crate::gui::i18n::tr("No capture flags on this tick."));}
             ui.separator();
             match (detail,end) {
-                (None,_)=>{ui.label("Waiting for this tick’s records…");},
-                (_,None)=>{ui.label("No tick_end record was captured for this tick.");},
+                (None,_)=>{ui.label(crate::gui::i18n::tr("Waiting for this tick’s records…"));},
+                (_,None)=>{ui.label(crate::gui::i18n::tr("No tick_end record was captured for this tick."));},
                 (Some(d),Some(v))=>{
                     egui::Grid::new("capture_detail_table").spacing([18.,6.]).show(ui,|ui|{
                         for (key,label) in [("scene_status","Scene status"),("location","Location"),("world","World address"),("players","Player slots sampled"),("enemies","Enemy slots sampled"),("missing_slots","Missing slots"),("skipped_calls","Skipped calls"),("writes","Recorded writes"),("write_flags","Write flags")] {
@@ -156,11 +156,11 @@ impl App {
                             ui.end_row();
                         }
                     });
-                    ui.collapsing("Raw tick record",|ui|{ui.monospace(serde_json::to_string_pretty(v).unwrap_or_default());});
+                    ui.collapsing(crate::gui::i18n::tr("Raw tick record"),|ui|{ui.monospace(serde_json::to_string_pretty(v).unwrap_or_default());});
                 }
             }
             ui.separator();
-            ui.weak("Capture flags describe what the recorder could read. Dropped frames count ticks skipped by Studio during playback.");
+            ui.weak(crate::gui::i18n::tr("Capture flags describe what the recorder could read. Dropped frames count ticks skipped by Studio during playback."));
             if ui.button(crate::gui::i18n::tr("Close")).clicked(){self.capture_open=false;}
         });
         self.capture_open &= open;

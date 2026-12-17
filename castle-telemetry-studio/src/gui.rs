@@ -1689,7 +1689,7 @@ impl App {
                     if let Some(types) = type_filters::types(info, label) {
                         changed |= type_filters::row(ui, types, &mut s.hidden_types, value, label, hint, search, *default, type_filters::Scope::Artwork, nav);
                     } else {
-                        let r=defaults::compact_checkbox(ui, value, *default, label);changed|=r.changed();
+                        let r=defaults::compact_checkbox(ui, value, *default, i18n::tr(label));changed|=r.changed();
                         nav.add(("display", *label), &r);
                         if !hint.is_empty(){r.on_hover_text(crate::gui::i18n::tr(hint));}
                     }
@@ -2677,21 +2677,21 @@ impl App {
                 if let Some(info) = &self.info {
                     let count=info.gameplay_contexts().count();
                     ui.strong(format!("Contexts    {count} gameplay · {} auxiliary",info.contexts.len()-count));
-                    ui.weak("A context follows one ActionScript runtime and root movie. It can include several scenes. Auxiliary contexts contain no world snapshots and may retain timing or RNG evidence.");
+                    ui.weak(crate::gui::i18n::tr("A context follows one ActionScript runtime and root movie. It can include several scenes. Auxiliary contexts contain no world snapshots and may retain timing or RNG evidence."));
                     if let Some(header)=info.metadata.iter().find(|m|m["event"]=="session"){
                         if header["paranoid"]==true{
-                            ui.colored_label(ui.visuals().warn_fg_color,"Paranoid capture. Check private text and embedded scripts before sharing.");
+                            ui.colored_label(ui.visuals().warn_fg_color,crate::gui::i18n::tr("Paranoid capture. Check private text and embedded scripts before sharing."));
                         }
                         {
                             if let Some(cat)=info.assets.as_deref().filter(|c|!c.manifest.scripts.is_empty() || !c.manifest.script_gaps.is_empty()){
                                 ui.collapsing(format!("SWF code · {} movies · {} gaps",cat.manifest.scripts.len(),cat.manifest.script_gaps.len()),|ui|{
-                                    ui.weak("Standard logs include matching MAIN and scene DoAction blocks. Use export-code to save the unexecuted bytecode and index. Check mod permissions before sharing.");
+                                    ui.weak(crate::gui::i18n::tr("Standard logs include matching MAIN and scene DoAction blocks. Use export-code to save the unexecuted bytecode and index. Check mod permissions before sharing."));
                                     for (key,m) in &cat.manifest.scripts{
                                         ui.monospace(format!("{key}   {} tags   {} bytes   {}   {}",m.tags,m.bytes,m.evidence,m.scope.as_deref().unwrap_or("all action tags")));
                                     }
                                     for line in &cat.manifest.script_gaps{ui.colored_label(ui.visuals().warn_fg_color,line);}
                                 });
-                            }else{ui.label("No script archive embedded. Use Auto artwork on the full recording with the matching data folder.");}
+                            }else{ui.label(crate::gui::i18n::tr("No script archive embedded. Use Auto artwork on the full recording with the matching data folder."));}
                         }
                         if let Some(compacted)=header.get("compact_copy"){
                             ui.strong(crate::gui::i18n::tr("Compact copy"));
@@ -2705,25 +2705,25 @@ impl App {
                                 else{ui.label(format!("{name}   {n} samples · {rules} embedded clips"));}
                             }
                         } else {
-                            ui.weak("This recording predates splash, jump, aura and dust capture. New effects require a fresh recording.");
+                            ui.weak(crate::gui::i18n::tr("This recording predates splash, jump, aura and dust capture. New effects require a fresh recording."));
                         }
                         if info.projectile_samples>0 || header["projectiles"]==true {
                             let rules=info.assets.as_ref().map_or(0,|bundle|bundle.manifest.sprites.iter().filter(|s|s.role=="projectile").count());
                             ui.label(format!("{} projectile samples · {rules} embedded projectile poses",info.projectile_samples));
                         }else if header["projectiles"]==false {
-                            ui.weak("Projectile capture was disabled.");
+                            ui.weak(crate::gui::i18n::tr("Projectile capture was disabled."));
                         }else{
-                            ui.weak("No projectile data. For shots in flight, record a new session with the updated plugin.");
+                            ui.weak(crate::gui::i18n::tr("No projectile data. For shots in flight, record a new session with the updated plugin."));
                         }
                     }
                     if info.attributes.samples>0 {
-                        ui.strong("Actor attributes");
+                        ui.strong(crate::gui::i18n::tr("Actor attributes"));
                         ui.label(format!("{} recorded names · {} snapshots · up to {} fields on one actor",info.attributes.observed.len(),info.attributes.samples,info.attributes.max_per_actor));
                         if info.attributes.partial!=0{
                             ui.colored_label(ui.visuals().warn_fg_color,format!("{} partial snapshots · {}",info.attributes.partial,castle_telemetry_studio::attributes::issue_text(info.attributes.issues)));
-                        }else{ui.label("No partial attribute snapshots reported.");}
+                        }else{ui.label(crate::gui::i18n::tr("No partial attribute snapshots reported."));}
                     }else if info.counts.contains_key("entity"){
-                        ui.weak("No dynamic attribute snapshots. Only fields present in this recording have values.");
+                        ui.weak(crate::gui::i18n::tr("No dynamic attribute snapshots. Only fields present in this recording have values."));
                     }
                     if let Some(bundle) = &info.assets {
                         ui.collapsing(
@@ -2766,12 +2766,12 @@ impl App {
         if self.tab != 6 {
             ui.add(
                 egui::TextEdit::singleline(&mut self.event_search)
-                    .hint_text("Filter records by name, UID or call ID"),
+                    .hint_text(crate::gui::i18n::tr("Filter records by name, UID or call ID")),
             );
         }
         if self.tab == 5 {
             playback_row(ui, "unscoped-page", |ui| {
-                if ui.button("Previous page").clicked() {
+                if ui.button(crate::gui::i18n::tr("Previous page")).clicked() {
                     self.global_page = self.global_page.saturating_sub(1);
                 }
                 let count = self
@@ -2782,7 +2782,7 @@ impl App {
                 if ui
                     .add_enabled(
                         (self.global_page + 1) * 100 < count,
-                        egui::Button::new("Next page"),
+                        egui::Button::new(crate::gui::i18n::tr("Next page")),
                     )
                     .clicked()
                 {
@@ -2837,13 +2837,13 @@ impl App {
                             });
                             if !p.read.is_empty() && !p.held_only.is_empty() && p.queries {ui.weak(format!("Held but unchecked    {}",p.held_only.join(" + ")));}
                             if !p.changed.is_empty(){ui.weak(format!("Changed during tick    {}",p.changed.join(" + ")));}
-                            if p.partial && p.available{ui.weak("Some button states are unknown.");}
+                            if p.partial && p.available{ui.weak(crate::gui::i18n::tr("Some button states are unknown."));}
                         });
                     }
-                    ui.weak("Highlighted buttons returned true when the game checked them on this tick. A held button can appear on several ticks.");
-                    ui.weak("Held but unchecked means the button was down at the start or end of the tick, with no check recorded for it. No input means no positive check and no unchecked hold among the mapped buttons.");
-                    ui.weak("Shared bindings cannot identify who made a particular check. Remote controls are visible only when the local game exposes them.");
-                    ui.collapsing("Raw button codes, checks and player names", |ui|{
+                    ui.weak(crate::gui::i18n::tr("Highlighted buttons returned true when the game checked them on this tick. A held button can appear on several ticks."));
+                    ui.weak(crate::gui::i18n::tr("Held but unchecked means the button was down at the start or end of the tick, with no check recorded for it. No input means no positive check and no unchecked hold among the mapped buttons."));
+                    ui.weak(crate::gui::i18n::tr("Shared bindings cannot identify who made a particular check. Remote controls are visible only when the local game exposes them."));
+                    ui.collapsing(crate::gui::i18n::tr("Raw button codes, checks and player names"), |ui|{
                         let inputs = session::player_inputs(d);
                         let rows = inputs.iter().chain(d.records.iter().filter(|v| {
                             matches!(v["event"].as_str(), Some("input_mapping"|"key_queries"|"input_state"|"player_name"))
@@ -2931,7 +2931,7 @@ fn record_header(
                 let json = serde_json::to_string_pretty(&filtered).unwrap_or_default();
                 ui.add(egui::Label::new(egui::RichText::new(json).monospace()).extend().selectable(true));
             } else {
-                ui.weak("All fields hidden by display checklist");
+                ui.weak(crate::gui::i18n::tr("All fields hidden by display checklist"));
             }
         })
         .header_response
@@ -3033,46 +3033,46 @@ impl App {
         self.updates.show(ui.ctx(),self.busy||self.split.is_some()||self.background_loading()||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
         self.capture_details(ui.ctx());
         if self.show_help {
-            egui::Window::new("Using Telemetry Studio")
+            egui::Window::new(crate::gui::i18n::tr("Using Telemetry Studio"))
                 .open(&mut self.show_help)
                 .vscroll(true)
                 .default_width(455.)
                 .show(ui.ctx(), |ui| {
                     if ui.button(crate::gui::i18n::tr("Check for updates")).clicked(){self.updates.check(ui.ctx(),true)}
-                    ui.label("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound.");
-                    ui.strong("Recover and add artwork");
-                    ui.label("After the game exits, choose Recover log… and pick the interrupted .cctlog. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork.");
-                    ui.label("Auto artwork… first checks installed packs. A match loads the artwork directly into this tab and leaves the recording unchanged. Otherwise choose a game data folder, check the PAK hashes and review the results before creating a separate copy.");
+                    ui.label(crate::gui::i18n::tr("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound."));
+                    ui.strong(crate::gui::i18n::tr("Recover and add artwork"));
+                    ui.label(crate::gui::i18n::tr("After the game exits, choose Recover log… and pick the interrupted .cctlog. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork."));
+                    ui.label(crate::gui::i18n::tr("Auto artwork… first checks installed packs. A match loads the artwork directly into this tab and leaves the recording unchanged. Otherwise choose a game data folder, check the PAK hashes and review the results before creating a separate copy."));
                     ui.separator();
-                    ui.strong("Open and navigate");
-                    ui.label("Drop a recording here or use Open recording. Keep all split parts together.");
-                    ui.label("Space plays or pauses. Tap ← or → for one tick. Hold an arrow to shuttle at the selected speed and release to pause.");
-                    ui.label("Expand Targeting to see recorded priority and the inferred AI role. Current prey shows the matching actor in this tick, including player slot and name when recorded. Inspect shows the raw reference.");
-                    ui.label("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers.");
-                    ui.label("Click an actor label to inspect ordered property changes in a new recording. Select a list row and use ↑ and ↓ to move through the visible results.");
-                    ui.label("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline.");
-                    ui.label("Sounds lists the current tick’s audio requests. By default, music starts only at recorded cues. Enable Restart music mid-level to replay the last active loop from the beginning after a seek or pause. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them.");
-                    ui.label("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings.");
-                    ui.label("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records.");
-                    ui.label("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads.");
-                    ui.label("Drag to pan and scroll to zoom. Centre on camera leaves room around the action. Fit camera follows the recorded frame exactly, with bars where needed. Click again, drag or zoom to leave it. Fit all entities shows the full spread. Fit level frames the embedded artwork.");
-                    ui.label("The game saves gameplay recordings only. In Settings → Recordings, choose whether Studio loads artwork on open. Studio caches generated artwork locally so it can reopen the recording faster. Clearing the artwork cache keeps your recordings and packs.");
-                    ui.label("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. If some PAKs were missing, share the copy Studio built from your verified data folder. Use Resource packs → Save self-contained copy to share the artwork without those packs.");
+                    ui.strong(crate::gui::i18n::tr("Open and navigate"));
+                    ui.label(crate::gui::i18n::tr("Drop a recording here or use Open recording. Keep all split parts together."));
+                    ui.label(crate::gui::i18n::tr("Space plays or pauses. Tap ← or → for one tick. Hold an arrow to shuttle at the selected speed and release to pause."));
+                    ui.label(crate::gui::i18n::tr("Expand Targeting to see recorded priority and the inferred AI role. Current prey shows the matching actor in this tick, including player slot and name when recorded. Inspect shows the raw reference."));
+                    ui.label(crate::gui::i18n::tr("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers."));
+                    ui.label(crate::gui::i18n::tr("Click an actor label to inspect ordered property changes in a new recording. Select a list row and use ↑ and ↓ to move through the visible results."));
+                    ui.label(crate::gui::i18n::tr("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline."));
+                    ui.label(crate::gui::i18n::tr("Sounds lists the current tick’s audio requests. By default, music starts only at recorded cues. Enable Restart music mid-level to replay the last active loop from the beginning after a seek or pause. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them."));
+                    ui.label(crate::gui::i18n::tr("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings."));
+                    ui.label(crate::gui::i18n::tr("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records."));
+                    ui.label(crate::gui::i18n::tr("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads."));
+                    ui.label(crate::gui::i18n::tr("Drag to pan and scroll to zoom. Centre on camera leaves room around the action. Fit camera follows the recorded frame exactly, with bars where needed. Click again, drag or zoom to leave it. Fit all entities shows the full spread. Fit level frames the embedded artwork."));
+                    ui.label(crate::gui::i18n::tr("The game saves gameplay recordings only. In Settings → Recordings, choose whether Studio loads artwork on open. Studio caches generated artwork locally so it can reopen the recording faster. Clearing the artwork cache keeps your recordings and packs."));
+                    ui.label(crate::gui::i18n::tr("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. If some PAKs were missing, share the copy Studio built from your verified data folder. Use Resource packs → Save self-contained copy to share the artwork without those packs."));
                     ui.separator();
                     ui.strong(crate::gui::i18n::tr("Art library"));
-                    ui.label("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, pause menu, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear.");
-                    ui.label("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices.");
-                    ui.label("In Display → Guides → Entity labels, expand a category to choose recorded types. Search by name or add “labels” to find only label options. Label choices leave sprites and health bars unchanged.");
-                    ui.label("In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on.");
+                    ui.label(crate::gui::i18n::tr("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, pause menu, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear."));
+                    ui.label(crate::gui::i18n::tr("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices."));
+                    ui.label(crate::gui::i18n::tr("In Display → Guides → Entity labels, expand a category to choose recorded types. Search by name or add “labels” to find only label options. Label choices leave sprites and health bars unchanged."));
+                    ui.label(crate::gui::i18n::tr("In Display, expand a group such as Splash magic to choose recorded types. The parent tickbox switches every type off or on."));
                     ui.separator();
-                    ui.strong("Inspect an enemy or a slot");
-                    ui.label("Display lists fields seen anywhere in this recording. The vanilla reference also lists absent script names for lookup. Search for wander or magic_timer and pin values from Inspect. A dash means there is no observed value.");
-                    ui.label("Click a marker, label or Entities row. E1 means enemy slot 1. #40 means recorded ID 40. Follow enemy stays with the ID. Follow slot stays with E1 when that ID changes.");
-                    ui.label("Next ID jumps to the next occupant’s first sample. Previous ID goes to the preceding occupant’s last sample. First tick returns to the start of the current occupant.");
-                    ui.label("Compare with shows the previous occupant’s final observed values next to current ones. Equal readings start with =. A dash means a value was absent.");
-                    ui.label("Check attributes under Display or Inspect to show them on the map and in Entities. Raw fields filters the expanded records. These settings affect the viewer only.");
+                    ui.strong(crate::gui::i18n::tr("Inspect an enemy or a slot"));
+                    ui.label(crate::gui::i18n::tr("Display lists fields seen anywhere in this recording. The vanilla reference also lists absent script names for lookup. Search for wander or magic_timer and pin values from Inspect. A dash means there is no observed value."));
+                    ui.label(crate::gui::i18n::tr("Click a marker, label or Entities row. E1 means enemy slot 1. #40 means recorded ID 40. Follow enemy stays with the ID. Follow slot stays with E1 when that ID changes."));
+                    ui.label(crate::gui::i18n::tr("Next ID jumps to the next occupant’s first sample. Previous ID goes to the preceding occupant’s last sample. First tick returns to the start of the current occupant."));
+                    ui.label(crate::gui::i18n::tr("Compare with shows the previous occupant’s final observed values next to current ones. Equal readings start with =. A dash means a value was absent."));
+                    ui.label(crate::gui::i18n::tr("Check attributes under Display or Inspect to show them on the map and in Entities. Raw fields filters the expanded records. These settings affect the viewer only."));
                     ui.separator();
-                    ui.label("Recordings stay local. The default sharing limit of 19 MB includes each part’s header.");
+                    ui.label(crate::gui::i18n::tr("Recordings stay local. The default sharing limit of 19 MB includes each part’s header."));
                 });
         }
         self.finish_settings_frame(ui.ctx());
@@ -4219,6 +4219,12 @@ mod tests {
         action(&mut app,"File");
         action(&mut app,"Recording settings (INI)…");
         assert!(app.recorder.open);
+        action(&mut app,"Demo");
+        action(&mut app,"Keep editing");
+        action(&mut app,"Demo");
+        action(&mut app,"Apply to draft");
+        action(&mut app,"Verification");
+        action(&mut app,"Apply to draft");
         for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
         label_pos(&frame(&ctx, &mut app, vec![]), "Enable recording");
         action(&mut app,"Enable recording");
@@ -4230,9 +4236,10 @@ mod tests {
         action(&mut app,"INI preview");
         action(&mut app,"Copy INI");
         label_pos(&frame(&ctx,&mut app,vec![]),"Recording off");
-        action(&mut app,"Close");
+        action(&mut app,"New INI");
         action(&mut app,"Discard changes");
-        assert!(!app.recorder.open);
+        for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+        label_pos(&frame(&ctx,&mut app,vec![]),"Recording on");
     }
     #[test]
     fn graphs_and_palette_panels_open() {

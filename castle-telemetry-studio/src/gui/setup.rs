@@ -14,6 +14,8 @@ pub(crate) struct Options {
     uninstall: bool,
     #[arg(long)]
     plugins: Option<PathBuf>,
+    #[arg(long, requires = "plugins", conflicts_with_all = ["repair", "uninstall"])]
+    demo: bool,
     #[arg(long)]
     recordings: Option<PathBuf>,
     #[arg(long)]
@@ -69,7 +71,12 @@ fn saved(path: &Path) -> Result<Option<Vec<u8>>> {
 
 // Only known individual preferences are replaced. Do not move, clear or
 // enumerate cached art, profiles, recordings or third-party content.
-fn with_rollback(profile: &Path, local: &Path, apply: impl FnOnce() -> Result<()>) -> Result<()> {
+fn with_rollback(
+    profile: &Path,
+    local: &Path,
+    demo_ini: Option<&Path>,
+    apply: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let mut before = Vec::new();
     for (dir, names) in [(profile, PROFILE), (local, LOCAL)] {
         cache::check_local_folder(dir, true)?;
@@ -77,6 +84,9 @@ fn with_rollback(profile: &Path, local: &Path, apply: impl FnOnce() -> Result<()
             let file = dir.join(name);
             before.push((file.clone(), saved(&file)?));
         }
+    }
+    if let Some(ini) = demo_ini {
+        before.push((ini.to_owned(), saved(ini)?));
     }
     if let Err(failure) = apply() {
         let mut errors = Vec::new();
@@ -169,7 +179,15 @@ impl Options {
             "startup": self.check_studio, "plugins": plugins, "keep_backups": self.keep_backups,
             "update_plugins": plugins.is_some() && !self.no_plugin_updates,
         });
-        with_rollback(profile, local, || {
+        let demo_ini = if self.demo {
+            Some(plugins.as_ref().context("Demo requires the recorder")?.join("castle-telemetry.ini"))
+        } else {
+            None
+        };
+        with_rollback(profile, local, demo_ini.as_deref(), || {
+            if let Some(path) = &demo_ini {
+                super::recorder::install_demo(path)?;
+            }
             write_json(&local.join("installation.json"), &serde_json::to_vec(&install)?)?;
             write_json(&profile.join("settings.json"), &serde_json::to_vec(&Settings::default())?)?;
             write_json(&profile.join("updates.json"), &serde_json::to_vec(&updates)?)?;
@@ -288,6 +306,36 @@ mod tests {
         assert_eq!(read(profile.join("updates.json"))["update_plugins"], false);
         assert_eq!(fs::read(profile.join("custom.json"))?, b"keep");
         assert_eq!(fs::read(recordings.join("session.cctlog"))?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn demo_requires_fresh_recorder_and_rolls_back_with_setup() -> Result<()> {
+        assert!(Command::try_parse_from(["setup", "--demo"]).is_err());
+        for mode in ["--repair", "--uninstall"] {
+            assert!(Command::try_parse_from(["setup", "--plugins", "p", "--demo", mode]).is_err());
+        }
+        let tmp = tempfile::tempdir()?;
+        let studio = tmp.path();
+        let plugins = studio.join("game/plugins");
+        let ini = plugins.join("castle-telemetry.ini");
+        let profile = studio.join("profile");
+        let local = studio.join("local");
+        fs::create_dir_all(&plugins)?;
+        fs::create_dir_all(studio.join("game/telemetry-logs"))?;
+        let opts = options(&["--plugins", plugins.to_str().unwrap(), "--demo"]);
+        let original = include_str!("../../../castle-telemetry/castle-telemetry.ini");
+        fs::write(&ini, "[telemetry]\nmy_setting=1")?;
+        assert!(opts.fresh(studio, &profile, &local, || Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&ini)?, "[telemetry]\nmy_setting=1");
+        fs::write(&ini, original)?;
+        assert!(opts.fresh(studio, &profile, &local, || anyhow::bail!("failed")).is_err());
+        assert_eq!(fs::read_to_string(&ini)?, original);
+        opts.fresh(studio, &profile, &local, || Ok(()))?;
+        let result = fs::read_to_string(&ini)?;
+        for expected in ["demo=1", "intra_tick=0", "rng_enabled=0", "resistances=1"] {
+            assert!(result.lines().any(|line| line == expected));
+        }
         Ok(())
     }
 

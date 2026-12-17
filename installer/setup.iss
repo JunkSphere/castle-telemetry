@@ -311,11 +311,12 @@ begin
 end;
 
 function AppsRunning: Boolean;
-var Services, Processes: Variant;
+var Locator, Services, Processes: Variant;
 begin
   Result := False;
   try
-    Services := CreateOleObject('WbemScripting.SWbemLocator').ConnectServer('.', 'root\CIMV2');
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Services := Locator.ConnectServer('.', 'root\CIMV2');
     Processes := Services.ExecQuery('SELECT Name FROM Win32_Process WHERE ' +
       'Name LIKE ''castle-telemetry-studio-v%.exe'' OR Name LIKE ''castle-telemetry-art-v%.exe''' +
       ' OR Name = ''castle.exe''');

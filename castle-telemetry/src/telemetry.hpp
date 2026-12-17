@@ -11,7 +11,7 @@
 #include "display_tree.hpp"
 namespace ct {
 static_assert(std::atomic<uint64_t>::is_always_lock_free,"Callback counters require lock-free x86 atomics");
-constexpr unsigned MaxProps=16,MaxArgs=12,MaxPlayers=16,MaxEnemies=512,MaxWanted=768,InlineContexts=64;
+constexpr unsigned MaxProps=24,MaxArgs=12,MaxPlayers=16,MaxEnemies=512,MaxWanted=776,InlineContexts=64;
 enum class Kind:uint32_t {Context=1,TickBegin,TickEnd,Entity,CallEnter,CallExit,Identity,Property,Diagnostic,SceneState,CameraState,Appearance,InputMapping,InputState,KeyQueries,AttributeName,DisplayPage,AttributePage,Writes,ScreenPage,VmPage,VmFields,VmAssignment,VmSummary,VmArgs,DisplayText,AttackPage,VisualPage,DropOrigin,PlayerName,Sound};
 struct Event {
     Kind kind=Kind::Diagnostic;
@@ -47,7 +47,7 @@ struct Config {
     unsigned max_enemies=256,max_players=10,name_batch=256,call_budget=128,snapshot_budget_us=2000;
     AttrConfig attributes;
     bool player_names=true,sounds=true;
-    bool intra_tick=true,paranoid=false,screens=true,hitboxes=true;
+    bool intra_tick=true,paranoid=false,screens=true,hitboxes=true,demo=false;
     unsigned flush_ms=500;
     bool role_evidence=true,combat=true,scenery=true;
     bool weapon_calls=true,motion=true,enemy_parts=true,unnamed_frames=true,animals=true,drops=true,projectiles=true;

@@ -23,6 +23,39 @@ pub(super) static DEFAULTS: LazyLock<Values> = LazyLock::new(|| {
         .clone()
 });
 
+// Setup and the editor use exactly the same presets. Start with the distributed
+// plugin defaults so changes to an unrelated channel cannot diverge silently.
+static DEMO: LazyLock<Values> = LazyLock::new(|| {
+    let mut values = DEFAULTS.clone();
+    for (key, value) in [
+        ("demo", "1"),
+        ("rng_enabled", "0"),
+        ("all_attributes", "0"),
+        ("intra_tick", "0"),
+        ("stat_arrays", "0"),
+        ("resistances", "1"),
+        ("properties", "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget"),
+    ] {
+        *values.get_mut(key).expect("missing recorder setting") = value.to_owned();
+    }
+    values
+});
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Preset {
+    Verification,
+    Demo,
+}
+
+impl Preset {
+    pub(super) fn values(self) -> &'static Values {
+        match self {
+            Self::Verification => &DEFAULTS,
+            Self::Demo => &DEMO,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Draft {
     pub path: Option<PathBuf>,
@@ -86,8 +119,13 @@ impl Draft {
             value.clone_from(default);
         }
     }
-    pub fn reset(&mut self) {
-        self.values = DEFAULTS.clone();
+    pub fn apply(&mut self, preset: Preset) {
+        self.values.clone_from(preset.values());
+    }
+    pub fn preset(&self) -> Option<Preset> {
+        [Preset::Verification, Preset::Demo]
+            .into_iter()
+            .find(|p| p.values() == &self.values)
     }
     pub fn revert(&mut self) {
         self.values = self.starting.clone();
@@ -175,6 +213,44 @@ impl Draft {
 mod tests {
     use super::*;
     #[test]
+    fn presets_start_from_documented_defaults_and_allow_custom_rules_before_save() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join(NAME);
+        let original = "[telemetry]\r\n; keep me\r\nmy_mod=1\r\n";
+        fs::write(&path, original)?;
+        let mut d = Draft::new(Some(path.clone()))?;
+        assert_eq!(d.preset(), Some(Preset::Verification));
+        assert!(!d.on("demo") && d.on("rng_enabled") && d.on("intra_tick"));
+        d.apply(Preset::Demo);
+        assert_eq!(d.preset(), Some(Preset::Demo));
+        assert!(d.on("demo") && d.on("resistances"));
+        assert_eq!(d.values["properties"],
+            "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget");
+        for k in ["rng_enabled", "intra_tick", "all_attributes", "stat_arrays"] {
+            assert!(!d.on(k), "{k}");
+        }
+        for k in [
+            "combat", "hitboxes", "weapon_calls", "scenery", "screens", "animation_frames",
+            "enemy_parts", "unnamed_frames", "player_names", "sounds", "role_evidence",
+            "animal_orbs", "projectiles", "item_drops", "splash_magic", "magic_aura",
+            "magic_jump", "dust", "boomerang_trails", "explosions", "projectile_impacts", "other_fx",
+        ] {
+            assert!(d.on(k), "{k}");
+        }
+        d.values.get_mut("properties").unwrap().push_str(",agility");
+        d.values.insert("intra_tick".into(), "1".into());
+        assert_eq!(d.preset(), None);
+        assert_eq!(fs::read_to_string(&path)?, original);
+        d.save(&path)?;
+        assert!(d.on("intra_tick") && d.on("demo") && d.values["properties"].ends_with(",agility"));
+        d.apply(Preset::Verification);
+        assert_eq!(d.values, *DEFAULTS);
+        d.revert();
+        assert!(d.on("demo") && d.values["properties"].ends_with(",agility"));
+        assert!(fs::read_to_string(&path)?.contains("; keep me\r\nmy_mod=1"));
+        Ok(())
+    }
+    #[test]
     fn legacy_artwork_keys_are_ignored_and_preserved_verbatim() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(NAME);
@@ -196,7 +272,7 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             original.replace("enabled=1", "enabled=0")
         );
-        draft.reset();
+        draft.apply(Preset::Verification);
         draft.save(&path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
@@ -216,7 +292,7 @@ mod tests {
         );
         d.save(&path).unwrap();
         assert!(!d.dirty() && !d.on("enabled"));
-        d.reset();
+        d.apply(Preset::Verification);
         d.save(&path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }

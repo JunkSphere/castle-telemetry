@@ -44,6 +44,13 @@ pub(super) const FIELDS: &[Field] = &[
     ),
     field(
         "Recording",
+        "demo",
+        Toggle,
+        "Demo compression",
+        "Use Demo compression and mark the recording as a demo. This switch alone leaves the capture rules unchanged.",
+    ),
+    field(
+        "Recording",
         "player_names",
         Toggle,
         "Player names",
@@ -129,9 +136,9 @@ pub(super) const FIELDS: &[Field] = &[
     field(
         "Attributes",
         "properties",
-        List(',', 16),
+        List(',', 24),
         "Properties to sample every tick",
-        "Separate up to 16 names with commas. These fast fields are read even when automatic discovery is off. Removing position or health fields can affect playback.",
+        "Separate up to 24 names with commas. These fast fields are read even when automatic discovery is off. Removing position or health fields can affect playback.",
     ),
     field(
         "Attributes",
@@ -146,6 +153,13 @@ pub(super) const FIELDS: &[Field] = &[
         Toggle,
         "Resistances and unlocks",
         "With attribute discovery on, read the resistance, combo and magic unlock lists even at depth zero.",
+    ),
+    field(
+        "Attributes",
+        "resistances",
+        Toggle,
+        "Resistances only",
+        "Record resistances without requiring attribute discovery or capturing the combo and magic unlock lists.",
     ),
     field(
         "Attributes",
@@ -490,10 +504,12 @@ mod tests {
             let full = vec![name; 16].join(",");
             assert_eq!(full.len(), 1023);
             validate(key, &full).unwrap();
+            let cap = if key == "properties" { 24 } else { 16 };
+            validate(key, &vec!["x"; cap].join(",")).unwrap();
             for invalid in [
                 full.replacen(',', ", ", 1),
                 "é".repeat(32),
-                vec!["x"; 17].join(","),
+                vec!["x"; cap + 1].join(","),
             ] {
                 assert!(validate(key, &invalid).is_err());
             }

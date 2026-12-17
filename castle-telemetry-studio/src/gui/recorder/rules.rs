@@ -4,7 +4,7 @@ use super::{
     egui,
     schema::{self, FIELDS, Field, Kind},
 };
-use crate::gui::attributes::matches_words;
+use crate::gui::{attributes::matches_words, i18n::tr};
 use castle_telemetry_studio::{attributes::VANILLA, session::Info};
 
 const GROUPS: &[&str] = &[
@@ -36,6 +36,7 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
                 | "sounds"
                 | "flush_ms"
                 | "diagnostic_properties"
+                | "demo"
         ) {
             return Some("Paranoid mode overrides this setting.");
         }
@@ -57,6 +58,9 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
         if key == "trace_functions" && d.on("trace_all") {
             return Some("Trace all is already enabled.");
         }
+        if key == "resistances" && d.on("all_attributes") && d.on("stat_arrays") {
+            return Some("Resistances are already included with unlocks.");
+        }
     }
     None
 }
@@ -73,17 +77,17 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
                 .on_hover_text(format!(
                     "Restore {key}={default} in this draft. Other rules stay unchanged."
                 ))
-                .on_disabled_hover_text("Already at the recorder default.")
+                .on_disabled_hover_text(crate::gui::i18n::tr("Already at the recorder default."))
                 .clicked();
             match f.kind {
                 Kind::Toggle => {
                     let mut on = value == "1";
-                    if ui.checkbox(&mut on, f.label).changed() {
+                    if ui.checkbox(&mut on, tr(f.label)).changed() {
                         *value = u8::from(on).to_string();
                     }
                 }
                 Kind::Number(lo, hi) => {
-                    ui.strong(f.label);
+                    ui.strong(tr(f.label));
                     ui.add(
                         egui::TextEdit::singleline(value)
                             .desired_width(92.)
@@ -92,7 +96,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
                     ui.small(format!("{lo}–{hi}"));
                 }
                 Kind::List(sep, max) => {
-                    ui.strong(f.label);
+                    ui.strong(tr(f.label));
                     let n = if value.is_empty() {
                         0
                     } else {
@@ -119,7 +123,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
             );
             ui.small(format!("Default   {default}"));
         }
-        ui.label(f.help);
+        ui.label(tr(f.help));
     });
     if reset {
         d.reset_rule(key);
@@ -127,7 +131,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     if let Err(msg) = d.validate(key) {
         ui.colored_label(ui.visuals().error_fg_color, msg);
     } else if let Some(msg) = hint(d, key) {
-        ui.weak(msg);
+        ui.weak(tr(msg));
     }
     ui.separator();
 }
@@ -160,7 +164,7 @@ impl Editor {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .desired_width(255.)
-                    .hint_text("Search all rules, INI keys or descriptions"),
+                    .hint_text(crate::gui::i18n::tr("Search all rules, INI keys or descriptions")),
             );
             if ui.button(crate::gui::i18n::tr("Clear")).clicked() {
                 self.search.clear();
@@ -170,7 +174,7 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             for (i, g) in GROUPS.iter().enumerate() {
                 if ui
-                    .selectable_label(self.search.trim().is_empty() && self.group == i, *g)
+                    .selectable_label(self.search.trim().is_empty() && self.group == i, tr(g))
                     .clicked()
                 {
                     self.group = i;
@@ -186,14 +190,14 @@ impl Editor {
                 let include=if query.is_empty(){
                     f.group==GROUPS[self.group]
                 }else{
-                    matches_words(query,&format!("{} {} {} {}",f.key,f.group,f.label,f.help))
+                    matches_words(query,&format!("{} {} {} {} {} {} {}",f.key,f.group,f.label,f.help,tr(f.group),tr(f.label),tr(f.help)))
                 };
                 if !include{continue;}
                 count+=1;
                 edit(ui,d,f);
             }
             if count==0{
-                ui.label("No matching standard rule. Use Custom rules to look up an actor property or trace a function.");
+                ui.label(crate::gui::i18n::tr("No matching standard rule. Use Custom rules to look up an actor property or trace a function."));
             }
         });
     }
@@ -203,13 +207,13 @@ impl Editor {
             ui.add(
                 egui::TextEdit::singleline(&mut self.property_search)
                     .desired_width(195.)
-                    .hint_text("Find an actor property"),
+                    .hint_text(crate::gui::i18n::tr("Find an actor property")),
             );
             if ui.button(crate::gui::i18n::tr("Clear")).clicked() {
                 self.property_search.clear();
             }
             if info.is_some() {
-                ui.checkbox(&mut self.observed_only, "In this recording only");
+                ui.checkbox(&mut self.observed_only, crate::gui::i18n::tr("In this recording only"));
             }
         });
         let observed = info.map(|i| &i.attributes.observed);
@@ -271,38 +275,38 @@ impl Editor {
     pub(super) fn custom(&mut self, ui: &mut egui::Ui, info: Option<&Info>) {
         egui::ScrollArea::vertical().id_salt("custom_rules").auto_shrink([false,false]).show(ui,|ui|{
             let show=|ui:&mut egui::Ui,d:&mut Draft,key:&str|edit(ui,d,FIELDS.iter().find(|f|f.key==key).unwrap());
-            ui.strong("Track a mod or a particular enemy field");
-            ui.label("By default the recorder looks for all direct actor properties, including mod fields. For a shorter list, turn discovery off and add names below. Keep x, y and health for playback.");
+            ui.strong(crate::gui::i18n::tr("Track a mod or a particular enemy field"));
+            ui.label(crate::gui::i18n::tr("By default the recorder looks for all direct actor properties, including mod fields. For a shorter list, turn discovery off and add names below. Keep x, y and health for playback."));
             let d=self.draft.as_mut().unwrap();
             show(ui,d,"all_attributes");
             show(ui,d,"intra_tick");
             show(ui,d,"properties");
             ui.horizontal_wrapped(|ui|{
-                ui.label("Add examples");
+                ui.label(crate::gui::i18n::tr("Add examples"));
                 for name in ["wander","wander_timer","target_x","target_y"]{
                     if ui.small_button(name).clicked(){self.problem=add(d,"properties",name).err().unwrap_or_default();}
                 }
             });
             self.suggestions(ui,info);
             ui.separator();
-            ui.strong("Trace a script function");
-            ui.label("Use exact names, including capitalisation. For example, add f_EnemyWalk to see when it runs. Check AS calls in the next recording for captured arguments and returns. Some calls are already traced by other rules.");
+            ui.strong(crate::gui::i18n::tr("Trace a script function"));
+            ui.label(crate::gui::i18n::tr("Use exact names, including capitalisation. For example, add f_EnemyWalk to see when it runs. Check AS calls in the next recording for captured arguments and returns. Some calls are already traced by other rules."));
             let d=self.draft.as_mut().unwrap();
             show(ui,d,"trace_functions");
             ui.horizontal_wrapped(|ui|{
-                ui.label("Add examples");
+                ui.label(crate::gui::i18n::tr("Add examples"));
                 for name in ["f_EnemyWalk","f_EnemyClose","f_EnemyWalkInit","f_Heal"]{
                     if ui.small_button(name).clicked(){self.problem=add(d,"trace_functions",name).err().unwrap_or_default();}
                 }
             });
             ui.separator();
-            ui.strong("Explore nested data");
-            ui.label("For an object such as stats with a field called bonus, keep discovery on and set attribute_depth to 1. A dot in the properties list is read as part of a name. Increase depth cautiously as it costs time and disk space.");
+            ui.strong(crate::gui::i18n::tr("Explore nested data"));
+            ui.label(crate::gui::i18n::tr("For an object such as stats with a field called bonus, keep discovery on and set attribute_depth to 1. A dot in the properties list is read as part of a name. Increase depth cautiously as it costs time and disk space."));
             show(ui,d,"attribute_depth");
-            ui.strong("Writing an INI by hand");
-            ui.label("Use one key=value per line under [telemetry]. Use 1 for on and 0 for off. Omitted keys use the plugin defaults. A semicolon at the start of a line adds a comment.");
+            ui.strong(crate::gui::i18n::tr("Writing an INI by hand"));
+            ui.label(crate::gui::i18n::tr("Use one key=value per line under [telemetry]. Use 1 for on and 0 for off. Omitted keys use the plugin defaults. A semicolon at the start of a line adds a comment."));
             ui.monospace("[telemetry]\nall_attributes=0\nintra_tick=1\nproperties=x,y,health,active,alive,health_max,body_y,wander,wander_timer\ntrace_functions=f_Damage,f_NewEnemy,f_InsertEnemy,f_EnemyWalk");
-            ui.label("Each list takes up to 16 names of up to 63 UTF-8 bytes each. Use exact names without brackets, wildcards or expressions. New INI keys cannot add capture channels or run code. Use Analysis for calculations on recorded values.");
+            ui.label(tr("Use up to 24 properties and 16 functions. Each list allows 1,023 UTF-8 bytes, with up to 63 bytes per name. Use exact names without brackets, wildcards or expressions. New INI keys cannot add capture channels or run code. Use Analysis for calculations on recorded values."));
         });
     }
 }

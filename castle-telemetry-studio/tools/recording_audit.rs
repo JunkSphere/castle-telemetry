@@ -11,6 +11,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
+// Offline audit output keeps stable field names regardless of Studio's UI language.
+mod i18n {
+    pub fn tr(key: &str) -> &str { key }
+}
 #[path = "../src/gui/attributes.rs"]
 mod attributes;
 #[path = "../src/gui/tree.rs"]

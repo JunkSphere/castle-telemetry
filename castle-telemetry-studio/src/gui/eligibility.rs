@@ -283,7 +283,7 @@ fn who(ui: &mut egui::Ui, actors: &[Actor<'_>], arg: &Value, chosen: &mut Option
     if let Some(actor) = actors.iter().find(|a| same(a.record, arg)) {
         if ui
             .link(actor.name())
-            .on_hover_text("Inspect this actor")
+            .on_hover_text(crate::gui::i18n::tr("Inspect this actor"))
             .clicked()
         {
             *chosen = Some(actor.id);
@@ -316,7 +316,7 @@ impl App {
         egui::Window::new(crate::gui::i18n::tr("Hitbox targets")).id(egui::Id::unique("target_checks"))
           .open(&mut self.targets.open).default_width(468.).default_height(370.).resizable(true).vscroll(true).hscroll(true)
           .show(ctx,|ui|{
-            let Some((d,info))=self.detail.as_ref().zip(self.info.as_deref())else{ui.weak("Open a recording to inspect attack checks.");return};
+            let Some((d,info))=self.detail.as_ref().zip(self.info.as_deref())else{ui.weak(crate::gui::i18n::tr("Open a recording to inspect attack checks."));return};
             let title = egui::RichText::new(format!("Tick {}   ·   Assuming contact", d.tick)).strong();
             ui.add(egui::Label::new(title).extend());
             let ticks = info.attack_ticks.get(&d.context).map(Vec::as_slice).unwrap_or_default();
@@ -331,12 +331,12 @@ impl App {
                     ui.weak(format!("{} ticks with checks", ticks.len()));
                 });
                 if self.settings.gameplay_only {
-                    ui.label("Turn off Gameplay only to see hitboxes.");
+                    ui.label(crate::gui::i18n::tr("Turn off Gameplay only to see hitboxes."));
                 } else if !self.settings.hitboxes {
-                    ui.small("Enable Attack hitboxes in Display to see the recorded areas.");
+                    ui.small(crate::gui::i18n::tr("Enable Attack hitboxes in Display to see the recorded areas."));
                 }
             }
-            ui.small("Ignores range and overlap. Each row follows a recorded check in call order. Eligible means the listed gates pass. Blocking, callbacks and other effects can still change HP.");
+            ui.small(crate::gui::i18n::tr("Ignores range and overlap. Each row follows a recorded check in call order. Eligible means the listed gates pass. Blocking, callbacks and other effects can still change HP."));
             let reference=info.references.resolve(self.mod_choice);
             ui.small(format!("{} · Conditional on the recorded target state. Only supported checks have a verdict.",reference.label()));
             let actors=attributes::actors(d);
@@ -384,7 +384,7 @@ impl App {
                     ui.add(egui::Label::new(depth).extend());
                     ui.label(reason);
                     if c["name"]=="f_ProjectileHit" && vanilla{
-                        ui.small("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch.");
+                        ui.small(crate::gui::i18n::tr("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch."));
                     }
                     let hp = egui::RichText::new(measured(c, d)).small();
                     ui.add(egui::Label::new(hp).extend());
@@ -407,15 +407,15 @@ impl App {
             }
             if checks.is_empty() {
                 if info.metadata.iter().any(|m| m["event"] == "session" && m["hitboxes"] == false) {
-                    ui.label("Hitbox recording was off. Enable hitboxes in Recording settings for your next session.");
+                    ui.label(crate::gui::i18n::tr("Hitbox recording was off. Enable hitboxes in Recording settings for your next session."));
                 } else if ticks.is_empty() {
-                    ui.label("No attack checks were recorded in this context.");
+                    ui.label(crate::gui::i18n::tr("No attack checks were recorded in this context."));
                 } else {
-                    ui.label("No attack checks on this tick. Choose Previous check or Next check to find one.");
+                    ui.label(crate::gui::i18n::tr("No attack checks on this tick. Choose Previous check or Next check to find one."));
                 }
             }
             ui.separator();
-            if reference.known_gate("f_MeleeCheckHit") {ui.small("Air branch in vanilla requires the normal path to fail, body_y < 0 and the attacker's timer to be clear. hitnohit can bypass nohit. It does not cancel invincible_timer. A juggle can move a target without costing HP.");}
+            if reference.known_gate("f_MeleeCheckHit") {ui.small(crate::gui::i18n::tr("Air branch in vanilla requires the normal path to fail, body_y < 0 and the attacker's timer to be clear. hitnohit can bypass nohit. It does not cancel invincible_timer. A juggle can move a target without costing HP."));}
         });
         if let Some(tick) = jump
             && let Some(info) = self.info.as_ref()
