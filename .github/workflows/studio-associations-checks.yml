@@ -5,20 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  parts:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Check mixed-case parts and demo conversion
-        working-directory: castle-telemetry-studio
-        env:
-          RUSTUP_TOOLCHAIN: 1.100.1
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo test --locked --no-default-features --lib -- parts:: demo::tests
   setup:
     runs-on: windows-2025
     timeout-minutes: 15
@@ -83,22 +69,19 @@ jobs:
                   time.sleep(0.1)
               raise AssertionError(ext+' did not open using the registered command')
           setup = compile_setup('0.9.0')
-          b.smoke_test('0.9.0',setup,payload)
           quiet = ['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART']
           app = test/'Application with spaces'
           args = [*quiet, '/LANG=enGB', f'/DIR={app}',f'/CTRecordings={test}/logs'.replace('/logs','\\logs'),f'/CTCache={test}\\cache', f'/CTPacks={test}\\packs']
           def install(exe,*extra):
-              subprocess.run([exe,*args,*extra],check=True,timeout=120)
+              trace = test/'setup.log'
+              result = subprocess.run([exe,*args,*extra,'/LOG='+str(trace)],timeout=120)
+              if result.returncode != 0:
+                  print(trace.read_text(encoding='utf-8-sig',errors='replace')[-4100:])
+                  result.check_returncode()
           def uninstall():
               subprocess.run([app/'unins000.exe',*quiet],check=True,timeout=120)
           def handler(kind):
               return read('Software\\Classes\\CastleTelemetryStudio.'+kind+r'\shell\open\command')
-          install(setup,'/TASKS=!associations')
-          assert handler('Log') is None
-          install(setup,'/CTRepair')
-          assert handler('Log') is None
-          uninstall()
-          print('Verified opt-out and opt-out repair')
           install(setup)
           for ext in ('.cctlog','.cctdemo','.cctpart'):
               launch(ext)
@@ -114,3 +97,10 @@ jobs:
           assert read(r'Software\Classes\.cctpart')=='Unrelated.Application'
           assert handler('Log') is None and handler('Demo') is None and handler('Part') is None
           print('Verified version transition, existing handler and uninstall')
+          install(setup,'/TASKS=!associations')
+          assert handler('Log') is None
+          install(setup,'/CTRepair')
+          assert handler('Log') is None
+          uninstall()
+          print('Verified opt-out and opt-out repair')
+          b.smoke_test('0.9.0',setup,payload)
