@@ -159,7 +159,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
     quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
     install = [exe, *quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={game}",
                f"/CTPacks={packs}", f"/CTRecordings={logs}", f"/CTCache={cache}",
-               r"/TASKS=recorder,recorder\loader"]
+               r"/TASKS=associations,recorder,recorder\loader"]
     studio = f"castle-telemetry-studio-v{version}.exe"
     plugin = f"castle-telemetry-v{version}.dll"
     helper = f"castle-telemetry-art-v{version}.exe"
@@ -171,7 +171,28 @@ def smoke_test(version, exe, payload, verify_choices=False):
         **{packs / p.name: p for p in (payload / "resource_packs").glob("*.cctpack")},
     }
 
+    def check_associations(installed):
+        import winreg
+
+        def read(path, name=""):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+                    return winreg.QueryValueEx(key, name)[0]
+            except FileNotFoundError:
+                return None
+
+        capabilities = r"Software\CastleTelemetryStudio\Capabilities"
+        assert read(r"Software\RegisteredApplications", "CastleTelemetryStudio") == (
+            capabilities if installed else None)
+        for ext, kind in [(".cctlog", "Log"), (".cctdemo", "Demo"), (".cctpart", "Part")]:
+            prog = f"CastleTelemetryStudio.{kind}"
+            assert read(capabilities + r"\FileAssociations", ext) == (prog if installed else None)
+            assert read(fr"Software\Classes\{ext}\OpenWithProgids", prog) == ("" if installed else None)
+            assert read(fr"Software\Classes\{prog}\shell\open\command") == (
+                f'"{app / studio}" "%1"' if installed else None)
+
     def check_install():
+        check_associations(True)
         for path, expected in managed.items():
             if not path.is_file() or sha256(path) != sha256(expected):
                 raise ValueError(f"Missing or incorrect installed file: {path.name}")
@@ -216,6 +237,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
     if any(p.read_bytes() != b"Keep this file" for p in keep):
         raise ValueError("Repair changed a shared or player-owned file")
     subprocess.run([app / "unins000.exe", *quiet], check=True, timeout=300)
+    check_associations(False)
     if any(p.exists() for p in managed):
         raise ValueError("Uninstall left managed application files")
     if any(p.read_bytes() != b"Keep this file" for p in keep):

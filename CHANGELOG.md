@@ -5,6 +5,7 @@
 ## 0.9.0 (unreleased)
 
 - Windows Setup offers per-user installation, repair and uninstall. The first installation resets Studio and recorder preferences. Recordings and custom packs stay in place.
+- Setup registers Studio for logs, demos and split recordings. Double-click any part to open the set. Existing Windows defaults are respected.
 - Choose British or American English, Spanish, Portuguese, French, German, Russian or Simplified Chinese in Setup or Studio.
 - The recorder and optional shared loader stay with the game. Setup installs the artwork helper in the CastleTelemetry subfolder outside plugins.
 - Studio flags unsupported recordings. On Windows, you can review a confirmed unsupported log before sending it to the Recycle Bin.

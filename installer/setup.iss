@@ -23,6 +23,7 @@ AlwaysShowDirOnReadyPage=yes
 ShowLanguageDialog=yes
 UsePreviousLanguage=yes
 UsePreviousAppDir=yes
+ChangesAssociations=yes
 UsePreviousTasks=yes
 WizardStyle=modern
 WizardSizePercent=128,125
@@ -55,6 +56,7 @@ enUS.LanguageID=$0409
 [Tasks]
 Name: "startmenu"; Description: "{cm:SearchLink}"; GroupDescription: "{cm:Access}"
 Name: "desktop"; Description: "{cm:DesktopLink}"; GroupDescription: "{cm:Access}"; Flags: unchecked
+Name: "associations"; Description: "{cm:AssociateFiles}"; GroupDescription: "{cm:Opening}"
 Name: "checkstudio"; Description: "{cm:CheckStudio}"; GroupDescription: "{cm:Opening}"; Flags: unchecked
 Name: "reopen"; Description: "{cm:Reopen}"; GroupDescription: "{cm:Opening}"
 Name: "cachedart"; Description: "{cm:CachedArt}"; GroupDescription: "{cm:Opening}"
@@ -80,11 +82,42 @@ Source: "{#PayloadDir}\cc-plugins\README.txt"; DestDir: "{app}\cc-plugins"; Flag
 Source: "{#PayloadDir}\legacy-plugins.txt"; Flags: dontcopy
 Source: "{#PayloadDir}\NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: ApplyChoices
 
+[Registry]
+; Use stable identifiers so that Windows can keep the user's choice across versions.
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio"; Flags: uninsdeletekeyifempty; Check: WithAssociations
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "CastleTelemetryStudio"; ValueData: "Software\CastleTelemetryStudio\Capabilities"; Flags: uninsdeletevalue; Check: WithAssociations
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Product}"; Flags: uninsdeletekey; Check: WithAssociations
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{cm:FileTypes}"; Check: WithAssociations
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#Studio}"",0"; Check: WithAssociations
+
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cctlog"; ValueData: "CastleTelemetryStudio.Log"; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Log"; ValueType: string; ValueData: "{#Product} (.cctlog)"; Flags: uninsdeletekey; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Log\DefaultIcon"; ValueType: string; ValueData: """{app}\{#Studio}"",0"; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Log\shell\open\command"; ValueType: string; ValueData: """{app}\{#Studio}"" ""%1"""; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\.cctlog\OpenWithProgids"; ValueType: string; ValueName: "CastleTelemetryStudio.Log"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\.cctlog"; ValueType: string; ValueData: "CastleTelemetryStudio.Log"; Check: UnclaimedType('.cctlog')
+
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cctdemo"; ValueData: "CastleTelemetryStudio.Demo"; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Demo"; ValueType: string; ValueData: "{#Product} (.cctdemo)"; Flags: uninsdeletekey; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Demo\DefaultIcon"; ValueType: string; ValueData: """{app}\{#Studio}"",0"; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Demo\shell\open\command"; ValueType: string; ValueData: """{app}\{#Studio}"" ""%1"""; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\.cctdemo\OpenWithProgids"; ValueType: string; ValueName: "CastleTelemetryStudio.Demo"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\.cctdemo"; ValueType: string; ValueData: "CastleTelemetryStudio.Demo"; Check: UnclaimedType('.cctdemo')
+
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cctpart"; ValueData: "CastleTelemetryStudio.Part"; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Part"; ValueType: string; ValueData: "{#Product} (.cctpart)"; Flags: uninsdeletekey; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Part\DefaultIcon"; ValueType: string; ValueData: """{app}\{#Studio}"",0"; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\CastleTelemetryStudio.Part\shell\open\command"; ValueType: string; ValueData: """{app}\{#Studio}"" ""%1"""; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\.cctpart\OpenWithProgids"; ValueType: string; ValueName: "CastleTelemetryStudio.Part"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: WithAssociations
+Root: HKCU; Subkey: "Software\Classes\.cctpart"; ValueType: string; ValueData: "CastleTelemetryStudio.Part"; Check: UnclaimedType('.cctpart')
+
 [Icons]
 Name: "{userdesktop}\{#Product}"; Filename: "{app}\{#Studio}"; WorkingDir: "{app}"; Check: WithDesktop
 
 [Run]
 Filename: "{app}\{#Studio}"; Description: "{cm:LaunchProgram,{#Product}}"; Flags: postinstall nowait skipifsilent
+
+Filename: "{code:DefaultAppsPage}"; Description: "{cm:ChooseDefaults}"; Flags: shellexec postinstall skipifsilent unchecked nowait; Check: OfferDefaultApps
 
 [UninstallRun]
 Filename: "{app}\{#Studio}"; Parameters: "configure-install --uninstall"; Flags: waituntilterminated skipifdoesntexist runhidden; RunOnceId: "StudioShortcut"
@@ -121,6 +154,38 @@ begin
   if Existing then Result := GetPreviousData('Desktop', '') = '1'
   else Result := WizardIsTaskSelected('desktop');
 end;
+
+function WithAssociations: Boolean;
+begin
+  if Existing then Result := GetPreviousData('Associations', '1') = '1'
+  else Result := WizardIsTaskSelected('associations');
+end;
+
+function UnclaimedType(Ext: String): Boolean;
+var Current: String;
+begin
+  { Leave existing handlers and protected Windows default app choices alone. }
+  Result := WithAssociations and
+    (not RegQueryStringValue(HKCR, Ext, '', Current) or (Current = ''));
+end;
+
+function OfferDefaultApps: Boolean;
+begin
+  Result := not Existing and WithAssociations;
+end;
+
+function DefaultAppsPage(Param: String): String;
+var Windows: TWindowsVersion;
+begin
+  Result := 'ms-settings:defaultapps';
+  GetWindowsVersionEx(Windows);
+  if Windows.Build >= 22000 then
+    Result := Result + '?registeredAppUser=CastleTelemetryStudio';
+end;
+
+{ Uninstall removes only our ProgIDs and registrations. Windows ignores
+  an extension's fallback once its ProgID no longer exists. Never delete
+  a shared default that could have been reassigned by another program. }
 
 function Folder(Which: String): String;
 begin
@@ -269,6 +334,8 @@ begin
   if HasRecorder then SetPreviousData(PreviousDataKey, 'Game', Folder('game'))
   else SetPreviousData(PreviousDataKey, 'Game', '');
   if WithLoader or (Existing and (GetPreviousData('Loader','') = '1')) then SetPreviousData(PreviousDataKey, 'Loader', '1');
+  if WithAssociations then SetPreviousData(PreviousDataKey, 'Associations', '1')
+  else SetPreviousData(PreviousDataKey, 'Associations', '0');
   if WithDesktop then SetPreviousData(PreviousDataKey, 'Desktop', '1');
 end;
 
