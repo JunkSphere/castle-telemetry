@@ -85,3 +85,20 @@ The script accepts the local `castle-telemetry-update.json` or the release name 
 Local builds use [the reviewed list of older binaries](installer/legacy-plugins.txt). The release workflow adds later published recorder and helper hashes from the matching GitHub release indexes. It runs `--smoke-test` on a disposable GitHub-hosted Windows runner. The test installs to a mock game folder, exercises repair and uninstall, and checks that shared and user-owned files survive.
 
 For manual tests, use a disposable Windows account. **A fresh installation resets the account’s Studio preferences and the selected recorder INI.** Check playback without a game, a separate installation with the recorder, a custom recording path and a fresh capture. Verify your selected language in Setup and Studio, change it under **Settings → Appearance**, then test repair and removal. Follow [Publishing on GitHub](PUBLISHING.md) for the release asset names and update checks.
+
+## Check Demo storage
+
+Run these checks from the repository root with the Python dependencies above.
+
+```powershell
+python build-dependencies/measure_intra_tick.py --multi-page
+python build-dependencies/enemy_spawns.py --self-test
+$env:CT_PACK_DIR = (Resolve-Path resource_packs).Path
+cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --no-default-features --lib compact_demo_with_vanilla_packs -- --ignored --nocapture
+```
+
+The Python comparison estimates the cost of intermediate writes using the same compression settings on both variants. It also accepts a completed recording containing ordered writes as its argument. It reads the log locally and reports aggregate sizes.
+
+For a byte comparison, the release workflow feeds generated data through the actual C++ writer and decodes it in Rust. To repeat that test without intermediate writes, add `--no-writes` to the `--emit-demo --multi-page` command. Keep the clock, inputs, actor count and number of display pages the same. Use the gameplay stream alone when reporting sizes, as the fixture adds a second stream of test bytes to check decoder isolation.
+
+The pack test builds a Demo with embedded artwork and a second copy that uses verified pack references. It compares the original compressed recording frames and the full reconstructed artwork signature. Keep the matching resource packs installed when opening a linked copy.

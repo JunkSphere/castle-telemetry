@@ -5,6 +5,7 @@ use super::{
     schema::{self, FIELDS},
 };
 use anyhow::{Context, Result, ensure};
+use castle_telemetry_studio::demo::DEFAULT_PROPERTIES;
 use std::{
     collections::BTreeMap,
     fs,
@@ -34,7 +35,7 @@ static DEMO: LazyLock<Values> = LazyLock::new(|| {
         ("intra_tick", "0"),
         ("stat_arrays", "0"),
         ("resistances", "1"),
-        ("properties", "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget"),
+        ("properties", DEFAULT_PROPERTIES),
     ] {
         *values.get_mut(key).expect("missing recorder setting") = value.to_owned();
     }
@@ -224,8 +225,8 @@ mod tests {
         d.apply(Preset::Demo);
         assert_eq!(d.preset(), Some(Preset::Demo));
         assert!(d.on("demo") && d.on("resistances"));
-        assert_eq!(d.values["properties"],
-            "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget");
+        assert_eq!(d.values["properties"], DEFAULT_PROPERTIES);
+        assert_eq!(DEFAULT_PROPERTIES.split(',').collect::<std::collections::BTreeSet<_>>().len(), 17);
         for k in ["rng_enabled", "intra_tick", "all_attributes", "stat_arrays"] {
             assert!(!d.on(k), "{k}");
         }

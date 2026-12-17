@@ -389,8 +389,8 @@ impl App {
         );
         ui.add_space((left + sample.size().x - ui.cursor().left()).max(0.));
         if ui
-            .small_button("Reset counter")
-            .on_hover_text("Reset the dropped frame counter")
+            .small_button(crate::gui::i18n::tr("Reset counter"))
+            .on_hover_text(crate::gui::i18n::tr("Reset the dropped frame counter"))
             .clicked()
         {
             m.dropped = 0;

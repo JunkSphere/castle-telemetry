@@ -484,6 +484,7 @@ enum Work {
         PathBuf,
         Option<castle_telemetry_studio::vanilla::Edition>,
     ),
+    Demo(PathBuf, Option<(u32, u64, u64)>),
     Compact(PathBuf, PathBuf),
     Convert(PathBuf, PathBuf),
     Extract(PathBuf),
@@ -681,6 +682,21 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                 ctx.request_repaint();
                             })?,
                         ),
+                        Work::Demo(out, range) => {
+                            let reader = session.as_mut().ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
+                            let progress = |s: &str| {
+                                let _ = otx.send(Reply::Progress(s.into()));
+                                ctx.request_repaint();
+                            };
+                            let report = if let Some((context, first, last)) = range {
+                                castle_telemetry_studio::demo::selection(
+                                    reader, context, first, last, &out, &[], progress
+                                )?
+                            } else {
+                                castle_telemetry_studio::demo::copy(&reader.info.path, &out, &[], progress)?
+                            };
+                            Reply::Done(report.message(&out))
+                        }
                         Work::Compact(path, out) => {
                             castle_telemetry_studio::compact::copy(&path, &out, |s| {
                                 let _ = otx.send(Reply::Progress(s.into()));

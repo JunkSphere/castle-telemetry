@@ -439,6 +439,29 @@ impl Session {
         first: u64,
         last: u64,
         output: &Path,
+        progress: impl FnMut(&str),
+    ) -> Result<u64> {
+        self.save_range(ctx, first, last, output, false, progress)
+    }
+
+    pub(crate) fn stage_demo_selection(
+        &mut self,
+        ctx: u32,
+        first: u64,
+        last: u64,
+        output: &Path,
+        progress: impl FnMut(&str),
+    ) -> Result<u64> {
+        self.save_range(ctx, first, last, output, true, progress)
+    }
+
+    fn save_range(
+        &mut self,
+        ctx: u32,
+        first: u64,
+        last: u64,
+        output: &Path,
+        for_demo: bool,
         mut progress: impl FnMut(&str),
     ) -> Result<u64> {
         ensure!(
@@ -466,15 +489,21 @@ impl Session {
         let stream = BufWriter::new(file.as_file_mut());
         // The user approved a different MAIN for local viewing only. A
         // selection retains the recording's original fingerprints instead.
-        let shareable = info.assets.as_deref().filter(|cat| cat.pack_preview.is_none());
+        // Auto-loaded pack artwork is a local cache and can be regenerated.
+        let shareable = info.assets.as_deref().filter(|cat| cat.pack_preview.is_none()
+            && (!for_demo || self.container.lengths[2] > 0));
+        ensure!(!for_demo || self.container.lengths[2] == 0 || shareable.is_some(),
+            "Load the matching artwork before saving a Demo selection.");
         let mut writer = if shareable.is_some() {
             Writer::with_assets(stream)?
         } else {
             Writer::new(stream)?
         };
         let used = events(&mut self.container, info, ticks, &mut writer, &mut progress)?;
-        progress("Saving selected RNG calls and initial state…");
-        rng(&mut self.container, info, ticks, &mut writer)?;
+        if !for_demo {
+            progress("Saving selected RNG calls and initial state…");
+            rng(&mut self.container, info, ticks, &mut writer)?;
+        }
         if let Some(cat) = shareable {
             progress("Packing selected scene artwork…");
             artwork(&mut self.container, cat, &used, ctx, &mut writer)?;
