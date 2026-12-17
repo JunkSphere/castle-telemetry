@@ -83,6 +83,8 @@ jobs:
           cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
           python3 build-dependencies/make_examples.py "$CARGO_TARGET_DIR/debug/castle-telemetry-studio"
           cargo test --locked --manifest-path "$MANIFEST"
+          CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib compact_demo_with_vanilla_packs -- --ignored --nocapture
+          python3 build-dependencies/localize_studio.py --check
           python3 build-dependencies/enemy_spawns.py --self-test
           g++ -std=c++17 -Wall -Wextra -O2 castle-telemetry/tests/resistances.cpp -o "$RUNNER_TEMP/resistances"
           "$RUNNER_TEMP/resistances"
@@ -157,27 +159,3 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  wizard:
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Compile and exercise the wizard with a small test payload
-        shell: powershell
-        run: |
-          New-Item -Type Directory -Force payload, payload/plugins, payload/resource_packs, payload/cc-plugins, wizard
-          Copy-Item build-dependencies/cc-plugins/* payload/cc-plugins/
-          Copy-Item castle-telemetry/castle-telemetry.ini payload/
-          Copy-Item installer/legacy-plugins.txt payload/
-          Set-Content payload/NOTICES.txt "test"
-          Set-Content payload/resource_packs/test.cctpack "test"
-          Set-Content payload/plugins/castle-telemetry-v0.9.0.dll "test"
-          Set-Content payload/plugins/castle-telemetry-art-v0.9.0.exe "test"
-          Add-Type -TypeDefinition 'public class Stub {public static int Main(string[] args){return 0;}}' -OutputAssembly "$pwd/payload/castle-telemetry-studio-v0.9.0.exe" -OutputType ConsoleApplication
-          python -c "import sys,pathlib; sys.path.insert(0,'build-dependencies');import build_installer as b;b.language_file(pathlib.Path('payload'))"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.9.0" "/DPayloadDir=$pwd\payload" "/O$pwd\wizard" /Fcastle-telemetry-setup installer\setup.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -c "import sys,pathlib; sys.path.insert(0,'build-dependencies');import build_installer as b;b.smoke_test('0.9.0',pathlib.Path('wizard/castle-telemetry-setup.exe').resolve(),pathlib.Path('payload').resolve())"

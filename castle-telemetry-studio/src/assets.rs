@@ -486,10 +486,26 @@ pub fn catalog(c: &mut Container) -> Result<Option<Catalog>> {
     catalog_inner(c, false)
 }
 fn catalog_inner(c: &mut Container, embedded_only: bool) -> Result<Option<Catalog>> {
-    let len = c.lengths[2];
-    if len == 0 {
+    if c.lengths[2] == 0 {
         return Ok(None);
     }
+    let (manifest, start) = read_manifest(c)?;
+    if embedded_only {
+        ensure!(
+            manifest.playback.is_none() && manifest.art_pack.is_none()
+                && manifest.images.iter().all(|i| i.offset != crate::vanilla::SHARED)
+                && manifest.movies.values().chain(manifest.scenes.iter().filter_map(|s| s.world.as_ref()))
+                    .all(|w| w.shared_shapes.is_empty()),
+            "Expected self-contained cached artwork"
+        );
+    }
+    unpack_catalog(c, manifest, start).map(Some)
+}
+
+// Compact copy must see the original recipe and attachments before they
+// become a generated catalog. Share the exact bounds and validation here.
+pub(crate) fn read_manifest(c: &mut Container) -> Result<(Manifest, u64)> {
+    let len = c.lengths[2];
     ensure!(len >= 4, "Incomplete asset stream");
     let short = crate::container::u32le(&c.read_stream(2, 0, 4)?, 0);
     let (at, n) = if short == 0 {
@@ -500,7 +516,7 @@ fn catalog_inner(c: &mut Container, embedded_only: bool) -> Result<Option<Catalo
     };
     ensure!(n > 0 && n <= len - at, "Invalid asset manifest length");
     let start = at + n;
-    let mut manifest: Manifest = serde_json::from_reader(std::io::BufReader::with_capacity(
+    let manifest: Manifest = serde_json::from_reader(std::io::BufReader::with_capacity(
         CHUNK,
         ManifestInput {
             c,
@@ -508,21 +524,21 @@ fn catalog_inner(c: &mut Container, embedded_only: bool) -> Result<Option<Catalo
             remaining: n,
         },
     ))?;
-    if embedded_only {
-        ensure!(
-            manifest.playback.is_none() && manifest.art_pack.is_none()
-                && manifest.images.iter().all(|i| i.offset != crate::vanilla::SHARED)
-                && manifest.movies.values().chain(manifest.scenes.iter().filter_map(|s| s.world.as_ref()))
-                    .all(|w| w.shared_shapes.is_empty()),
-            "Expected self-contained cached artwork"
-        );
-    }
     if manifest.playback.is_some() {
         ensure!(n <= 1024 * 1024, "Invalid pack-backed artwork manifest");
         manifest.validate()?;
     }
+    Ok((manifest, start))
+}
+
+pub(crate) fn unpack_catalog(
+    c: &mut Container,
+    mut manifest: Manifest,
+    start: u64,
+) -> Result<Catalog> {
+    let len = c.lengths[2];
     if let Some(playback) = manifest.playback.take() {
-        return playback.open(c, start).map(Some);
+        return playback.open(c, start);
     }
     let counters = crate::vanilla::resolve(&mut manifest)?;
     manifest.validate()?;
@@ -581,7 +597,7 @@ fn catalog_inner(c: &mut Container, embedded_only: bool) -> Result<Option<Catalo
             .entry(hash.clone())
             .or_insert((offset, size));
     }
-    Ok(Some(catalog))
+    Ok(catalog)
 }
 /// Explicit in-memory export for clients that want all PNGs. Studio and the
 /// automatic importer use the streaming catalog instead.

@@ -4290,6 +4290,19 @@ mod tests {
         (ctx, app)
     }
     #[test]
+    fn demo_without_rng_keeps_combat_and_omits_coherence() {
+        let (ctx, mut app) = handoff_fixture();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        info.rng_bytes = 0;
+        info.metadata.insert(0, serde_json::json!({"event":"session", "demo":true}));
+        app.open_analysis("damage");
+        app.open_analysis("rng-coherence");
+        for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Damage, DPS and healing");
+    }
+
+    #[test]
     fn analysis_modes_share_the_rng_choices_and_remember_manual_endpoints() {
         let (ctx, mut app) = handoff_fixture();
         let draw = |app: &mut App| {

@@ -1,4 +1,4 @@
-# Castle Telemetry 0.8.2 features
+# Castle Telemetry 0.9.0 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,12 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## What changed in 0.9.0
+
+Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Choose **Verification** or **Demo** when installing the recorder. Run Setup again for repair or uninstall. Recordings, custom files and any shared loader remain in place.
+
+The recordings list distinguishes playable older files from unsupported recordings. Missing features alone do not make a file unusable. Review an unsupported file before sending it to the Windows Recycle Bin.
 
 ## What changed in 0.8.2
 
@@ -187,10 +193,20 @@ Turn on **Sound playback** in **Sounds**. The main view lists the current tick�
 
 ## Recording rules
 
-Open **File → Recording settings (INI)** with or without a log. Check the selected game folder. Changes take effect the next time the game starts.
+Open **File → Recording settings (INI)** with or without a log. Check the selected game folder. Choose a profile, review the changes, then save the INI. Changes take effect the next time the game starts.
 
-- **Standard rules** lets you search 47 settings by description or INI key. To disable logging, untick **Enable recording** and select **Save INI**. Existing logs remain available.
-- **Custom rules** lets you choose fields and functions from the Vanilla reference or current recording, or type a mod-specific name. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Each list accepts up to 16 names.
+**Verification** uses the full recording defaults, including RNG evidence and the order of observed writes inside each tick. Use this for challenge submissions.
+
+**Demo** saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+
+Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Recordings retain actual spawn and display observations so a scripted change cannot silently change the replay. If the artwork is unavailable you can still open the original gameplay log.
+
+If you have a Demo with embedded artwork, **File → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
+
+To inspect spawn order from a source checkout, run `python build-dependencies/enemy_spawns.py recording.cctlog s2_level9`. Add `--context 10 --visit 37` to focus on one visit. The report distinguishes a recorded spawn call from an enemy first seen in a snapshot.
+
+- **Standard rules** lets you search 49 settings by description or INI key. To disable logging, untick **Enable recording** and select **Save INI**. Existing logs remain available.
+- **Custom rules** lets you choose fields and functions from the Vanilla reference or current recording, or type a mod-specific name. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. You can select up to 24 properties and 16 functions.
 - **INI preview** shows the proposed file. **Default INI** shows the commented example. Expand **Differences from defaults** to compare your changes. **Save as** writes a separate file.
 - **Paranoid mode** collects more script detail and can increase file size and slow the game. Check names, private text and script data before sharing.
 
@@ -231,8 +247,8 @@ Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio s
 
 In **Check for updates**, the Studio and Castle Crashers startup checks are independent and both are off by default. Open Studio 0.7.9 or later once with **Check when Castle Crashers starts** ticked to register its location. The helper can check while Studio is closed or recording is disabled.
 
-With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. The 0.8.1 helper uses Windows Explorer to open Studio separately from the Steam game session. If it cannot verify Studio or reach the desktop, use **Check for updates** in Studio.
+With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. The helper uses Windows Explorer to open Studio separately from the Steam game session. If it cannot verify Studio or reach the desktop, use **Check for updates** in Studio.
 
 **Update game plugins** is ticked by default. Studio looks for an installed recorder DLL and matching helper. If needed, use **Choose folder…** to select `CastleCrashers` or its `plugins` folder. Untick **Update game plugins** to update only the Studio folder and keep the saved path.
 
-Review the files and download size before choosing **Download and install**. Studio checks the files against SHA-256 hashes. **Keep backups after updating** retains copies of replaced files. **Restart Studio** reopens your current recording unless you untick **Reopen current recording**.
+For 0.9 or newer, choose **Download and run Setup**. Studio verifies the size and SHA-256 digest before opening Setup. The first installation starts with fresh preferences. Subsequent repairs and updates preserve them. Portable updates within 0.8 keep the ZIP workflow.
