@@ -71,6 +71,7 @@ pub struct Info {
     pub frequency: u64,
     pub json_bytes: u64,
     pub rng_bytes: u64,
+    pub artwork_bytes: u64,
     pub projectile_samples: u64,
     pub effect_samples: BTreeMap<String, u64>,
     pub visual_types: VisualTypes,
@@ -272,6 +273,7 @@ impl Session {
             incomplete_container: !container.clean,
             json_bytes: container.lengths[0],
             rng_bytes: container.lengths[1],
+            artwork_bytes: container.lengths[2],
             frequency: 10_000_000,
             ..Default::default()
         };
@@ -799,6 +801,18 @@ impl ContextDetail {
     }
 }
 impl Info {
+    pub fn demo(&self) -> bool {
+        self.metadata.iter().find(|m| m["event"] == "session")
+            .is_some_and(|header| header["demo"] == true)
+    }
+    pub fn demo_without_rng(&self) -> bool {
+        self.rng_bytes == 0 && self.demo()
+    }
+    pub fn can_compact(&self) -> bool {
+        self.closed && (!self.demo() || self.artwork_bytes > 0)
+            && !self.metadata.iter().any(|v| v.get("compact_copy").is_some())
+    }
+
     pub fn gameplay_contexts(&self) -> impl Iterator<Item = u32> + '_ {
         self.contexts.iter().copied().filter(|id| {
             self.context_details
@@ -1228,4 +1242,15 @@ mod playback_inputs {
         assert_eq!(info.preferred_context(), 2);
         assert_eq!(info.gameplay_contexts().collect::<Vec<_>>(), vec![2]);
     }
+}
+
+#[test]
+fn demo_uses_only_captured_streams() {
+    let mut info = Info { closed: true, ..Info::default() };
+    assert!(info.can_compact() && !info.demo_without_rng());
+    info.metadata.push(serde_json::json!({"event":"session","demo":true}));
+    assert!(info.demo_without_rng() && !info.can_compact());
+    info.artwork_bytes = 256;
+    info.rng_bytes = 1024;
+    assert!(info.can_compact() && !info.demo_without_rng());
 }

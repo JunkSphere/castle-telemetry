@@ -72,7 +72,46 @@ jobs:
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
           file=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
           curl --fail --location --retry 3 --proto '=https' "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$file" -o "$RUNNER_TEMP/llvm.tar.xz"
-          echo "a6e2251b0e80035795726af…638 tokens truncated…on "release-assets/$index"
+          echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llvm"
+          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
+          echo "LLVM_MINGW=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
+      - name: Test Studio using generated examples
+        if: steps.version.outputs.needed == 'true'
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
+          python3 build-dependencies/make_examples.py "$CARGO_TARGET_DIR/debug/castle-telemetry-studio"
+          cargo test --locked --manifest-path "$MANIFEST"
+          python3 build-dependencies/enemy_spawns.py --self-test
+          g++ -std=c++17 -Wall -Wextra -O2 castle-telemetry/tests/resistances.cpp -o "$RUNNER_TEMP/resistances"
+          "$RUNNER_TEMP/resistances"
+          python3 build-dependencies/measure_intra_tick.py --emit-demo --multi-page > "$RUNNER_TEMP/ctdemo.raw"
+          g++ -std=c++17 -O2 -DCT_SYSTEM_ZSTD castle-telemetry/tests/demo_codec.cpp castle-telemetry/src/log_sink.cpp -o "$RUNNER_TEMP/demo_codec" -lzstd
+          "$RUNNER_TEMP/demo_codec" "$RUNNER_TEMP/ctdemo"
+          CT_DEMO_FIXTURE="$RUNNER_TEMP/ctdemo" cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib demo_writer_round_trip -- --ignored --nocapture
+      - name: Build Windows software and verify the finished ZIP
+        if: steps.version.outputs.needed == 'true'
+        run: |
+          set -euo pipefail
+          export PATH="$LLVM_MINGW/bin:$PATH"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+          export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
+          export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
+          bash castle-telemetry/build.sh
+          cargo build --locked --release --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"
+          python3 build-dependencies/package_release.py --essentials-only
+          export CT_RELEASE_DIR="$PWD/releases/$VERSION"
+          cargo test --locked --manifest-path "$MANIFEST" --no-default-features --lib -- --ignored release_zip_ranges --nocapture
+          mkdir release-assets
+          # Older clients must not apply a 0.9 ZIP over a portable install.
+          # The helper still uses its index to authenticate an installed Studio.
+          index=castle-telemetry-update.json
+          if [[ "${{ steps.version.outputs.setup }}" == true ]]; then
+            index=castle-telemetry-installed.json
+          fi
+          cp "$CT_RELEASE_DIR"/castle-telemetry-windows.zip release-assets/
+          cp "$CT_RELEASE_DIR"/castle-telemetry-update.json "release-assets/$index"
           python3 build-dependencies/release_notes.py "$VERSION" > release-assets/RELEASE_NOTES.md
           cd release-assets
           sha256sum castle-telemetry-windows.zip "$index" RELEASE_NOTES.md > SHA256SUMS

@@ -73,16 +73,23 @@ impl App {
                     .info
                     .as_ref()
                     .is_some_and(|s| !s.ticks.is_empty() || s.incomplete_container),
-                "compact" => self.info.as_ref().is_some_and(|s| {
-                    s.closed && !s.metadata.iter().any(|v| v.get("compact_copy").is_some())
-                }),
+                "compact" => self.info.as_ref().is_some_and(|s| s.can_compact()),
                 _ => self.info.is_some(),
             };
         let mut button = egui::Button::new(crate::gui::i18n::tr(label));
         if let Some(bind) = self.settings.ui.bindings.get(cmd) {
             button = button.shortcut_text(bind)
         }
-        let row = ui.add_enabled(ok, button).on_hover_text(crate::gui::i18n::tr(hint));
+        let hint = if cmd == "compact" && let Some(info) = self.info.as_ref().filter(|i| i.demo()) {
+            if info.artwork_bytes == 0 {
+                "This Demo already uses resource packs for artwork."
+            } else {
+                "Replace embedded artwork with verified pack references in a new copy. Recipients need the same packs."
+            }
+        } else { hint };
+        let row = ui.add_enabled(ok, button)
+            .on_hover_text(crate::gui::i18n::tr(hint))
+            .on_disabled_hover_text(crate::gui::i18n::tr(hint));
         if nav.activate(ui, &row, false) {
             ui.close();
             true
@@ -125,12 +132,7 @@ impl App {
                     let path = info.path.clone();
                     match cmd {
                         "split" => self.start_split(path),
-                        "compact"
-                            if info.closed
-                                && !info
-                                    .metadata
-                                    .iter()
-                                    .any(|v| v.get("compact_copy").is_some()) =>
+                        "compact" if info.can_compact() =>
                         {
                             let name = format!(
                                 "{}-compact.cctlog",

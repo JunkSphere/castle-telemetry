@@ -143,7 +143,7 @@ def compiler():
     raise FileNotFoundError("Install Inno Setup 6 or add ISCC.exe to PATH")
 
 
-def smoke_test(version, exe, payload):
+def smoke_test(version, exe, payload, verify_choices=False):
     """Exercise the real executable on a disposable Windows runner, including per-user state."""
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Use --smoke-test only on a disposable GitHub-hosted Windows runner")
@@ -178,8 +178,17 @@ def smoke_test(version, exe, payload):
         if (plugins / helper).exists():
             raise ValueError("The artwork helper was left in plugins")
 
+    if verify_choices:
+        install.append("/CTMode=demo")
     subprocess.run(install, check=True, timeout=600)
     check_install()
+    if verify_choices:
+        config = plugins / "castle-telemetry.ini"
+        settings = config.read_text(encoding="utf-8-sig").splitlines()
+        if not all(line in settings for line in ("demo=1", "resistances=1", "rng_enabled=0", "intra_tick=0")):
+            raise ValueError("Studio did not apply the selected Demo profile")
+        config.write_bytes(config.read_bytes() + b"\r\n; user preference\r\n")
+        before = config.read_bytes()
     if sha256(loader) != LOADER_SHA256:
         raise ValueError("Setup did not install the pinned cc-plugins loader")
 
@@ -193,6 +202,8 @@ def smoke_test(version, exe, payload):
     (plugins / plugin).unlink()
     subprocess.run([*install, "/CTRepair"], check=True, timeout=600)
     check_install()
+    if verify_choices and config.read_bytes() != before:
+        raise ValueError("Repair reset the player profile")
     if any(p.read_bytes() != b"Keep this file" for p in keep):
         raise ValueError("Repair changed a shared or player-owned file")
     subprocess.run([app / "unins000.exe", *quiet], check=True, timeout=300)
@@ -229,7 +240,7 @@ def build(version, assets, test=False):
             if stream.read(2) != b"MZ":
                 raise ValueError("Expected a Windows setup executable")
         if test:
-            smoke_test(version, exe, payload)
+            smoke_test(version, exe, payload, verify_choices=True)
         shutil.move(exe, assets / SETUP)
     digest = f"{sha256(assets / SETUP)}  {SETUP}\n"
     (assets / "SETUP_SHA256").write_text(digest, encoding="ascii", newline="\n")

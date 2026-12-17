@@ -59,6 +59,14 @@ struct Config {
 extern HMODULE self_module;
 extern const char* startup_origin;
 extern Config config;
+// The independent resistance channel belongs to players, allies and enemies.
+// Preserve full discovery on world objects when enabled, but avoid scanning
+// or writing empty attribute pages for every pickup and projectile in Demo.
+inline bool capture_attributes(uint32_t flags) {
+    if(flags&EffectBits)return false;
+    if(flags&(AnimalBit|DropBit|ProjectileBit))return config.attributes.enabled;
+    return config.attributes.collect();
+}
 extern std::atomic<bool> enabled,stop_requested;
 extern std::atomic<uint32_t> drops,read_faults,thread_skips,context_overflow,context_unready,placement_timeouts,unscoped_advances,active_hooks;
 extern std::atomic<uint64_t> auxiliary_skipped;

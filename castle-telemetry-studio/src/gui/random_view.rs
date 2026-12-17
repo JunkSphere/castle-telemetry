@@ -87,6 +87,10 @@ impl App {
         let Some((d, info)) = self.detail.as_ref().zip(self.info.as_ref()) else {
             return;
         };
+        if info.demo_without_rng() {
+            ui.label(crate::gui::i18n::tr("This Demo contains no RNG data. Chance checks and RNG coherence are unavailable."));
+            return;
+        }
         let mut seek = None;
         let ticks = info
             .random_ticks

@@ -73,11 +73,11 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     ui.push_id(key, |ui| {
         ui.horizontal_wrapped(|ui| {
             reset = ui
-                .add_enabled(value != default, egui::Button::new(crate::gui::i18n::tr("Default")).small())
+                .add_enabled(value != default, egui::Button::new(tr("Default")).small())
                 .on_hover_text(format!(
                     "Restore {key}={default} in this draft. Other rules stay unchanged."
                 ))
-                .on_disabled_hover_text(crate::gui::i18n::tr("Already at the recorder default."))
+                .on_disabled_hover_text(tr("Already at the recorder default."))
                 .clicked();
             match f.kind {
                 Kind::Toggle => {
@@ -108,11 +108,11 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
             ui.small(egui::RichText::new(key).monospace());
             if !matches!(f.kind, Kind::List(..)) {
                 let caption = match f.kind {
-                    Kind::Toggle if default == "1" => "On",
-                    Kind::Toggle => "Off",
+                    Kind::Toggle if default == "1" => tr("On"),
+                    Kind::Toggle => tr("Off"),
                     _ => default.as_str(),
                 };
-                ui.weak(format!("Default · {caption}"));
+                ui.weak(format!("{} · {caption}",tr("Default")));
             }
         });
         if let Kind::List(..) = f.kind {
@@ -121,7 +121,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
             );
-            ui.small(format!("Default   {default}"));
+            ui.small(format!("{}   {default}",tr("Default")));
         }
         ui.label(tr(f.help));
     });
@@ -129,7 +129,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
         d.reset_rule(key);
     }
     if let Err(msg) = d.validate(key) {
-        ui.colored_label(ui.visuals().error_fg_color, msg);
+        ui.colored_label(ui.visuals().error_fg_color, tr(&msg));
     } else if let Some(msg) = hint(d, key) {
         ui.weak(tr(msg));
     }
@@ -164,12 +164,12 @@ impl Editor {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .desired_width(255.)
-                    .hint_text(crate::gui::i18n::tr("Search all rules, INI keys or descriptions")),
+                    .hint_text(tr("Search all rules, INI keys or descriptions")),
             );
-            if ui.button(crate::gui::i18n::tr("Clear")).clicked() {
+            if ui.button(tr("Clear")).clicked() {
                 self.search.clear();
             }
-            ui.weak(format!("{} rules", FIELDS.len()));
+            ui.weak(format!("{} · {}", tr("Standard rules"), FIELDS.len()));
         });
         ui.horizontal_wrapped(|ui| {
             for (i, g) in GROUPS.iter().enumerate() {
@@ -197,7 +197,7 @@ impl Editor {
                 edit(ui,d,f);
             }
             if count==0{
-                ui.label(crate::gui::i18n::tr("No matching standard rule. Use Custom rules to look up an actor property or trace a function."));
+                ui.label(tr("No matching standard rule. Use Custom rules to look up an actor property or trace a function."));
             }
         });
     }
@@ -207,13 +207,13 @@ impl Editor {
             ui.add(
                 egui::TextEdit::singleline(&mut self.property_search)
                     .desired_width(195.)
-                    .hint_text(crate::gui::i18n::tr("Find an actor property")),
+                    .hint_text(tr("Find an actor property")),
             );
-            if ui.button(crate::gui::i18n::tr("Clear")).clicked() {
+            if ui.button(tr("Clear")).clicked() {
                 self.property_search.clear();
             }
             if info.is_some() {
-                ui.checkbox(&mut self.observed_only, crate::gui::i18n::tr("In this recording only"));
+                ui.checkbox(&mut self.observed_only, tr("In this recording only"));
             }
         });
         let observed = info.map(|i| &i.attributes.observed);
@@ -237,7 +237,7 @@ impl Editor {
             (true, true) => "Direct properties observed in this recording.",
             (true, false) => "Vanilla reference and direct properties from this recording.",
         };
-        ui.weak(format!("{} names   ·   {source}", available.len()));
+        ui.weak(format!("{}   ·   {}", available.len(), tr(source)));
         let d = self.draft.as_mut().unwrap();
         egui::ScrollArea::vertical()
             .id_salt("props")
@@ -255,7 +255,7 @@ impl Editor {
                             if ui
                                 .add_enabled(
                                     !exists,
-                                    egui::Button::new(if exists { "Added" } else { "+ Add" })
+                                    egui::Button::new(tr(if exists { "Added" } else { "Add" }))
                                         .small(),
                                 )
                                 .clicked()
@@ -264,7 +264,7 @@ impl Editor {
                             }
                             ui.monospace(name);
                             if observed.is_some_and(|set| set.contains(name)) {
-                                ui.small(crate::gui::i18n::tr("Recorded"));
+                                ui.small(tr("Recorded"));
                             }
                         });
                     }
@@ -275,36 +275,36 @@ impl Editor {
     pub(super) fn custom(&mut self, ui: &mut egui::Ui, info: Option<&Info>) {
         egui::ScrollArea::vertical().id_salt("custom_rules").auto_shrink([false,false]).show(ui,|ui|{
             let show=|ui:&mut egui::Ui,d:&mut Draft,key:&str|edit(ui,d,FIELDS.iter().find(|f|f.key==key).unwrap());
-            ui.strong(crate::gui::i18n::tr("Track a mod or a particular enemy field"));
-            ui.label(crate::gui::i18n::tr("By default the recorder looks for all direct actor properties, including mod fields. For a shorter list, turn discovery off and add names below. Keep x, y and health for playback."));
+            ui.strong(tr("Track a mod or a particular enemy field"));
+            ui.label(tr("By default the recorder looks for all direct actor properties, including mod fields. For a shorter list, turn discovery off and add names below. Keep x, y and health for playback."));
             let d=self.draft.as_mut().unwrap();
             show(ui,d,"all_attributes");
             show(ui,d,"intra_tick");
             show(ui,d,"properties");
             ui.horizontal_wrapped(|ui|{
-                ui.label(crate::gui::i18n::tr("Add examples"));
+                ui.label(tr("Add examples"));
                 for name in ["wander","wander_timer","target_x","target_y"]{
                     if ui.small_button(name).clicked(){self.problem=add(d,"properties",name).err().unwrap_or_default();}
                 }
             });
             self.suggestions(ui,info);
             ui.separator();
-            ui.strong(crate::gui::i18n::tr("Trace a script function"));
-            ui.label(crate::gui::i18n::tr("Use exact names, including capitalisation. For example, add f_EnemyWalk to see when it runs. Check AS calls in the next recording for captured arguments and returns. Some calls are already traced by other rules."));
+            ui.strong(tr("Trace a script function"));
+            ui.label(tr("Use exact names, including capitalisation. For example, add f_EnemyWalk to see when it runs. Check AS calls in the next recording for captured arguments and returns. Some calls are already traced by other rules."));
             let d=self.draft.as_mut().unwrap();
             show(ui,d,"trace_functions");
             ui.horizontal_wrapped(|ui|{
-                ui.label(crate::gui::i18n::tr("Add examples"));
+                ui.label(tr("Add examples"));
                 for name in ["f_EnemyWalk","f_EnemyClose","f_EnemyWalkInit","f_Heal"]{
                     if ui.small_button(name).clicked(){self.problem=add(d,"trace_functions",name).err().unwrap_or_default();}
                 }
             });
             ui.separator();
-            ui.strong(crate::gui::i18n::tr("Explore nested data"));
-            ui.label(crate::gui::i18n::tr("For an object such as stats with a field called bonus, keep discovery on and set attribute_depth to 1. A dot in the properties list is read as part of a name. Increase depth cautiously as it costs time and disk space."));
+            ui.strong(tr("Explore nested data"));
+            ui.label(tr("For an object such as stats with a field called bonus, keep discovery on and set attribute_depth to 1. A dot in the properties list is read as part of a name. Increase depth cautiously as it costs time and disk space."));
             show(ui,d,"attribute_depth");
-            ui.strong(crate::gui::i18n::tr("Writing an INI by hand"));
-            ui.label(crate::gui::i18n::tr("Use one key=value per line under [telemetry]. Use 1 for on and 0 for off. Omitted keys use the plugin defaults. A semicolon at the start of a line adds a comment."));
+            ui.strong(tr("Writing an INI by hand"));
+            ui.label(tr("Use one key=value per line under [telemetry]. Use 1 for on and 0 for off. Omitted keys use the plugin defaults. A semicolon at the start of a line adds a comment."));
             ui.monospace("[telemetry]\nall_attributes=0\nintra_tick=1\nproperties=x,y,health,active,alive,health_max,body_y,wander,wander_timer\ntrace_functions=f_Damage,f_NewEnemy,f_InsertEnemy,f_EnemyWalk");
             ui.label(tr("Use up to 24 properties and 16 functions. Each list allows 1,023 UTF-8 bytes, with up to 63 bytes per name. Use exact names without brackets, wildcards or expressions. New INI keys cannot add capture channels or run code. Use Analysis for calculations on recorded values."));
         });
