@@ -15,6 +15,7 @@ const CHANNELS: &[&str] = &[
 
 // Zero removes the cutoff for the two placement scans only. File flushing,
 // discovery batch size and the path to the world are not capture channels.
+// A complete scan at the previous 2000 µs actor budget still qualifies.
 const LIMITS: &[(&str, u64)] = &[
     ("world_budget_us", 0), ("placement_budget_us", 0), ("max_players", 10),
     ("max_enemies", 256), ("call_budget", 128), ("snapshot_budget_us", 2000),
@@ -38,6 +39,9 @@ pub struct Assessment {
     pub unknown: Vec<&'static str>,
     pub extract: bool,
     pub issues: Vec<&'static str>,
+    /// First actor scan cut short, in file order (context, tick).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_actor_timeout: Option<(u64, u64)>,
 }
 
 impl Assessment {
@@ -160,6 +164,7 @@ impl Assessment {
         if gaps.calls { issues.push("skipped_calls"); }
         if gaps.writes || !gaps.pending.is_empty() { issues.push("write_flags"); }
         if gaps.no_counts && header["intra_tick"] == true { result.unknown.push("writes"); }
+        result.first_actor_timeout = gaps.first_actor_timeout;
         if gaps.snapshots { issues.push("tick_end.flags"); }
         if info.rng_bytes == 0 || !info.rng_clean || info.verified_ticks == 0
             || info.coherence.report(None).status != "Coherent"
@@ -180,6 +185,7 @@ pub struct Gaps {
     calls: bool,
     writes: bool,
     snapshots: bool,
+    first_actor_timeout: Option<(u64, u64)>,
     no_counts: bool,
     // One current write count per runtime. Interleaved timelines can use
     // the same tick number. Discard each counter as soon as the tick ends.
@@ -226,6 +232,9 @@ impl Gaps {
         // Menu/map transitions, indexing names and multiple root advances
         // are expected. Check the actual incomplete snapshot bits.
         let flags = row["flags"].as_u64().unwrap_or(u64::MAX);
+        if flags != u64::MAX && flags & 16 != 0 && self.first_actor_timeout.is_none() {
+            self.first_actor_timeout = row["context"].as_u64().zip(row["tick"].as_u64());
+        }
         self.snapshots |= flags & (8 | 16 | 32 | 128 | 256 | 512 | 1024 | 2048) != 0
             || (flags & 4 != 0 && flags & 2 == 0);
     }
@@ -256,6 +265,9 @@ mod tests {
                 v.insert(key, value);
             }
         }
+        assert_eq!(v["snapshot_budget_us"], "4000");
+        v.insert("snapshot_budget_us".into(), "2000".into());
+        assert_eq!(Assessment::draft(&v).kind, Kind::Verification);
         for &(key, n) in LIMITS {
             assert_eq!(v[key], n.to_string(), "{key}");
             v.insert(key.into(), if n == 0 { "1".to_owned() } else { (n - 1).to_string() });
@@ -349,6 +361,13 @@ mod tests {
         let mut gaps = Gaps::default();
         gaps.observe("tick_end", &json!({"flags":2,"skipped_calls":0,"writes":0,"write_flags":0,"seq":1}));
         assert_eq!(Assessment::recording(&info,gaps).kind, Kind::Verification);
+        let mut gaps = Gaps::default();
+        gaps.observe("tick_end", &json!({"flags":16,"context":7,"tick":42,"skipped_calls":0,"writes":0,"write_flags":0,"seq":1}));
+        let r = Assessment::recording(&info, gaps);
+        assert_eq!(r.kind, Kind::Log);
+        assert_eq!(r.issues, ["tick_end.flags"]);
+        assert_eq!(r.first_actor_timeout, Some((7, 42)));
+        assert!(r.missing.is_empty() && r.unknown.is_empty());
         let mut gaps = Gaps::default();
         gaps.observe("tick_end", &json!({"flags":16,"skipped_calls":4,"write_flags":1,"seq":2}));
         let r = Assessment::recording(&info,gaps);

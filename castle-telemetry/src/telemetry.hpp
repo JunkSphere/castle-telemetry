@@ -41,10 +41,11 @@ struct Event {
 
 };
 struct Config {
+    static constexpr unsigned DefaultSnapshotBudgetUs=4000;
     char props[MaxProps][64]{};unsigned prop_count=0;
     char traces[16][64]{};unsigned trace_count=0;
     char path[8][64]{};unsigned path_count=0;
-    unsigned max_enemies=256,max_players=10,name_batch=256,call_budget=128,snapshot_budget_us=2000;
+    unsigned max_enemies=256,max_players=10,name_batch=256,call_budget=128,snapshot_budget_us=DefaultSnapshotBudgetUs;
     AttrConfig attributes;
     bool player_names=true,sounds=true;
     bool intra_tick=true,paranoid=false,screens=true,hitboxes=true,demo=false;

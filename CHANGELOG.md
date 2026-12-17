@@ -5,11 +5,13 @@
 ## 0.9.0 (unreleased)
 
 - Windows Setup offers per-user installation, repair and uninstall. The first installation resets Studio and recorder preferences. Recordings and custom packs stay in place.
+- A single installer supports a clean game folder containing `castle.exe`. It creates `plugins`, offers the missing loader and lets you add recording later without resetting Studio. The update screen explains which files Setup keeps temporarily.
 - Setup registers Studio for logs, demos and split recordings. Double-click any part to open the set. Existing Windows defaults are respected.
 - Choose British or American English, Spanish, Portuguese, French, German, Russian or Simplified Chinese in Setup or Studio.
 - The recorder and optional shared loader stay with the game. Setup installs the artwork helper in the CastleTelemetry subfolder outside plugins.
 - Studio flags unsupported recordings. On Windows, you can review a confirmed unsupported log before sending it to the Recycle Bin.
 - Logs use `.cctlog`. A **Verification** meets all the supplied capture requirements, with extra fields allowed. Studio warns when a requirement is disabled and still lets you save settings for an ordinary log.
+- New recorder configurations allow 4 ms for actor scans. **Session** identifies the first context and tick where an actor scan timed out. The verification requirements are unchanged.
 - Click the recording status beside the viewer tabs to see the verification checks in **Session**. Older logs with insufficient information are marked **Unconfirmed**.
 - Choose **Demo** explicitly for predictive playback in `.cctdemo`. **Export → Save as Demo…** converts any supported log or a selected tick range. The original stays in place. A Demo cannot be converted back into a log.
 - **Export → Save compressed copy…** keeps every recorded value in logs, Verifications and Demos. Demo exports use this compression automatically. These copies require Studio 0.9.0 or later.

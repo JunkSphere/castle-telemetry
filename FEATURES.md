@@ -18,7 +18,7 @@ You can inspect a single simulation tick or compare several recordings without i
 
 ## What changed in 0.9.0
 
-Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Choose **Verification** or **Demo** when installing the recorder. Run Setup again for repair or uninstall. Recordings, custom files and any shared loader remain in place.
+Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Choose **Verification** or **Demo** when installing the recorder. Run the same installer again to add recording, repair or uninstall. Recordings, custom files and any shared loader remain in place.
 
 The recordings list distinguishes playable older files from unsupported recordings. Missing features alone do not make a file unusable. Review an unsupported file before sending it to the Windows Recycle Bin.
 
@@ -262,6 +262,6 @@ In **Check for updates**, the Studio and Castle Crashers startup checks are inde
 
 With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. The helper uses Windows Explorer to open Studio separately from the Steam game session. If it cannot verify Studio or reach the desktop, use **Check for updates** in Studio.
 
-**Update game plugins** is ticked by default. Studio looks for an installed recorder DLL and matching helper. If needed, use **Choose folder…** to select `CastleCrashers` or its `plugins` folder. Untick **Update game plugins** to update only the Studio folder and keep the saved path.
+If you installed Studio alone, run Setup again and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update only Studio and keep the saved game path.
 
 For 0.9 or newer, choose **Download and run Setup**. Studio verifies the size and SHA-256 digest before opening Setup. The first installation starts with fresh preferences. Subsequent repairs and updates preserve them. Portable updates within 0.8 keep the ZIP workflow.
