@@ -20,7 +20,9 @@ You can inspect a single simulation tick or compare several recordings without i
 
 - Browse any dropdown with **Up** and **Down**. The list scrolls to keep the highlighted choice visible. Press **Enter** to select it or **Escape** to close the list.
 - Reopen an original Crusades 2.1 recording with the matching playback packs to see the Frost King during his recorded attacks.
-- **Inspect** gives Visual height and the recorded `body_y` separate rows in narrow sidebars. Hover for the body clip offset. Scroll sideways for long values and comparisons.
+- **Inspect** gives **Visual height** and the recorded `body_y` separate rows in narrow sidebars. Hover over the height for the body clip offset. Scroll sideways to read long fields and comparisons.
+- **Live values**, **Entities**, graphs and the timeline make room for long values. Analysis tables and their clipboard copies retain the available precision.
+- In **Sounds**, a volume of 1 means full volume and 0 means silence. Pan runs from −1 on the left through 0 in the centre to +1 on the right.
 
 ## What changed in 0.8.1
 
