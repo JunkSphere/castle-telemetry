@@ -1,5 +1,5 @@
 use super::*;
-use castle_telemetry_studio::update::{self, Applied, Install, Online, PRODUCT, Plan};
+use castle_telemetry_studio::update::{self, Applied, Install, InstalledUpdate, Online, PRODUCT, Plan, Setup, VerifiedSetup};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,6 +45,9 @@ enum Action {
 }
 enum Event {
     Progress(String),
+    Current,
+    OfferSetup(Setup),
+    Downloaded(Result<VerifiedSetup, String>),
     Checked(Result<Plan, String>),
     Installed(Result<Applied, String>),
 }
@@ -61,6 +64,9 @@ pub(super) struct Panel {
     game_check: bool,
     game_check_error: String,
     plan: Option<Plan>,
+    installer: Option<Setup>,
+    ready: Option<VerifiedSetup>,
+    setup_started: bool,
     done: Option<Applied>,
     reopen_recording: bool,
     cancel: Arc<AtomicBool>,
@@ -282,6 +288,7 @@ impl Panel {
                     // Drop its receiver so a late reply cannot restore that plan.
                     self.rx = None;
                     self.plan = None;
+                    self.installer = None;
                     self.note.clear();
                     self.error.clear();
                     if self.open && !cfg!(test) {
@@ -308,6 +315,7 @@ impl Panel {
         }
         self.automatic = !manual;
         self.plan = None;
+        self.installer = None;
         self.error.clear();
         self.note = "Checking the latest stable GitHub release…".into();
         let (tx, rx) = mpsc::channel();
@@ -315,29 +323,35 @@ impl Panel {
         let plugins = self.prefs.update_target();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<Plan> {
-                let release = update::latest(&Online)?;
+            let result = (|| -> anyhow::Result<Event> {
+                let release = match update::available(&Online)? {
+                    InstalledUpdate::Current => return Ok(Event::Current),
+                    InstalledUpdate::Installer(setup) => return Ok(Event::OfferSetup(setup)),
+                    InstalledUpdate::Portable(archive) => archive,
+                };
                 let _ = tx.send(Event::Progress(
                     "Comparing installed files on this computer…".into(),
                 ));
                 ctx.request_repaint();
-                Plan::make(
+                let plan = Plan::make(
                     release,
                     Install {
                         studio: std::env::current_exe()?,
                         plugins,
                     },
-                )
-            })()
-            .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Event::Checked(result));
+                )?;
+                Ok(Event::Checked(Ok(plan)))
+            })();
+            let _ = tx.send(result.unwrap_or_else(|e| Event::Checked(Err(format!("{e:#}")))));
             ctx.request_repaint();
         });
     }
     fn install(&mut self, ctx: &egui::Context) {
-        let Some(plan) = self.plan.clone() else {
+        if self.plan.is_none() && self.installer.is_none() {
             return;
-        };
+        }
+        let plan = self.plan.clone();
+        let installer = self.installer.clone();
         self.working = true;
         self.error.clear();
         self.note = "Preparing download…".into();
@@ -348,13 +362,20 @@ impl Panel {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let result = plan
-                .apply_with_backups(&Online, &cancel, keep_backups, |s| {
-                    let _ = tx.send(Event::Progress(s));
-                    ctx.request_repaint();
-                })
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Event::Installed(result));
+            let progress = |s| {
+                let _ = tx.send(Event::Progress(s));
+                ctx.request_repaint();
+            };
+            let event = if let Some(setup) = installer {
+                Event::Downloaded(setup.download(&Online, &cancel, progress)
+                    .map_err(|e| format!("{e:#}")))
+            } else if let Some(plan) = plan {
+                Event::Installed(plan.apply_with_backups(&Online, &cancel, keep_backups, progress)
+                    .map_err(|e| format!("{e:#}")))
+            } else {
+                return;
+            };
+            let _ = tx.send(event);
             ctx.request_repaint()
         });
     }
@@ -373,12 +394,34 @@ impl Panel {
             };
             match ev {
                 Event::Progress(note) => self.note = note,
+                Event::Current => {
+                    self.rx = None;
+                    self.note = format!("Studio {PRODUCT} is up to date. Run Setup to repair this installation.");
+                }
+                Event::OfferSetup(setup) => {
+                    self.rx = None;
+                    self.note.clear();
+                    self.installer = Some(setup);
+                    self.open = true;
+                }
+                Event::Downloaded(result) => {
+                    self.rx = None;
+                    self.working = false;
+                    self.note.clear();
+                    match result {
+                        Ok(_) if self.cancel.load(Ordering::Relaxed) => {
+                            self.note = "Setup cancelled. Nothing was installed.".into();
+                        }
+                        Ok(ready) => self.ready = Some(ready),
+                        Err(e) => self.error = e,
+                    }
+                }
                 Event::Checked(res) => {
                     self.rx = None;
                     self.note.clear();
                     match res {
                         Ok(plan) => {
-                            if plan.changes.is_empty() {
+                            if plan.changes.is_empty() && plan.obsolete_helpers.is_empty() {
                                 self.note = format!(
                                     "Studio {} and the selected packs and plugins are up to date.",
                                     PRODUCT
@@ -433,6 +476,9 @@ impl Panel {
     pub(super) fn working(&self) -> bool {
         self.working
     }
+    pub(super) fn setup_started(&self) -> bool {
+        self.setup_started
+    }
     // Always pass one positional path or the explicit opt-out. A relative
     // filename could otherwise be read as a command or switch by Studio.
     fn restart_command(&self, current: Option<&Path>) -> std::io::Result<std::process::Command> {
@@ -467,6 +513,23 @@ impl Panel {
             }
             return false;
         }
+        if let Some(setup) = &self.installer {
+            ui.heading(format!("Castle Telemetry {PRODUCT} to {}", setup.version()));
+            ui.strong(format!("Windows installer · {} MB", setup.size().div_ceil(1_000_000)));
+            if setup.resets_preferences() {
+                ui.colored_label(ui.visuals().warn_fg_color, "Fresh start · Installation resets all user settings");
+                ui.label("Choose your language, folders and preferences again in Setup. Installing replaces previous Studio settings, shortcuts and recorder preferences. Recordings and custom packs stay in place.");
+            }
+            ui.label("Close Castle Crashers first. Studio checks the installer’s size and SHA-256 against the official GitHub release. It closes only after Setup starts.");
+            ui.label("Review the choices in Setup before installing. You can cancel there and keep your current version.");
+            if let Ok(path) = Setup::location() {
+                ui.separator();
+                ui.strong("Saved installer");
+                ui.label(path.display().to_string());
+                ui.weak("Run this file again to repair the installation. The next verified installer replaces this copy.");
+            }
+            return false;
+        }
         if let Some(plan) = &self.plan {
             ui.strong(format!(
                 "Castle Telemetry {PRODUCT} to {}",
@@ -474,7 +537,7 @@ impl Panel {
             ));
             ui.label(format!(
                 "{} file changes · {:.1} MB download · up to {:.1} MB",
-                plan.changes.len(),
+                plan.changes.len() + plan.obsolete_helpers.len(),
                 plan.download_bytes() as f64 / 1e6,
                 plan.release.zip_size as f64 / 1e6
             ));
@@ -546,6 +609,10 @@ impl Panel {
         if let Some(plan) = &self.plan {
             ui.separator();
             ui.strong("Files to update");
+            for (path, _) in &plan.obsolete_helpers {
+                ui.strong("Remove obsolete helper after a successful update");
+                ui.label(path.display().to_string());
+            }
             for c in &plan.changes {
                 let verb = if c.old.is_some() { "Replace" } else { "Add" };
                 ui.strong(format!("{verb}  {}", c.entry.title()));
@@ -584,7 +651,8 @@ impl Panel {
             }
         } else {
             let can_check = self.rx.is_none();
-            let has_plan = self.plan.is_some();
+            let has_plan = self.plan.is_some() || self.installer.is_some();
+            let install = if self.installer.is_some() { "Download and run Setup" } else { "Download and install" };
             let narrow = has_plan && ui.available_width() < 440.;
             let other = |ui: &mut egui::Ui| {
                 let check = ui
@@ -604,7 +672,7 @@ impl Panel {
                     && ui
                         .add_enabled(
                             !busy && can_check,
-                            egui::Button::new("Download and install").selected(true),
+                            egui::Button::new(install).selected(true),
                         )
                         .clicked()
                 {
@@ -645,6 +713,21 @@ impl Panel {
 
     pub(super) fn show(&mut self, ctx: &egui::Context, busy: bool, current: Option<&Path>) {
         self.poll();
+        if let Some(ready) = self.ready.take() {
+            if busy {
+                self.error = "Finish the current operation and choose Setup again to use the verified download.".into();
+            } else {
+                match ready.launch() {
+                    Ok(()) => {
+                        self.setup_started = true;
+                        self.open = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
+                    Err(e) => self.error = format!("{e:#}"),
+                }
+            }
+        }
         if !self.open {
             return;
         }
@@ -851,6 +934,7 @@ mod tests {
                 100
             ],
             plugins: None,
+            obsolete_helpers: vec![],
             root: PathBuf::new(),
         };
         for size in [

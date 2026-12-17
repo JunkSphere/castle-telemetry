@@ -4,6 +4,9 @@
 
 ## 0.8.2 (unreleased)
 
+- Updates within 0.8 continue to use the portable ZIP. When 0.9 is available, Studio will offer to download and verify Windows Setup. The first setup starts with fresh settings and keeps your recordings.
+- After a successful plugin update, Studio can retire extra copies of older artwork helpers whose names and hashes match a published release.
+
 - All Studio dropdowns support **Up** and **Down**. The highlight skips disabled choices and scrolls into view. **Enter** selects the highlighted choice. **Escape** closes the dropdown without applying a pending choice. The **Presets** list stays open after each selection so you can compare colours.
 - Restored the Frost King in Crusades 2.1 recordings. Studio checks the level and boss artwork against their known file hashes and uses the recorded animation frame, including blank transitions.
 - Kept **Inspect** steady as numbers change length during playback. Live values, entity labels, artwork, sound, the timeline and analysis views also make room for longer readings without rounding them to fit.
