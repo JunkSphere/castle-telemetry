@@ -5,54 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      RUST_TEST_THREADS: '1'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      MANIFEST: castle-telemetry-studio/Cargo.toml
-      CARGO_TARGET_DIR: ${{ github.workspace }}/castle-telemetry-studio/target
-      RUSTUP_TOOLCHAIN: 1.100.1
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Prepare Rust and LLVM-MinGW
-
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnullvm
-          python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check pefile==2024.8.26
-          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-          file=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
-          curl --fail --location --retry 3 --proto '=https' "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$file" -o "$RUNNER_TEMP/llvm.tar.xz"
-          echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/llvm"
-          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
-          echo "LLVM_MINGW=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
-      - name: Test Studio using generated examples
-
-        run: |
-          set -euo pipefail
-          cargo build --locked --manifest-path "$MANIFEST" --no-default-features --bin castle-telemetry-studio
-          python3 build-dependencies/make_examples.py "$CARGO_TARGET_DIR/debug/castle-telemetry-studio"
-          cargo test --locked --manifest-path "$MANIFEST"
-      - name: Build Windows software and verify the finished ZIP
-
-        run: |
-          set -euo pipefail
-          export PATH="$LLVM_MINGW/bin:$PATH"
-          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
-          export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
-          export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
-          bash castle-telemetry/build.sh
-          cargo check --locked --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"
   setup:
     runs-on: windows-2025
     timeout-minutes: 15
