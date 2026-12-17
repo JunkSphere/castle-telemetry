@@ -1025,9 +1025,10 @@ mod tests {
         for enabled in [false, true] {
             let mut panel = Panel::default();
             panel.prefs.update_plugins = enabled;
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 assert!(!panel.details(ui));
             });
+            out.textures_delta.clear();
             let mut labels = String::new();
             for shape in &out.shapes {
                 if let egui::Shape::Text(t) = &shape.shape {
