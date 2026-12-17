@@ -51,7 +51,7 @@ impl Assessment {
 
     fn settings(header: &Value) -> Self {
         let mut result = Self::default();
-        if header["demo"] == true || header.get("demo_conversion").is_some() {
+        if crate::demo::is_demo_header(header) {
             result.kind = Kind::Demo;
             return result;
         }
@@ -143,23 +143,32 @@ impl Assessment {
                 "thread_skips", "context_overflow", "placement_timeouts", "rng_dropped",
                 "rng_read_faults", "rng_overlaps", "rng_descriptor_mismatches", "rng_file_errors"]
             {
-                if stop[key].as_u64() != Some(0) { issues.push(key); }
+                match stop[key].as_u64() {
+                    Some(0) => {}
+                    Some(_) => issues.push(key),
+                    None => result.unknown.push(key),
+                }
             }
         }
-        if info.gameplay_contexts().next().is_none() || info.attributes.samples == 0 {
+        if !info.context_details.values().any(|c| c.snapshots > 0 && c.entity_ticks > 0)
+            || info.attributes.samples == 0
+        {
             issues.push("gameplay");
         }
         if info.attributes.partial > 0 { issues.push("attribute_partial"); }
         if gaps.sequence { issues.push("seq"); }
         if gaps.calls { issues.push("skipped_calls"); }
-        if gaps.writes { issues.push("write_flags"); }
+        if gaps.writes || !gaps.pending.is_empty() { issues.push("write_flags"); }
+        if gaps.no_counts && header["intra_tick"] == true { result.unknown.push("writes"); }
         if gaps.snapshots { issues.push("tick_end.flags"); }
         if info.rng_bytes == 0 || !info.rng_clean || info.verified_ticks == 0
             || info.coherence.report(None).status != "Coherent"
         {
             issues.push("rng");
         }
-        if result.extract || !issues.is_empty() { result.kind = Kind::Log; }
+        if result.extract || !issues.is_empty() || !result.unknown.is_empty() {
+            result.kind = Kind::Log;
+        }
         result
     }
 }
@@ -171,6 +180,10 @@ pub struct Gaps {
     calls: bool,
     writes: bool,
     snapshots: bool,
+    no_counts: bool,
+    // One current write count per runtime. Interleaved timelines can use
+    // the same tick number. Discard each counter as soon as the tick ends.
+    pending: BTreeMap<u64, (u64, u64)>,
 }
 
 impl Gaps {
@@ -179,9 +192,37 @@ impl Gaps {
             self.sequence |= self.seq.checked_add(1) != Some(n);
             self.seq = n;
         }
-        if event != "tick_end" { return; }
-        self.calls |= row["skipped_calls"].as_u64() != Some(0);
-        self.writes |= row["write_flags"].as_u64() != Some(0);
+        if event == "scene_state" && row["reason"] == "world_unavailable" {
+            self.snapshots = true;
+        }
+        if !matches!(event, "tick_end" | "attribute_writes" | "diagnostic") { return; }
+        let context = row["context"].as_u64().unwrap_or_default();
+        let tick = row["tick"].as_u64().unwrap_or_default();
+        if event == "diagnostic" {
+            // The recorder closes the previous advance without a tick_end.
+            if row["message"] == "multiple_root_advances_in_node_update" {
+                self.pending.remove(&context);
+            }
+            return;
+        }
+        if event == "attribute_writes" {
+            let Some(rows) = row["changes"].as_array() else {
+                self.writes = true;
+                return;
+            };
+            let (t, count) = self.pending.entry(context).or_insert((tick, 0));
+            self.writes |= *t != tick || row["flags"].as_u64().unwrap_or(0) != 0;
+            for change in rows {
+                *count += 1;
+                self.writes |= change[0].as_u64() != Some(*count);
+            }
+            return;
+        }
+        let (t, count) = self.pending.remove(&context).unwrap_or((tick, 0));
+        self.writes |= t != tick || row["writes"].as_u64().is_some_and(|n| n != count);
+        self.no_counts |= row["writes"].as_u64().is_none() || row["write_flags"].as_u64().is_none();
+        self.calls |= row["skipped_calls"].as_u64().unwrap_or(0) != 0;
+        self.writes |= row["write_flags"].as_u64().unwrap_or(0) != 0;
         // Menu/map transitions, indexing names and multiple root advances
         // are expected. Check the actual incomplete snapshot bits.
         let flags = row["flags"].as_u64().unwrap_or(u64::MAX);
@@ -250,6 +291,29 @@ mod tests {
     }
 
     #[test]
+    fn checks_write_counts_and_order_by_runtime_without_confusing_root_advances() {
+        let mut gaps = Gaps::default();
+        gaps.observe("scene_state", &json!({"reason":"loader_not_ready"}));
+        assert!(!gaps.snapshots);
+        gaps.observe("scene_state", &json!({"reason":"world_unavailable"}));
+        assert!(gaps.snapshots);
+        let write = json!({"context":1,"tick":4,"changes":[[1],[2]]});
+        let end = json!({"context":1,"tick":4,"writes":2,"flags":0,"write_flags":0});
+        gaps.observe("attribute_writes", &write);
+        gaps.observe("tick_end", &json!({"context":2,"tick":4,"writes":0,"flags":0,"write_flags":0}));
+        gaps.observe("tick_end", &end);
+        assert!(!gaps.writes && gaps.pending.is_empty());
+        gaps.observe("attribute_writes", &write);
+        gaps.observe("diagnostic", &json!({"context":1,"message":"multiple_root_advances_in_node_update"}));
+        assert!(!gaps.writes && gaps.pending.is_empty());
+        gaps.observe("tick_end", &end);
+        assert!(gaps.writes);
+        let mut gaps = Gaps::default();
+        gaps.observe("attribute_writes", &json!({"context":1,"tick":4,"changes":[[1],[3]]}));
+        assert!(gaps.writes);
+    }
+
+    #[test]
     fn clean_log_qualifies_until_capture_is_lost_or_converted() {
         let mut header = json!({"event":"session", "demo":false, "diagnostic_only":false,
             "trace_all":true, "properties":["x","y","health","active","alive","health_max","body_y"]});
@@ -267,9 +331,11 @@ mod tests {
         };
         info.counts.insert("session".into(), 1);
         info.counts.insert("stopped".into(), 1);
-        info.context_details.entry(1).or_default().snapshots = 1;
+        info.context_details.entry(1).or_default().entity_ticks = 1;
         info.attributes.samples = 3;
         let check = |i: &Info| Assessment::recording(i, Gaps::default()).kind;
+        assert_eq!(check(&info), Kind::Log);
+        info.context_details.entry(1).or_default().snapshots = 1;
         assert_eq!(check(&info), Kind::Verification);
         info.metadata[1]["dropped_records"] = 1.into();
         assert_eq!(check(&info), Kind::Log);
@@ -281,7 +347,7 @@ mod tests {
         assert_eq!(check(&info), Kind::Log);
         info.rng_clean = true;
         let mut gaps = Gaps::default();
-        gaps.observe("tick_end", &json!({"flags":2,"skipped_calls":0,"write_flags":0,"seq":1}));
+        gaps.observe("tick_end", &json!({"flags":2,"skipped_calls":0,"writes":0,"write_flags":0,"seq":1}));
         assert_eq!(Assessment::recording(&info,gaps).kind, Kind::Verification);
         let mut gaps = Gaps::default();
         gaps.observe("tick_end", &json!({"flags":16,"skipped_calls":4,"write_flags":1,"seq":2}));

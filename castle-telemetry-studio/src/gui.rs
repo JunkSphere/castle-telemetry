@@ -3781,6 +3781,29 @@ mod tests {
         output
     }
     #[test]
+    fn recording_status_opens_session_and_explains_the_result() {
+        use castle_telemetry_studio::verification::{Assessment, Kind};
+        for (kind, missing, unknown, badge, description) in [
+            (Kind::Demo, false, false, "Demo", "Demo · Predicts values and saves corrections for exact playback."),
+            (Kind::Verification, false, false, "Qualifies for verification",
+                "This checks the recorded data. It cannot prove that a run was unmodified."),
+            (Kind::Log, true, false, "Log · Not eligible", "Required for verification"),
+            (Kind::Log, false, true, "Log · Unconfirmed", "Log · The recording does not list all capture settings."),
+        ] {
+            let (ctx, mut app) = fixture();
+            let mut status = Assessment { kind, ..Default::default() };
+            if missing { status.missing.insert("screens", "1".into()); }
+            if unknown { status.unknown.push("trace_functions"); }
+            Arc::make_mut(app.info.as_mut().unwrap()).capture = status;
+            for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+            let pos = label_pos(&frame(&ctx, &mut app, vec![]), badge);
+            click(&ctx, &mut app, pos);
+            assert_eq!(app.tab, 4, "{badge}");
+            label_pos(&frame(&ctx, &mut app, vec![]), description);
+        }
+    }
+
+    #[test]
     fn inspector_rows_stay_put_as_scaled_heights_and_coordinates_change() {
         let (ctx, mut app) = fixture();
         app.settings.ui.sidebar = true;

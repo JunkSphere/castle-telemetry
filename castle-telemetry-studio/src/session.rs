@@ -807,7 +807,7 @@ impl ContextDetail {
 impl Info {
     pub fn demo(&self) -> bool {
         self.metadata.iter().find(|m| m["event"] == "session")
-            .is_some_and(|header| header["demo"] == true || header.get("demo_conversion").is_some())
+            .is_some_and(crate::demo::is_demo_header)
     }
     pub fn recording_extension(&self) -> &'static str {
         if self.demo() { crate::demo::EXTENSION } else { "cctlog" }

@@ -14,7 +14,7 @@ fn badge_text(status: &Assessment) -> &'static str {
         Kind::Demo => tr("Demo"),
         Kind::Verification => tr("Qualifies for verification"),
         Kind::Log if !status.unknown.is_empty() && status.missing.is_empty()
-            && !status.extract => tr("Log · Unconfirmed"),
+            && !status.extract && status.issues.is_empty() => tr("Log · Unconfirmed"),
         Kind::Log => tr("Log · Not eligible"),
     }
 }
@@ -51,8 +51,25 @@ pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
         } else if !status.issues.is_empty() && status.missing.is_empty() && !status.extract {
             ui.label(tr("Log · Capture settings meet the requirements, but the recording is incomplete."));
         }
-        if !status.issues.is_empty() && status.unknown.is_empty() && status.missing.is_empty() {
-            ui.label(format!("{} · {}", tr("Capture issues"), status.issues.join(", ")));
+        if !status.issues.is_empty() {
+            ui.strong(tr("Capture issues"));
+            let mut reasons: Vec<&str> = Vec::new();
+            for &key in &status.issues {
+                let reason = match key {
+                    "session" | "process_exit_code" | "file_errors" => tr("The recorder did not finish cleanly."),
+                    "gameplay" => tr("The gameplay or actor data is missing."),
+                    "attribute_partial" | "tick_end.flags" | "placement_timeouts" =>
+                        tr("Some snapshots are incomplete. Check Capture details on the affected ticks."),
+                    k if k.starts_with("rng") =>
+                        tr("The RNG stream is missing, incomplete or inconsistent. See Analysis → RNG coherence."),
+                    _ => tr("Some events or actor changes were lost."),
+                };
+                if !reasons.contains(&reason) {
+                    reasons.push(reason);
+                    ui.label(reason);
+                }
+            }
+            ui.small(status.issues.join(", "));
         }
         ui.small(tr("This checks the recorded data. It cannot prove that a run was unmodified."));
     }
@@ -199,9 +216,11 @@ impl Editor {
         let status = d.assessment();
         ui.horizontal_wrapped(|ui| {
             ui.strong(tr("Recording presets"));
-            if ui.selectable_label(status.kind == Kind::Log, tr("Log"))
-                .on_hover_text(tr("Log · This preset keeps your capture rules and turns off prediction."))
-                .clicked() && d.on("demo")
+            let log_hint = tr("Log · This preset keeps your capture rules and turns off prediction.");
+            if ui.add_enabled(d.on("demo"), egui::Button::selectable(status.kind == Kind::Log, tr("Log")))
+                .on_hover_text(log_hint)
+                .on_disabled_hover_text(log_hint)
+                .clicked()
             {
                 d.reset_rule("demo");
                 self.problem.clear();
