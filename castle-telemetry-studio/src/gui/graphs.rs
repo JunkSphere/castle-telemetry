@@ -290,19 +290,19 @@ impl<'a> Compute<'a> {
         self.data
     }
 }
-// Only scale ticks have a fixed character budget. Keep data labels lossless.
+// Preserve distinct coordinates even when the axis spans a tiny interval.
 fn axis_label(x: f64) -> String {
-    if x.fract() == 0. && x.abs() < 1e10 {
-        x.to_string()
-    } else if x.abs() >= 1e7 || x.abs() < 1e-4 {
-        format!("{x:.4e}")
-    } else {
-        format!("{x:.4}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into()
+    let text = x.to_string();
+    if text.len() > 24 { format!("{x:e}") } else { text }
+}
+
+#[test]
+fn axis_ticks_keep_nearby_values_distinct() {
+    for n in [1.2345000000001, 1.2345000000002, -1.234567891234567e-98, f64::MAX] {
+        assert_eq!(axis_label(n).parse::<f64>().unwrap().to_bits(), n.to_bits());
     }
 }
+
 #[derive(Default, Clone)]
 struct Progress {
     done: Arc<AtomicUsize>,
@@ -873,10 +873,19 @@ fn plot(ui: &mut egui::Ui, out: &mut Product, cur: Option<u64>, zero: &mut bool)
         max += pad;
         min -= pad;
     }
-    let width = ui.available_width().max(230.);
+    // Measure the five ticks for the whole plot, independently of the playhead.
+    let ticks: [_; 5] = std::array::from_fn(|i| {
+        let v = min + (max - min) * (i as f64 / 4.);
+        let label = ui.painter().layout_no_wrap(
+            axis_label(v), FontId::monospace(11.), Color32::LIGHT_GRAY,
+        );
+        (v, label)
+    });
+    let margin = ticks.iter().map(|(_, label)| label.size().x + 14.).fold(85., f32::max);
+    let width = ui.available_width().max(margin + 145.);
     let (rect, res) = ui.allocate_exact_size(Vec2::new(width, 246.), egui::Sense::click());
     let axis = Rect::from_min_max(
-        rect.min + Vec2::new(85., 15.),
+        rect.min + Vec2::new(margin, 15.),
         rect.max - Vec2::new(21., 30.),
     );
     let p = ui.painter_at(rect);
@@ -892,20 +901,14 @@ fn plot(ui: &mut egui::Ui, out: &mut Product, cur: Option<u64>, zero: &mut bool)
                 }
     };
     let y = |v: f64| axis.bottom() - axis.height() * ((v - min) / (max - min)) as f32;
-    for n in 0..=4 {
-        let v = min + (max - min) * (n as f64 / 4.);
+    for (n, (v, label)) in ticks.into_iter().enumerate() {
         let py = y(v);
         p.line_segment(
             [Pos2::new(axis.left(), py), Pos2::new(axis.right(), py)],
             Stroke::new(1., Color32::from_gray(56)),
         );
-        p.text(
-            Pos2::new(axis.left() - 7., py),
-            Align2::RIGHT_CENTER,
-            axis_label(v),
-            FontId::monospace(11.),
-            Color32::LIGHT_GRAY,
-        );
+        let origin = Pos2::new(axis.left() - 7. - label.size().x, py - label.size().y * 0.5);
+        p.galley(origin, label, Color32::LIGHT_GRAY);
         if n == 0 || n == 4 && span != 0 || width > 520. && span >= 4 {
             let t = out.lo + (span as u128 * n as u128 / 4) as u64;
             p.text(

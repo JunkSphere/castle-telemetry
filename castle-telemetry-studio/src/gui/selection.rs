@@ -199,6 +199,7 @@ impl App {
         let tick = |i: usize| info.ticks[self.indices[i]].tick;
         let mut save = false;
         let mut close = false;
+        let size = tick_input_size(ui, tick(n - 1));
         ui.horizontal_wrapped(|ui| {
             let [left, right] = endpoint_colours(ui.visuals().dark_mode);
             for (side, name, i, color) in [
@@ -208,7 +209,8 @@ impl App {
                 let mut v = tick(i);
                 ui.colored_label(color, name);
                 if ui
-                    .add(
+                    .add_sized(
+                        size,
                         egui::DragValue::new(&mut v)
                             .range(tick(0)..=tick(n - 1))
                             .speed(1.),
@@ -244,10 +246,14 @@ impl App {
                 };
             }
             let count = s.hi - s.lo + 1;
-            ui.strong(format!(
-                "{count} {} · inclusive",
-                if count == 1 { "tick" } else { "ticks" }
-            ));
+            let sample = ui.painter().layout_no_wrap(
+                format!("{n} ticks · inclusive"),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            let ticks = if count == 1 { "tick" } else { "ticks" };
+            let summary = egui::RichText::new(format!("{count} {ticks} · inclusive")).strong();
+            ui.add_sized([sample.size().x.ceil(), size.y], egui::Label::new(summary).extend());
             if info.assets.as_ref().is_some_and(|art| art.pack_preview.is_some()) {
                 ui.weak("The local artwork preview stays out of the exported selection.");
             }

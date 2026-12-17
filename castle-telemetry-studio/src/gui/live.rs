@@ -127,7 +127,16 @@ impl App {
                         // Reserve one long value per actor even on empty/short samples.
                         // Anything wider can scroll horizontally with its header.
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        let width = numeric_width(ui, egui::TextStyle::Monospace.resolve(ui.style()));
+                        let font = egui::TextStyle::Monospace.resolve(ui.style());
+                        // Health counters use less room than coordinates. Keep
+                        // multiple actor selectors reachable in the default panel.
+                        let width = if self.settings.attributes.iter().all(Field::is_health) {
+                            ui.painter().layout_no_wrap(
+                                "-0000000000".into(), font, ui.visuals().text_color(),
+                            ).size().x.ceil()
+                        } else {
+                            numeric_width(ui, font)
+                        };
                         egui::Grid::new("live-fields")
                             .striped(true)
                             .spacing([13., 6.])
