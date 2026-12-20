@@ -252,7 +252,7 @@ The live Demo writer compares the available encodings 0 through 4 in order and k
 
 `save-demo --compact-timing` marks `demo_conversion.derived` true and lists the affected event types in `demo_conversion.event_timing_omitted`. Only the top-level `qpc` on `visual_tree`, `screen_tree`, `display_tree`, `display_text`, `attack_tree`, `camera_state`, `player_name`, `call_enter` and `call_exit` is eligible. A clock can be omitted only after another nonzero clock was kept for that context and tick. Readers must treat missing timestamps as unknown. Re-export preserves this disclosure. The filter never runs during capture or lossless compression.
 
-`--max-compression` on either `compress` or `save-demo` can replace individual Zstandard sections of codecs 5 and 6 when a higher level produces a shorter encoding of the same bytes. This introduces no new format requirements.
+`--max-compression` on either `compress` or `save-demo` tries stronger Zstandard compression on individual sections of codecs 5 and 6. For codec 6 it can also compress timestamps, attribute writes, drawing depths, colours and repeated text columns with the additional modes below. This pass preserves the input to compression byte for byte, including all retained timestamps.
 
 #### Codec 5 — grouped gameplay columns
 
@@ -277,7 +277,13 @@ With the flag clear, use the text slice directly. Prefix each of the nine restor
 
 Studio compares the compressed sizes of alternative encodings for timestamps, parents, drawing changes, colours and repeated rows. It checks that each candidate restores the exact input bytes and counts the directory and fragment headers when comparing group sizes. A Log or Demo can mix independent frames, codec 5 groups and codec 6 groups. The choice affects storage only. Every recorded row, timestamp and drawing in the input to compression survives in its original order.
 
-**Directory and limits.** Use the codec 5 group framing and eleven sections. All members of one group must have the same codec. The codec 6 directory adds a one-byte text mode (0 or 1) followed by one flag byte per member **before** the ten integers per member. Its decoded limit is 2,560 bytes plus this prefix. Reject flag bits outside `0x3f`, `0x08` without `0x04`, or `0x20` without both `0x04` and `0x08`.
+**Directory and limits.** Use the codec 5 group framing and eleven sections. All members of one group must have the same codec. The codec 6 directory adds one group flag byte followed by one flag byte per member **before** the ten integers per member. Its decoded limit is 2,560 bytes plus this prefix. Reject group bits outside `0x07`. In the member flags reject `0x08` without `0x04`, `0x20` without both `0x04` and `0x08`, and `0x40` without `0x02`.
+
+| Group bit | Meaning | Requirement |
+| --- | --- | --- |
+| `0x01` | Chunked text | One item per run of up to eight members |
+| `0x02` | Range-coded forward clock bytes | Every member has bit `0x01` |
+| `0x04` | Transposed text columns | Group bit `0x01` is set |
 
 | Member bit | Set | Clear |
 | --- | --- | --- |
@@ -287,8 +293,10 @@ Studio compares the compressed sizes of alternative encodings for timestamps, pa
 | `0x08` | Paired matrix words in literals and patches | Independent matrix words |
 | `0x10` | Colour indices followed by their values | Interleaved codec 4 colours |
 | `0x20` | Drawing changes sorted across a chunk | Member-local ordering |
+| `0x40` | Depths predicted from drawing references | Use the parent format selected by `0x02` |
+| `0x80` | Colours predicted from drawing references | Use the colour format selected by `0x10` |
 
-The first nine lengths describe member slices after section decompression and reversal of any chunk sorting. The last integer still gives twice the member text length plus the codec 5 field flag, measured **before** text chunking. Use these lengths for the 8 MiB member and 192 MiB group bounds. Restore parents before drawing changes. All member predictors reset at each member. For all nested columns below, read a shortest-form unsigned LEB128 byte count and then exactly that many bytes. Reject unused bytes, incomplete values and expansions beyond the declared bounds.
+The first nine lengths describe member slices after section decompression, restoration of any range-coded clock bytes and reversal of any chunk sorting. The last integer still gives twice the member text length plus the codec 5 field flag, measured **before** text chunking. Use these lengths for the 8 MiB member and 192 MiB group bounds. Restore parents before drawing changes. All member predictors reset at each member. For all nested columns below, read a shortest-form unsigned LEB128 byte count and then exactly that many bytes. Reject unused bytes, incomplete values and expansions beyond the declared bounds.
 
 **Timestamps (`0x01`).** Read the tags, low bytes, high parts and backward distances from four consecutive columns in the `qpc` slice. Start with a cache of 16 zero timestamps and a peak of zero. Each tag byte yields one timestamp.
 
@@ -298,6 +306,19 @@ The first nine lengths describe member slices after section decompression and re
 - Reject other tags, new timestamps already in the cache and results outside unsigned 64-bit range.
 
 Encode the difference from the old cache front modulo 2^64 as a codec 3 ZigZag delta. This directly restores the codec 3 column. Move the selected or new timestamp to the front, evicting the last entry on a miss. Update the peak to the largest timestamp seen.
+
+**Binary range coding.** The forward clock bytes and certain attribute write deltas use separate streams of binary decisions. Start with the inclusive unsigned 32-bit interval `[lo,hi] = [0,0xffffffff]`. Read the first four bytes as a big-endian code. For probability `p` of a one in units of 1/65536, set `mid = lo + floor((hi-lo)*p/65536)` using a wide product. If the code is at most `mid`, decode one and set `hi = mid`. Otherwise decode zero and set `lo = mid+1`. Before the next decision and after the last one, while the top bytes of the endpoints agree, shift all three words left eight bits modulo 2^32, filling the low byte of `lo` with zero, `hi` with 255 and the code with the next input byte. Require exact consumption and a final code equal to `lo`.
+
+**Forward clock bytes (group bit `0x02`).** The decompressed clock section must be shorter than the sum of its directory lengths. For each member, read three columns for tags, high parts and backward distances. The remaining bytes form one range stream for the group. Decode a low byte for each tag 16 in member order, most significant bit first. Insert the length-prefixed low column after the tags and check the directory length for each member before ordinary timestamp decoding.
+
+For each low byte, use four binary trees of counts. Select the trees once per byte using only neighbouring tags in the same member and the previous low byte in the group (initially zero).
+
+1. A single tree shared by all bytes.
+2. A tree for the ordered pair of immediately preceding and following tag categories. The five categories are 16, 0, 1, 17 and other or missing.
+3. A tree for the eight yes/no answers to whether the tags one to four positions before and after the current tag equal 16. Missing tags count as no.
+4. A tree for that same pattern plus the number of thresholds at or below the previous low byte in `4, 10, 14, 17, 21, 28, 39, 62, 128`.
+
+At each bit use the node addressed by the bits already decoded in this byte. All counts start at zero for the group. Start `p` at 32768 and for the four nodes in order replace it with `floor((65536*ones + w*p)/(total + w))` using weights 1, 4, 4 and 8. Decode with `max(1,p)`. Record the bit in all four nodes. When a total reaches 4096, halve both total and ones, rounding down.
 
 **Parents (`0x02`).** Start with an empty ancestor stack, node index zero and previous parent zero. Increment the index for every byte token. Token 0 sets the parent to zero, resets the index to one and replaces the stack with `[1]`. Tokens 1–254 select the parent at that one-based stack depth. Require the entry to exist, truncate the stack to that depth and push the current index if the depth is below 254 and the index fits in 16 bits. Token 255 consumes an explicit nonzero little-endian 16-bit parent and leaves the stack unchanged. Emit each parent minus the previous parent modulo 2^16, even at a new root. The restored column must be larger than its encoded slice.
 
@@ -311,7 +332,12 @@ Stably sort the references by the owning literal's symbol (first two bytes, litt
 
 **Drawing chunks (`0x20`).** Divide the group into aligned runs of eight members and a possible shorter final run. The flag must be set for all members of a run or none. A flagged run must contain at least two members. Keep reference targets local to each member. Use its explicit reference codes and literals to identify nonempty chains of changes as for `0x04`. Each flagged member must have at least one such chain. Concatenate the member lists in member order and stably sort the chains by symbol and cookie. Preserve their internal order and break ties by member, then local literal ordinal. In this order read the chain's masks and corresponding patches from the concatenated slices of the run. Recover the member-local order and check the original mask and patch byte counts for every member before applying the member transforms.
 
-**Text mode.** Mode 0 uses the codec 5 text column. In mode 1 the final section decompresses to at most the sum of the member text lengths. Read one item per eight members and one more for any remainder. Each item starts with an unsigned LEB128 integer equal to twice its payload byte count plus a row encoding bit. A plain item is the concatenation of the members' length-prefixed text slices. For an encoded item restore that same sequence as follows.
+**Predicted drawing depths and colours (member bits `0x40` and `0x80`).** For either flagged slice read a length-prefixed payload followed by at least one zero byte of padding. Reject nonzero padding. Follow codec 4 drawing references within this member. The restored slice must have the same length as the padded one.
+
+* For depths, read one `0x02` parent token per literal, including the two extra bytes for token 255. The remaining payload is a sequence of unsigned LEB128 gaps and replacement tokens. Each gap skips that many **references**, excluding literals, before replacing the next reference. Unchanged references inherit the target token. Explicit parents (token 255) cannot be inherited. Apply the usual parent decoder to the reconstructed tokens.
+* For colours, use the member text to recover page sizes from markers 4 and 5. Skip any field header, counter columns and embedded marker operands. Copy any colour data preceding the first node page directly from the payload. A node page can have at most one colour page. An absent colour page has length zero. For each correction read an unsigned LEB128 integer `3*gap + status`. Skip `gap` **nodes**, including literals, then replace the next node with status 0 (no entry), 1 (read a 16-byte value) or 2 (failed sample). Unchanged literals have no entry and unchanged references inherit their target's state. Emit each page in increasing local node order, using the node index followed by its value for status 1 or the index with bit 7 set for status 2. Check each colour page length. This directly restores the interleaved colours even if `0x10` is set.
+
+**Text mode.** With group bit `0x01` clear, use the codec 5 text column. With it set, the final section decompresses to at most the sum of the member text lengths. Reverse any transposition described below first. Read one item per eight members and one more for any remainder. Each item starts with an unsigned LEB128 integer equal to twice its payload byte count plus a row encoding bit. A plain item is the concatenation of the members' length-prefixed text slices. For an encoded item restore that same sequence as follows.
 
 1. Read a positive unsigned LEB128 plain byte count, optionally preceded by one or two zero bytes. The count must exceed the encoded payload size and fit within the sum of the corresponding text lengths plus four bytes per member. Read four columns for gaps, row order, lane lengths and remaining bytes. The number of leading zeroes selects the numeric columns that follow. No prefix gives eleven original columns, one zero gives sixteen predicted columns and two zeroes give eighteen predicted columns with packed attribute writes in the remaining bytes. The rest of the payload contains marked lines. Each lane groups related rows, such as updates to one actor, drawing page or function. The decoder uses the recorded lane lengths and order, so it never needs to infer the grouping from the JSON.
 2. Lane lengths are unsigned LEB128 byte counts. Require 1–65,536 nonempty lanes whose combined length plus the remaining bytes fits the plain byte count. Expand the marked lines to the combined lane length using the numeric columns below and split at those lengths. When scanning markers or newlines, skip the unsigned LEB128 operand after markers 4 and 5 and both operands after 23 and 24. In predicted marked lines, restore those two operands from columns before scanning line boundaries.
@@ -334,7 +360,7 @@ For markers 28–30 the low seven bits of the format byte give the number of fra
 * Columns 15 and 16 carry the operands of markers 23 and 24 in encounter order. Read an unsigned 32-bit ID from column 15, then a raw value difference from column 16 using the shared history slot indexed by ID modulo 512. Emit the original marker followed by the ID and restored value as unsigned LEB128 integers. Require exact consumption of all columns.
 * Only items with two leading zeroes use columns 17 and 18. These carry the format byte and magnitude difference for marker 31, with independent histories and the same occurrence rules as markers 28–30. Restore `"status":"ok","type":16,"raw_bits":"0xXXXXXXXX","value":DECIMAL`. Render the signed decimal as above and fill `XXXXXXXX` with the eight lowercase hex digits of its finite IEEE 754 binary32 representation, rounded to nearest with ties to even. Only exact matches use this marker.
 
-**Packed attribute writes.** For items with two leading zeroes, expand the fourth column before copying gaps. Read its original byte count as unsigned LEB128. It must exceed the packed column size and fit the plain count minus the combined lane lengths. Read nine length-prefixed columns, then a literal tail. All integer operands use unsigned LEB128. All histories start at zero per item.
+**Packed attribute writes.** For items with two leading zeroes, expand the fourth column before copying gaps. Read its original positive byte count as unsigned LEB128, optionally preceded by a zero for range-coded writes. The count must exceed the packed column size and fit the plain count minus the combined lane lengths. Read nine length-prefixed columns, then a literal tail. All integer operands use unsigned LEB128. All histories start at zero per item.
 
 | Columns | Contents |
 | --- | --- |
@@ -346,6 +372,19 @@ For markers 28–30 the low seven bits of the format byte give the number of fra
 | 8–9 | Old and new raw bits, each a ZigZag difference modulo 2^32 |
 
 For each gap, copy the indicated bytes from the literal tail and emit `[order,qpc,actor,"name",[old_type,old_bits],[new_type,new_bits]]` with unpadded unsigned decimals. Predict the old bits from slot `(actor * 0x9e3779b1 + name_id) & 4095` and the new bits from the restored old bits. Replace the slot with the restored new bits. Require at least one tuple, consecutive IDs on first use, no unused names or column data and the declared size after appending the remaining literals. This keeps partial tuples and unmatched bytes intact.
+
+**Range-coded writes.** A zero before the byte count inside the fourth column changes only write columns 3 and 9. Column 9 groups the same new-value differences stably by increasing name ID. Count occurrences in column 6 and restore encounter order before applying the differences. Column 3 is a binary range stream for unsigned QPC steps modulo 2^64. Add each step to the previous QPC. Reset all counts and the previous name ID to zero per item.
+
+For each tuple, use context `c = 100000 + id` if its restored order is 1 and `c = 256*id + previous_id` otherwise. Remember this ID for the next tuple. Read the step's bit width `w` as up to 64 ones followed by zero, using decision IDs 0 through `w`. Width zero means step zero. Otherwise start the step at one and append bits in descending positions `i = w-2` through 0. For each such bit the decision ID is `128 + 64*min(w,32) + x`, where `x` is the step accumulated so far if below 32, or `i` otherwise.
+
+Each decision ID `j` selects a global pair of bit counts. Select a second pair by the high 16 bits of `c*0x9e3779b1 + j*0x0ab12329` modulo 2^32. Compute `b = floor((2*ones+1)*32768/(total+1))` from the global pair and `p = floor((ones*65536+4*b)/(total+4))` from the second pair. Decode with `p` and record the bit in both pairs. Whenever a pair's total exceeds 240, halve its zero and one counts separately, rounding down.
+
+**Transposed text (group bit `0x04`).** Read the original chunked section length as unsigned LEB128, then a single variant byte common to all items. For each item read its plain count and, only for variant 1, its unpacked write byte count. Read the following length-prefixed slices in column order, with one slice per item in each column. Even tails have length prefixes in this representation.
+
+* Variant 0 has 21 columns. Each item uses a single zero before its plain count, four initial columns, sixteen numeric columns and the marked lines.
+* Variant 1 has 32 columns. Each item uses two zeroes before its plain count. The slices give three initial columns, nine write columns, literal tail, eighteen numeric columns and marked lines. Rebuild the fourth initial column from a zero, the unpacked write count, the length-prefixed write columns and the unprefixed literal tail.
+
+Restore the encoded item headers, including the low bit set, and remove the length prefix from each marked-line tail. Check the reconstructed section length against the original count and the group text bound.
 
 #### Codec 7 — RNG columns
 

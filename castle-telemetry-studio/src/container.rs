@@ -3,6 +3,8 @@ pub mod compression;
 mod delta;
 mod fields;
 mod timing;
+mod range;
+mod qpc;
 mod entity;
 mod writes;
 mod rng_columns;

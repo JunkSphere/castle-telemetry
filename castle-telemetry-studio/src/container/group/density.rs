@@ -1,0 +1,206 @@
+//! Optional storage transforms for a verified codec 6 group. Each item
+//! still has its own prediction history. Only the byte order seen by
+//! Zstandard changes when we collect the same column across items.
+use super::{COLUMNS, LIMIT, MEMBERS, take};
+use crate::container::{COMPRESSED_BLOCK, delta::{get, put}, writes};
+use anyhow::{Result, ensure};
+
+const CHUNK: usize = 8;
+const PLAIN: usize = 21;
+const LOGGED: usize = 32;
+
+fn column<'a>(src: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let n = usize::try_from(get(src)?)?;
+    take(src, n)
+}
+fn append(out: &mut Vec<u8>, part: &[u8]) {
+    put(out, part.len() as u64);
+    out.extend_from_slice(part);
+}
+
+pub(super) fn layout(dir: &[u8], count: usize) -> Result<(Vec<(u8, usize)>, usize)> {
+    ensure!((2..=MEMBERS).contains(&count) && dir.len() > count, "Invalid group size");
+    let mut sizes = &dir[1 + count..];
+    let mut rows = Vec::with_capacity(count);
+    let mut text_limit = 0;
+    for &flag in &dir[1..=count] {
+        let mut total = 0;
+        for j in 0..COLUMNS {
+            let mut len = usize::try_from(get(&mut sizes)?)?;
+            if j == COLUMNS - 1 { len >>= 1; }
+            ensure!(len <= COMPRESSED_BLOCK - total, "Invalid member size");
+            total += len;
+            if j == 0 { rows.push((flag, len)); }
+            if j == COLUMNS - 1 { text_limit += len; }
+        }
+    }
+    ensure!(text_limit <= LIMIT && sizes.is_empty(), "Wrong group directory");
+    Ok((rows, text_limit))
+}
+
+// Range coding is optional per writes item. Preserve an old item verbatim
+// when no new encoding is available or the new item is larger.
+fn reorder_writes(body: &[u8], out: &mut Vec<u8>) -> Result<bool> {
+    let Some(mut item) = body.strip_prefix(&[0, 0]) else { return Ok(false) };
+    let size = usize::try_from(get(&mut item)?)?;
+    for _ in 0..3 { column(&mut item)?; }
+    let prefix = body.len() - item.len();
+    let rest = column(&mut item)?;
+    if rest.first() == Some(&0) { return Ok(false); }
+    let Some(new) = writes::repack(rest)? else { return Ok(false) };
+    if new.len() >= rest.len() { return Ok(false); }
+    ensure!(writes::decode(rest, size)? == writes::decode(&new, size)?,
+        "Attribute writes did not round-trip");
+    let len = prefix + ((usize::BITS - new.len().leading_zeros()).max(1).div_ceil(7) as usize) + new.len() + item.len();
+    put(out, len as u64 * 2 + 1);
+    out.extend_from_slice(&body[..prefix]);
+    append(out, &new);
+    out.extend_from_slice(item);
+    Ok(true)
+}
+
+fn rotate(bytes: &[u8], chunks: usize) -> Option<Vec<u8>> {
+    let mut input = bytes;
+    let logged = {
+        let mut first = input;
+        get(&mut first).ok()?;
+        first.starts_with(&[0, 0])
+    };
+    let count = if logged { LOGGED } else { PLAIN };
+    let mut rows = Vec::new();
+    let mut out = Vec::with_capacity(bytes.len());
+    put(&mut out, bytes.len() as u64);
+    out.push(u8::from(logged));
+    for _ in 0..chunks {
+        let tag = usize::try_from(get(&mut input).ok()?).ok()?;
+        if tag & 1 == 0 { return None; }
+        let mut body = take(&mut input, tag >> 1).ok()?;
+        let mut row = Vec::with_capacity(count);
+        if get(&mut body).ok()? != 0 { return None; }
+        if logged && get(&mut body).ok()? != 0 { return None; }
+        let size = get(&mut body).ok()?;
+        if size == 0 { return None; }
+        put(&mut out, size);
+        for _ in 0..3 { row.push(column(&mut body).ok()?); }
+        if logged {
+            let mut rest = column(&mut body).ok()?;
+            if get(&mut rest).ok()? != 0 { return None; }
+            put(&mut out, get(&mut rest).ok()?);
+            for _ in 0..9 { row.push(column(&mut rest).ok()?); }
+            row.push(rest);
+        } else {
+            row.push(column(&mut body).ok()?);
+        }
+        while row.len() < count - 1 { row.push(column(&mut body).ok()?); }
+        row.push(body);
+        rows.push(row);
+    }
+    if !input.is_empty() { return None; }
+    for i in 0..count {
+        for row in &rows { append(&mut out, row[i]); }
+    }
+    Some(out)
+}
+
+pub(super) fn unrotate(mut input: &[u8], members: usize, limit: usize) -> Result<Vec<u8>> {
+    let size = usize::try_from(get(&mut input)?)?;
+    ensure!((2..=MEMBERS).contains(&members) && size > 0 && size <= limit.min(LIMIT),
+        "Oversized transposed text");
+    let variant = take(&mut input, 1)?[0];
+    ensure!(variant <= 1, "Invalid transposed text mode");
+    let logged = variant == 1;
+    let cols = if logged { LOGGED } else { PLAIN };
+    let mut rows = Vec::with_capacity(members.div_ceil(CHUNK));
+    for _ in 0..members.div_ceil(CHUNK) {
+        let len = get(&mut input)?;
+        ensure!(len > 0 && len <= (CHUNK * (COMPRESSED_BLOCK + 4)) as u64, "Invalid text length");
+        let rest = if logged { get(&mut input)? } else { 0 };
+        ensure!(!logged || (rest > 0 && rest <= len), "Invalid writes length");
+        rows.push((len, rest, Vec::with_capacity(cols)));
+    }
+    for _ in 0..cols {
+        for (_, _, row) in &mut rows { row.push(column(&mut input)?); }
+    }
+    ensure!(input.is_empty(), "Trailing transposed columns");
+    let mut out = Vec::with_capacity(size);
+    for (len, rest, row) in rows {
+        let mut item = vec![0; 1 + usize::from(logged)];
+        put(&mut item, len);
+        for part in &row[..3] { append(&mut item, part); }
+        if logged {
+            let mut writes = vec![0];
+            put(&mut writes, rest);
+            for part in &row[3..12] { append(&mut writes, part); }
+            writes.extend_from_slice(row[12]);
+            append(&mut item, &writes);
+        }
+        for part in &row[if logged { 13 } else { 3 }..cols - 1] { append(&mut item, part); }
+        item.extend_from_slice(row[cols - 1]);
+        ensure!(item.len() <= size - out.len(), "Invalid text item length");
+        put(&mut out, item.len() as u64 * 2 + 1);
+        out.extend_from_slice(&item);
+        ensure!(out.len() <= size, "Invalid transposed output");
+    }
+    ensure!(out.len() == size, "Short transposed output");
+    Ok(out)
+}
+
+pub(super) fn text(bytes: &[u8], count: usize, limit: usize) -> Result<Option<(Vec<u8>,u8)>> {
+    let chunks = count.div_ceil(CHUNK);
+    let mut input = bytes;
+    let mut new = Vec::new();
+    let mut changed = false;
+    for _ in 0..chunks {
+        let tag = usize::try_from(get(&mut input)?)?;
+        let body = take(&mut input, tag >> 1)?;
+        if tag & 1 != 0 && reorder_writes(body, &mut new)? {
+            changed = true;
+        } else {
+            put(&mut new, tag as u64);
+            new.extend_from_slice(body);
+        }
+    }
+    ensure!(input.is_empty(), "Extra high compression text chunks");
+    if let Some(rotated) = rotate(&new, chunks).filter(|data| data.len() <= limit) {
+        ensure!(unrotate(&rotated, count, limit)? == new, "Text order did not round-trip");
+        return Ok(Some((rotated, 4)));
+    }
+    Ok(changed.then_some((new, 0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transposed_items_keep_all_boundaries() -> Result<()> {
+        for logged in [false, true] {
+            let mut original = Vec::new();
+            for i in 1..=3 {
+                let mut body = vec![0; 1 + usize::from(logged)];
+                put(&mut body, 1400 + i);
+                for n in 0..3 { append(&mut body, &vec![n; i as usize]); }
+                if logged {
+                    let mut rest = vec![0];
+                    put(&mut rest, 900);
+                    for n in 0..9 { append(&mut rest, &[n, i as u8]); }
+                    rest.extend_from_slice(b"tail");
+                    append(&mut body, &rest);
+                } else {
+                    append(&mut body, b"stored");
+                }
+                for j in 0..if logged { 18 } else { 16 } { append(&mut body, &[j]); }
+                body.extend_from_slice(&[i as u8; 130]);
+                put(&mut original, body.len() as u64 * 2 + 1);
+                original.extend_from_slice(&body);
+            }
+            let mut data = rotate(&original, 3).unwrap();
+            assert_eq!(unrotate(&data, 17, original.len())?, original);
+            assert!(unrotate(&data, 17, original.len() - 1).is_err());
+            assert!(unrotate(&data[..data.len() - 1], 17, original.len()).is_err());
+            data.push(0);
+            assert!(unrotate(&data, 17, original.len()).is_err());
+        }
+        Ok(())
+    }
+}
