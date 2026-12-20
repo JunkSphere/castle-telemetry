@@ -51,6 +51,13 @@ pub(super) const FIELDS: &[Field] = &[
     ),
     field(
         "Recording",
+        "compact_timing",
+        Toggle,
+        "Omit selected Demo timestamps",
+        "Only affects Demos. Keeps tick timing and input, sound and actor timestamps. Some drawing, camera, player name and call timestamps are omitted.",
+    ),
+    field(
+        "Recording",
         "player_names",
         Toggle,
         "Player names",

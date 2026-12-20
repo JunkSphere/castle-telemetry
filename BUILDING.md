@@ -88,7 +88,15 @@ For manual tests, use a disposable Windows account. **A fresh installation reset
 
 ## Check logs and Demo storage
 
-Install the recorder with no mode override and check for `demo=1` and `rng_enabled=0`. Choose Log on a second fresh installation and check for `demo=0`, `rng_enabled=1` and `intra_tick=1`. Confirm repair keeps modified settings. Export a Log to a Demo, reopen both files and confirm Studio offers no conversion back to a Log.
+On a fresh installation or when adding the recorder, check these Setup choices against the installed INI.
+
+| Setup argument | Preset | `demo` | `compact_timing` | `rng_enabled` | `intra_tick` |
+| --- | --- | --- | --- | --- | --- |
+| None or `/CTMode=log` | Log | 0 | 0 | 1 | 1 |
+| `/CTMode=demo` | Demo | 1 | 0 | 0 | 0 |
+| `/CTMode=reduced-demo` | Reduced Demo | 1 | 1 | 0 | 0 |
+
+Check that **Split for sharing** starts at 20 MB on first installation and that repair preserves a custom limit and modified INI. Export a Log to both Demo types, reopen each file and check that only the Reduced Demo declares omitted timestamps. Compare the tick clocks and confirm Studio offers no conversion back to a Log.
 
 Run these checks from the repository root with the Python dependencies above.
 

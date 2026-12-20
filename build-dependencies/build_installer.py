@@ -222,6 +222,15 @@ def smoke_test(version, exe, payload, verify_choices=False):
         return " | ".join(line for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                           if "Studio configure-install" in line) or "Setup never called Studio"
 
+    def check_mode(ini, mode):
+        settings = ini.read_text(encoding="utf-8-sig").splitlines()
+        demo = int(mode != "log")
+        expected = {f"demo={demo}", f"compact_timing={int(mode == 'reduced-demo')}",
+                    f"rng_enabled={1 - demo}", f"intra_tick={1 - demo}",
+                    f"all_attributes={1 - demo}", f"resistances={demo}"}
+        if missing := expected.difference(settings):
+            raise ValueError(f"Incorrect {mode} profile in {ini}. Missing {sorted(missing)}")
+
     first_log = folder / "first install.log"
     result = subprocess.run([*install, f"/LOG={first_log}"], timeout=600)
     if result.returncode:
@@ -229,13 +238,13 @@ def smoke_test(version, exe, payload, verify_choices=False):
     check_install()
     if verify_choices:
         config = plugins / "castle-telemetry.ini"
-        settings = config.read_text(encoding="utf-8-sig").splitlines()
-        expected = ("demo=1", "resistances=1", "rng_enabled=0", "intra_tick=0")
-        if not all(line in settings for line in expected):
-            keys = tuple(line.split("=")[0] + "=" for line in expected)
-            actual = [line for line in settings if line.startswith(keys)]
-            raise ValueError(f"Studio did not apply the default Demo profile: {actual}. "
-                             f"{configuration_log(first_log)}")
+        check_mode(config, "log")
+        settings = Path(os.environ["APPDATA"]) / "CastleCrashersCommunity/CastleTelemetryStudio/config/settings.json"
+        preferences = json.loads(settings.read_bytes())
+        if preferences["limit"] != 20_000_000:
+            raise ValueError("Fresh installation did not use the 20 MB split limit")
+        preferences["limit"] = 19_000_000
+        settings.write_text(json.dumps(preferences), encoding="utf-8")
         config.write_bytes(config.read_bytes() + b"\r\n; user preference\r\n")
         before = config.read_bytes()
     if sha256(loader) != LOADER_SHA256:
@@ -267,7 +276,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
             check_install()
         else:
             installed.write_bytes(original_dll)
-    if verify_choices and config.read_bytes() != before:
+    if verify_choices and (config.read_bytes() != before or json.loads(settings.read_bytes()) != preferences):
         raise ValueError("Repair reset the player profile")
     if any(p.read_bytes() != b"Keep this file" for p in keep):
         raise ValueError("Repair changed a shared or player-owned file")
@@ -318,7 +327,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
     shared = stock / "dinput8.dll"
     shared.write_bytes(b"Existing game loader")
     installation = (local / "installation.json").read_bytes()
-    subprocess.run([*repair_viewer, "/CTAddRecorder=1", f"/CTGame={stock}", "/CTMode=log"],
+    subprocess.run([*repair_viewer, "/CTAddRecorder=1", f"/CTGame={stock}", "/CTMode=reduced-demo"],
                    check=True, timeout=600)
     if (local / "installation.json").read_bytes() != installation:
         raise ValueError("Adding the recorder changed the Studio installation settings")
@@ -326,10 +335,9 @@ def smoke_test(version, exe, payload, verify_choices=False):
         raise ValueError("Adding the recorder did not retain the viewer recording folder")
     recorder = stock / "plugins" / plugin
     ini = stock / "plugins/castle-telemetry.ini"
+    check_mode(ini, "reduced-demo")
     if (sha256(recorder) != sha256(payload / "plugins" / plugin)
             or sha256(stock / "CastleTelemetry" / helper) != sha256(payload / "plugins" / helper)
-            or not {"demo=0", "rng_enabled=1", "intra_tick=1", "all_attributes=1"}.issubset(
-                ini.read_text(encoding="utf-8-sig").splitlines())
             or shared.read_bytes() != b"Existing game loader"):
         raise ValueError("Could not add the recorder and keep the existing loader")
     if small_package:
@@ -348,7 +356,9 @@ def smoke_test(version, exe, payload, verify_choices=False):
     clean = folder / "No loader game"
     clean.mkdir()
     (clean / "castle.exe").write_bytes(b"Game placeholder")
-    subprocess.run(fresh_install(opt_out, clean, r"*recorder,!recorder\loader"), check=True, timeout=600)
+    command = fresh_install(opt_out, clean, r"*recorder,!recorder\loader")
+    subprocess.run([*command, "/CTMode=demo"], check=True, timeout=600)
+    check_mode(clean / "plugins/castle-telemetry.ini", "demo")
     if (clean / "dinput8.dll").exists() or not (clean / "plugins" / plugin).is_file():
         raise ValueError("The loader opt-out must still install the recorder")
     subprocess.run([opt_out / "unins000.exe", *quiet], check=True, timeout=300)

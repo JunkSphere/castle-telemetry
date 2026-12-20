@@ -28,6 +28,8 @@ pub(crate) struct Options {
     plugins: Option<PathBuf>,
     #[arg(long, requires = "plugins", conflicts_with_all = ["repair", "uninstall"])]
     demo: bool,
+    #[arg(long, requires = "plugins", conflicts_with_all = ["repair", "uninstall", "demo"])]
+    reduced_demo: bool,
     #[arg(long)]
     recordings: Option<PathBuf>,
     #[arg(long)]
@@ -171,6 +173,16 @@ fn maintain(exe: &Path, marker: &Path, uninstall: bool) -> Result<()> {
 }
 
 impl Options {
+    // Log is the shipped INI. Both Demo presets modify that template inside
+    // the same rollback transaction as the rest of the installation.
+    fn demo_ini(&self, plugins: Option<&Path>) -> Result<Option<PathBuf>> {
+        if self.demo || self.reduced_demo {
+            Ok(Some(plugins.context("Demo requires the recorder")?.join("castle-telemetry.ini")))
+        } else {
+            Ok(None)
+        }
+    }
+
     // Setup has installed the recorder and helper. Keep the existing viewer
     // profile, including the user's recording folder, shortcuts and language.
     fn attach_recorder(
@@ -180,7 +192,7 @@ impl Options {
         let plugins = checked(self.plugins.as_deref().context("Missing plugin folder")?, 205)?;
         let logs = checked(self.recordings.as_deref().context("Missing recordings folder")?, 190)?;
         update::plugin_pair(&plugins)?;
-        let ini = self.demo.then(|| plugins.join("castle-telemetry.ini"));
+        let ini = self.demo_ini(Some(&plugins))?;
         with_rollback(profile, local, ini.as_deref(), || {
             let path = profile.join("updates.json");
             let mut updates = match saved(&path)? {
@@ -190,7 +202,7 @@ impl Options {
             updates.insert("plugins".into(), json!(plugins));
             updates.insert("update_plugins".into(), json!(!self.no_plugin_updates));
             if let Some(path) = &ini {
-                super::recorder::install_demo(path)?;
+                super::recorder::install_demo(path, self.reduced_demo)?;
             }
             write_json(&path, &serde_json::to_vec(&updates)?)?;
             let redirect = format!("{}\n{}\n", plugins.display(), logs.display());
@@ -220,14 +232,10 @@ impl Options {
             "startup": self.check_studio, "plugins": plugins, "keep_backups": self.keep_backups,
             "update_plugins": plugins.is_some() && !self.no_plugin_updates,
         });
-        let demo_ini = if self.demo {
-            Some(plugins.as_ref().context("Demo requires the recorder")?.join("castle-telemetry.ini"))
-        } else {
-            None
-        };
+        let demo_ini = self.demo_ini(plugins.as_deref())?;
         with_rollback(profile, local, demo_ini.as_deref(), || {
             if let Some(path) = &demo_ini {
-                super::recorder::install_demo(path)?;
+                super::recorder::install_demo(path, self.reduced_demo)?;
             }
             write_json(&local.join("installation.json"), &serde_json::to_vec(&install)?)?;
             write_json(&profile.join("settings.json"), &serde_json::to_vec(&Settings::default())?)?;
@@ -347,6 +355,7 @@ mod tests {
         assert!(local.join("game-update-check.enabled").is_file());
         assert!(local.join("skip-shortcut-prompt").is_file());
         assert_eq!(fs::read(profile.join("settings.json"))?, serde_json::to_vec(&Settings::default())?);
+        assert_eq!(read(profile.join("settings.json"))["limit"], 20_000_000);
         assert_eq!(read(profile.join("updates.json")), json!({
             "plugins": plugins, "update_plugins":true, "startup":true, "keep_backups":false
         }));
@@ -422,9 +431,12 @@ mod tests {
 
     #[test]
     fn demo_requires_fresh_recorder_and_rolls_back_with_setup() -> Result<()> {
-        assert!(Command::try_parse_from(["setup", "--demo"]).is_err());
-        for mode in ["--repair", "--uninstall"] {
-            assert!(Command::try_parse_from(["setup", "--plugins", "p", "--demo", mode]).is_err());
+        assert!(Command::try_parse_from(["setup", "--plugins", "p", "--demo", "--reduced-demo"]).is_err());
+        for flag in ["--demo", "--reduced-demo"] {
+            assert!(Command::try_parse_from(["setup", flag]).is_err());
+            for mode in ["--repair", "--uninstall"] {
+                assert!(Command::try_parse_from(["setup", "--plugins", "p", flag, mode]).is_err());
+            }
         }
         let tmp = tempfile::tempdir()?;
         let studio = tmp.path();
@@ -434,18 +446,26 @@ mod tests {
         let local = studio.join("local");
         fs::create_dir_all(&plugins)?;
         fs::create_dir_all(studio.join("game/telemetry-logs"))?;
-        let opts = options(&["--plugins", plugins.to_str().unwrap(), "--demo"]);
         let original = include_str!("../../../castle-telemetry/castle-telemetry.ini");
-        fs::write(&ini, "[telemetry]\nmy_setting=1")?;
-        assert!(opts.fresh(studio, &profile, &local, || Ok(())).is_err());
-        assert_eq!(fs::read_to_string(&ini)?, "[telemetry]\nmy_setting=1");
         fs::write(&ini, original)?;
-        assert!(opts.fresh(studio, &profile, &local, || anyhow::bail!("failed")).is_err());
+        options(&["--plugins", plugins.to_str().unwrap()]).fresh(studio, &profile, &local, || Ok(()))?;
         assert_eq!(fs::read_to_string(&ini)?, original);
-        opts.fresh(studio, &profile, &local, || Ok(()))?;
-        let result = fs::read_to_string(&ini)?;
-        for expected in ["demo=1", "intra_tick=0", "rng_enabled=0", "resistances=1"] {
-            assert!(result.lines().any(|line| line == expected));
+        for expected in ["demo=0", "compact_timing=0", "intra_tick=1", "rng_enabled=1"] {
+            assert!(original.lines().any(|line| line == expected));
+        }
+        for (flag, timing) in [("--demo", "compact_timing=0"), ("--reduced-demo", "compact_timing=1")] {
+            let opts = options(&["--plugins", plugins.to_str().unwrap(), flag]);
+            fs::write(&ini, "[telemetry]\nmy_setting=1")?;
+            assert!(opts.fresh(studio, &profile, &local, || Ok(())).is_err());
+            assert_eq!(fs::read_to_string(&ini)?, "[telemetry]\nmy_setting=1");
+            fs::write(&ini, original)?;
+            assert!(opts.fresh(studio, &profile, &local, || anyhow::bail!("failed")).is_err());
+            assert_eq!(fs::read_to_string(&ini)?, original);
+            opts.fresh(studio, &profile, &local, || Ok(()))?;
+            let result = fs::read_to_string(&ini)?;
+            for expected in ["demo=1", timing, "intra_tick=0", "rng_enabled=0", "resistances=1"] {
+                assert!(result.lines().any(|line| line == expected), "{flag}: missing {expected}");
+            }
         }
         Ok(())
     }

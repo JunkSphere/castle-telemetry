@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
-pub const DEFAULT_LIMIT: u64 = 19_000_000;
+pub const DEFAULT_LIMIT: u64 = 20_000_000;
 const HEADER: u64 = 128;
 pub const MIN_LIMIT: u64 = HEADER + 1;
 #[derive(Clone, Debug)]

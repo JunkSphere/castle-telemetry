@@ -811,6 +811,12 @@ impl Info {
         self.metadata.iter().find(|m| m["event"] == "session")
             .is_some_and(crate::demo::is_demo_header)
     }
+    /// Both Demo presets use .cctdemo. Split sets also carry the original header.
+    pub fn reduced_demo(&self) -> bool {
+        self.metadata.iter().find(|m| m["event"] == "session")
+            .and_then(|m| m["demo_conversion"]["event_timing_omitted"].as_array())
+            .is_some_and(|events| !events.is_empty())
+    }
     pub fn recording_extension(&self) -> &'static str {
         if self.demo() { crate::demo::EXTENSION } else { "cctlog" }
     }

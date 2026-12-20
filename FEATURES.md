@@ -18,13 +18,15 @@ You can inspect a single simulation tick or compare several recordings without i
 
 ## Testing 0.9.3
 
+Setup selects **Log** by default. Choose **Demo** or **Reduced Demo** for smaller playback files. See [recording rules](#recording-rules) for the timing and analysis differences.
+
 Open another recording from Explorer to keep the current session in a separate tab. Studio now displays session times in UTC. File dialogs remember the last successful location for each operation.
 
 At 1× speed, hover over **Dropped frames** to compare the recorded timing with the timing of Studio’s displayed ticks. The panel tracks up to 240 intervals in the current scene. It distinguishes missing tick numbers in the source from ticks that Studio skipped. Changing scenes or toggling the HUD list starts a new sample. The panel measures changes in the viewer, including any time spent waiting on decoding or updating the interface.
 
 ## What changed in 0.9.0
 
-Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Setup selects **Demo** by default. Choose **Log** to keep more data for analysis. Run the same installer again to add recording, repair or uninstall. Uninstall keeps recordings by default. Deleting them requires a separate two-second hold. Shared loaders and custom files stay in place.
+Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Run the same installer again to add recording, repair or uninstall. Uninstall keeps recordings by default. Deleting them requires a separate two-second hold. Shared loaders and custom files stay in place.
 
 The recordings list distinguishes playable older files from unsupported recordings. Missing features alone do not make a file unusable. Review an unsupported file before sending it to the Windows Recycle Bin.
 
@@ -203,9 +205,11 @@ Turn on **Sound playback** in **Sounds**. The main view lists the current tick�
 
 Open **File → Recording settings (INI)** with or without a log. Check the selected game folder. Choose a profile, review the changes, then save the INI. Changes take effect the next time the game starts.
 
-**Log** keeps random number draws, actor attributes and the order of observed changes inside each tick. Logs usually take more space, but you can export a smaller Demo from a Log later.
+**Log** is the default. It keeps random number draws, actor attributes and the order of observed changes inside each tick. Logs usually take more space, but you can export a smaller Demo from a Log later.
 
-**Demos are a work in progress in 0.9.3.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+**Demos are a work in progress in 0.9.3.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset preserves individual event timestamps and saves selected actor values at the end of each tick. It keeps evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+
+**Reduced Demo** records the same events and actor fields as Demo. It can omit individual timestamps for drawing updates, function calls, camera samples and player names. It preserves the tick timeline, timestamps for inputs, sounds and actors, and call durations. Use Demo or Log if you need to inspect the exact timing of those events.
 
 **New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
 
@@ -213,7 +217,7 @@ If you have a Demo with embedded artwork, **Export → Compact copy** can replac
 
 To inspect spawn order from a source checkout, install Python’s zstandard module with `python -m pip install zstandard`. Then run `python build-dependencies/enemy_spawns.py recording.cctlog s2_level9`. Add `--context 10 --visit 37` to focus on one visit. The report distinguishes a recorded spawn call from an enemy first seen in a snapshot.
 
-- **Standard rules** lets you search 49 settings by description or INI key. To disable logging, untick **Enable recording** and select **Save INI**. Existing logs remain available.
+- **Standard rules** lets you search settings by description or INI key. To disable logging, untick **Enable recording** and select **Save INI**. Existing logs remain available.
 - **Custom rules** lets you choose fields and functions from the Vanilla reference or current recording, or type a mod-specific name. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. You can select up to 24 properties and 16 functions.
 - **INI preview** shows the proposed file. **Default INI** shows the commented example. Expand **Differences from defaults** to compare your changes. **Save as** writes a separate file.
 - **Paranoid mode** collects more script detail and can increase file size and slow the game. Check names, private text and script data before sharing.
@@ -222,7 +226,7 @@ To inspect spawn order from a source checkout, install Python’s zstandard modu
 
 ### Make a Demo from an existing run
 
-Open a finished recording and choose **Export → Save as Demo…**. To keep a single fight, choose **Export selection**, move the two handles to the first and last ticks and choose **Save as Demo…** in the selection bar. The endpoints are inclusive. A selection keeps its original tick numbers and the actor state needed at the cut.
+Open a finished Log and choose **Export → Save as Demo…** or **Save as Reduced Demo…**. To keep a single fight, choose **Export selection**, move the two handles to the first and last ticks and select either Demo option in the selection bar. The endpoints are inclusive. A selection keeps its original tick numbers and the actor state needed at the cut.
 
 Save the copy with a `.cctdemo` extension. Logs use `.cctlog`. Studio keeps the original and leaves it open. The copy uses the Demo field list, drops RNG and intermediate property writes, and reuses matching resource packs. Names and recorded text can still be present. Keep the original for detailed analysis. You cannot convert a Demo back into a Log. Use **Recover** first if a recording was interrupted.
 
@@ -230,6 +234,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 
 ```powershell
 .\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog -o run.cctdemo
+.\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog --compact-timing -o run-reduced.cctdemo
 .\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
 ```
 
@@ -240,7 +245,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |
 | Save only a fight | **Export selection** (**Ctrl+E**) opens two timeline handles. Drag them, type ticks or use **Set here**. **Save selection** keeps both endpoints and the original tick numbers. |
-| Meet a file size limit | **Export → Split for sharing** lets you type a limit in MB and preview the part count. The default is 19 MB including headers. Keep every part together and open any one. |
+| Meet a file size limit | **Export → Split for sharing** lets you type a limit in MB and preview the part count. New installations default to 20 MB per part including the header. Updates and repairs keep your saved limit. Keep every part together and open any one. |
 | Inspect the underlying data | **Export original streams** writes the recording streams to a new folder. **Compact copy** reduces redundant timing records in auxiliary contexts. |
 | Recover an interrupted run | Close the game. Use **File → Recover log** to save a separate copy through the last recoverable tick. |
 
