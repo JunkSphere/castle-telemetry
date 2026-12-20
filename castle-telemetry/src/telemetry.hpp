@@ -48,7 +48,7 @@ struct Config {
     unsigned max_enemies=256,max_players=10,name_batch=256,call_budget=128,snapshot_budget_us=DefaultSnapshotBudgetUs;
     AttrConfig attributes;
     bool player_names=true,sounds=true;
-    bool intra_tick=true,paranoid=false,screens=true,hitboxes=true,demo=false;
+    bool intra_tick=true,paranoid=false,screens=true,hitboxes=true,demo=false,compact_timing=false;
     unsigned flush_ms=500;
     bool role_evidence=true,combat=true,scenery=true;
     bool weapon_calls=true,motion=true,enemy_parts=true,unnamed_frames=true,animals=true,drops=true,projectiles=true;

@@ -82,7 +82,7 @@ impl Dialog {
                     edit.state.store(ctx, edit.response.id);
                 }
                 ui.label("MB");
-                if defaults::button(ui, self.text != as_mb(parts::DEFAULT_LIMIT), crate::gui::i18n::tr("Restore 19 MB per part")) {
+                if defaults::button(ui, self.text != as_mb(parts::DEFAULT_LIMIT), crate::gui::i18n::tr("Restore 20 MB per part")) {
                     self.text = as_mb(parts::DEFAULT_LIMIT);
                     self.focus = true;
                     ctx.request_repaint();
@@ -183,7 +183,13 @@ mod tests {
 
     #[test]
     fn decimal_megabytes_keep_existing_byte_limits_exact() {
-        assert_eq!(as_mb(parts::DEFAULT_LIMIT), "19");
+        assert_eq!(as_mb(parts::DEFAULT_LIMIT), "20");
+        assert_eq!(Settings::default().limit, 20_000_000);
+        for limit in [19_000_000, 19_900_000, 25_500_000] {
+            let mut saved: Settings = serde_json::from_value(serde_json::json!({"limit": limit})).unwrap();
+            saved.sanitize().unwrap();
+            assert_eq!(saved.limit, limit);
+        }
         assert_eq!(parse_mb(" 19.5 MB "), Ok(19_500_000));
         assert_eq!(parse_mb(".25"), Ok(250_000));
         assert_eq!(parse_mb("430"), Ok(430_000_000));
@@ -198,7 +204,9 @@ mod tests {
 
     #[test]
     fn preview_accounts_for_a_header_in_each_part() {
-        let limit = parse_mb("19").unwrap();
+        let limit = parts::DEFAULT_LIMIT;
+        assert_eq!(parts::part_count(19_999_872, limit).unwrap(), 1);
+        assert_eq!(parts::part_count(19_999_873, limit).unwrap(), 2);
         let two = (limit - 128) * 2;
         assert_eq!(parts::part_count(two, limit).unwrap(), 2);
         assert_eq!(parts::part_count(two + 1, limit).unwrap(), 3);

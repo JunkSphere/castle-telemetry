@@ -196,9 +196,11 @@ In the text body, byte 4 followed by a length in bytes represents `,"nodes":"…
 
 The live Demo writer compares the available encodings 0 through 4 in order and keeps the earlier one on a size tie. It limits each decoded frame to 1 MiB, uses up to 64 KiB of scratch space per counter column and stores literal drawing nodes only. Studio can use references and patches when exporting a Demo or compressing a Log or Demo. A reader needs no resource packs to restore the bytes.
 
-#### Optional Demo timing filter
+#### Reduced Demo timing
 
-`save-demo --compact-timing` marks `demo_conversion.derived` true and lists the affected event types in `demo_conversion.event_timing_omitted`. Only the top-level `qpc` on `visual_tree`, `screen_tree`, `display_tree`, `display_text`, `attack_tree`, `camera_state`, `player_name`, `call_enter` and `call_exit` is eligible. A clock can be omitted only after another nonzero clock was kept for that context and tick. Readers must treat missing timestamps as unknown. Re-export preserves this disclosure. The filter never runs during capture or lossless compression.
+The **Reduced Demo** preset enables `demo=1` and `compact_timing=1`. Live capture ignores `compact_timing` in Log mode or with `paranoid=1`. **Save as Reduced Demo** and `save-demo --compact-timing` apply the same filter during export. Lossless compression never applies this filter.
+
+The session header sets `demo_conversion.derived` to `true` and lists the affected event types in `demo_conversion.event_timing_omitted`. Only the top-level `qpc` on `visual_tree`, `screen_tree`, `display_tree`, `display_text`, `attack_tree`, `camera_state`, `player_name`, `call_enter` and `call_exit` is eligible. A clock can be omitted only after another nonzero clock was kept for that context and tick. Readers must treat missing timestamps as unknown. Call durations, tick clocks and input, sound and actor timestamps are preserved. Re-export preserves the disclosure. A regular Demo export cannot reconstruct timestamps omitted by the source.
 
 `--max-compression` on either `compress` or `save-demo` tries stronger Zstandard compression on individual sections of codecs 5 and 6. For codec 6 it can also compress timestamps, attribute writes, drawing depths, colours and repeated text columns with the additional modes below. This pass preserves the input to compression byte for byte, including all retained timestamps.
 
@@ -396,7 +398,7 @@ Each sharing part consists of a fixed 128-byte header and an exact contiguous sl
 | 80 | 32 | SHA-256 of this payload |
 | 112 | 16 | Reserved, all zero |
 
-The configured limit includes the header. Maximum payload is `limit - 128`; the default total file limit is 19,000,000 bytes. Offsets must cover the entire original file exactly with no gaps/overlaps. All headers must agree on session hash, original size and count. Duplicate indices, missing parts, incorrect payload sizes/hashes and a mismatched reconstructed hash are rejected. Matching siblings are discovered in the selected part's folder by `.cctpart` extension and header identity. Unrelated sessions are ignored.
+The configured limit includes the header. The maximum payload is `limit - 128`. The default total file limit is 20,000,000 bytes. Offsets must cover the entire original file exactly with no gaps/overlaps. All headers must agree on session hash, original size and count. Duplicate indices, missing parts, incorrect payload sizes/hashes and a mismatched reconstructed hash are rejected. Matching siblings are discovered in the selected part's folder by `.cctpart` extension and header identity. Unrelated sessions are ignored.
 
 The viewer checks all parts before exposing a virtual seekable source. It does not concatenate them into memory. `join` creates an exact original file without overwriting an existing path. These hashes provide corruption detection only; they do not establish authenticity.
 

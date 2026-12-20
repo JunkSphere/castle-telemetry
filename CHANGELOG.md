@@ -4,6 +4,9 @@
 
 ## 0.9.3 (unreleased)
 
+- Setup and Studio explain all three recording presets. **Log** is the new installation default and keeps RNG draws and ordered changes within each tick. **Demo** retains timestamps for the events it records. **Reduced Demo** saves space by omitting selected event timestamps while keeping tick timing.
+- **Save as Reduced Demo…** is available for a whole Log or a selected tick range. Both Demo exports leave the original intact.
+- **Split for sharing** now defaults to 20 MB per part including its header. Updates and repairs keep the saved limit.
 - Added 33 colour presets, bringing the total to 65. **Dark** and **Light** come first, followed by the other choices in alphabetical order.
 - The Knight palettes share white windows and black text. Their panels match the armour, with name-tag colours for gameplay and a secondary colour from the magic aura or open visor for pauses.
 - **Lethal** pairs white text with burgundy panels and a red timeline. **Gold** uses the amber and ivory of the gold skull. **Beekeeper** adds honey-gold highlights to dark armour.
