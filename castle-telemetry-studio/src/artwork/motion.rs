@@ -450,13 +450,14 @@ impl Sheets {
     fn flush(&mut self, b: &mut Builder) -> Result<()> {
         if let Some(pixels) = self.page.take() {
             self.queue.push((self.number, pixels));
-            if self.queue.len() >= 12 {
-                self.drain(b)?;
-            }
+            // The previous page is no longer attached even if spooling fails.
             self.number += 1;
             self.x = 0;
             self.y = 0;
             self.row = 0;
+            if self.queue.len() >= 12 {
+                self.drain(b)?;
+            }
         }
         Ok(())
     }
@@ -1043,15 +1044,21 @@ impl Index {
                     ..Default::default()
                 },
             )]);
-            match read("fx").and_then(|d| {
-                let m = Movie::for_actors(&d)?;
-                bake.movie(b, &m, "fx", &groups, progress)
-            }) {
+            let source = read("fx");
+            let movie = match source {
+                Ok(ref data) => Movie::for_actors(data),
+                Err(error) => Err(error),
+            };
+            match movie {
                 Err(e) => b
                     .report
                     .skipped
                     .push(format!("Magic and dust from fx.pak  {e:#}")),
-                Ok(()) => {
+                Ok(m) => {
+                    // Missing optional art can be skipped. A write error or cancellation
+                    // while building shared pages must stop the entire bake.
+                    bake.movie(b, &m, "fx", &groups, progress)
+                        .context("Could not build the effects animation sheets")?;
                     if let Some(anim) = b.manifest.animations.get_mut(start) {
                         for (root, palettes) in &self.palettes {
                             if let Some(p) = anim.poses.get_mut(root) {
@@ -1157,6 +1164,24 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_page_write_does_not_leave_a_full_cursor_on_a_new_page() {
+        let mut b = Builder::default();
+        // Simulate a write failure on the first queued page without changing
+        // permissions on the test machine's temporary directory.
+        b.sheet("motion-0".into(), vec![1]).unwrap();
+        let mut sheets = Sheets::default();
+        for _ in 0..11 {
+            sheets.page = Some(Pixmap::new(2, 2));
+            sheets.flush(&mut b).unwrap();
+        }
+        sheets.page = Some(Pixmap::new(2, 2));
+        sheets.y = SIDE;
+        assert!(sheets.flush(&mut b).is_err());
+        assert!(sheets.page.is_none());
+        assert_eq!((sheets.number, sheets.x, sheets.y, sheets.row), (12, 0, 0, 0));
+    }
+
     #[test]
     fn requests_after_65536_are_retained_and_repeat_frames_are_counted_once() {
         let mut index = Index::default();

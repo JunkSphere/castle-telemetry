@@ -140,6 +140,70 @@ fn zones(w: &World, sample: &Sample) -> Vec<[f64; 4]> {
     result
 }
 
+// These two levels share the same collision scripts, despite using different
+// game and spike symbols. Never select a script from a translated level name.
+fn industrial_spike(scene: &str, sha: &str) -> Option<u16> {
+    match (scene, sha) {
+        ("level58", "42bc4249034c00fed48bb99f8e88956fed3612075585cd67259dac7f937775e2") => Some(377),
+        ("level77", "ba253fe3204604e1f04bcd440f482ca422e8ede03ad6efd39352578b1d5b8c25") => Some(380),
+        _ => None,
+    }
+}
+
+type Quad = [[f64; 2]; 4];
+
+// f_LaserWallHit requires x strictly between the endpoints and a
+// horizontal error < 20 from the line at y. Clip at the two x limits.
+fn laser([x, y]: [f64; 2], [u, v]: [f64; 2]) -> Option<Quad> {
+    if (u - x).abs() < 1e-6 || (v - y).abs() < 1e-6 {
+        return None;
+    }
+    let h = (20. * (v - y) / (u - x)).abs();
+    let quad = [[x, y-h], [u, v-h], [u, v+h], [x, y+h]];
+    quad.iter().flatten().all(|a| a.is_finite() && a.abs() <= 1e9).then_some(quad)
+}
+
+fn industrial(w: &World, tree: &Tree, i: usize, spike: u16) -> Option<Quad> {
+    let n = tree.nodes.get(i)?;
+    let electric = match (n.symbol, n.total, n.frame) {
+        (252, 86, 3..=10) => true,
+        (s, 81, 5..=60) if s == spike => false,
+        _ => return None,
+    };
+    if !n.visible || !tree.nodes.get(n.parent?)?.game {
+        return None;
+    }
+    // f_Depth moves both devices to dynamic display depths. Check the
+    // named level slot by its stationary origin instead of the new depth.
+    let [a,b,c,d,x,y] = n.matrix;
+    if (a.abs()-1.).abs() > 1e-5 || (d-1.).abs() > 1e-5 || b.abs()+c.abs() > 1e-5 {
+        return None;
+    }
+    let owner = if electric { "electro" } else { "spike" };
+    if !w.items.iter().any(|p| {
+        let [u,v] = p.origin();
+        p.id == n.symbol && token(&p.name) == owner && (x-u).abs() < 0.1 && (y-v).abs() < 0.1
+    }) {
+        return None;
+    }
+    // The enterFrame collision handler is itself a placed sprite. Its
+    // sibling endpoints persist through several non-damaging frames.
+    let child = |slot: i32| {
+        tree.nodes[i+1..].iter().take_while(|p| p.level > n.level)
+            .find(|p| p.parent == Some(i) && p.depth == slot - 16384 && p.symbol == 5 && p.clip)
+    };
+    if electric {
+        child(22)?;
+        let point = |p: &Node| [p.matrix[4], p.matrix[5]];
+        laser(point(child(18)?), point(child(20)?))
+    } else {
+        child(27)?;
+        // Spike enterFrame checks |dx| < 70 and |dy| < 20. Its separate
+        // body-height and invincibility checks depend on the player.
+        Some([[x-70.,y-20.], [x+70.,y-20.], [x+70.,y+20.], [x-70.,y+20.]])
+    }
+}
+
 impl Browser {
     pub(in super::super) fn draw_hazards(
         &mut self,
@@ -161,6 +225,18 @@ impl Browser {
         // incomplete display tree never reaches this path as guessed poses.
         let sample = self.prepare(scene, w, detail, info);
         let style = styles.items[WORLD_HAZARD];
+        if !sample.legacy && let Some(spike) = info.metadata.iter().find_map(|m| {
+            if m["event"] != "art_source" || m["scene"].as_str() != Some(scene.name.as_str()) {
+                return None;
+            }
+            industrial_spike(&scene.name, m["sha256"].as_str()?)
+        }) {
+            for i in 0..sample.tree.nodes.len() {
+                if let Some(q) = industrial(w, &sample.tree, i, spike) {
+                    style.quad(painter, q.map(|[x,y]| transform(x,y)), i18n::tr("Hazard zone · tick sample"));
+                }
+            }
+        }
         for [l, t, r, b] in zones(w, &sample) {
             style.quad(
                 painter,
@@ -215,6 +291,49 @@ mod tests {
         tree.nodes[4].matrix = [0., -1., -2., 0., 60., 80.];
         let plan = Plan::build(&w, &tree, &[]);
         (w, Sample { at: (1, 1), tree, plan, legacy: false, status: "" })
+    }
+
+    #[test]
+    fn issue_009_industrial_handlers_use_script_checks_and_live_endpoints() {
+        let sha = "ba253fe3204604e1f04bcd440f482ca422e8ede03ad6efd39352578b1d5b8c25";
+        assert_eq!(industrial_spike("level77", sha), Some(380));
+        assert_eq!(industrial_spike("level58", sha), None);
+        assert_eq!(industrial_spike("level77", "unverified"), None);
+        let (mut w, mut sample) = industrial_fixture("electro4", "");
+        let t = &mut sample.tree;
+        w.items[0].id = 252;
+        t.nodes[1].symbol = 252;
+        t.nodes[1].depth = 1737109;
+        t.nodes[1].total = 86;
+        t.nodes[1].frame = 4;
+        // Parent-relative offsets from the electrical wall's handler page.
+        for (index, slot, x, y) in [(2,18,-377.,-296.), (3,20,0.05,0.05), (4,22,-173.95,-373.95)] {
+            let p = &mut t.nodes[index];
+            p.parent = Some(1);
+            p.level = 2;
+            p.symbol = 5;
+            p.clip = true;
+            p.depth = slot - 16384;
+            p.matrix = [1.,0.,0.,1.,x,y];
+        }
+        let q = industrial(&w, t, 1, 380).unwrap();
+        assert_eq!(q[0][0], -377.);
+        assert!((q[1][1] - (0.05 - 20. * 296.05 / 377.05)).abs() < 1e-8);
+        assert_eq!(laser([0.,1.], [0.,5.]), None);
+        t.nodes[1].frame = 20;
+        assert_eq!(industrial(&w, t, 1, 380), None);
+        t.nodes[1].frame = 7;
+        t.nodes[4].depth = 27 - 16384;
+        assert_eq!(industrial(&w, t, 1, 380), None);
+        w.items[0].id = 380;
+        w.items[0].name = "spike1".into();
+        t.nodes[1].symbol = 380;
+        t.nodes[1].total = 81;
+        let q = industrial(&w, t, 1, 380).unwrap();
+        assert_eq!([q[0],q[2]], [[-70.,-20.], [70.,20.]]);
+        assert_eq!(industrial(&w, t, 1, 377), None);
+        t.nodes[1].frame = 61;
+        assert_eq!(industrial(&w, t, 1, 380), None);
     }
 
     #[test]
