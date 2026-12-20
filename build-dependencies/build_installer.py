@@ -355,10 +355,10 @@ def smoke_test(version, exe, payload, verify_choices=False):
     print("Verified recorder installation with the loader explicitly disabled")
 
     if small_package:
-        issue_001_uninstall(exe, folder, quiet, studio)
+        issue_001_uninstall(exe, folder, quiet, studio, payload)
 
 
-def issue_001_uninstall(exe, folder, quiet, studio):
+def issue_001_uninstall(exe, folder, quiet, studio, payload):
     """001. Exercise retention, selective deletion and same-directory reinstall."""
     import time
     import winreg
@@ -429,9 +429,11 @@ def issue_001_uninstall(exe, folder, quiet, studio):
     installed()
     assert all(p.read_bytes() == header for p, header in captures.items())
     removed("/CTDeleteRecordings=1", f"/CTConfirmRecordingFolder={logs}")
-    assert not any(p.exists() for p in captures)
+    # The previous two command-line acknowledgements cannot take the place
+    # of an interactive two-second hold.
+    assert all(p.read_bytes() == header for p, header in captures.items())
     installed()
-    assert not any(p.exists() for p in captures)
+    assert all(p.read_bytes() == header for p, header in captures.items())
     original = next(iter(captures))
     original.write_bytes(captures[original])
     removed("/CTDeleteRecordings=1", f"/CTConfirmRecordingFolder={root}")
@@ -444,7 +446,33 @@ def issue_001_uninstall(exe, folder, quiet, studio):
     subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", logs, moved], check=True)
     removed("/CTDeleteRecordings=1", f"/CTConfirmRecordingFolder={logs}")
     assert (moved / original.name).read_bytes() == captures[original]
-    print("001: retained, deleted with confirmation, reinstalled, rejected mismatched and redirected paths")
+    print("001: retained, reinstalled, rejected legacy switches, mismatched and redirected paths")
+
+    # Setup may remove only a loader that it installed and that no other mod needs.
+    for case in ("owned", "shared", "pre-existing"):
+        clean = root / case
+        clean.mkdir()
+        (clean / "castle.exe").write_bytes(b"Game")
+        loader = clean / "dinput8.dll"
+        if case == "pre-existing":
+            shutil.copyfile(payload / "cc-plugins/dinput8.dll", loader)
+        subprocess.run([exe, *quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={clean}",
+                        f"/CTRecordings={logs}"], check=True, timeout=600)
+        assert sha256(loader) == LOADER_SHA256
+        if case == "shared":
+            (clean / "plugins/another.dll").write_bytes(b"Keep")
+        subprocess.run([app / "unins000.exe", *quiet], check=True, timeout=300)
+        if case == "owned":
+            assert not loader.exists() and not (clean / "plugins").exists()
+        else:
+            assert sha256(loader) == LOADER_SHA256
+        if case == "shared":
+            assert (clean / "plugins/another.dll").read_bytes() == b"Keep"
+        until = time.monotonic() + 20
+        while app.exists() and time.monotonic() < until:
+            time.sleep(.2)
+        assert not app.exists()
+    print("001: removed own unused loader, kept shared and pre-existing loaders")
 
 
 def build(version, assets, test=False):

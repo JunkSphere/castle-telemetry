@@ -29,14 +29,22 @@ def compile_setup(root, version):
                     f'/O{out}',(root/'installer/setup.iss').resolve()],check=True)
     return out/b.SETUP
 old=compile_setup(Path('previous'),'0.9.0')
-# No installation from this second wizard. Only open maintenance and select the old uninstaller.
-for path in list(payload.rglob('*0.9.0.*')):
-    shutil.copyfile(path,path.with_name(path.name.replace('0.9.0','0.9.2')))
+with zipfile.ZipFile(next(Path('new').rglob('*-without-packs.zip'))) as z:
+    z.extractall(payload)
+shutil.copyfile('castle-telemetry/castle-telemetry.ini',payload/'castle-telemetry.ini')
+b.previous_plugins('0.9.2',payload/'legacy-plugins.txt')
+logs=scratch/'telemetry-logs'
 new=compile_setup(Path('.'),'0.9.2')
 quiet=['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANG=enGB']
-subprocess.run([old,*quiet,'/TASKS=associations'], check=True,timeout=90)
+subprocess.run([old,*quiet,f'/CTRecordings={logs}','/TASKS=associations'], check=True,timeout=90)
 print('Before',list(p.name for p in app.rglob('*')))
 assert (app/'unins000.exe').is_file()
+recording=logs/'sample.cctlog'
+header=b'CCTLOG01\x01\0\0\0\x10\0\0\0'
+recording.write_bytes(header)
+profile=Path(os.environ['APPDATA'])/'CastleCrashersCommunity/CastleTelemetryStudio/config'
+local=Path(os.environ['LOCALAPPDATA'])/'CastleTelemetryStudio'
+assert local.is_dir() and profile.is_dir()
 callback=c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
 def controls(parent=0):
     items=[]
@@ -108,25 +116,85 @@ for i in (1,2):
 capture(wizard,'remove')
 click(button(wizard,'Next'))
 # Click only the test wizard's and registered uninstaller's confirmations.
-handled=set()
-def pid(h):
-    proc=w.DWORD()
-    u.GetWindowThreadProcessId(h,c.byref(proc))
-    return proc.value
-owner=pid(wizard)
-for step in range(55):
-    time.sleep(.25)
-    for d in controls():
-        if d==wizard or not (pid(d)==owner or 'castle telemetry' in name(d).lower() or
-                (cls(d)=='#32770' and any('Castle Telemetry Studio' in name(x) for x in controls(d)))):continue
-        if d not in handled:
-            print('Dialog',cls(d),name(d),visible(d),[name(x)[:130] for x in controls(d)][:8])
-            handled.add(d)
-        if cls(d) in ('#32770','TTaskDialogForm','TNewMessageForm'):
-            choice=button(d,'Yes') or button(d,'OK')
-            if choice:click(choice)
-    if proc.poll() is not None and not (app/'unins000.exe').exists():break
-time.sleep(1)
-print('Setup code',proc.poll(),'remaining',list(str(p.relative_to(app)) for p in app.rglob('*')),'folder',app.is_dir())
-assert not (app/'unins000.exe').exists()
-assert not (app/'castle-telemetry-studio-v0.9.0.exe').exists()
+def inspect():
+    return [(cls(d),name(d),visible(d),[name(x)[:180] for x in controls(d)][:8]) for d in controls()
+            if 'telemetry' in name(d).lower() or cls(d) in ('#32770','TSetupForm','TWizardForm')]
+def dialog(title, control):
+    return next((d for d in controls() if name(d)==title and button(d,control)),None)
+def remove_dialog():
+    form=wait(lambda:dialog('Uninstall Studio','Uninstall Studio'))
+    box,=[x for x in controls(form) if cls(x)=='TNewCheckBox']
+    assert not u.SendMessageW(box,0xf0,0,0)
+    return form,box
+try:
+    print('Dialog', inspect())
+    form,check=remove_dialog()
+    capture(form,'keep')
+    click(button(form,'Uninstall Studio'))
+    for n in range(48):
+        time.sleep(.22)
+        if proc.poll() is not None:break
+        for d in controls():
+            if cls(d)=='#32770' and name(d)=='Setup':
+                print('Dialog',name(d),[name(x) for x in controls(d)])
+                if button(d,'OK'):click(button(d,'OK'))
+    print('Setup code',proc.poll(),'remaining',list(str(p.relative_to(app)) for p in app.rglob('*')),
+          'folder',app.is_dir(),'settings',profile.exists(),local.exists())
+    assert not app.exists() and not profile.exists() and not local.exists()
+    assert recording.read_bytes()==header
+    print('Installation of 0.9.0 removed, recording preserved')
+    subprocess.run([new,*quiet,'/TASKS=associations',f'/CTRecordings={logs}'],check=True,timeout=90)
+    proc=subprocess.Popen([app/'unins000.exe','/NORESTART'])
+    d=wait(lambda:next((d for d in controls() if 'Castle Telemetry Studio' in name(d) and button(d,'Yes')),None))
+    click(button(d,'Yes'))
+    form,check=remove_dialog()
+    click(check)
+    assert u.SendMessageW(check,0xf0,0,0)
+    click(button(form,'Uninstall Studio'))
+    hold=wait(lambda:dialog('Uninstall Studio','Hold to delete recordings'))
+    submit=button(hold,'Hold to delete recordings')
+    capture(hold,'hold')
+    click(submit)
+    assert u.IsWindowVisible(hold) and recording.is_file()
+    bar,=[x for x in controls(hold) if 'ProgressBar' in cls(x)]
+    def progress():return u.SendMessageW(bar,0x408,0,0)
+    u.SetForegroundWindow(hold)
+    time.sleep(.2)
+    assert u.GetForegroundWindow()==hold
+    x,y,width,height=box(submit)
+    u.SetCursorPos(x+width//2,y+height//2)
+    time.sleep(.15)
+    u.mouse_event(2,0,0,0,0)
+    try:
+        time.sleep(.55)
+        print('Dialog mouse progress',progress())
+        capture(hold,'progress')
+        assert 0<progress()<2000
+        u.SetCursorPos(x+width//2,y-10)
+        time.sleep(.2)
+        assert progress()==0
+    finally:
+        u.mouse_event(4,0,0,0,0)
+    assert recording.is_file()
+    def space(seconds):
+        assert u.GetForegroundWindow()==hold
+        u.keybd_event(32,0,0,0)
+        try:time.sleep(seconds)
+        finally:u.keybd_event(32,0,2,0)
+        time.sleep(.25)
+    space(.55)
+    assert u.IsWindowVisible(hold) and progress()==0 and recording.is_file()
+    space(2.35)
+    assert not u.IsWindowVisible(hold)
+    for n in range(50):
+        time.sleep(.2)
+        for d in controls():
+            if 'Castle Telemetry Studio' in name(d) and button(d,'OK'):
+                print('Dialog',name(d),[name(x) for x in controls(d)])
+                click(button(d,'OK'))
+        if not app.exists() and proc.poll() is not None:break
+    assert not app.exists() and not logs.exists() and not profile.exists() and not local.exists()
+    print('All hold tests passed, 0.9.2 removed with recordings and folder')
+except Exception:
+    print('Dialog on failure',inspect())
+    raise
