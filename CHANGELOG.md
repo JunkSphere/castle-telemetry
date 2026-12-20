@@ -4,8 +4,8 @@
 
 ## 0.9.3 (unreleased)
 
-- Added **Blue Knight**, **Gray Knight**, **Green Knight**, **Orange Knight** and **Red Knight**. The Knights share white windows and black text. Their panels match the armour, with name-tag colours for gameplay and magic auras for pauses.
-- Added colour presets for **Alien**, **Barbarian**, **Bear**, **Brute**, **Fencer**, **Gold**, **Industrialist**, **Killer Beekeeper**, **King**, **Peasant**, **Royal Guard**, **Saracen**, **Snakey**, **Stove Face** and **Thief**.
+- Added **Blue Knight**, **Gray Knight**, **Green Knight**, **Open Faced Gray Knight**, **Orange Knight** and **Red Knight**. The Knights share white windows and black text. Their panels match the armour, with name-tag colours for gameplay and a secondary colour from the magic aura or open visor for pauses.
+- Added colour presets for **Alien**, **Barbarian**, **Bear**, **Beekeeper**, **Brute**, **Civilian**, **Conehead**, **Fencer**, **Gold**, **Industrialist**, **King**, **Necromancer**, **Peasant**, **Royal Guard**, **Saracen**, **Snakey**, **Stove Face** and **Thief**.
 - **Lethal** pairs white text with burgundy panels, a near-black canvas and a red timeline.
 - **Dark** and **Light** stay at the top of the colour presets. The remaining choices appear in alphabetical order.
 
