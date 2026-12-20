@@ -462,16 +462,17 @@ def issue_001_uninstall(exe, folder, quiet, studio, payload):
         if case == "shared":
             (clean / "plugins/another.dll").write_bytes(b"Keep")
         subprocess.run([app / "unins000.exe", *quiet], check=True, timeout=300)
+        # Inno's detached worker can still be finishing usPostUninstall.
+        until = time.monotonic() + 20
+        while time.monotonic() < until and (app.exists() or (case == "owned" and loader.exists())):
+            time.sleep(.2)
+        assert not app.exists()
         if case == "owned":
-            assert not loader.exists() and not (clean / "plugins").exists()
+            assert not loader.exists() and not (clean / "plugins").exists(), list(clean.rglob("*"))
         else:
             assert sha256(loader) == LOADER_SHA256
         if case == "shared":
             assert (clean / "plugins/another.dll").read_bytes() == b"Keep"
-        until = time.monotonic() + 20
-        while app.exists() and time.monotonic() < until:
-            time.sleep(.2)
-        assert not app.exists()
     print("001: removed own unused loader, kept shared and pre-existing loaders")
 
 
