@@ -22,11 +22,29 @@ impl Report {
     }
 }
 
+// Larger offline blocks contain recurring rows many frames apart. Search
+// the whole 8 MiB block, favouring longer matches with smaller hash tables.
+// These settings only affect the encoder. Every frame remains independent.
+fn archive(bytes: &[u8]) -> Result<Vec<u8>> {
+    use zstd::zstd_safe::CParameter;
+    let mut encoder = zstd::bulk::Compressor::new(9)?;
+    for setting in [
+        CParameter::WindowLog(23),
+        CParameter::HashLog(19),
+        CParameter::ChainLog(20),
+        CParameter::SearchLog(6),
+        CParameter::MinMatch(6),
+    ] {
+        encoder.set_parameter(setting)?;
+    }
+    Ok(encoder.compress(bytes)?)
+}
+
 // Return only independently decodable frames that pass an exact round trip.
 // The source may split an integer or a UTF-8 sequence at either edge.
 fn pack(raw: &[u8]) -> Result<Option<Vec<u8>>> {
     let Some(columns) = delta::encode(raw) else { return Ok(None) };
-    let stored = zstd::bulk::compress(&columns, 9)?;
+    let stored = archive(&columns)?;
     if stored.len() >= raw.len() || stored.len() > MAX_FRAME + 65536 {
         return Ok(None);
     }
@@ -59,14 +77,12 @@ impl<W: Write> Writer<W> {
 
 enum Group {
     Encoded(Vec<u8>, Vec<u8>),
-    Original(Vec<Packet>),
+    Original(Vec<Packet>, Vec<u8>),
 }
 
 fn compress(packets: Vec<Packet>, gameplay: bool) -> Result<Group> {
-    if let [p] = packets.as_slice() && (p.frame.codec == 3 || !gameplay) {
-        // Already grouped. preserve() still checks the original CRC.
-        return Ok(Group::Original(packets));
-    }
+    // An older Studio may already have grouped the input. Revisit even a
+    // single block, keeping its original payload on a tie or expansion.
     let mut raw = Vec::with_capacity(packets.iter().map(|p| p.frame.raw).sum());
     let mut original = 0;
     for p in &packets {
@@ -80,13 +96,13 @@ fn compress(packets: Vec<Packet>, gameplay: bool) -> Result<Group> {
     } else {
         // Coalesce the recorder's short binary RNG flushes. Keep the standard
         // 1 MiB bound and codec 1. No RNG record is parsed or resampled.
-        let stored = zstd::bulk::compress(&raw, 9)?;
+        let stored = archive(&raw)?;
         if stored.len() < raw.len() && 32 + stored.len() < original {
             ensure!(zstd::bulk::decompress(&stored, raw.len())? == raw, "RNG round trip failed");
             return Ok(Group::Encoded(raw, stored));
         }
     }
-    Ok(Group::Original(packets))
+    Ok(Group::Original(packets, raw))
 }
 
 // Group whole packets. The packet count cap bounds working memory even for
@@ -144,8 +160,14 @@ fn transcode(
                 for job in jobs {
                     match job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?? {
                         Group::Encoded(raw, stored) => writer.emit(id, codec, &raw, &stored)?,
-                        Group::Original(packets) => {
-                            for packet in packets { writer.preserve(id, packet)?; }
+                        Group::Original(packets, raw) => {
+                            // The worker has already decoded and checked each CRC.
+                            let mut rest = raw.as_slice();
+                            for packet in packets {
+                                let (bytes, tail) = rest.split_at(packet.frame.raw);
+                                writer.emit(id, packet.frame.codec, bytes, &packet.packed)?;
+                                rest = tail;
+                            }
                         }
                     }
                 }
@@ -243,6 +265,33 @@ mod tests {
         assert!(second.after <= second.before);
         assert!(copy(&output, &again, |_| {}).is_err());
         assert!(copy(&output, &dir.path().join("wrong.cctdemo"), |_| {}).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn repacks_an_existing_demo_and_keeps_the_smaller_payload() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("old.cctdemo");
+        let dst = dir.path().join("new.cctdemo");
+        let mut raw = b"{\"event\":\"session\",\"demo\":true}\n".to_vec();
+        for n in 0..50_000 {
+            writeln!(raw, "{{\"event\":\"x\",\"seq\":{n},\"qpc\":{},\"tick\":{}}}", n * 37, n / 5)?;
+        }
+        let mut w = Writer::new(Vec::new())?;
+        let columns = delta::encode(&raw).unwrap();
+        let fast = zstd::bulk::compress(&columns, -5)?;
+        w.emit(1, 3, &raw, &fast)?;
+        fs::write(&src, w.finish()?)?;
+        let report = copy(&src, &dst, |_| {})?;
+        assert!(report.after < report.before);
+        let mut reader = Container::open(&dst)?;
+        assert_eq!(reader.frames.len(), 1);
+        assert_eq!(reader.frame(0)?.as_slice(), raw.as_slice());
+
+        let again = dir.path().join("again.cctdemo");
+        let report = copy(&dst, &again, |_| {})?;
+        assert_eq!(report.after, report.before);
+        assert_eq!(fs::read(dst)?, fs::read(again)?);
         Ok(())
     }
 

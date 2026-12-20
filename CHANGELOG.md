@@ -4,6 +4,8 @@
 
 ## 0.9.2 (unreleased)
 
+- Live Demos can store timing, sequence and tick changes more efficiently. The recorder keeps every value and checksums the original bytes. Use Studio 0.9.0 or later to open these Demos.
+- **Save as Demo…** and **Save compressed copy…** use stronger compression. Older compressed Logs and Demos can shrink further. The original file stays in place.
 - 005 — Open recording shows the file list before reading end times or checking split sets. Studio reads the last few blocks when possible and cancels pending checks when you close the list or change folders.
 - Fixed clipped radio buttons on the Manage Studio page in Windows Setup.
 - 001 — Setup now waits for removal to finish and cleans up the empty resource pack folder and settings left by 0.9.0. It also recognises the 0.9.1 test recorder and artwork helper.

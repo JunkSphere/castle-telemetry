@@ -11,14 +11,29 @@
 
 namespace ct {
 uint32_t log_crc32(const void* data,size_t length) {
-    // Worker-only table initialized once. No hashing or compression in hooks.
+    // Same IEEE CRC as older recordings. Table k advances a byte through
+    // k more zero bytes, so each eight-byte group uses independent lookups.
+    // Byte indexing works at every offset and does not assume host endianness.
     static const auto table=[] {
-        struct Table {uint32_t values[256];} t{};
-        for(uint32_t i=0;i<256;++i){uint32_t x=i;for(unsigned b=0;b<8;++b)x=(x>>1)^((0-(x&1))&0xedb88320u);t.values[i]=x;}
+        struct Table {uint32_t values[8][256];} t{};
+        for(uint32_t i=0;i<256;++i){
+            uint32_t x=i;
+            for(auto& row:t.values){
+                for(unsigned b=0;b<8;++b)x=(x>>1)^((0u-(x&1u))&0xedb88320u);
+                row[i]=x;
+            }
+        }
         return t;
     }();
-    auto p=static_cast<const unsigned char*>(data);uint32_t crc=0xffffffffu;
-    for(size_t i=0;i<length;++i)crc=table.values[(crc^p[i])&255]^(crc>>8);
+    const auto& t=table.values;
+    auto p=static_cast<const unsigned char*>(data);
+    uint32_t crc=0xffffffffu;
+    for(;length>=8;p+=8,length-=8){
+        crc=t[7][(crc^p[0])&255] ^ t[6][((crc>>8)^p[1])&255] ^
+            t[5][((crc>>16)^p[2])&255] ^ t[4][(crc>>24)^p[3]] ^
+            t[3][p[4]] ^ t[2][p[5]] ^ t[1][p[6]] ^ t[0][p[7]];
+    }
+    for(size_t i=0;i<length;++i)crc=t[0][(crc^p[i])&255]^(crc>>8);
     return ~crc;
 }
 static void put32(unsigned char* out,uint32_t n){for(unsigned i=0;i<4;++i)out[i]=uint8_t(n>>(i*8));}
@@ -27,6 +42,7 @@ LogSink::~LogSink(){close();}
 bool LogSink::open(FILE* file,bool demo) {
     if(file_||!file){if(file)fclose(file);return false;}
     demo_=demo;
+    counters_ready_=false;
     file_=file;failed_=false;sequence_=0;written_=16;
     compressor_=ZSTD_createCCtx();
     if(!compressor_){failed_=true;return false;}
@@ -41,6 +57,12 @@ bool LogSink::open(FILE* file,bool demo) {
             candidate_.resize(compressed_.size());
         } catch(const std::bad_alloc&) {demo_=false;}
     }
+    if(demo_){
+        try {
+            counters_.prepare();
+            counters_ready_=true;
+        } catch(const std::bad_alloc&) {} // Keep the original Demo predictor.
+    }
     const unsigned char header[16]={'C','C','T','L','O','G','0','1',1,0,0,0,16,0,0,0};
     if(fwrite(header,1,sizeof(header),file_)!=sizeof(header))failed_=true;
     return !failed_;
@@ -50,13 +72,24 @@ bool LogSink::frame(unsigned stream) {
     if(!good())return false;
     size_t n=ZSTD_compressCCtx(static_cast<ZSTD_CCtx*>(compressor_),compressed_.data(),compressed_.size(),raw.data(),raw.size(),2);
     if(ZSTD_isError(n)){failed_=true;return false;}
-    bool packed=n<raw.size();const void* data=packed?compressed_.data():raw.data();if(!packed)n=raw.size();
-    unsigned codec=packed?1:0;
-    if(demo_&&stream==1&&demo::predict(raw,predicted_)){
-        // Keep the classic frame on ties, expansion, or compression failure.
-        const size_t alt=ZSTD_compressCCtx(static_cast<ZSTD_CCtx*>(compressor_),candidate_.data(),candidate_.size(),predicted_.data(),predicted_.size(),2);
-        if(!ZSTD_isError(alt)&&alt<n){data=candidate_.data();n=alt;codec=2;}
+    unsigned codec=n<raw.size()?1:0;
+    if(!codec)n=raw.size();
+    if(demo_&&stream==1){
+        // Keep the earlier encoding on ties or compression failure. Reuse
+        // the loser's buffer, so an extra candidate costs no frame allocation.
+        auto consider=[&](unsigned kind){
+            const size_t alt=ZSTD_compressCCtx(static_cast<ZSTD_CCtx*>(compressor_),
+                candidate_.data(),candidate_.size(),predicted_.data(),predicted_.size(),2);
+            if(!ZSTD_isError(alt)&&alt<n){
+                compressed_.swap(candidate_);
+                n=alt;
+                codec=kind;
+            }
+        };
+        if(demo::predict(raw,predicted_))consider(2);
+        if(counters_ready_&&counters_.encode(raw,predicted_))consider(3);
     }
+    const void* data=codec?compressed_.data():raw.data();
     unsigned char h[32]{};put32(h,stream);put32(h+4,codec);put32(h+8,uint32_t(raw.size()));put32(h+12,uint32_t(n));
     put64(h+16,++sequence_);put32(h+24,log_crc32(raw.data(),raw.size()));
     if(fwrite(h,1,sizeof(h),file_)!=sizeof(h)||fwrite(data,1,n,file_)!=n)failed_=true;

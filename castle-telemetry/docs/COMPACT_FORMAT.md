@@ -135,18 +135,32 @@ Each frame has this 32-byte header followed by its stored payload:
 | Offset | Bytes | Meaning |
 |---|---:|---|
 | 0 | 4 | Stream: 1 = gameplay JSONL, 2 = RNG; 0 = clean terminator |
-| 4 | 4 | Codec: 0 = raw, 1 = one independent Zstandard frame |
+| 4 | 4 | Codec: 0 = raw, 1 = independent Zstandard, 2 = Zstandard with Demo spans, 3 = Zstandard with counter columns |
 | 8 | 4 | Uncompressed payload length |
 | 12 | 4 | Stored payload length |
 | 16 | 8 | Physical frame sequence, starting at 1 |
 | 24 | 4 | IEEE CRC32 of the uncompressed bytes |
 | 28 | 4 | Reserved, zero |
 
-The current DLL buffers up to 1,048,576 bytes separately for each stream and compresses at Zstandard level 1. It emits raw payloads if compression would not save space. Full buffers and the approximately two-second flush interval emit frames. Startup diagnostics flush more often. Compression, CRC and disk writes run only on the writer thread. The reader limits decompressed frames to 1 MiB and checks exact decoded length and CRC.
+The DLL buffers up to 1,048,576 bytes separately for each stream and compresses at Zstandard level 2. It emits raw payloads when compression would save no space. Full buffers and the configured flush interval (500 ms by default) emit frames. Startup diagnostics flush more often. Compression, CRC and disk writes run only on the writer thread. The reader checks decoded length and CRC. Codecs 0, 1 and 2 have a 1 MiB decoded limit. Codec 3 permits up to 8 MiB of decoded gameplay per block. All stored payloads are limited to 1 MiB plus 65,536 bytes. Individual gameplay records remain bounded at 1 MiB.
 
 Reconstruct a logical stream by concatenating the decompressed payloads with its stream number, in physical frame order. Frames may split JSON lines, the RNG header, or RNG records. A parser must not assume record-aligned frames. Frames from the two streams may interleave arbitrarily. Physical interleaving is a buffering detail, not execution order.
 
 The terminator is a frame with stream 0, next sequence number, and every other header field zero, with no payload or trailing bytes. It means the container writer closed. Gameplay `stopped` and RNG End records retain their separate capture-completeness meaning. A clean container can contain an intentionally disabled startup with no hooks. A truncated final frame is discarded with a warning; corrupt complete frames are rejected.
+
+### Lossless compression since Studio 0.9.0
+
+Only stream 1 accepts codecs 2 and 3. The codec describes storage. Read the session header to determine whether a recording is a Demo. A lossless copy preserves the exact logical bytes of every stream including RNG and timing data. Physical offsets, interleaving, frame numbers and whole-file hashes may change. Keep the original when an external challenge requires its exact hash.
+
+Codec 3 compresses a block with Zstandard after separating three integer columns. Bound Zstandard output by the declared decoded length. Read each column as an unsigned LEB128 byte count immediately followed by that many bytes, in the order `qpc`, `seq`, `tick`. The remaining bytes form the body. All unsigned integers use shortest-form LEB128 and fit in 64 bits.
+
+Read the body from left to right. Copy literal bytes and replace markers 1, 2 and 3 with `,"qpc":`, `,"seq":` and `,"tick":` respectively, followed by the reconstructed unsigned decimal with no padding. Each marker consumes one value from the corresponding column. Decode that value as a ZigZag signed difference, add it to the previous value for this column modulo 2^64 and remember the result. Each column starts at zero for every block. Timestamps can go backwards. The encoder may leave any fields literal and uses an alternative codec if the original contains a reserved byte. No record alignment is required.
+
+Reject truncated or unused columns, invalid integers, oversized expansions, unknown codecs and incorrect CRCs. Compute the length and CRC on the fully restored bytes. Codec 3 requires Studio 0.9.0 or newer.
+
+From 0.9.2 the live Demo writer compares raw bytes, plain Zstandard, span prediction and counter columns on each gameplay frame, retaining the smallest and preferring earlier codecs on ties. Each counter column has 64 KiB of scratch space. Additional fields stay literal if the column fills. Frames remain independently decodable with the same 1 MiB live limit. Live Logs and binary RNG keep codecs 0 and 1.
+
+Studio uses up to 8 MiB of gameplay and 1 MiB of RNG per block offline. For compressed copies, even an existing codec 3 block can be repacked. Include frame headers when comparing sizes, keep source packets on ties or expansion, and copy embedded artwork intact. Demo conversion uses the same offline gameplay compressor after applying the usual Demo field selection.
 
 ### Logical stream 1: gameplay
 
