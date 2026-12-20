@@ -1,0 +1,114 @@
+name: Exercise 0.9.0 migration using published Windows binaries
+on:
+  push:
+    branches: [testing/0.9.1-upgrade]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'JunkSphere/castle-telemetry'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm the tested build and collect published component hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tested = 'bb701439f4e7fe06d3d981099d3122981fe832d0'
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50665130281" | ConvertFrom-Json
+          if (($run.head_sha -ne $tested) -or ($run.conclusion -ne 'success')) { throw "Unexpected test run" }
+          gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" > published.json
+          if ($LASTEXITCODE) { throw 'Release history unavailable' }
+          gh release download v0.9.0 -p castle-telemetry-windows.zip -D prior
+          if ($LASTEXITCODE) { throw 'Resource packs unavailable' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50665130281
+          name: setup-test-binaries
+          path: tested
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 122265d553741e11c54383634657ba85acbcdd09
+          path: previous
+          persist-credentials: false
+      - name: Check migration using both original Setup scripts and a small stand-in pack
+        shell: python
+        run: |
+          import hashlib, json, os, shutil, subprocess, sys, zipfile, winreg
+          from pathlib import Path
+          sys.path.insert(0, str(Path('build-dependencies').resolve()))
+          import build_installer as b
+          assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
+          base = Path('prior') / b.ZIP
+          software, = Path('tested').rglob('*-without-packs.zip')
+          assert b.sha256(base) == '37f729aabef85c2fe7ed0e8770232da6bc72eab1aff10fb1b8ada6d1fb69fa7f'
+          assert b.sha256(software) == '6616947f2a19345eda58b9bd7a1d3e8a32df2bbc03b17f1f9f122e92a625e986'
+          history = [r for page in json.loads(Path('published.json').read_text(encoding='utf-8-sig')) for r in page]
+          def compile_setup(stem, root, source):
+              out = Path('smoke',stem).resolve()
+              payload = out/'payload'
+              payload.mkdir(parents=True)
+              with zipfile.ZipFile(source) as z:
+                  for name in z.namelist():
+                      if not name.startswith('resource_packs/'):
+                          z.extract(name,payload)
+              (payload/'resource_packs').mkdir()
+              (payload/'resource_packs/test.cctpack').write_bytes(b'Artwork stub')
+              shutil.copyfile(root/'castle-telemetry/castle-telemetry.ini', payload/'castle-telemetry.ini')
+              b.language_file(payload)
+              b.previous_plugins(stem,payload/'legacy-plugins.txt',history)
+              subprocess.run([b.compiler(), '/Qp', f'/DAppVersion={stem}', f'/DPayloadDir={payload}',
+                              f'/O{out}', (root/'installer/setup.iss').resolve()],check=True)
+              return out/b.SETUP, payload
+          old, _ = compile_setup('0.9.0', Path('previous'),base)
+          new, payload = compile_setup('0.9.1', Path('.'),software)
+          root = (Path(os.environ['RUNNER_TEMP'])/'Preview upgrade').resolve()
+          app, game, logs = root/'Studio', root/'CastleCrashers', root/'Existing captures'
+          game.mkdir(parents=True)
+          (game/'castle.exe').write_bytes(b'Game placeholder')
+          quiet = ['/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART']
+          def run(exe, *args):
+              logfile = root / (exe.parent.name+'-'+exe.name+'.log')
+              print('Starting',exe,flush=True)
+              result = subprocess.run([exe,*quiet,*args,f'/LOG={logfile}'],timeout=240)
+              print('Exit',result.returncode, 'folders', [str(p.relative_to(root)) for p in root.rglob('*') if p.suffix in ('.exe','.dll','.ini','.ct-setup-rollback')])
+              if logfile.is_file():
+                  for line in logfile.read_text(encoding='utf-8-sig',errors='replace').splitlines():
+                      if any(s in line.lower() for s in ('error','failed','rollback','configure-install','exception','confirm','suppressed','conflict','invalid','denied','another recorder','blocked')):
+                          print(line[:250])
+              result.check_returncode()
+          run(old, '/LANG=enGB', f'/DIR={app}', f'/CTGame={game}', f'/CTRecordings={logs}', '/CTMode=log')
+          ini = game/'plugins/castle-telemetry.ini'
+          assert 'demo=0' in ini.read_text(encoding='utf-8-sig').splitlines()
+          ini.write_bytes(ini.read_bytes()+b'\r\n; retained upgrade preference\r\n')
+          data = logs/'save.cctlog'
+          data.write_bytes(b'CCTLOG01'+bytes(24))
+          settings = Path(os.environ['APPDATA'])/'CastleCrashersCommunity/CastleTelemetryStudio/config/settings.json'
+          before = {p:p.read_bytes() for p in (ini, data, settings, game/'dinput8.dll')}
+          legacy = [game/'plugins/castle-telemetry-v0.9.0.dll', game/'CastleTelemetry/castle-telemetry-art-v0.9.0.exe']
+          assert all(p.is_file() for p in legacy)
+          run(new, '/LANG=enGB')
+          for p,v in before.items():
+              print("Preserved",p,p.is_file() and p.read_bytes()==v)
+              assert p.read_bytes()==v,p
+          assert not any(p.exists() for p in legacy),legacy
+          studio = app/'castle-telemetry-studio-v0.9.1.exe'
+          for dst,src in [(studio, payload/studio.name),
+                          (game/'plugins/castle-telemetry-v0.9.1.dll', payload/'plugins/castle-telemetry-v0.9.1.dll'),
+                          (game/'CastleTelemetry/castle-telemetry-art-v0.9.1.exe', payload/'plugins/castle-telemetry-art-v0.9.1.exe')]:
+              assert b.sha256(dst)==b.sha256(src)
+          for kind in ('Demo', 'Log', 'Part'):
+              with winreg.OpenKey(winreg.HKEY_CURRENT_USER,fr'Software\Classes\CastleTelemetryStudio.{kind}\shell\open\command') as key:
+                  print("Registered",kind,winreg.QueryValueEx(key,'')[0])
+                  assert winreg.QueryValueEx(key,'')[0] == f'"{studio}" "%1"'
+          print('Upgraded 0.9.0, replaced known plugins, checked associations and preserved preferences, loader and Log', flush=True)
+          run(app/'unins000.exe')
+          assert data.read_bytes()==before[data] and not studio.exists()
+          print('Uninstalled preview and kept the test recording')
