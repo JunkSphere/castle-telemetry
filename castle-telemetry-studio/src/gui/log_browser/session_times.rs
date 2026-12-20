@@ -1,13 +1,13 @@
 //! Issue 005. Read only the session header and terminal event, on the
 //! recording-list worker. Do not use file timestamps as capture timestamps.
 use super::{Kind, date};
-use castle_telemetry_studio::container::Container;
+use castle_telemetry_studio::container::{Container, LoadControl};
 use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -22,11 +22,12 @@ pub(super) struct Times {
 pub(super) struct Scan {
     // Container::open validates all split payloads. Do so once per set in
     // this directory listing, not once for every part of the same recording.
-    parts: HashMap<[u8; 32], Times>,
+    parts: HashMap<(PathBuf, [u8; 32]), Times>,
 }
 
 impl Scan {
-    pub(super) fn read(&mut self, path: &Path, kind: Kind) -> Times {
+    pub(super) fn read(&mut self, path: &Path, kind: Kind, load: &LoadControl) -> Times {
+        if load.cancelled() { return Times::default(); }
         if kind == Kind::Part {
             let mut head = [0u8; 48];
             if File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_err()
@@ -35,17 +36,22 @@ impl Scan {
                 return Times::default();
             }
             let hash: [u8; 32] = head[16..].try_into().unwrap();
-            return self.parts.entry(hash).or_insert_with(|| {
-                read(path, false).unwrap_or_default()
+            // Copies in separate directories need their own complete set.
+            let key = (path.parent().unwrap_or(Path::new("")).to_owned(), hash);
+            return self.parts.entry(key).or_insert_with(|| {
+                read(path, false, load).unwrap_or_default()
             }).clone();
         }
-        read(path, kind == Kind::Legacy).unwrap_or_default()
+        if kind == Kind::Original && let Some(t) = super::compatibility::edge_times(path) {
+            return t;
+        }
+        read(path, kind == Kind::Legacy, load).unwrap_or_default()
     }
 }
 
 // The recorder always terminates the session header with a newline. For
 // JSONL also accept a final, complete stop object with no trailing newline.
-fn read(path: &Path, json: bool) -> Option<Times> {
+fn read(path: &Path, json: bool, load: &LoadControl) -> Option<Times> {
     const EDGE: u64 = 65536;
     let (first, last) = if json {
         let mut file = File::open(path).ok()?;
@@ -57,7 +63,7 @@ fn read(path: &Path, json: bool) -> Option<Times> {
         file.read_exact(&mut last).ok()?;
         (first, last)
     } else {
-        let mut log = Container::open(path).ok()?;
+        let mut log = Container::open_with_load(path, load).ok()?;
         let size = log.lengths[0];
         let n = size.min(EDGE) as usize;
         let first = log.read_stream(0, 0, n).ok()?;
@@ -112,7 +118,7 @@ fn legacy(stem: &str, header: &Value) -> Option<(u64, u64)> {
     Some(((days * 86400 + hour * 3600 + minute * 60 + second) * 1000, counter))
 }
 
-fn times(stem: &str, header: &Value, stop: Option<&Value>) -> Option<Times> {
+pub(super) fn times(stem: &str, header: &Value, stop: Option<&Value>) -> Option<Times> {
     let approximate = header.get("start_utc_ms").is_none();
     let (ms, origin) = if approximate {
         legacy(stem, header)?
@@ -180,20 +186,21 @@ mod tests {
         std::fs::write(&demo, writer.finish().unwrap()).unwrap();
         let parts = parts::split(&demo, &dir.path().join("parts"), 196).unwrap();
         let mut scan = Scan::default();
+        let load = LoadControl::default();
         let check = |t: Times| {
             assert!(!t.approximate);
             assert_eq!(t.start, "2000-02-28  23:59:59");
             assert_eq!(t.end, "2000-02-29  00:00:00");
         };
-        check(scan.read(&demo, Kind::Original));
+        check(scan.read(&demo, Kind::Original, &load));
         for p in parts {
-            check(scan.read(&p, Kind::Part));
+            check(scan.read(&p, Kind::Part, &load));
         }
         let legacy = dir.path().join("renamed.jsonl");
         std::fs::write(&legacy, format!("{h}\n{stop}")).unwrap();
-        check(scan.read(&legacy, Kind::Legacy));
+        check(scan.read(&legacy, Kind::Legacy, &load));
         std::fs::write(&legacy, format!("{h}\n{{\"event\":\"stats\",\"qpc\":350}}\n")).unwrap();
-        assert!(scan.read(&legacy, Kind::Legacy).end.is_empty());
+        assert!(scan.read(&legacy, Kind::Legacy, &load).end.is_empty());
         assert!(times("", &h, Some(&json!({"qpc":99}))).unwrap().end.is_empty());
         h["qpc_frequency"] = 0.into();
         assert!(times("", &h, Some(&stop)).unwrap().end.is_empty());

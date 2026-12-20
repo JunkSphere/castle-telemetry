@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.1 features
+# Castle Telemetry 0.9.2 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,6 +16,10 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
+## What changed in 0.9.2
+
+**Save compressed copy…** uses lossless compression for Logs and Demos. Studio can also export a selection from a recovered recording. The recordings list now opens while Studio checks session times and split files in the background.
+
 ## What changed in 0.9.1
 
 Open another recording from Explorer to keep the current session in a separate tab. Studio now displays session times in UTC. File dialogs remember the last successful location for each operation.
@@ -24,7 +28,7 @@ At 1× speed, hover over **Dropped frames** to compare the recorded timing with 
 
 ## What changed in 0.9.0
 
-Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Setup selects **Demo** by default. Choose **Log** to keep more data for analysis. Run the same installer again to add recording, repair or uninstall. Recordings, custom files and any shared loader remain in place.
+Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Setup selects **Demo** by default. Choose **Log** to keep more data for analysis. Run the same installer again to add recording, repair or uninstall. Uninstall keeps recordings by default. Deleting them requires a separate two-second hold. Shared loaders and custom files stay in place.
 
 The recordings list distinguishes playable older files from unsupported recordings. Missing features alone do not make a file unusable. Review an unsupported file before sending it to the Windows Recycle Bin.
 
@@ -205,9 +209,9 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Log** keeps random number draws, actor attributes and the order of observed changes inside each tick. Logs usually take more space, but you can export a smaller Demo from a Log later.
 
-**Demos are a work in progress in 0.9.1.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+**Demos are a work in progress in 0.9.2.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
 
-Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Studio uses recorded spawn and display observations when reconstructing the scene. If the artwork is unavailable you can still open the original gameplay log.
+**New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
 
 If you have a Demo with embedded artwork, **Export → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
@@ -229,12 +233,13 @@ Save the copy with a `.cctdemo` extension. Logs use `.cctlog`. Studio keeps the 
 From a terminal you can add up to seven extra fields. The optional range requires a context and both endpoints.
 
 ```powershell
-.\castle-telemetry-studio-v0.9.1.exe save-demo run.cctlog -o run.cctdemo
-.\castle-telemetry-studio-v0.9.1.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
+.\castle-telemetry-studio-v0.9.2.exe save-demo run.cctlog -o run.cctdemo
+.\castle-telemetry-studio-v0.9.2.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
 ```
 
 | Goal | What to use |
 | --- | --- |
+| Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use Studio 0.9.2 or newer to open the copy. |
 | Share a run with people who have matching playback packs | Send the original `.cctlog`. The local cache stays on your PC. |
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |

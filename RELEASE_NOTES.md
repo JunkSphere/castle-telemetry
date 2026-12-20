@@ -8,15 +8,17 @@ You only need **castle-telemetry-setup.exe**. This single installer includes Stu
 
 To record, select the folder containing `castle.exe`. Setup creates `plugins` for the recorder and `CastleTelemetry` for its helper. Leave the loader selected to install `dinput8.dll` if missing. Setup keeps any existing loader. Installing the recorder resets its INI, so save a copy of any custom settings first.
 
-**Demo is selected by default and is a work in progress in 0.9.1.** Demos (`.cctdemo`) are smaller and easier to share. Some characters, effects and animations may be missing or look wrong during playback.
+**Demo is selected by default and is a work in progress in 0.9.2.** Demos (`.cctdemo`) are smaller and easier to share. Some characters, effects and animations may be missing or look wrong during playback.
 
 Choose **Log** (`.cctlog`) for deeper analysis. Logs take more space and keep random number draws and changes within each tick. You can export a smaller Demo from a Log, but you cannot convert a Demo back into a Log.
 
+**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2. The same requirement applies to Demos recorded or exported with 0.9.2. **Export → Save compressed copy…** keeps the original and preserves every gameplay record, timestamp, RNG draw and embedded artwork asset. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies.
+
 Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
-**Upgrading from 0.9.0** — Close Studio, Castle Crashers and the artwork helper. Run the installer and choose **Update this installation** to keep your settings and recordings.
+**Upgrading from 0.9.0 or 0.9.1** — Close Studio, Castle Crashers and the artwork helper. Run Setup and select **Update this installation** to keep your settings and recordings.
 
-**Opening recordings** — Folders with large or split recordings can take longer to list while Studio reads session times. Choose **File Explorer…** in the recording window to open a file directly.
+Uninstall keeps your recordings by default. Check the displayed folder and hold the delete button for two seconds to remove recognised recordings and the empty `telemetry-logs` folder.
 
 <!-- version-history -->
 

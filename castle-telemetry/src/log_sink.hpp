@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <vector>
+#include "counter_codec.hpp"
+#include "art_codec.hpp"
 
 namespace ct {
 // CCTLOG01: independently compressed, bounded frames containing two lossless
@@ -11,8 +13,10 @@ class LogSink {
     FILE* file_=nullptr;
     void* compressor_=nullptr;
     std::vector<unsigned char> pending_[2],compressed_,predicted_,candidate_;
+    CounterCodec counters_;
+    ArtCodec artwork_;
     uint64_t sequence_=0,written_=0;
-    bool failed_=false,demo_=false;
+    bool failed_=false,demo_=false,counters_ready_=false;
     bool frame(unsigned stream);
 public:
     static constexpr uint32_t FrameLimit=1024*1024;

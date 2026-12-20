@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use castle_telemetry_studio::{artwork::cache, demo};
 use std::{
     fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -49,9 +49,20 @@ fn recording(path: &Path) -> bool {
     }
 }
 
-fn remove_recordings(dir: &Path) -> Result<()> {
-    // No recursive walk. A recording folder may also be a user's working
-    // directory. Never remove the directory, exports, or generic JSONL files.
+fn remove_if_empty(dir: &Path) -> Result<()> {
+    if folder(dir) && let Err(error) = fs::remove_dir(dir)
+        && !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty)
+    {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn remove_recordings(receipt: &Receipt, confirmed: Option<&Path>) -> Result<()> {
+    // A custom recording location might be Documents or another shared
+    // folder. Never recurse or infer ownership from the extension alone.
+    let Some(dir) = confirmed else { return Ok(()) };
+    ensure!(receipt.recordings.as_deref() == Some(dir), "Recording folder changed");
     ensure!(folder(dir), "Unsafe or missing recording folder");
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
@@ -59,6 +70,30 @@ fn remove_recordings(dir: &Path) -> Result<()> {
             fs::remove_file(&path)?;
         }
     }
+    if dir.file_name().is_some_and(|s| s.eq_ignore_ascii_case("telemetry-logs")) {
+        remove_if_empty(dir)?;
+    }
+    Ok(())
+}
+
+// The updater keeps a single verified download alongside the Studio
+// settings folder. Never target installers in Downloads or other folders.
+fn remove_setup_download(local: &Path) -> Result<()> {
+    if !local.file_name().is_some_and(|s| s.eq_ignore_ascii_case("CastleTelemetryStudio")) {
+        return Ok(());
+    }
+    let dir = local.with_file_name("CastleTelemetrySetup");
+    let file = dir.join("castle-telemetry-setup.exe");
+    if folder(&dir) && regular(&file) && let Err(error) = fs::remove_file(&file) {
+        // The cached installer may itself be running the maintenance wizard.
+        if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+            return Ok(());
+        }
+        if error.kind() != ErrorKind::NotFound {
+            return Err(error.into());
+        }
+    }
+    remove_if_empty(&dir)?;
     Ok(())
 }
 
@@ -114,12 +149,10 @@ pub(super) fn remove(
         ensure!(confirmed.is_none(), "This copy does not own the recording folder");
         return Ok(());
     };
-    if let Some(path) = confirmed {
-        ensure!(receipt.recordings.as_deref() == Some(path), "Recording folder changed");
-        remove_recordings(path)?;
-    }
+    remove_recordings(&receipt, confirmed)?;
     maintain(exe, marker, true)?;
     cache::clear_setup_caches(installed_cache)?;
+    remove_setup_download(local)?;
     // The game helper may be associated with another Studio. Only maintain()
     // above may retire those targets. Keep the receipt until cleanup succeeds.
     for name in LOCAL {
@@ -171,6 +204,91 @@ mod tests {
             fs::write(&path, signature)?;
             assert_eq!(recording(&path), expected, "{name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn issue_001_only_confirmed_empty_telemetry_directory_is_removed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("telemetry-logs");
+        fs::create_dir(&dir)?;
+        let receipt = Receipt { studio: root.path().to_owned(), recordings: Some(dir.clone()) };
+        let capture = dir.join("run.cctdemo");
+        let header = b"CCTLOG02\x02\0\0\0\x10\0\0\0";
+        fs::write(&capture, header)?;
+        remove_recordings(&receipt, None)?;
+        assert_eq!(fs::read(&capture)?, header);
+        assert!(remove_recordings(&receipt, Some(root.path())).is_err());
+        assert!(capture.exists());
+        remove_recordings(&receipt, Some(&dir))?;
+        assert!(!dir.exists() && root.path().is_dir());
+
+        let custom = root.path().join("Documents");
+        fs::create_dir(&custom)?;
+        fs::write(custom.join("run.cctlog"), header)?;
+        let receipt = Receipt { recordings: Some(custom.clone()), ..receipt };
+        remove_recordings(&receipt, Some(&custom))?;
+        assert!(custom.is_dir() && fs::read_dir(&custom)?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn issue_001_preserve_mixed_contents_and_nested_captures() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("telemetry-logs");
+        let subdir = dir.join("with-artwork");
+        fs::create_dir_all(&subdir)?;
+        let receipt = Receipt { studio: root.path().to_owned(), recordings: Some(dir.clone()) };
+        let header = b"CCTLOG01\x01\0\0\0\x10\0\0\0";
+        fs::write(dir.join("run.cctlog"), header)?;
+        fs::write(dir.join("custom.cctlog"), b"keep")?;
+        fs::write(subdir.join("run-art.cctlog"), header)?;
+        remove_recordings(&receipt, Some(&dir))?;
+        assert!(!dir.join("run.cctlog").exists());
+        assert_eq!(fs::read(dir.join("custom.cctlog"))?, b"keep");
+        assert_eq!(fs::read(subdir.join("run-art.cctlog"))?, header);
+        Ok(())
+    }
+
+    #[test]
+    fn issue_001_remove_only_the_cached_setup_file() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let local = root.path().join("CastleTelemetryStudio");
+        let cache = root.path().join("CastleTelemetrySetup");
+        let name = "castle-telemetry-setup.exe";
+        fs::create_dir(&local)?;
+        fs::create_dir(&cache)?;
+        fs::write(root.path().join(name), b"keep")?;
+        fs::write(cache.join(name), b"installer")?;
+        fs::write(cache.join("notes.txt"), b"personal")?;
+        remove_setup_download(&local)?;
+        assert!(!cache.join(name).exists());
+        assert_eq!(fs::read(cache.join("notes.txt"))?, b"personal");
+        fs::remove_file(cache.join("notes.txt"))?;
+        remove_setup_download(&local)?;
+        assert!(!cache.exists());
+        assert_eq!(fs::read(root.path().join(name))?, b"keep");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn issue_001_refuse_redirected_recordings_and_downloads() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir()?;
+        let external = root.path().join("external");
+        fs::create_dir(&external)?;
+        let logs = root.path().join("telemetry-logs");
+        let receipt = Receipt { studio: root.path().to_owned(), recordings: Some(logs.clone()) };
+        symlink(&external, &logs)?;
+        symlink(&external, root.path().join("CastleTelemetrySetup"))?;
+        fs::write(external.join("run.cctlog"), b"CCTLOG01\x01\0\0\0\x10\0\0\0")?;
+        fs::write(external.join("castle-telemetry-setup.exe"), b"keep")?;
+        assert!(remove_recordings(&receipt, Some(&logs)).is_err());
+        remove_setup_download(&root.path().join("CastleTelemetryStudio"))?;
+        assert!(external.join("run.cctlog").exists());
+        assert!(external.join("castle-telemetry-setup.exe").exists());
         Ok(())
     }
 

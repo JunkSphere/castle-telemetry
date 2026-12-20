@@ -1,6 +1,26 @@
 # Castle Telemetry changelog
 
-[0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.2
+
+[Released 20 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.2)
+
+- Export selections from recovered recordings that still contain the original interruption report.
+
+- Command line users can add `--max-compression` to `compress` and `save-demo`. For smaller playback exports, `save-demo --compact-timing` also omits selected event timestamps and records the omission in the Demo header.
+- `--max-compression` now tries smaller encodings for precise timestamps, subtick writes and repeated drawing depths and colours. It also groups matching columns across text blocks. These options keep every byte selected for export.
+- On multicore systems Studio can compress one block of a large Demo while reading the next. Studio also avoids extra copies of artwork strings during indexing and reuses decoded text when seeking within a block.
+- The recorder compresses repeated drawing data, timing values and tick counters in Demos. **Save compressed copy…** now uses the same lossless techniques for Logs and Demos. Studio now stores changes in actor attributes, animation frames and positions, and groups drawing changes for the same symbol across nearby blocks. It checks that each group decodes exactly and keeps the smaller result.
+- New compressed copies of Logs and Demos and all Demos recorded or exported with 0.9.2 require **Studio 0.9.2 or newer**. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies.
+- **Save compressed copy…** can now shrink Logs further by storing changes between subtick writes and predicting RNG values. It keeps every timestamp, raw value and correction needed to restore the original data.
+- **Save compressed copy…** preserves every gameplay byte, recorded RNG draw and embedded artwork asset. The original stays in place. Older compressed recordings may shrink further.
+- 005 — Open recording shows the file list before reading end times or checking split sets. Studio reads the last few blocks when possible and cancels pending checks when you close the list or change folders.
+- Fixed clipped radio buttons on the Manage Studio page in Windows Setup.
+- 001 — Setup now waits for removal to finish and cleans up the empty resource pack folder and settings left by 0.9.0. It also recognises the 0.9.1 test recorder and artwork helper.
+- 001 — Uninstall keeps recordings by default. Opt in and hold the delete button for two seconds to remove recognised recordings and the empty `telemetry-logs` folder. Silent removal keeps recordings.
+- 001 — Remove the cached installer and the unmodified loader supplied by Setup when no other plugins remain. Preserve existing loaders, other mods and custom files.
+- BossR playback keeps the Corn Boss hidden while it is underground and restores the blue fill in two scissor animation poses.
 
 ## 0.9.1
 
