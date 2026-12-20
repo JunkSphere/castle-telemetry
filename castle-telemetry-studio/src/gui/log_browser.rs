@@ -704,7 +704,10 @@ impl Browser {
             ui.horizontal_wrapped(|ui|{
                 ui.heading(crate::gui::i18n::tr("Open recording"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    browse=ui.button(crate::gui::i18n::tr("File Explorer…")).on_hover_text(crate::gui::i18n::tr("Choose a recording anywhere on this computer")).clicked();
+                    let label = if cfg!(windows) { "File Explorer…" } else { "Open recording…" };
+                    browse = ui.button(crate::gui::i18n::tr(label))
+                        .on_hover_text(crate::gui::i18n::tr("Choose a recording anywhere on this computer"))
+                        .clicked();
                 });
             });
             ui.horizontal(|ui|{
@@ -748,7 +751,8 @@ impl Browser {
             }else if let Some(msg)=&self.issue{
                 ui.colored_label(ui.visuals().warn_fg_color,msg);
             }else if self.matches.is_empty(){
-                ui.label(crate::gui::i18n::tr(if self.folder.is_none() {"Choose a recording folder or open a file in File Explorer."}
+                ui.label(crate::gui::i18n::tr(if self.folder.is_none() && !cfg!(windows) {"Choose a recording folder"}
+                   else if self.folder.is_none() {"Choose a recording folder or open a file in File Explorer."}
                    else if self.rows.is_empty() {"No recordings found in this folder."}
                    else {"No matches. Try a different date, file name or filter."}));
             }else{

@@ -1,0 +1,109 @@
+name: Studio desktop previews
+on:
+  push:
+    branches: [development/desktop-preview]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            arch: x86_64
+          - runner: macos-15
+            platform: macos-arm64
+            arch: arm64
+          - runner: macos-15-intel
+            platform: macos-x86_64
+            arch: x86_64
+    name: Studio on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_INCREMENTAL: '0'
+      MANIFEST: castle-telemetry-studio/Cargo.toml
+      SAMPLE: synthetic-scene-art-demo.cctlog
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Linux windowing and software OpenGL support
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth
+      - name: Check native architecture and build the GUI with its CLI
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          python3 -c 'import tomllib'
+          mkdir -p "$RUNNER_TEMP/studio-tests"
+          echo "TMPDIR=$(cd "$RUNNER_TEMP/studio-tests" && pwd -P)" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --release --locked --manifest-path "$MANIFEST" --bin castle-telemetry-studio
+      - name: Generate synthetic recordings and run Studio tests
+        run: |
+          python3 build-dependencies/make_examples.py castle-telemetry-studio/target/release/castle-telemetry-studio
+          cargo test --locked --release --manifest-path "$MANIFEST" --lib --bin castle-telemetry-studio
+      - name: Package Studio and verify archive contents
+        run: |
+          set -euo pipefail
+          target=castle-telemetry-studio/target/release
+          python3 build-dependencies/package_desktop.py --binary "$target/castle-telemetry-studio" \
+            --example "castle-telemetry-studio/examples/$SAMPLE" --output dist \
+            --icon "$target"/build/castle-telemetry-studio-*/out/studio-home.rgba
+          (cd dist && shasum -a 256 -c *-${{ matrix.platform }}.*sha256)
+      - name: Unpack and check the actual distribution
+        run: |
+          set -euo pipefail
+          folder="$TMPDIR/Studio preview"
+          mkdir "$folder"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ditto -x -k dist/*.zip "$folder"
+            app="$folder/Castle Telemetry Studio.app"
+            plutil -lint "$app/Contents/Info.plist"
+            codesign --verify --strict --verbose=2 "$app"
+            binary="$app/Contents/MacOS/castle-telemetry-studio"
+          else
+            tar -xzf dist/*.tar.gz -C "$folder"
+            folder="$folder/Castle-Telemetry-Studio"
+            binary="$folder/castle-telemetry-studio"
+            ldd "$binary" | tee "$TMPDIR/linked-libraries"
+            if grep -q 'not found' "$TMPDIR/linked-libraries"; then exit 1; fi
+          fi
+          test -x "$binary"
+          sample="$folder/examples/$SAMPLE"
+          python3 build-dependencies/check_desktop.py "$binary" "$sample"
+          echo "BINARY=$binary" >> "$GITHUB_ENV"
+          echo "EXAMPLE=$sample" >> "$GITHUB_ENV"
+      - name: Open a native window, play, seek both ways and read back a frame
+        timeout-minutes: 3
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1600x1000x24' "$BINARY" check-desktop "$EXAMPLE"
+          else
+            "$BINARY" check-desktop "$EXAMPLE"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Studio-preview-${{ matrix.platform }}
+          path: dist/*
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error

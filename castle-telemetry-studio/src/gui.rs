@@ -966,6 +966,9 @@ fn camera_frame(panel: Rect, [left, right, top, bottom]: [f64; 4]) -> Option<(Re
 }
 
 pub struct App {
+    // The updater, game plugin and XAudio2 are Windows-only. Imported
+    // preferences must never enable these features on a viewer platform.
+    windows_integration: bool,
     mod_choice:castle_telemetry_studio::reference::Select,
     graphs: graphs::Panel,
     analysis: analysis::Window,
@@ -1048,7 +1051,10 @@ pub struct App {
 impl App {
     #[cfg(test)]
     fn from_context(ctx: egui::Context, path: Option<PathBuf>) -> Self {
-        Self::create(ctx, path, true)
+        // Exercise the full Windows UI in headless tests on any host.
+        let mut app = Self::create(ctx, path, true);
+        app.windows_integration = true;
+        app
     }
     fn create(ctx: egui::Context, path: Option<PathBuf>, primary: bool) -> Self {
         Self::with_settings(ctx, path, primary, Settings::load())
@@ -1061,6 +1067,7 @@ impl App {
         let load = container::LoadControl::default();
         let (tx, rx) = spawn(ctx.clone(), load.clone());
         let mut app = Self {
+            windows_integration: cfg!(windows),
             settings,
             tx,
             rx,
@@ -3161,7 +3168,11 @@ impl App {
                 .vscroll(true)
                 .default_width(455.)
                 .show(ui.ctx(), |ui| {
-                    if ui.button(crate::gui::i18n::tr("Check for updates")).clicked(){self.updates.check(ui.ctx(),true)}
+                    if self.windows_integration
+                        && ui.button(crate::gui::i18n::tr("Check for updates")).clicked()
+                    {
+                        self.updates.check(ui.ctx(), true)
+                    }
                     ui.label(crate::gui::i18n::tr("File opens and repairs recordings or adds artwork. Export saves selections and splits files. Resource packs manages shared art and sound."));
                     ui.strong(crate::gui::i18n::tr("Recover and add artwork"));
                     ui.label(crate::gui::i18n::tr("After the game exits, choose Recover log… and pick the interrupted .cctlog / .cctdemo. Check the new filename and select Recover copy. Studio opens the verified copy and offers to add missing artwork."));
@@ -3174,7 +3185,9 @@ impl App {
                     ui.label(crate::gui::i18n::tr("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers."));
                     ui.label(crate::gui::i18n::tr("Click an actor label to inspect ordered property changes in a new recording. Select a list row and use ↑ and ↓ to move through the visible results."));
                     ui.label(crate::gui::i18n::tr("Playback uses recorded timestamps. Click a scene division to seek. Each context has its own timeline."));
-                    ui.label(crate::gui::i18n::tr("Sounds lists the current tick’s audio requests. By default, music starts only at recorded cues. Enable Restart music mid-level to replay the last active loop from the beginning after a seek or pause. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them."));
+                    if self.windows_integration {
+                        ui.label(crate::gui::i18n::tr("Sounds lists the current tick’s audio requests. By default, music starts only at recorded cues. Enable Restart music mid-level to replay the last active loop from the beginning after a seek or pause. Enable Match speed and pitch to speed up or slow down music and effects with playback. Otherwise sound mutes above 1×. Previews always play at 1×. Inputs shows player names where the game exposed them."));
+                    }
                     ui.label(crate::gui::i18n::tr("Search Display to filter options and tracked values. Player inputs above Positions shows the positive checks on each tick. Inputs separates held buttons and raw readings."));
                     ui.label(crate::gui::i18n::tr("The context menu groups world snapshots under Gameplay. Enable auxiliary contexts there to review diagnostic timing and RNG records."));
                     ui.label(crate::gui::i18n::tr("Apply body height moves the sprite. Height guides draw the ground line. Height numbers show the height without requiring a pinned body_y value. Select an actor to compare the signed field, visual position and pose. Character animations follow the selected tick even when stepping backwards. Moving children require recorded playheads."));
@@ -3183,6 +3196,9 @@ impl App {
                     ui.label(crate::gui::i18n::tr("Put matching playback packs in resource_packs/playback beside Studio. Share the original gameplay log with people who have the same packs. If some PAKs were missing, share the copy Studio built from your verified data folder. Use Resource packs → Save self-contained copy to share the artwork without those packs."));
                     ui.separator();
                     ui.strong(crate::gui::i18n::tr("Art library"));
+                    if !self.windows_integration {
+                        ui.weak(crate::gui::i18n::tr("Sound output requires Windows"));
+                    }
                     ui.label(crate::gui::i18n::tr("In Positions, open Art library on the right. Choose Sounds to filter requests, jump between uses or preview audio. In Art, choose Level for scenery and sky or HUD for the game interface, pause menu, filters and pointing hand. Click to select artwork in that tab. Shift-click selects a shape. Double-click picks the topmost artwork across both tabs. Play, step or scrub the preview independently of the recording. Symbols controls every use of the art. Placements controls one recorded instance and its children. Right-click a sprite or shape and tick Disable all of this type to hide every copy in this scene. Untick it to restore the copies you had visible. Checking it never forces a hidden object to appear."));
                     ui.label(crate::gui::i18n::tr("Gameplay only hides Studio annotations while keeping the game’s HUD. Turn it off to restore your display choices."));
                     ui.label(crate::gui::i18n::tr("In Display → Guides → Entity labels, expand a category to choose recorded types. Search by name or add “labels” to find only label options. Label choices leave sprites and health bars unchanged."));
@@ -3201,6 +3217,9 @@ impl App {
         self.finish_settings_frame(ui.ctx());
     }
 }
+#[cfg(not(windows))]
+pub(crate) mod desktop_check;
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
@@ -3223,6 +3242,18 @@ impl eframe::App for App {
 #[cfg(any(windows, test))]
 mod graphics;
 
+fn native_options(settings: &Settings) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_title(crate::APP_TITLE)
+            .with_icon(logo::startup_icon(settings))
+            .with_inner_size([1360., 860.])
+            .with_min_inner_size([900., 600.]),
+        ..Default::default()
+    }
+}
+
 pub fn run(
     path: Option<PathBuf>, no_reopen: bool, update_game_plugins: Option<PathBuf>,
     #[cfg(windows)] direct3d: bool,
@@ -3236,15 +3267,7 @@ pub fn run(
     let path = path.or_else(|| (!no_reopen).then(recording_folder::resume).flatten());
     // Explorer can select the taskbar icon before Studio paints its first frame.
     let settings = Settings::load();
-    let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Glow,
-        viewport: egui::ViewportBuilder::default()
-            .with_title(crate::APP_TITLE)
-            .with_icon(logo::startup_icon(&settings))
-            .with_inner_size([1360., 860.])
-            .with_min_inner_size([900., 600.]),
-        ..Default::default()
-    };
+    let options = native_options(&settings);
     #[cfg(windows)]
     let options = graphics::configure(options, direct3d);
     // A later error after App creation must never cause a second launch.

@@ -212,10 +212,17 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Files", "mod_pack", "Use Troll Mod 5.1.2 pack"),
     ("Files", "restore", "Make self-contained"),
 ];
-pub(super) fn commands(fields: &[Field]) -> Vec<(String, String)> {
+fn commands(fields: &[Field], windows_integration: bool) -> Vec<(String, String)> {
     let mut rows = COMMANDS
         .iter()
-        .map(|&(group, key, name)| (key.to_owned(), format!("{}  /  {}", crate::gui::i18n::tr(group), crate::gui::i18n::tr(name))))
+        .map(|&(group, key, name)| {
+            let (group, name) = match key {
+                "art_play" if !windows_integration => ("Art", "Play or pause"),
+                "art_hide" if !windows_integration => ("Art", "Hide"),
+                _ => (group, name),
+            };
+            (key.to_owned(), format!("{}  /  {}", i18n::tr(group), i18n::tr(name)))
+        })
         .collect::<Vec<_>>();
     for k in TOGGLES {
         rows.push((
@@ -664,7 +671,11 @@ impl App {
             ui.separator();
             ui.horizontal_wrapped(|ui|{
                 self.prefs.history.button(ui, !self.updates.working());
-                if ui.button(crate::gui::i18n::tr("Recording settings (INI)…")).on_hover_text(crate::gui::i18n::tr("Edit what the game plugin records.")).clicked(){
+                if self.windows_integration
+                    && ui.button(crate::gui::i18n::tr("Recording settings (INI)…"))
+                        .on_hover_text(crate::gui::i18n::tr("Edit what the game plugin records."))
+                        .clicked()
+                {
                     self.prefs.open=false;
                     self.prefs.listen=None;
                     self.open_recorder();
@@ -780,7 +791,7 @@ impl App {
             }
         });
         ui.weak(crate::gui::i18n::tr("Select a command name to browse the list. Click its shortcut to assign a key combination. Escape cancels. Reassigning a key clears the old binding."));
-        let mut rows = commands(&self.reference_fields);
+        let mut rows = commands(&self.reference_fields, self.windows_integration);
         // A profile can contain a shortcut for a mod field absent from this
         // recording. Keep the binding accessible so it can still be cleared.
         let known = rows.iter().map(|(key, _)| key.as_str()).collect::<BTreeSet<_>>();
@@ -791,6 +802,7 @@ impl App {
         rows.extend(extra);
         let rows: Vec<_> = rows
             .iter()
+            .filter(|(key, _)| self.command_supported(key))
             .filter(|(key, name)| (!self.prefs.assigned_only || self.settings.ui.bindings.contains_key(key)) && attributes::matches_words(&self.prefs.search, name))
             .collect();
         let bindings = &reset::settings().ui.bindings;
@@ -878,6 +890,12 @@ impl App {
 }
 
 impl App {
+    // Leave imported Windows shortcuts in the profile, but neither offer them
+    // nor consume their key events on other platforms.
+    fn command_supported(&self, key: &str) -> bool {
+        self.windows_integration || !matches!(key, "updates" | "recorder" | "mute_audio")
+    }
+
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         self.prefs.call.clear();
         if !ctx.input(|i| i.focused) {
@@ -951,7 +969,8 @@ impl App {
                     if let Some((cmd, _)) =
                         self.settings.ui.bindings.iter().find(|(_, v)| **v == code)
                     {
-                        if matches!(cmd.as_str(), "art_up" | "art_down")
+                        if !self.command_supported(cmd)
+                            || matches!(cmd.as_str(), "art_up" | "art_down")
                             || cmd.starts_with("art_") && (!self.world.open || self.tab != 0)
                         {
                             return true;
@@ -1326,6 +1345,40 @@ mod tests {
         assert!(!app.prefs.open);
         assert!(app.prefs.pending.is_none());
         assert_eq!(app.settings.ui.zoom, 1.25);
+    }
+
+    #[test]
+    fn viewer_ignores_imported_windows_shortcuts_and_keeps_the_profile() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.windows_integration = false;
+        app.settings.play_sounds = true;
+        let bindings = [
+            ("recorder", egui::Key::F2),
+            ("updates", egui::Key::F3),
+            ("mute_audio", egui::Key::F4),
+        ];
+        app.settings.ui.bindings = bindings
+            .iter()
+            .map(|&(action, key)| (action.to_owned(), chord(key, egui::Modifiers::NONE)))
+            .collect();
+        let previous = app.settings.ui.bindings.clone();
+        let events = bindings
+            .iter()
+            .map(|&(_, key)| egui::Event::Key {
+                key,
+                pressed: true,
+                physical_key: None,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect();
+        let input = egui::RawInput { focused: true, events, ..Default::default() };
+        ctx.run_ui(input, |ui| app.shortcuts(ui.ctx())).textures_delta.clear();
+        assert!(!app.recorder.open && !app.updates.visible());
+        assert!(app.settings.play_sounds);
+        assert_eq!(app.settings.ui.bindings, previous);
+        assert!(app.command_supported("tab7") && app.command_supported("play"));
     }
 
     #[test]
