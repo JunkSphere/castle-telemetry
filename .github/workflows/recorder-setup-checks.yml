@@ -4,7 +4,9 @@ on:
     branches: [development/0.9.0]
     paths:
       - installer/**
+      - castle-telemetry/src/**
       - build-dependencies/build_installer.py
+      - castle-telemetry-studio/windows/**
       - castle-telemetry-studio/src/gui/setup.rs
       - castle-telemetry-studio/src/gui/update_view.rs
       - castle-telemetry/castle-telemetry.ini
