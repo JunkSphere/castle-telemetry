@@ -62,7 +62,7 @@ def main():
     for line in args.catalogue.read_text(encoding='utf8').splitlines():
         if line and not line.startswith('#'):
             key, *translations = line.split('\t')
-            if key in entries or len(translations) != 7:
+            if key in entries or len(translations) != 13:
                 raise ValueError(f"Check translation columns or duplicate key {key!r}")
             entries.add(key)
     modified = 0

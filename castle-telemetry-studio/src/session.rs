@@ -48,7 +48,8 @@ impl Tick {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Info {
-    pub capture: crate::verification::Assessment,
+    /// First incomplete actor scan, in file order (context, tick).
+    pub first_actor_timeout: Option<(u64, u64)>,
     pub references: crate::reference::Choices,
     pub analysis: crate::analysis::Index,
     pub attack_ticks: BTreeMap<u32, Vec<u64>>,
@@ -290,13 +291,16 @@ impl Session {
         load.check()?;
         let mut collector = crate::analysis::Collector::default();
         let mut visual_types = visuals::Collector::default();
-        let mut gaps = crate::verification::Gaps::default();
         parallel::scan(&mut container, &mut fields, |offset, length, v| {
             if total.is_multiple_of(1024) { load.check()?; }
             total += 1;
             let event = v["event"].as_str().unwrap_or("unknown");
             ensure!(event.len() <= 128, "Invalid length of event name");
-            gaps.observe(event, &v);
+            if event == "tick_end" && info.first_actor_timeout.is_none()
+                && v["flags"].as_u64().is_some_and(|flags| flags & 16 != 0)
+            {
+                info.first_actor_timeout = v["context"].as_u64().zip(v["tick"].as_u64());
+            }
             if let Some(n) = info.counts.get_mut(event) {
                 *n += 1;
             } else {
@@ -613,7 +617,6 @@ impl Session {
                 .push("Camera was not recorded in this session".into());
         }
         load.check()?;
-        info.capture = crate::verification::Assessment::recording(&info, gaps);
         progress("Ready");
         Ok(Self {
             container,
@@ -899,7 +902,7 @@ impl Info {
             .map_or(0, |rows| rows[0].context)
     }
     pub fn summary(&self) -> Value {
-        serde_json::json!({"recording":self.capture,"analysis_reference":self.references.resolve(crate::reference::Select::Auto).label(),"reference_reason":self.references.reason,"script_archives":self.assets.as_ref().map_or(0,|a|a.manifest.scripts.len()),"projectile_samples":self.projectile_samples,"effect_samples":self.effect_samples,"actor_attributes":self.attributes.summary(),"ticks":self.ticks.len(),"no_ticks_reason":self.no_ticks_reason,"contexts":self.contexts,"context_details":self.context_details,"preferred_context":self.preferred_context(),"counts":self.counts,"embedded_art":self.assets.as_ref().map(|b|serde_json::json!({"images":b.manifest.images.len(),"unique_images":b.sources.len(),"scenes":b.manifest.scenes.len(),"sprite_rules":b.manifest.sprites.len(),"animation_sets":b.manifest.animations.len(),"animation_frames":b.manifest.animations.iter().flat_map(|a|a.poses.values()).map(|p|p.tiles.len()).sum::<usize>()})),"json_bytes":self.json_bytes,"rng_bytes":self.rng_bytes,"qpc_frequency":self.frequency,"capture_stopped":self.closed,"normal_close":self.normal_exit,"rng_clean":self.rng_clean,"rng_coherence":self.coherence.report(None),"verified_rng_draws":self.verified_draws,"verified_rng_tick_indices":self.verified_ticks,"verified_rng_checkpoints":self.verified_checkpoints,"warnings":self.warnings})
+        serde_json::json!({"recording":{"kind":if self.demo() { "demo" } else { "log" }, "first_actor_timeout":self.first_actor_timeout},"analysis_reference":self.references.resolve(crate::reference::Select::Auto).label(),"reference_reason":self.references.reason,"script_archives":self.assets.as_ref().map_or(0,|a|a.manifest.scripts.len()),"projectile_samples":self.projectile_samples,"effect_samples":self.effect_samples,"actor_attributes":self.attributes.summary(),"ticks":self.ticks.len(),"no_ticks_reason":self.no_ticks_reason,"contexts":self.contexts,"context_details":self.context_details,"preferred_context":self.preferred_context(),"counts":self.counts,"embedded_art":self.assets.as_ref().map(|b|serde_json::json!({"images":b.manifest.images.len(),"unique_images":b.sources.len(),"scenes":b.manifest.scenes.len(),"sprite_rules":b.manifest.sprites.len(),"animation_sets":b.manifest.animations.len(),"animation_frames":b.manifest.animations.iter().flat_map(|a|a.poses.values()).map(|p|p.tiles.len()).sum::<usize>()})),"json_bytes":self.json_bytes,"rng_bytes":self.rng_bytes,"qpc_frequency":self.frequency,"capture_stopped":self.closed,"normal_close":self.normal_exit,"rng_clean":self.rng_clean,"rng_coherence":self.coherence.report(None),"verified_rng_draws":self.verified_draws,"verified_rng_tick_indices":self.verified_ticks,"verified_rng_checkpoints":self.verified_checkpoints,"warnings":self.warnings})
     }
 }
 pub fn property(record: &Value, key: &str) -> Option<f64> {

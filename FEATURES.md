@@ -18,7 +18,7 @@ You can inspect a single simulation tick or compare several recordings without i
 
 ## What changed in 0.9.0
 
-Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Choose **Verification** or **Demo** when installing the recorder. Run the same installer again to add recording, repair or uninstall. Recordings, custom files and any shared loader remain in place.
+Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Setup selects **Demo** by default. Choose **Log** to keep more data for analysis. Run the same installer again to add recording, repair or uninstall. Recordings, custom files and any shared loader remain in place.
 
 The recordings list distinguishes playable older files from unsupported recordings. Missing features alone do not make a file unusable. Review an unsupported file before sending it to the Windows Recycle Bin.
 
@@ -37,7 +37,7 @@ The recordings list distinguishes playable older files from unsupported recordin
 - Restore colours from the selected preset, update the taskbar icon and open Overlays on Camera bounds.
 - Use the optional cc-plugins loader for first-time recording installations.
 
-See the [0.8.2 changelog](CHANGELOG.md#082-unreleased) for fixes and earlier versions.
+See the [0.8.2 changelog](CHANGELOG.md#082) for fixes and earlier versions.
 
 ## Recordings and tabs
 
@@ -195,11 +195,11 @@ Turn on **Sound playback** in **Sounds**. The main view lists the current tick�
 
 Open **File → Recording settings (INI)** with or without a log. Check the selected game folder. Choose a profile, review the changes, then save the INI. Changes take effect the next time the game starts.
 
-**Verification** uses the full recording defaults, including RNG evidence and the order of observed writes inside each tick. Use this for challenge submissions.
+**Log** keeps random number draws, actor attributes and the order of observed changes inside each tick. Logs usually take more space, but you can export a smaller Demo from a Log later.
 
-**Demo** saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+**Demos are a work in progress in 0.9.0.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
 
-Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Recordings retain actual spawn and display observations so a scripted change cannot silently change the replay. If the artwork is unavailable you can still open the original gameplay log.
+Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Studio uses recorded spawn and display observations when reconstructing the scene. If the artwork is unavailable you can still open the original gameplay log.
 
 If you have a Demo with embedded artwork, **Export → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
@@ -216,7 +216,7 @@ To inspect spawn order from a source checkout, install Python’s zstandard modu
 
 Open a finished recording and choose **Export → Save as Demo…**. To keep a single fight, choose **Export selection**, move the two handles to the first and last ticks and choose **Save as Demo…** in the selection bar. The endpoints are inclusive. A selection keeps its original tick numbers and the actor state needed at the cut.
 
-Save the copy with a `.cctdemo` extension. Verification recordings use `.cctlog`. Studio keeps the original and leaves it open. The copy uses the Demo field list, drops RNG and intermediate property writes, and reuses matching resource packs. Names and recorded text can still be present. Retain the original for verification. Use **Recover** first if a recording was interrupted.
+Save the copy with a `.cctdemo` extension. Logs use `.cctlog`. Studio keeps the original and leaves it open. The copy uses the Demo field list, drops RNG and intermediate property writes, and reuses matching resource packs. Names and recorded text can still be present. Keep the original for detailed analysis. You cannot convert a Demo back into a Log. Use **Recover** first if a recording was interrupted.
 
 From a terminal you can add up to seven extra fields. The optional range requires a context and both endpoints.
 

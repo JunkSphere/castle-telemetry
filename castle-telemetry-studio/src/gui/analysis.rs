@@ -3,7 +3,7 @@ mod combined;
 use castle_telemetry_studio::analysis::{Instance, NAME, Report};
 fn critical_hits(ui: &mut egui::Ui, ctx: u32, report: &Report, model: bool, coherent: bool, no_rng: bool) {
     if ui.add_enabled(!report.players.is_empty(), egui::Button::new(crate::gui::i18n::tr("Copy table")))
-        .on_hover_text(crate::gui::i18n::tr("Copy this session’s critical hits and verification results to the clipboard."))
+        .on_hover_text(crate::gui::i18n::tr("Copy this session’s critical hits and RNG checks to the clipboard."))
         .clicked()
     {
         ui.ctx().copy_text(combined::copy_critical(report, ctx, model && coherent));

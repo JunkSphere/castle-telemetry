@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(report.ticks, 2);
         let mut demo = Session::open(&out, |_| {})?;
         assert!(demo.info.demo_without_rng());
-        assert_eq!(demo.info.capture.kind, crate::verification::Kind::Demo);
+        assert_eq!(demo.info.summary()["recording"]["kind"], "demo");
         assert_eq!(demo.info.ticks.len(), 2);
         assert_eq!(demo.info.artwork_bytes, 0);
         let mut found = false;
@@ -241,10 +241,11 @@ mod tests {
         })?;
         assert!(found);
         let mut session = Session::open(&src, |_| {})?;
+        assert_eq!(session.info.summary()["recording"]["kind"], "log");
         selection(&mut session, 2, 8, 8, &clip, &[], |_| {})?;
         let cut = Session::open(&clip, |_| {})?;
         assert!(cut.info.demo_without_rng());
-        assert_eq!(cut.info.capture.kind, crate::verification::Kind::Demo);
+        assert_eq!(cut.info.summary()["recording"]["kind"], "demo");
         assert_eq!(cut.info.ticks.len(), 1);
         assert_eq!((cut.info.ticks[0].context, cut.info.ticks[0].tick), (2,8));
         assert!(copy(&src,&src,&[],|_|{}).is_err());

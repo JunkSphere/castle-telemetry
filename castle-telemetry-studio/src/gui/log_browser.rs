@@ -664,7 +664,7 @@ impl Browser {
             if let Some(e)=selected{
                 ui.add(egui::Label::new(e.path.display().to_string()).truncate()).on_hover_text(e.path.display().to_string());
                 if e.demo && !e.unavailable() {
-                    ui.small(crate::gui::i18n::tr("Demo recording · For playback only"));
+                    ui.small(crate::gui::i18n::tr("Demo (work in progress)"));
                 }
                 if let Some(issue) = e.issue() {
                     if issue.unavailable() {

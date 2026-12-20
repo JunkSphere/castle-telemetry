@@ -5,77 +5,27 @@ mod rules;
 mod schema;
 
 use super::{egui, i18n::tr, session::Info};
-use castle_telemetry_studio::verification::{Assessment, Kind};
 use config::{DEFAULTS, Draft, NAME, Preset, TEMPLATE};
 use std::path::{Path, PathBuf};
 
-fn badge_text(status: &Assessment) -> &'static str {
-    match status.kind {
-        Kind::Demo => tr("Demo"),
-        Kind::Verification => tr("Qualifies for verification"),
-        Kind::Log if !status.unknown.is_empty() && status.missing.is_empty()
-            && !status.extract && status.issues.is_empty() => tr("Log · Unconfirmed"),
-        Kind::Log => tr("Log · Not eligible"),
-    }
+fn format_name(info: &Info) -> &'static str {
+    if info.demo() { tr("Demo") } else { tr("Log") }
 }
 
 pub(super) fn badge(ui: &mut egui::Ui, info: &Info) -> bool {
-    ui.button(badge_text(&info.capture))
-        .on_hover_text(tr("Open Session to see the verification checks."))
-        .clicked()
-}
-
-fn required_fields(status: &Assessment) -> String {
-    status.missing.iter().map(|(&key, value)| {
-        let label = schema::FIELDS.iter().find(|f| f.key == key).map_or(key, |f| tr(f.label));
-        if value == "1" { label.to_owned() } else { format!("{label} ({key}={value})") }
-    }).collect::<Vec<_>>().join(" · ")
+    ui.button(format_name(info)).on_hover_text(tr("Session")).clicked()
 }
 
 pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
-    let status = &info.capture;
-    ui.strong(badge_text(status));
-    if status.kind == Kind::Demo {
-        ui.label(tr("Demo · Predicts values and saves corrections for exact playback."));
+    ui.strong(format_name(info));
+    if info.demo() {
+        ui.label(tr("Demos are a work in progress in 0.9.0. Some visuals may be missing or look wrong."));
     } else {
-        if status.extract {
-            ui.label(tr("Log · This is an extract or a recovered recording."));
-        }
-        if !status.missing.is_empty() {
-            ui.label(tr("Required for verification"));
-            ui.label(required_fields(status));
-        }
-        if !status.unknown.is_empty() {
-            ui.label(tr("Log · The recording does not list all capture settings."));
-            ui.small(status.unknown.join(", "));
-        } else if !status.issues.is_empty() && status.missing.is_empty() && !status.extract {
-            ui.label(tr("Log · Capture settings meet the requirements, but the recording is incomplete."));
-        }
-        if !status.issues.is_empty() {
-            ui.strong(tr("Capture issues"));
-            let mut reasons: Vec<&str> = Vec::new();
-            for &key in &status.issues {
-                let reason = match key {
-                    "session" | "process_exit_code" | "file_errors" => tr("The recorder did not finish cleanly."),
-                    "gameplay" => tr("The gameplay or actor data is missing."),
-                    "attribute_partial" | "tick_end.flags" | "placement_timeouts" =>
-                        tr("Some snapshots are incomplete. Check Capture details on the affected ticks."),
-                    k if k.starts_with("rng") =>
-                        tr("The RNG stream is missing, incomplete or inconsistent. See Analysis → RNG coherence."),
-                    _ => tr("Some events or actor changes were lost."),
-                };
-                if !reasons.contains(&reason) {
-                    reasons.push(reason);
-                    ui.label(reason);
-                }
-            }
-            if let Some((context, tick)) = status.first_actor_timeout {
-                ui.label(format!("{} {context} · {} {tick} · {}", tr("Context"), tr("Tick"),
-                    tr("The actor snapshot ran out of time. Some actors may be absent.")));
-            }
-            ui.small(status.issues.join(", "));
-        }
-        ui.small(tr("This checks the recorded data. It cannot prove that a run was unmodified."));
+        ui.label(tr("You can export a smaller Demo and keep the original log."));
+    }
+    if let Some((context, tick)) = info.first_actor_timeout {
+        ui.label(format!("{} {context} · {} {tick} · {}", tr("Context"), tr("Tick"),
+            tr("The actor snapshot ran out of time. Some actors may be absent.")));
     }
     ui.separator();
 }
@@ -96,13 +46,13 @@ pub(super) fn install_demo(path: &Path) -> anyhow::Result<()> {
 impl Preset {
     fn title(self) -> &'static str {
         match self {
-            Self::Verification => tr("Verification"),
+            Self::Log => tr("Log"),
             Self::Demo => tr("Demo"),
         }
     }
     fn description(self) -> &'static str {
         match self {
-            Self::Verification => tr("Record RNG, direct actor attributes and changes within each tick for analysis."),
+            Self::Log => tr("Record RNG, direct actor attributes and changes within each tick for analysis."),
             Self::Demo => tr("Smaller recordings for playback. Keep combat and selected fields. Skip RNG and changes within each tick."),
         }
     }
@@ -217,24 +167,12 @@ impl Editor {
     fn modes(&mut self, ui: &mut egui::Ui) {
         let d = self.draft.as_mut().unwrap();
         let current = d.preset();
-        let status = d.assessment();
         ui.horizontal_wrapped(|ui| {
             ui.strong(tr("Recording presets"));
-            let log_hint = tr("Log · This preset keeps your capture rules and turns off prediction.");
-            if ui.add_enabled(d.on("demo"), egui::Button::selectable(status.kind == Kind::Log, tr("Log")))
-                .on_hover_text(log_hint)
-                .on_disabled_hover_text(log_hint)
-                .clicked()
-            {
-                d.reset_rule("demo");
-                self.problem.clear();
-                self.note.clear();
-            }
-            for preset in [Preset::Verification, Preset::Demo] {
-                let active = matches!((status.kind, preset),
-                    (Kind::Verification, Preset::Verification) | (Kind::Demo, Preset::Demo));
+            for preset in [Preset::Demo, Preset::Log] {
+                let active = current == Some(preset);
                 if ui.selectable_label(active, preset.title())
-                    .on_hover_text(preset.description()).clicked() && current != Some(preset)
+                    .on_hover_text(preset.description()).clicked() && !active
                 {
                     self.proposed = Some(preset);
                 }
@@ -247,24 +185,12 @@ impl Editor {
             ui.small(tr("Recording off"));
         } else if d.on("diagnostic_only") {
             ui.small(tr("Startup checks only"));
-        } else if status.kind == Kind::Demo {
-            ui.small(tr("Demo · Predicts values and saves corrections for exact playback."));
-        } else if status.kind == Kind::Verification {
-            ui.small(tr("Log · Meets the verification requirements"));
+        } else if d.on("demo") {
+            ui.small(tr("Demos are a work in progress in 0.9.0. Some visuals may be missing or look wrong."));
+        } else if current == Some(Preset::Log) {
+            ui.small(Preset::Log.description());
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().warn_fg_color, tr("Log · Missing requirements for verification"));
-                if ui.small_button(tr("Restore required settings"))
-                    .on_hover_text(tr("Keep extra fields and restore only what is missing for verification."))
-                    .clicked()
-                {
-                    self.problem = d.restore_required().err().unwrap_or_default();
-                    self.note.clear();
-                }
-            });
-            let fields = required_fields(&status);
-            ui.add(egui::Label::new(egui::RichText::new(&fields).small()).truncate())
-                .on_hover_text(fields);
+            ui.small(tr("Log"));
         }
         ui.separator();
     }
@@ -508,8 +434,8 @@ impl Editor {
                         }
                         ui.strong(tr(summary));
                         if dirty {ui.weak(tr("Unsaved"));}
-                    } else if ui.add_enabled(self.draft.as_ref().unwrap().preset() != Some(Preset::Verification), egui::Button::new(tr("Use defaults in draft"))).on_hover_text(tr("Restore standard values. Keep comments and unknown settings. Review before saving.")).clicked(){
-                        self.proposed = Some(Preset::Verification);
+                    } else if ui.add_enabled(self.draft.as_ref().unwrap().preset() != Some(Preset::Log), egui::Button::new(tr("Use defaults in draft"))).on_hover_text(tr("Restore standard values. Keep comments and unknown settings. Review before saving.")).clicked(){
+                        self.proposed = Some(Preset::Log);
                     }
                 });
                 if !self.problem.is_empty(){

@@ -285,7 +285,7 @@ impl App {
                         (
                             "compress",
                             "Save compressed copy…",
-                            "Keep all recorded data, including verification evidence and embedded artwork. The copy requires Studio 0.9.0 or newer.",
+                            "Keep all recorded data, including RNG data and embedded artwork. The copy requires Studio 0.9.0 or newer.",
                         ),
                         (
                             "compact",
