@@ -1,0 +1,77 @@
+name: Playback diagnostics
+on:
+  push:
+    branches: [testing/0.9.2-small-demo]
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build headless playback audit with Studio
+        working-directory: castle-telemetry-studio
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --bin castle-telemetry-studio
+          strip target/debug/castle-telemetry-studio
+          target/debug/castle-telemetry-studio audit-render --help
+          sha256sum target/debug/castle-telemetry-studio
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit-viewer
+          path: castle-telemetry-studio/target/debug/castle-telemetry-studio
+          retention-days: 1
+          if-no-files-found: error
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      MANIFEST: castle-telemetry-studio/Cargo.toml
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare Rust and LLVM-MinGW
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y libzstd-dev libdeflate0 libxkbcommon-dev libwayland-dev libx11-dev pkg-config python3-venv
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnullvm
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check pefile==2024.8.26 zstandard==0.23.0
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          file=llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
+          curl --fail --location --retry 3 --proto '=https' "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$file" -o "$RUNNER_TEMP/llvm.tar.xz"
+          echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  $RUNNER_TEMP/llvm.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/llvm"
+          tar -xJf "$RUNNER_TEMP/llvm.tar.xz" -C "$RUNNER_TEMP/llvm" --strip-components=1
+          echo "LLVM_MINGW=$RUNNER_TEMP/llvm" >> "$GITHUB_ENV"
+      - name: Build Windows software for the installer tests
+        run: |
+          set -euo pipefail
+          export PATH="$LLVM_MINGW/bin:$PATH"
+          export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+          export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
+          export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
+          cargo build --locked --release --target x86_64-pc-windows-gnullvm --bin castle-telemetry-studio --manifest-path "$MANIFEST"
+          cp castle-telemetry-studio/target/x86_64-pc-windows-gnullvm/release/castle-telemetry-studio.exe castle-telemetry-studio-v0.9.2.exe
+          sha256sum castle-telemetry-studio-v0.9.2.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-viewer
+          path: castle-telemetry-studio-v0.9.2.exe
+          retention-days: 1
+          if-no-files-found: error
