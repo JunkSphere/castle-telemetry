@@ -1524,6 +1524,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Peach", true, [0xffe6d6, 0xfff6ee, 0x472016, 0x8a3921, 0xfff0e7, 0xe2c2b1, 0x984528, 0x68463c]),
     Scheme("Afterglow", false, [0x332734, 0x473748, 0xfaecfc, 0xff8079, 0x221923, 0x4a3c4c, 0xc55049, 0x564357]),
     Scheme("Hominid", false, [0x271935, 0x382449, 0xf4edfd, 0x64fe68, 0x1a1023, 0x3c2c4b, 0x338734, 0x4c4157]),
+    Scheme("Green Knight", true, [0x67cb67, 0xffffff, 0x000000, 0x143f1d, 0x0e0e0e, 0x20391c, 0x99fd80, 0x51a353]),
     Scheme("Lethal", false, [0x31040d, 0x56041d, 0xffffff, 0xff544e, 0x080101, 0x3e0013, 0xcf0d0d, 0x6f0527]),
 ];
 
@@ -1856,9 +1857,16 @@ impl Layout {
                 let applied = if edited { "Custom" } else { name };
                 let mut nav = dropdown::Cursor::new(ui);
                 let mut picked = None;
-                for (label, palette) in preset_choices(custom) {
+                let choices = preset_choices(custom);
+                // Leave room for five swatches even on longer character names.
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let width = choices.iter().map(|&(label, _)| {
+                    let text = crate::gui::i18n::tr(label);
+                    let size = ui.painter().layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color()).size();
+                    size.x.ceil() + 100. + ui.spacing().button_padding.x * 2.
+                }).fold(ui.available_width().max(198.), f32::max);
+                for (label, palette) in choices {
                     let active = label == applied;
-                    let width = ui.available_width().max(198.);
                     let response = ui.add_sized(
                         [width, 24.],
                         egui::Button::selectable(active, "").left_text(crate::gui::i18n::tr(label)),
@@ -1934,7 +1942,8 @@ fn lethal_keeps_white_text_on_the_interface_and_timeline() {
 #[test]
 fn sampled_presets_keep_both_text_and_accent_legible() {
     for (name, accent) in [
-        ("Afterglow", [255, 128, 121]), ("Hominid", [100, 254, 104]), ("Lethal", [255, 84, 78]),
+        ("Afterglow", [255, 128, 121]), ("Green Knight", [20, 63, 29]),
+        ("Hominid", [100, 254, 104]), ("Lethal", [255, 84, 78]),
     ] {
         let mut layout = Layout::default();
         layout.scheme(SCHEMES.iter().find(|s| s.0 == name).unwrap());
@@ -1958,7 +1967,8 @@ fn schemes_retain_controls() {
         assert_eq!(u.preset().unwrap().0, s.0);
         assert_eq!(u.bindings, keys);
         assert_ne!(u.panel, u.text);
-        assert_eq!(s.0.split_whitespace().count(),1);
+        assert!(!s.0.is_empty() && s.0 == s.0.trim());
+        assert!(!matches!(s.0, "Dark" | "Light" | "Custom"));
     }
 }
 
@@ -2011,7 +2021,7 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
 
 #[test]
 fn issue_003_inline_revert_preserves_other_swatches_and_profile() {
-    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.), ("Hominid", 640.), ("Lethal", 340.)] {
+    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.), ("Hominid", 640.), ("Lethal", 340.), ("Green Knight", 340.)] {
         let mut settings = Settings::default();
         let u = &mut settings.ui;
         if let Some(s) = SCHEMES.iter().find(|s| s.0 == name) {
