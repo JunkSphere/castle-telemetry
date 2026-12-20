@@ -823,7 +823,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         for wide in [false, true] {
-            let out = ctx.run_ui(egui::RawInput {
+            let mut out = ctx.run_ui(egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO, egui::vec2(if wide {780.} else {390.}, 300.),
                 )),
@@ -831,6 +831,7 @@ mod tests {
             }, |ui| {
                 browser.paint_row(ui, 0, if wide {42.} else {58.}, wide, "");
             });
+            out.textures_delta.clear();
             for stamp in ["31/12/2020  23:59:59", "01/01/2021  00:00:01"] {
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape,
                     egui::Shape::Text(t) if t.galley.text().contains(stamp)
