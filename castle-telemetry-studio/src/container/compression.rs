@@ -223,7 +223,7 @@ pub fn copy_with_level(
 
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut file = tempfile::Builder::new().prefix(".cct-compress-").tempfile_in(dir)?;
-    if source.frames.iter().any(|frame| frame.codec >= 5) {
+    if source.frames.iter().any(|frame| matches!(frame.codec, 5 | 6)) {
         // Grouped packets share data. Validate every stream, then keep the
         // original packet layout, including any interleaved RNG or artwork.
         progress("Checking compressed recording…");
@@ -261,6 +261,35 @@ pub fn copy_with_level(
 mod tests {
     use super::*;
     use std::{fs, io::Cursor};
+
+    #[test]
+    fn rng_columns_are_independent_and_only_valid_for_stream_two() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("input.cctlog");
+        let output = dir.path().join("output.cctlog");
+        let mut w = Writer::new(Vec::new())?;
+        w.frame(1, b"{\"event\":\"session\",\"demo\":false}\n")?;
+        let mut rng = vec![0u8; 64];
+        for i in 0..4096u64 {
+            let mut row = [0u8; 128];
+            row[..8].copy_from_slice(&(i+1).to_le_bytes());
+            row[8..16].copy_from_slice(&(123456789 + i * 97).to_le_bytes());
+            row[32] = 6;
+            rng.extend_from_slice(&row);
+        }
+        w.frame(2, &rng)?;
+        fs::write(&input, w.finish()?)?;
+        copy(&input, &output, |_| {})?;
+        let mut c = Container::open(&output)?;
+        let f = &c.frames[c.stream_frames(1)[0]];
+        assert_eq!(f.codec, 7);
+        let start = f.offset as usize - 32;
+        assert_eq!(c.read_stream(1, 0, rng.len())?, rng);
+        let mut bad = fs::read(output)?;
+        bad[start] = 1;
+        assert!(Container::from_source(Box::new(Cursor::new(bad))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn split_log_preserves_interleaved_streams_and_random_access() -> Result<()> {
@@ -459,7 +488,7 @@ mod tests {
         fs::write(&src, writer.finish()?)?;
         copy(&src, &dst, |_| {})?;
         let mut c = Container::open(&dst)?;
-        assert!(c.frames.iter().any(|frame| frame.codec >= 5));
+        assert!(c.frames.iter().any(|frame| matches!(frame.codec, 5 | 6)));
         for (i, part) in input.chunks(MAX_FRAME).enumerate().rev() {
             assert_eq!(c.read_stream(0, (i * MAX_FRAME) as u64, part.len())?, part);
         }
@@ -492,7 +521,7 @@ mod tests {
         w.finish()?.flush()?;
         crate::container::group::optimise(&mut file, dir.path(), |_| {})?;
         let mut c = Container::open(file.path())?;
-        assert!(c.frames.iter().filter(|f| f.codec >= 5).count() >= 2);
+        assert!(c.frames.iter().filter(|f| matches!(f.codec, 5 | 6)).count() >= 2);
         let boundary = (header + 64 * rows.len()) as u64;
         assert_eq!(c.read_stream(0, boundary, rows.len())?, rows);
         assert_eq!(c.read_stream(0, header as u64, rows.len())?, rows);
