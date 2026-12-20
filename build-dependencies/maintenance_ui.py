@@ -95,7 +95,7 @@ proc=subprocess.Popen([new,'/SP-','/LANG=enGB','/NORESTART'])
 wizard=wait(lambda: next((h for h in controls() if cls(h)=='TWizardForm' and 'Castle Telemetry' in name(h)),None))
 time.sleep(.35)
 print('Welcome',visible(wizard))
-click(wait(lambda:button(wizard,'Next >')))
+click(wait(lambda:button(wizard,'Next')))
 print('Maintenance',visible(wizard))
 capture(wizard,'update')
 rows=sorted((x for x in controls(wizard) if cls(x)=='TNewRadioButton'),key=lambda x:box(x)[1])
@@ -106,7 +106,7 @@ for i in (1,2):
     click(rows[i])
     assert [u.SendMessageW(x,0xf0,0,0) for x in rows]==[int(i==j) for j in range(3)]
 capture(wizard,'remove')
-click(button(wizard,'Next >'))
+click(button(wizard,'Next'))
 # Click only the test wizard's and registered uninstaller's confirmations.
 handled=set()
 for step in range(140):
