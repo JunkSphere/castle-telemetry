@@ -100,6 +100,9 @@ pub(super) fn bossr(
     pool: &str,
     pose: super::motion::Frame,
 ) -> Option<Alias> {
+    if pose.root == 0 || pose.root > pose.total || pose.body > pose.duration {
+        return None;
+    }
     let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
     let body = (pose.root, pose.duration);
     let a = match (scene, family, pose.total) {
@@ -256,6 +259,14 @@ impl Alias {
         } else {
             scenes
         };
+        if self.is_bossr()
+            && [owner.get(self.owner), sources.get(self.pak)]
+                .into_iter()
+                .flatten()
+                .any(|t| t.ambiguous || t.substitute || t.unavailable)
+        {
+            return false;
+        }
         owner
             .get(self.owner)
             .is_some_and(|t| t.hashes.len() == 1 && self.owner_hashes.iter().any(|&h| t.hashes.contains(h)))

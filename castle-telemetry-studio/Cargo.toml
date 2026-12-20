@@ -5,6 +5,7 @@ version = "0.9.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
+repository = "https://github.com/JunkSphere/castle-telemetry"
 description = "Record, replay and analyse Castle Crashers play sessions tick by tick"
 
 [features]

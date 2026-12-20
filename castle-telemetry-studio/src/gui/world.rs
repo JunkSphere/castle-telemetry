@@ -757,6 +757,12 @@ impl Browser {
         } else {
             w.coloured_leaf(key.0, &stamp.1, colour)
         }
+        .inspect_err(|err| {
+            if self.audit.is_some() && stamp.1.is_empty() {
+                eprintln!("Tile failure in {} for {:?} at {:?}, colour {:?}, bounds {:?} due to {err:#}",
+                    self.scene, key, self.movie_key(), colour, w.bounds_for_leaf(key.0));
+            }
+        })
         .ok()
         .map(|pic| {
             let pixels = egui::ColorImage::from_rgba_premultiplied(pic.size, &pic.rgba);
