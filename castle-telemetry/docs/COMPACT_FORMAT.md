@@ -153,6 +153,7 @@ The DLL buffers up to 1,048,576 bytes separately for each stream and compresses 
 | 4 | Counter and drawing columns followed by Zstandard | 8 MiB |
 | 5 | Grouped gameplay columns | 8 MiB |
 | 6 | Adaptive grouped gameplay columns | 8 MiB |
+| 7 | RNG columns followed by Zstandard | 1 MiB |
 
 Each nonterminal frame stores at least one byte (three for codecs 5 and 6) and at most 1 MiB plus 65,536 bytes. Decoded payloads must be nonempty. For codec 0 the lengths must match.
 
@@ -162,7 +163,7 @@ The terminator is a frame with stream 0, next sequence number, and every other h
 
 ### Lossless compression and reader compatibility
 
-Read the session header to distinguish a Log from a Demo. Both formats can use gameplay codecs 3–6 when saved with **Save compressed copy**. Only gameplay (stream 1) accepts codecs 2 and above. The live Log writer still uses codecs 0 and 1, so Logs recorded directly during play keep their previous compatibility. RNG and embedded artwork use codecs 0 and 1.
+Read the session header to distinguish a Log from a Demo. Both formats can use gameplay codecs 3–6 when saved with **Save compressed copy**. Only gameplay (stream 1) accepts codecs 2–6. Only RNG (stream 2) accepts codec 7. All streams accept codecs 0 and 1. The live Log writer still uses only codecs 0 and 1, so Logs recorded during play keep their previous compatibility.
 
 Use Studio 0.9.2 or newer for compressed copies of either format made by 0.9.2 and for Demos recorded or exported by 0.9.2. Earlier compressed copies remain readable. Codecs 4–6 require Studio 0.9.2 or newer.
 
@@ -260,7 +261,7 @@ Stably sort the references by the owning literal's symbol (first two bytes, litt
 
 **Text mode.** Mode 0 uses the codec 5 text column. In mode 1 the final section decompresses to at most the sum of the member text lengths. Read one item per eight members and one more for any remainder. Each item starts with an unsigned LEB128 integer equal to twice its payload byte count plus a row encoding bit. A plain item is the concatenation of the members' length-prefixed text slices. For an encoded item restore that same sequence as follows.
 
-1. Read an unsigned LEB128 plain byte count. If the first integer is zero, read the count from the next integer and use predicted numeric columns. It must exceed the encoded payload size and fit within the sum of the corresponding text lengths plus four bytes per member. Read four columns for gaps, row order, lane lengths and remaining bytes, then eleven original or sixteen predicted numeric columns. The rest of the payload contains marked lines. Each lane groups related rows, such as updates to one actor, drawing page or function. The decoder uses the recorded lane lengths and order, so it never needs to infer the grouping from the JSON.
+1. Read a positive unsigned LEB128 plain byte count, optionally preceded by one or two zero bytes. The count must exceed the encoded payload size and fit within the sum of the corresponding text lengths plus four bytes per member. Read four columns for gaps, row order, lane lengths and remaining bytes. The number of leading zeroes selects the numeric columns that follow. No prefix gives eleven original columns, one zero gives sixteen predicted columns and two zeroes give eighteen predicted columns with packed attribute writes in the remaining bytes. The rest of the payload contains marked lines. Each lane groups related rows, such as updates to one actor, drawing page or function. The decoder uses the recorded lane lengths and order, so it never needs to infer the grouping from the JSON.
 2. Lane lengths are unsigned LEB128 byte counts. Require 1–65,536 nonempty lanes whose combined length plus the remaining bytes fits the plain byte count. Expand the marked lines to the combined lane length using the numeric columns below and split at those lengths. When scanning markers or newlines, skip the unsigned LEB128 operand after markers 4 and 5 and both operands after 23 and 24. In predicted marked lines, restore those two operands from columns before scanning line boundaries.
 3. For each unsigned LEB128 row command, read an unsigned LEB128 gap count and copy that many remaining bytes. The command shifted right one bit selects a zero-based lane. A clear low bit consumes the next line in that lane, including its newline. A set low bit repeats the last line emitted from that lane, which must exist. Append the unused tail of the remaining bytes after the final command. Require all lanes and gap counts to be exhausted.
 4. Check the plain byte count and each member length against the directory. Apply each member's codec 5 field flag, rebuild the codec 4 columns and validate the fully decoded length and CRC for each member.
@@ -279,6 +280,36 @@ For markers 28–30 the low seven bits of the format byte give the number of fra
 * Columns 1–8 contain differences for the first eight markers above, one history per column.
 * Columns 9–14 are three pairs for markers 28, 29 and 30 respectively. Read the unchanged format byte from the first column of the pair and a magnitude difference from the second. Keep 256 histories per marker, indexed by its zero-based occurrence in this line modulo 256. Restart the occurrence counters on a line break and retain the histories.
 * Columns 15 and 16 carry the operands of markers 23 and 24 in encounter order. Read an unsigned 32-bit ID from column 15, then a raw value difference from column 16 using the shared history slot indexed by ID modulo 512. Emit the original marker followed by the ID and restored value as unsigned LEB128 integers. Require exact consumption of all columns.
+* Only items with two leading zeroes use columns 17 and 18. These carry the format byte and magnitude difference for marker 31, with independent histories and the same occurrence rules as markers 28–30. Restore `"status":"ok","type":16,"raw_bits":"0xXXXXXXXX","value":DECIMAL`. Render the signed decimal as above and fill `XXXXXXXX` with the eight lowercase hex digits of its finite IEEE 754 binary32 representation, rounded to nearest with ties to even. Only exact matches use this marker.
+
+**Packed attribute writes.** For items with two leading zeroes, expand the fourth column before copying gaps. Read its original byte count as unsigned LEB128. It must exceed the packed column size and fit the plain count minus the combined lane lengths. Read nine length-prefixed columns, then a literal tail. All integer operands use unsigned LEB128. All histories start at zero per item.
+
+| Columns | Contents |
+| --- | --- |
+| 1 | Number of literal bytes before each tuple |
+| 2–4 | Order, QPC and actor ID, each a ZigZag difference from its previous value modulo 2^64 |
+| 5 | Up to 4,096 names in first-use order, each a byte count (1–128) followed by its bytes |
+| 6 | Zero-based name IDs |
+| 7 | Old and new type codes, two unsigned 32-bit integers per tuple |
+| 8–9 | Old and new raw bits, each a ZigZag difference modulo 2^32 |
+
+For each gap, copy the indicated bytes from the literal tail and emit `[order,qpc,actor,"name",[old_type,old_bits],[new_type,new_bits]]` with unpadded unsigned decimals. Predict the old bits from slot `(actor * 0x9e3779b1 + name_id) & 4095` and the new bits from the restored old bits. Replace the slot with the restored new bits. Require at least one tuple, consecutive IDs on first use, no unused names or column data and the declared size after appending the remaining literals. This keeps partial tuples and unmatched bytes intact.
+
+#### Codec 7 — RNG columns
+
+Studio 0.9.2 or newer can read this independent stream 2 frame. Decode Zstandard to exactly the declared length (128 bytes to 1 MiB). Copy the first `length % 128` bytes verbatim. The rest encodes `length / 128` whole 32-word rows, rounding down. Words are little-endian unsigned 32-bit integers indexed from zero.
+
+Read one kind (word 8, range 1–9) per row in original order. For each kind in ascending order, read the other 31 word columns in index order. Each column has one residual per row of that kind in encounter order. Restore rows in original order by adding predictions modulo 2^32. Words 0–3 use the preceding row, regardless of kind. Other residuals use the preceding row of the same kind except as shown below. Histories, the last draw, all 624 generator words and the generator index start at zero per frame. Use the native generator described under logical stream 2. At index 625, seed with 4357 before the next twist.
+
+| Kind | Prediction or state update using restored words |
+| --- | --- |
+| 1 | Set the generator index to word 12 if at most 625, otherwise zero. |
+| 2 | If word 12 is below 624, use it as the starting offset into the generator state to predict up to 19 words from word 13 onwards, stopping before generator word 624. Replace those generator words with the restored values. Leave the current draw index unchanged. |
+| 3 | Advance the generator once to predict word 12. Remember the restored word 12 as the last draw. |
+| 4 | Seed the generator with word 12. |
+| 5 | Predict word 18 as `(last_draw & word_26) % word_20`, or zero when word 20 is zero. |
+
+Every predicted word carries a correction, including when a checkpoint or draw differs from the model. Check the frame CRC on the restored bytes.
 
 ### Logical stream 1: gameplay
 
@@ -338,7 +369,7 @@ new CCTLOG02: the 16-byte header contains `CCTLOG02`, version 2 and header lengt
 16. The same frame headers, codecs, CRCs and end markers apply as in CCTLOG01.
 Streams 1 (JSONL) and 2 (RNG) retain their exact logical bytes. Stream 3 contains
 assets and uses codecs 0 and 1. Studio 0.2 introduced support for the version 2
-container. Reader requirements also depend on the gameplay codecs listed above.
+container. Reader requirements also depend on the gameplay and RNG codecs listed above.
 The part format and byte limit are unchanged and cover every byte of all streams.
 
 Asset stream: little-endian u32 JSON length, UTF-8 manifest, then PNG blobs. Image

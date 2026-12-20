@@ -228,15 +228,34 @@ impl Batch {
     }
 }
 
+// RNG frames stay independently decodable. If the record layout is unknown
+// or prediction costs more than the current packet, copy that packet intact.
+fn compress_rng(c: &mut Container, id: usize, sink: &mut impl Write) -> Result<bool> {
+    let raw = c.packet(id)?.decode()?;
+    let Some(columns) = super::rng_columns::encode(&raw) else { return Ok(false) };
+    let compressed = zstd::bulk::compress(&columns, 9)?;
+    if compressed.len() >= c.frames[id].stored { return Ok(false); }
+    let check = zstd::bulk::decompress(&compressed, raw.len())?;
+    ensure!(super::rng_columns::decode(&check, raw.len())? == raw, "RNG frame did not round-trip");
+    let mut header = [0u8; 32];
+    c.source.seek(SeekFrom::Start(c.frames[id].offset - 32))?;
+    c.source.read_exact(&mut header)?;
+    header[4..8].copy_from_slice(&7u32.to_le_bytes());
+    header[12..16].copy_from_slice(&(compressed.len() as u32).to_le_bytes());
+    sink.write_all(&header)?;
+    sink.write_all(&compressed)?;
+    Ok(true)
+}
+
 // Start with an already verified, independently readable file. Replace runs
 // only if they get smaller, retaining physical sequence numbers, raw sizes,
-// CRCs and every non-scene packet (including embedded artwork) verbatim.
+// CRCs and embedded artwork. RNG uses its own independent size comparison.
 pub(crate) fn optimise(
     file: &mut NamedTempFile, dir: &Path, mut progress: impl FnMut(&str),
 ) -> Result<()> {
     let mut c = Container::from_source(Box::new(file.reopen()?))?;
     ensure!(c.clean, "Incomplete recording before grouping");
-    if !c.frames.windows(2).any(|p| matches!(p[0].codec, 5 | 6) || (p[0].codec == 4 && p[1].codec == 4)) { return Ok(()); }
+    if c.stream_frames(1).is_empty() && !c.frames.windows(2).any(|p| matches!(p[0].codec, 5 | 6) || (p[0].codec == 4 && p[1].codec == 4)) { return Ok(()); }
     let mut dest = tempfile::Builder::new().prefix(".cct-group-").tempfile_in(dir)?;
     let mut sink = BufWriter::new(dest.as_file_mut());
     c.source.rewind()?;
@@ -250,6 +269,10 @@ pub(crate) fn optimise(
         if last != Some(percent) {
             progress(&format!("Compressing recording columns · {percent}%"));
             last = Some(percent);
+        }
+        if c.stream_frames(1).binary_search(&start).is_ok() && compress_rng(&mut c, start, &mut sink)? {
+            start += 1;
+            continue;
         }
         let mut batch = Batch::default();
         let count = if matches!(c.frames[start].codec, 5 | 6) {
