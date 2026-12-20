@@ -1,0 +1,60 @@
+name: Store the checked 0.9.1 test installer in a draft
+on:
+  push:
+    branches: [testing/draft-0.9.1-installer]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: preview-draft-0.9.1
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/testing/draft-0.9.1-installer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: b2cc0f5d369e6b34993d197e43eeeb5887f43c03
+      BUILD: d592b316875a5e586d6057c40ae4e9ff9e02ce1c
+      CHECKS: '50668589737'
+      NAME: castle-telemetry-setup-v0.9.1.exe
+      DIGEST: 3abb12f0ed7ad9561fad68429bb1c7a9dfaf2bac13b318260da1e5f8a0e8c909
+      LABEL: test-0.9.1-b2cc0f5
+    steps:
+      - name: Require the checked build and matching installer script
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$CHECKS" | jq -e --arg sha "$BUILD" '
+            .head_sha == $sha and .head_branch == "testing/0.9.1-installer" and
+            .path == ".github/workflows/preview-setup.yml" and .conclusion == "success"'
+          test "$(gh api "$repo/contents/installer/setup.iss?ref=$TARGET" --jq .sha)" = "$(gh api "$repo/contents/installer/setup.iss?ref=$BUILD" --jq .sha)"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = v0.9.0
+          gh api "$repo/releases?per_page=100" | jq -e --arg label "$LABEL" 'all(.[]; .tag_name != $label)'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: preview-*
+          run-id: ${{ env.CHECKS }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: transfer
+      - name: Save the exact EXE as an unpublished draft for repository maintainers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat transfer/part-{0..5} > "$NAME"
+          echo "$DIGEST  $NAME" | sha256sum -c -
+          gh release create "$LABEL" "$NAME" --repo "$GITHUB_REPOSITORY" --target "$TARGET" --draft --prerelease \
+            --title 'Castle Telemetry 0.9.1 Windows installer test' \
+            --notes "Unpublished Windows test build. Run the single installer below with Studio, the artwork helper and Castle Crashers closed. On 0.9.0, choose Manage Studio → Update this installation. Your existing recording mode is preserved. Fresh installations start with Demo selected.
+
+          SHA-256 · $DIGEST"
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases?per_page=100" | jq -e --arg label "$LABEL" --arg name "$NAME" --arg hash "sha256:$DIGEST" '
+            [.[] | select(.tag_name == $label)] | length == 1 and
+            (.[0] | .draft and .prerelease and (.assets|length == 1) and
+            .assets[0].name == $name and .assets[0].state == "uploaded" and .assets[0].digest == $hash)'
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = v0.9.0
