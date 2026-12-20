@@ -673,11 +673,87 @@ def entity_markers(data, pattern, start=0, predicted=False):
             yield match.start(), tag
 
 
+class RangeDecoder:
+    """Decode binary decisions with 16-bit probabilities and an exact final code."""
+    def __init__(self, data):
+        if len(data) < 4:
+            raise ValueError("Short range code.")
+        self.data = memoryview(data)
+        self.pos = 4
+        self.lo = 0
+        self.hi = 0xffffffff
+        self.code = int.from_bytes(self.data[:4], 'big')
+
+    def bit(self, probability):
+        if not 1 <= probability < 65536:
+            raise ValueError("Invalid range probability.")
+        middle = self.lo + (((self.hi - self.lo) * probability) >> 16)
+        bit = int(self.code <= middle)
+        if bit:
+            self.hi = middle
+        else:
+            self.lo = middle + 1
+        while (self.lo ^ self.hi) < 0x1000000:
+            if self.pos == len(self.data):
+                raise ValueError("Truncated range code.")
+            self.lo = (self.lo << 8) & 0xffffffff
+            self.hi = ((self.hi << 8) | 255) & 0xffffffff
+            self.code = ((self.code << 8) | self.data[self.pos]) & 0xffffffff
+            self.pos += 1
+        return bit
+
+    def finish(self):
+        if self.pos != len(self.data) or self.code != self.lo:
+            raise ValueError("Wrong range terminator.")
+
+
+class WriteClock:
+    """Decode wrapping tick-counter steps with per-attribute bit histories."""
+    def __init__(self, data):
+        self.decoder = RangeDecoder(data.read(len(data)))
+        self.previous = 0
+        self.zeros = bytearray(2240 + 65536)
+        self.ones = bytearray(2240 + 65536)
+
+    def bit(self, context, key):
+        index = 2240 + (((context * 0x9e3779b1 + key * 0x0ab12329) & 0xffffffff) >> 16)
+        z, o = self.zeros, self.ones
+        prior = (2 * o[key] + 1) * 32768 // (z[key] + o[key] + 1)
+        probability = (o[index] * 65536 + 4 * prior) // (z[index] + o[index] + 4)
+        value = self.decoder.bit(probability)
+        counts = o if value else z
+        for i in (key, index):
+            counts[i] += 1
+            if z[i] + o[i] > 240:
+                z[i] >>= 1
+                o[i] >>= 1
+        return value
+
+    def step(self, order, name):
+        context = 100000 + name if order == 1 else name * 256 + self.previous
+        self.previous = name
+        width = 0
+        while self.bit(context, width):
+            width += 1
+            if width > 64:
+                raise ValueError("Invalid write clock width.")
+        if not width:
+            return 0
+        prefix = 1
+        for i in range(width - 2, -1, -1):
+            key = 128 + min(width, 32) * 64 + (prefix if prefix < 32 else i)
+            prefix = prefix * 2 + self.bit(context, key)
+        return prefix
+
+
 def decode_writes(data, limit):
     """Restore the exact write tuples and the bytes between them."""
     source = data if isinstance(data, Column) else Column(data)
     packed = len(source)
     size = source.number()
+    coded = size == 0
+    if coded:
+        size = source.number()
     if not packed < size <= min(limit, 8 * (ARCHIVE_LIMIT + 4)):
         raise ValueError("Invalid attribute write size.")
     columns = [source.column() for _ in range(9)]
@@ -691,6 +767,24 @@ def decode_writes(data, limit):
     if not names or not gaps:
         raise ValueError("Missing attribute writes.")
 
+    if coded:
+        clock = WriteClock(qpc)
+        counts = [0] * len(names)
+        ids = Column(indices.data)
+        count = 0
+        while ids:
+            index = ids.number()
+            count += 1
+            if index >= len(names) or count > size // 23:
+                raise ValueError("Invalid attribute name index or write count.")
+            counts[index] += 1
+        lanes = []
+        for length in counts:
+            start = new.pos
+            for _ in range(length):
+                new.u32()
+            lanes.append(Column(new.data[start:new.pos]))
+
     def counter(previous, column):
         code = column.number()
         return (previous + ((code >> 1) ^ -(code & 1))) & U64
@@ -701,17 +795,17 @@ def decode_writes(data, limit):
     while gaps:
         gap = source.read(gaps.number())
         ordinal = counter(ordinal, order)
-        stamp = counter(stamp, qpc)
         uid = counter(uid, actor)
         index = indices.number()
         if index > used or index >= len(names):
             raise ValueError("Invalid attribute name index.")
         if index == used:
             used += 1
+        stamp = ((stamp + clock.step(ordinal, index)) & U64) if coded else counter(stamp, qpc)
         kind_before, kind_after = types.u32(), types.u32()
         slot = (uid * 0x9e3779b1 + index) & 4095
         before = (values[slot] + old.delta32()) & 0xffffffff
-        after = (before + new.delta32()) & 0xffffffff
+        after = (before + (lanes[index] if coded else new).delta32()) & 0xffffffff
         values[slot] = after
         item = b'[%d,%d,%d,"%s",[%d,%d],[%d,%d]]' % (
             ordinal, stamp, uid, names[index], kind_before, before, kind_after, after)
@@ -719,6 +813,10 @@ def decode_writes(data, limit):
             raise ValueError("Oversized attribute writes.")
         result.extend(gap)
         result.extend(item)
+    if coded:
+        clock.decoder.finish()
+        for lane in lanes:
+            lane.finish()
     if len(result) + len(source) != size or used != len(names) or any(columns):
         raise ValueError("Wrong attribute write length or unused data.")
     result.extend(source.read(len(source)))
@@ -872,6 +970,285 @@ def member_text(source, rows, chunks):
         del parts, text, item
 
 
+def decode_qpc_column(data, rows):
+    """Restore all first forward-step bytes in one range-coded clock group."""
+    from array import array
+    from bisect import bisect_right
+
+    total = sum(sizes[0] for sizes, _, _ in rows)
+    if not 2 <= len(rows) <= GROUP_FRAMES or not len(data) < total <= GROUP_LIMIT:
+        raise ValueError("Invalid clock group size.")
+    source = Column(data)
+    parts = []
+    for sizes, _, flags in rows:
+        if not flags & 1 or not 4 <= sizes[0] <= ARCHIVE_LIMIT:
+            raise ValueError("Invalid clock group member.")
+        start = len(source)
+        tags, high, back = (source.read(source.number()) for _ in range(3))
+        if any(tag > 17 for tag in tags):
+            raise ValueError("Unknown clock tag.")
+        count = sum(tag == 16 for tag in tags)
+        width = max(1, (count.bit_length() + 6) // 7)
+        if start - len(source) + width + count != sizes[0]:
+            raise ValueError("Incorrect restored clock member size.")
+        parts.append((tags, high, back, count))
+    decoder = RangeDecoder(source.read(len(source)))
+    counts = array("H", [0]) * (2842 * 256)
+    ones = array("H", [0]) * (2842 * 256)
+    previous = 0
+    edges = (4, 10, 14, 17, 21, 28, 39, 62, 128)
+    categories = {16: 0, 0: 1, 1: 2, 17: 3}
+    result = bytearray()
+    for tags, high, back, count in parts:
+        append_varint(result, len(tags))
+        result.extend(tags)
+        append_varint(result, count)
+        padded = b"\xff" * 4 + bytes(tags) + b"\xff" * 4
+        for i, tag in enumerate(tags, 4):
+            if tag != 16:
+                continue
+            nearest = 5 * categories.get(padded[i - 1], 4) + categories.get(padded[i + 1], 4)
+            mask = 0
+            for j in range(1, 5):
+                mask = 4 * mask + 2 * (padded[i - j] != 16) + (padded[i + j] != 16)
+            bucket = bisect_right(edges, previous)
+            bases = (0, (1 + nearest) * 256, (26 + mask) * 256, (282 + 10 * mask + bucket) * 256)
+            node = 1
+            for _ in range(8):
+                p = 32768
+                for base, weight in zip(bases, (1, 4, 4, 8)):
+                    slot = base + node
+                    p = (ones[slot] * 65536 + weight * p) // (counts[slot] + weight)
+                bit = decoder.bit(max(1, p))
+                for base in bases:
+                    slot = base + node
+                    ones[slot] += bit
+                    counts[slot] += 1
+                    if counts[slot] == 4096:
+                        counts[slot] //= 2
+                        ones[slot] //= 2
+                node = node * 2 + bit
+            previous = node & 255
+            result.append(previous)
+        for col in (high, back):
+            append_varint(result, len(col))
+            result.extend(col)
+    decoder.finish()
+    return result
+
+
+def art_links(data, commands):
+    packed = Column(data)
+    src = packed.column()
+    if not packed or any(packed.read(len(packed))):
+        raise ValueError("Invalid drawing correction padding.")
+    codes = Column(commands)
+    limit = ARCHIVE_LIMIT // 88
+    if not codes or len(codes) > limit * 3:
+        raise ValueError("Missing or oversized drawing references.")
+    links = []
+    distance = 0
+    while codes:
+        if len(links) >= limit:
+            raise ValueError("Too many drawing references.")
+        code = codes.number()
+        if code == 1:
+            links.append(None)
+        else:
+            distance += -(code >> 1) if code & 1 else code >> 1
+            if not 1 <= distance <= len(links):
+                raise ValueError("Invalid drawing reference.")
+            links.append(len(links) - distance)
+    return src, links
+
+
+def art_depths(data, commands):
+    """Flag 64 stores literal depths and corrections to previous drawings."""
+    src, links = art_links(data, commands)
+
+    def depth():
+        d = src.byte()
+        return b'\xff' + bytes(src.read(2)) if d == 255 else bytes([d])
+
+    values = [depth() if link is None else None for link in links]
+    changed = [i for i, link in enumerate(links) if link is not None]
+    pos = 0
+    while src:
+        pos += src.number()
+        if pos >= len(changed):
+            raise ValueError("Invalid drawing depth gap.")
+        values[changed[pos]] = depth()
+        pos += 1
+    result = bytearray()
+    for i, link in enumerate(links):
+        if values[i] is None:
+            if values[link][0] == 255:
+                raise ValueError("Repeated explicit drawing parent.")
+            values[i] = values[link]
+        result.extend(values[i])
+    if len(result) != len(data):
+        raise ValueError("Incorrect drawing depth length.")
+    return result
+
+
+def art_tints(data, commands, text, fields):
+    """Flag 128 restores the raw colour pages, including unavailable samples."""
+    src, links = art_links(data, commands)
+    body = Column(text)
+    if fields:
+        body.number()
+        for _ in range(7):
+            body.column()
+    pages = []
+    prefix = count = 0
+    pattern = re.compile(rb"[\x04\x05\x17\x18]" if fields else rb"[\x04\x05]")
+    while (match := pattern.search(body.data, body.pos)) is not None:
+        body.pos = match.end()
+        marker = body.data[body.pos - 1]
+        n = body.number()
+        if marker == 4:
+            if not n or n % 44 or n > 44 * 28:
+                raise ValueError("Invalid drawing page.")
+            count += n // 44
+            if count > len(links):
+                raise ValueError("Extra drawing nodes.")
+            pages.append([n // 44, None])
+        elif marker == 5:
+            if n > 1024:
+                raise ValueError("Invalid colour page.")
+            if not pages:
+                prefix += n
+            elif pages[-1][1] is None:
+                pages[-1][1] = n
+            else:
+                raise ValueError("Extra drawing colour page.")
+        else:
+            body.number()
+    if count != len(links):
+        raise ValueError("Missing drawing nodes.")
+    result = bytearray(src.read(prefix))
+    values = [None] * count
+    pos = 0
+    while src:
+        gap, status = divmod(src.number(), 3)
+        pos += gap
+        if pos >= count:
+            raise ValueError("Invalid colour reference gap.")
+        values[pos] = bytes(src.read(16)) if status == 1 else status
+        pos += 1
+    at = 0
+    for n, size in pages:
+        start = len(result)
+        for index in range(n):
+            if values[at] is None:
+                previous = links[at]
+                values[at] = 0 if previous is None else values[previous]
+            tint = values[at]
+            at += 1
+            if tint == 2:
+                result.append(index | 128)
+            elif tint:
+                result.append(index)
+                result.extend(tint)
+        if len(result) - start != (size or 0):
+            raise ValueError("Incorrect colour page length.")
+    if len(result) != len(data):
+        raise ValueError("Incorrect drawing colour length.")
+    return result
+
+
+def restore_transposed_text(data, rows, limit):
+    """Undo the stable grouping of like columns across eight-member chunks."""
+    source = Column(data)
+    expected = source.number()
+    writes = source.byte()
+    if not 0 < expected <= limit or writes > 1:
+        raise ValueError("Invalid transposed text header.")
+    count = (len(rows) + 7) // 8
+    sizes = []
+    for k in range(count):
+        size = source.number()
+        rest = source.number() if writes else 0
+        group = rows[k * 8:k * 8 + 8]
+        if (not 0 < size <= sum(r[0][-1] + 4 for r in group)
+                or (writes and not 0 < rest < size)):
+            raise ValueError("Invalid transposed chunk length.")
+        sizes.append((size, rest))
+
+    # A normal item has twenty length-prefixed columns and its code tail.
+    # With writes, nine write columns and a literal tail replace the fourth
+    # column, and two more decimal columns precede the item code tail.
+    columns = [[source.read(source.number()) for _ in sizes]
+               for _ in range(32 if writes else 21)]
+    source.finish()
+
+    def append(out, part):
+        append_varint(out, len(part))
+        out.extend(part)
+
+    output = bytearray()
+    for (size, rest_size), parts in zip(sizes, zip(*columns)):
+        item = bytearray(2 if writes else 1)
+        append_varint(item, size)
+        for part in parts[:3]:
+            append(item, part)
+        if writes:
+            rest = bytearray(1)
+            append_varint(rest, rest_size)
+            for part in parts[3:12]:
+                append(rest, part)
+            rest.extend(parts[12])
+            if len(rest) >= rest_size:
+                raise ValueError("Oversized transposed writes.")
+            append(item, rest)
+            del rest
+        for part in parts[(13 if writes else 3):-1]:
+            append(item, part)
+        item.extend(parts[-1])
+        if len(item) >= size or len(output) + len(item) >= expected:
+            raise ValueError("Oversized transposed text item.")
+        append_varint(output, 2 * len(item) + 1)
+        output.extend(item)
+        del item
+    if len(output) != expected:
+        raise ValueError("Incorrect transposed text length.")
+    return output
+
+
+def restore_references(data, lengths):
+    """Group mode 8 compresses runs and reversals in drawing references."""
+    size = sum(lengths)
+    if not len(data) < size <= GROUP_LIMIT:
+        raise ValueError("Invalid packed drawing reference size.")
+    src = Column(data)
+    out = bytearray()
+    for n in lengths:
+        if n > ARCHIVE_LIMIT:
+            raise ValueError("Oversized drawing reference member.")
+        end = len(out) + n
+        previous = 0
+        while len(out) < end:
+            count, tag = divmod(src.number(), 4)
+            if tag < 2:
+                if count >= end - len(out):
+                    raise ValueError("Invalid drawing reference run.")
+                out.extend(bytes([tag]) * (count + 1))
+            elif tag == 2:
+                code = count + 1 if count else previous ^ 1
+                if not 2 <= code <= 2 * (ARCHIVE_LIMIT // 88):
+                    raise ValueError("Invalid drawing reference step.")
+                append_varint(out, code)
+                previous = code
+            else:
+                raise ValueError("Unknown drawing reference tag.")
+        if len(out) != end:
+            raise ValueError("Incorrect drawing reference length.")
+    src.finish()
+    return out
+
+
+
+
 def group_sections(data, count, codec, encoding):
     """Decode the bounded directory before allocating any of the ten columns."""
     pos = 0
@@ -902,9 +1279,11 @@ def group_sections(data, count, codec, encoding):
 
     header = count + 1 if encoding == 6 else 0
     directory = Column(section(GROUP_FRAMES * GROUP_COLUMNS * 4 + header))
-    chunks = directory.byte() if header else 0
+    modes = directory.byte() if header else 0
+    chunks = modes & 1
     flags = directory.read(count) if header else bytes(count)
-    if chunks > 1 or any(flag > 63 or (flag & 8 and not flag & 4) for flag in flags):
+    if (modes > 15 or (modes & 4 and not chunks)
+            or any((flag & 64 and not flag & 2) or (flag & 8 and not flag & 4) for flag in flags)):
         raise ValueError("Unknown Demo group option.")
     rows = []
     totals = [0] * GROUP_COLUMNS
@@ -920,6 +1299,12 @@ def group_sections(data, count, codec, encoding):
     columns = []
     for i, total in enumerate(totals):
         column = section(total)
+        if i == 0 and modes & 2:
+            column = decode_qpc_column(column, rows)
+        if i == 6 and modes & 8:
+            column = restore_references(column, [sizes[6] for sizes, _, _ in rows])
+        if i == GROUP_COLUMNS - 1 and modes & 4:
+            column = restore_transposed_text(column, rows, total)
         if len(column) != total and not (chunks and i == GROUP_COLUMNS - 1):
             raise ValueError("Grouped column length mismatch.")
         columns.append(Column(column))
@@ -1009,11 +1394,15 @@ def group_frames(source, codec, seq, first, raw, crc, group_codec):
     for (raw, stored, crc), (_, fields, flags), text, parts in zip(
             members, rows, texts, parts_iter, strict=True):
         parts[0] = restore_timing(parts[0], raw) if flags & 1 else restore_qpc(parts[0], raw)
+        if flags & 64:
+            parts[3] = art_depths(parts[3], parts[6])
         if flags & 2:
             parts[3] = restore_ancestry(parts[3], 2 * (raw // 88))
         if flags & 4:
             restore_motion(parts, raw, paired=bool(flags & 8))
-        if flags & 16:
+        if flags & 128:
+            parts[5] = art_tints(parts[5], parts[6], text, fields)
+        elif flags & 16:
             parts[5] = restore_colours(parts[5])
         frame = bytearray()
         for part in parts:
