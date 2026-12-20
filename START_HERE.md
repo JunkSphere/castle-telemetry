@@ -129,7 +129,7 @@ Click **Log** or **Demo** beside the viewer tabs to open **Session**. If an acto
 
 **Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Demo recorded, exported or recompressed with 0.9.2. Compressed Logs require **Studio 0.9.0 or newer**. Keep the original if you need its file hash or support for an older viewer.
 
-The recorder packs drawing data and timing values into small blocks while you play. Studio can save more space after recording by comparing repeated drawings across a longer interval and storing the differences. This preserves the recorded values. You still need matching resource packs for any artwork the file references.
+While you play, the recorder compresses Demo drawings and timestamps in small blocks. After recording, Studio can compare longer stretches of the Demo. It tries different ways to store repeated movements, timestamps and events, then keeps the smaller result for each group. Playback gets every record back in its original order, with the exact timing. You still need matching resource packs for any artwork the file references.
 
 Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
 

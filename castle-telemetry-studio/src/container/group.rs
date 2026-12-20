@@ -95,7 +95,9 @@ impl Cache {
         let mut dir = directory.as_slice();
         let plain = [0u8; MEMBERS + 1];
         let modes = if codec == 6 { take(&mut dir, count + 1)? } else { &plain[..count+1] };
-        ensure!(modes[0] <= 1 && modes[1..].iter().all(|n| *n < 8), "Unknown Demo predictor");
+        ensure!(modes[0] <= 1 && modes[1..].iter().all(|&n| {
+            n < 32 && (n & adaptive::PAIRED == 0 || n & adaptive::DRAW != 0)
+        }), "Unknown Demo predictor");
         let mut offsets = [0; COLUMNS];
         let mut rows = Vec::with_capacity(count);
         for &flags in &modes[1..] {
@@ -143,9 +145,14 @@ impl Cache {
             parents = ancestry::decode(parts[3], raw)?;
             parts[3] = &parents;
         }
+        let colours;
+        if row.flags & adaptive::COLOUR != 0 {
+            colours = adaptive::colours(parts[5])?;
+            parts[5] = &colours;
+        }
         let drawings;
         if row.flags & adaptive::DRAW != 0 {
-            drawings = motion::decode(parts[3], parts[4], parts[6], parts[7], parts[8], raw)?;
+            drawings = motion::decode(parts[3], parts[4], parts[6], parts[7], parts[8], raw, row.flags & adaptive::PAIRED != 0)?;
             parts[4] = &drawings[0];
             parts[7] = &drawings[1];
             parts[8] = &drawings[2];
@@ -218,9 +225,11 @@ impl Batch {
 // Start with an already verified, independently readable file. Replace runs
 // only if they get smaller, retaining physical sequence numbers, raw sizes,
 // CRCs and every non-scene packet (including embedded artwork) verbatim.
-pub(crate) fn optimise(file: &mut NamedTempFile, dir: &Path) -> Result<()> {
+pub(crate) fn optimise(
+    file: &mut NamedTempFile, dir: &Path, mut progress: impl FnMut(&str),
+) -> Result<()> {
     let mut c = Container::from_source(Box::new(file.reopen()?))?;
-    ensure!(c.clean, "Incomplete Demo before grouping");
+    ensure!(c.clean, "Incomplete recording before grouping");
     if !c.frames.windows(2).any(|p| p[0].codec == 5 || (p[0].codec == 4 && p[1].codec == 4)) { return Ok(()); }
     let mut dest = tempfile::Builder::new().prefix(".cct-group-").tempfile_in(dir)?;
     let mut sink = BufWriter::new(dest.as_file_mut());
@@ -229,7 +238,13 @@ pub(crate) fn optimise(file: &mut NamedTempFile, dir: &Path) -> Result<()> {
     c.source.read_exact(&mut header)?;
     sink.write_all(&header)?;
     let mut start = 0;
+    let mut last = None;
     while start < c.frames.len() {
+        let percent = start * 100 / c.frames.len();
+        if last != Some(percent) {
+            progress(&format!("Compressing recording columns · {percent}%"));
+            last = Some(percent);
+        }
         let mut batch = Batch::default();
         let count = if c.frames[start].codec == 5 {
             // Revisit one complete old group at a time. Never split an

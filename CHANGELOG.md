@@ -4,7 +4,7 @@
 
 ## 0.9.2 (unreleased)
 
-- The recorder compresses repeated drawing data, timing values and tick counters in Demos. **Save as Demo…** and **Save compressed copy…** can reduce the file further by sharing repeated data across blocks.
+- The recorder compresses repeated drawing data, timing values and tick counters in Demos. **Save as Demo…** and **Save compressed copy…** can shrink Demos further. Studio compares different ways to store repeated movements, timestamps and events across blocks and keeps the smaller result for each group.
 - Demos recorded, exported or recompressed in 0.9.2 require **Studio 0.9.2 or newer**. Compressed Logs still open in **Studio 0.9.0 or newer**.
 - **Save compressed copy…** keeps every recorded value and leaves the original in place. Older compressed recordings may shrink further.
 - 005 — Open recording shows the file list before reading end times or checking split sets. Studio reads the last few blocks when possible and cancels pending checks when you close the list or change folders.

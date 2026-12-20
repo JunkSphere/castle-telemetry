@@ -1,5 +1,5 @@
-//! Group complete entity lines by first-seen UID across at most eight
-//! length-prefixed fields blocks. UIDs are encoder hints only. Reconstruction
+//! Group recurring lines across at most eight length-prefixed fields
+//! blocks. The grouping keys are encoder hints only. Reconstruction
 //! uses the exact original gaps, line order, and verbatim non-entity bytes.
 use super::{COMPRESSED_BLOCK, delta::{get, put}};
 use anyhow::{Context, Result, ensure};
@@ -113,6 +113,24 @@ impl Values {
     }
 }
 
+// Adjacent updates to one actor, drawing page, or function tend to have
+// identical fields. Grouping unrelated lines merely costs extra bytes.
+fn lane_key(row: &[u8]) -> Option<(u8, u32)> {
+    let event = row.strip_prefix(b"{\"event\":\"")?;
+    let (kind, key): (u8, &[u8]) = match event.split(|&b| b == b'"').next()? {
+        b"entity" => (0, KEYS[6]),
+        b"visual_tree" => (1, KEYS[6]),
+        b"display_tree" => (2, b",\"first\":"),
+        b"screen_tree" => (3, b",\"first\":"),
+        b"camera_state" => return Some((4, 0)),
+        b"call_enter" => (5, b",\"name_id\":"),
+        _ => return None,
+    };
+    let pos = memchr::memmem::rfind(row, key)?;
+    let (number, _) = digits(&row[pos + key.len()..])?;
+    Some((kind, number))
+}
+
 pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
     if text.is_empty() || text.len() > LIMIT { return None; }
     let mut ids = HashMap::new();
@@ -130,10 +148,8 @@ pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
         while let Some(n) = line_size(body).ok()? {
             let at = text.len() - input.len() - body.len();
             let row = take(&mut body, n).ok()?;
-            if !row.starts_with(b"{\"event\":\"entity\",") { continue; }
-            let Some(pos) = memchr::memmem::rfind(row, KEYS[6]) else { continue };
-            let Some((uid, _)) = digits(&row[pos + KEYS[6].len()..]) else { continue };
-            let id = *ids.entry(uid).or_insert(lanes.len());
+            let Some(key) = lane_key(row) else { continue };
+            let id = *ids.entry(key).or_insert(lanes.len());
             if id == lanes.len() {
                 if lanes.len() == MAX_LANES { return None; }
                 lanes.push(Vec::new());
@@ -271,12 +287,15 @@ mod tests {
             "\x15-73.500},\"attrs\":[\x17\x0a\x19,\x18\x1a\x0a]}\n"
         ).as_bytes();
         let second = b"{\"event\":\"entity\",\"uid\":7,\"frame\":2,\"x\":{\x151e-07}}\n";
+        let visual = b"{\"event\":\"visual_tree\"\x05\x0a\x04\xa0\x06,\"uid\":7}\n";
         let mut body = b"fragment\n{\"event\":\"tree\"\x05\x0a\x04\xa0\x06}\n".to_vec();
         body.extend_from_slice(first);
         body.extend_from_slice(second);
+        body.extend_from_slice(visual);
         body.extend_from_slice(first);
         block(&mut input, &body);
         body.clear();
+        body.extend_from_slice(visual);
         body.extend_from_slice(second);
         body.extend_from_slice(first);
         body.extend_from_slice(b"{\"event\":\"entity\",\"uid\":7,\"frame\":5}\npartial");
@@ -314,7 +333,11 @@ mod tests {
             assert!(!part.is_empty());
             let at = packed.len() - src.len() - part.len();
             let mut bad = packed.clone();
-            bad[at] = match i { 0 => 127, 1 => 1, 2 => 0, _ => 10 };
+            if i == 0 {
+                bad[at..at + 2].copy_from_slice(&[128, 0]);
+            } else {
+                bad[at] = match i { 1 => 1, 2 => 0, _ => 10 };
+            }
             assert!(decode(&bad, data.len()).is_err());
         }
         let mut extra = packed;

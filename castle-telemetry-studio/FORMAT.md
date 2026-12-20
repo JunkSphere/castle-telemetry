@@ -204,8 +204,9 @@ The DLL buffers up to 1,048,576 bytes separately for each stream and compresses 
 | 3 | Counter columns followed by Zstandard | 8 MiB |
 | 4 | Counter and drawing columns followed by Zstandard | 8 MiB |
 | 5 | Grouped Demo columns | 8 MiB |
+| 6 | Adaptive grouped Demo columns | 8 MiB |
 
-Each nonterminal frame stores at least one byte (three for codec 5) and at most 1 MiB plus 65,536 bytes. Decoded payloads must be nonempty. For codec 0 the lengths must match.
+Each nonterminal frame stores at least one byte (three for codecs 5 and 6) and at most 1 MiB plus 65,536 bytes. Decoded payloads must be nonempty. For codec 0 the lengths must match.
 
 Reconstruct a logical stream by concatenating the decompressed payloads with its stream number, in physical frame order. Frames may split JSON lines, the RNG header, or RNG records. A parser must not assume record-aligned frames. Frames from the two streams may interleave between groups or independent frames. Physical interleaving is a buffering detail, not execution order.
 
@@ -262,6 +263,57 @@ When the field flag is set, read the original text length as unsigned LEB128, th
 - Copy other bytes unchanged. Require the original text length and full consumption of all seven columns.
 
 With the flag clear, use the text slice directly. Prefix each of the nine restored non-text columns with its unsigned LEB128 byte length and append the text. The result must fit the member's declared decoded length. Apply the codec 4 decoder after its Zstandard step and check the member's length and CRC.
+
+#### Codec 6 — adaptive Demo groups
+
+Studio compares the compressed sizes of alternative encodings for timestamps, parents, drawing changes, colours and repeated rows. It checks that each candidate restores the exact input bytes and counts the directory and fragment headers when comparing group sizes. A Demo can mix independent frames, codec 5 groups and codec 6 groups. The choice affects storage only. Every recorded row, timestamp and drawing in the input to compression survives in its original order.
+
+**Directory and limits.** Use the codec 5 group framing and eleven sections. All members of one group must have the same codec. The codec 6 directory adds a one-byte text mode (0 or 1) followed by one flag byte per member **before** the ten integers per member. Its decoded limit is 2,560 bytes plus this prefix. Reject flag bits outside `0x1f` and reject `0x08` without `0x04`. All other combinations are valid.
+
+| Member bit | Set | Clear |
+| --- | --- | --- |
+| `0x01` | Recent timestamps and steps from the peak | Codec 5 paired `qpc` deltas |
+| `0x02` | Parent depths and escapes | Codec 4 parent deltas |
+| `0x04` | Drawing changes grouped by literal | Codec 4 literals, masks and patches |
+| `0x08` | Paired matrix words in literals and patches | Independent matrix words |
+| `0x10` | Colour indices followed by their values | Interleaved codec 4 colours |
+
+The first nine lengths describe stored slices after section decompression. The last integer still gives twice the member text length plus the codec 5 field flag, measured **before** text chunking. Use these lengths for the 8 MiB member and 192 MiB group bounds. Restore parents before drawing changes. All member predictors reset at each member. For all nested columns below, read a shortest-form unsigned LEB128 byte count and then exactly that many bytes. Reject unused bytes, incomplete values and expansions beyond the declared bounds.
+
+**Timestamps (`0x01`).** Read the tags, low bytes, high parts and backward distances from four consecutive columns in the `qpc` slice. Start with a cache of 16 zero timestamps and a peak of zero. Each tag byte yields one timestamp.
+
+- Tags 0–15 select the corresponding zero-based cache entry. Require the first matching entry.
+- Tag 16 consumes one low byte. Start with its low seven bits. If the high bit is set, add a positive unsigned LEB128 high part shifted left seven bits. Add this distance to the peak.
+- Tag 17 subtracts a positive unsigned LEB128 backward distance from the peak.
+- Reject other tags, new timestamps already in the cache and results outside unsigned 64-bit range.
+
+Encode the difference from the old cache front modulo 2^64 as a codec 3 ZigZag delta. This directly restores the codec 3 column. Move the selected or new timestamp to the front, evicting the last entry on a miss. Update the peak to the largest timestamp seen.
+
+**Parents (`0x02`).** Start with an empty ancestor stack, node index zero and previous parent zero. Increment the index for every byte token. Token 0 sets the parent to zero, resets the index to one and replaces the stack with `[1]`. Tokens 1–254 select the parent at that one-based stack depth. Require the entry to exist, truncate the stack to that depth and push the current index if the depth is below 254 and the index fits in 16 bits. Token 255 consumes an explicit nonzero little-endian 16-bit parent and leaves the stack unchanged. Emit each parent minus the previous parent modulo 2^16, even at a new root. The restored column must be larger than its encoded slice.
+
+**Drawing changes (`0x04`).** Count nodes from the restored parents. Follow codec 4 references in drawing order. Each literal gets the next ordinal starting at zero, and each reference inherits the ordinal of its source. Read the first 38 bytes per literal as in codec 4. If bit 0 of byte 12 of that 38-byte slice is set, read a ZigZag 32-bit unsigned LEB128 delta from the trailing cookie stream and add it modulo 2^32 to the previous clip cookie, initially zero. Otherwise emit a zero cookie and leave the previous clip cookie unchanged. Append all reconstructed cookies as little-endian words after the 38-byte slices.
+
+Stably sort the references by the owning literal's symbol (first two bytes, little-endian), cookie and ordinal, all ascending. In that order, read one unsigned LEB128 mask below 512 per reference and one ZigZag 32-bit unsigned LEB128 patch per set bit, lowest bit first. Return the masks and their patches to drawing order. Write patches as little-endian 32-bit words for the codec 4 decoder.
+
+**Paired matrix words (`0x08` with `0x04`).** Work on little-endian 32-bit words with addition modulo 2^32. In each 38-byte literal slice, add the word at byte offset 14 to the word at 18, and the word at 22 to the word at 26. For each reference, first decode the ZigZag patch values. If both mask bits 3 and 4 are set, add patch 3 to patch 4. If both bits 5 and 6 are set, add patch 5 to patch 6. Bit numbers start at zero. A lone patch in either pair is unchanged.
+
+**Split colours (`0x10`).** The slice contains one byte per index followed by all associated 16-byte values in order. There is no count prefix. Scan indices from the beginning, adding 1 to a running byte count for a set high bit or 17 for a clear high bit. Stop when the count reaches the slice length and reject an overshoot. The next byte begins the values. Emit each index followed by its next 16-byte value only when the high bit is clear. An empty slice stays empty.
+
+**Text mode.** Mode 0 uses the codec 5 text column. In mode 1 the final section decompresses to at most the sum of the member text lengths. Read one item per eight members and one more for any remainder. Each item starts with an unsigned LEB128 integer equal to twice its payload byte count plus a row encoding bit. A plain item is the concatenation of the members' length-prefixed text slices. For an encoded item restore that same sequence as follows.
+
+1. Read the plain byte count as unsigned LEB128. It must exceed the encoded payload size and fit within the sum of the corresponding text lengths plus four bytes per member. Read four columns for gaps, row order, lane lengths and remaining bytes, then eleven numeric columns. The rest of the payload contains marked lines. Each lane groups related rows, such as updates to one actor, drawing page or function. The decoder uses the recorded lane lengths and order, so it never needs to infer the grouping from the JSON.
+2. Lane lengths are unsigned LEB128 byte counts. Require 1–65,536 nonempty lanes whose combined length plus the remaining bytes fits the plain byte count. Expand the marked lines to the combined lane length using the numeric columns below and split at those lengths. When scanning markers or newlines, skip the unsigned LEB128 operand after markers 4 and 5 and both operands after 23 and 24. Preserve those bytes verbatim.
+3. For each unsigned LEB128 row command, read an unsigned LEB128 gap count and copy that many remaining bytes. The command shifted right one bit selects a zero-based lane. A clear low bit consumes the next line in that lane, including its newline. A set low bit repeats the last line emitted from that lane, which must exist. Append the unused tail of the remaining bytes after the final command. Require all lanes and gap counts to be exhausted.
+4. Check the plain byte count and each member length against the directory. Apply each member's codec 5 field flag, rebuild the codec 4 columns and validate the fully decoded length and CRC for each member.
+
+The numeric columns follow marker order in this table. Restore each named key with its leading comma, double quotes and colon. Marker 30 restores just byte 21 before its number.
+
+| Markers | Keys in order | Values |
+| --- | --- | --- |
+| 6, 7, 8, 11, 12, 25, 26, 27 | `frame`, `inner_frame`, `body_frame`, `child_frame`, `display_depth`, `slot`, `uid`, `allocation_cookie` | Unsigned LEB128 values fitting in 32 bits, rendered as unpadded decimal |
+| 28, 29, 30 | `body_offset_x`, `body_offset_y`, byte 21 | One format byte followed by a little-endian unsigned 32-bit magnitude |
+
+For markers 28–30 the low seven bits of the format byte give the number of fractional digits (0–9). Insert a decimal point only for nonzero precision and pad with zeroes as needed. Bit 7 adds a leading minus sign even for zero. Preserve all other text bytes.
 
 ### Logical stream 1: gameplay
 

@@ -54,9 +54,15 @@ fn chains(count: usize, mut refs: &[u8]) -> Result<(Vec<usize>, Vec<usize>)> {
     Ok((lengths, changes))
 }
 
+// Matrix elements a,d and b,c often move together. Treat the exact
+// bit patterns as unsigned integers, including signed zeros and NaNs.
+fn pair(second: u32, first: u32, inverse: bool) -> u32 {
+    if inverse { second.wrapping_add(first) } else { second.wrapping_sub(first) }
+}
+
 fn transform(
     parents: &[u8], literal: &[u8], refs: &[u8], mut masks: &[u8], mut patches: &[u8],
-    inverse: bool, limit: usize,
+    inverse: bool, limit: usize, paired: bool,
 ) -> Result<[Vec<u8>; 3]> {
     // A node consumes at least 88 hex characters in the final recording.
     // Bound allocations before reading any attacker-controlled counts.
@@ -73,6 +79,15 @@ fn transform(
     let mut previous = 0u32;
     let mut keys = Vec::with_capacity(offsets.len());
     for (id, row) in middle.as_chunks::<MIDDLE>().0.iter().enumerate() {
+        if paired {
+            for at in [14, 22] {
+                let mut matrix = &row[at..];
+                let first = word(&mut matrix)?;
+                let second = pair(word(&mut matrix)?, first, inverse);
+                let start = id * MIDDLE + at + 4;
+                literals[start..start + 4].copy_from_slice(&second.to_le_bytes());
+            }
+        }
         let clip = row[12] & 1 != 0;
         let cookie = if inverse {
             let value = if clip { previous.wrapping_add(read_delta(&mut cookies)?) } else { 0 };
@@ -118,8 +133,19 @@ fn transform(
         size += 1 + usize::from(mask >= 128) + 4 * mask.count_ones() as usize;
         ensure!(size <= limit, "Oversized motion data");
         entries[dst] = (mask, words.len());
-        for _ in 0..mask.count_ones() {
-            words.push(if inverse { read_delta(&mut patches)? } else { word(&mut patches)? });
+        let mut remaining = mask;
+        let mut previous = 0;
+        while remaining != 0 {
+            let bit = remaining.trailing_zeros();
+            remaining &= remaining - 1;
+            let mut value = if inverse { read_delta(&mut patches)? } else { word(&mut patches)? };
+            // An absent first element means its delta was zero. Never
+            // borrow a delta from a different pair or a previous mask.
+            if paired && matches!(bit, 4 | 6) && mask & (1 << (bit - 1)) != 0 {
+                value = pair(value, previous, inverse);
+            }
+            words.push(value);
+            previous = value;
         }
     }
     ensure!(masks.is_empty() && patches.is_empty(), "Trailing motion data");
@@ -141,13 +167,13 @@ fn transform(
 pub(super) fn encode(
     parents: &[u8], literal: &[u8], refs: &[u8], masks: &[u8], patches: &[u8],
 ) -> Option<[Vec<u8>; 3]> {
-    transform(parents, literal, refs, masks, patches, false, COMPRESSED_BLOCK).ok()
+    transform(parents, literal, refs, masks, patches, false, COMPRESSED_BLOCK, true).ok()
 }
 
 pub(super) fn decode(
-    parents: &[u8], literal: &[u8], refs: &[u8], masks: &[u8], patches: &[u8], limit: usize,
+    parents: &[u8], literal: &[u8], refs: &[u8], masks: &[u8], patches: &[u8], limit: usize, paired: bool,
 ) -> Result<[Vec<u8>; 3]> {
-    transform(parents, literal, refs, masks, patches, true, limit.min(COMPRESSED_BLOCK))
+    transform(parents, literal, refs, masks, patches, true, limit.min(COMPRESSED_BLOCK), paired)
 }
 
 #[cfg(test)]
@@ -174,10 +200,35 @@ mod tests {
         assert_eq!(bits, [0, 2, 4, 129, 2, 1]);
         assert_eq!(data, [3, 34, 0, 1, 255, 255, 255, 255, 15]);
         let n = literals.len() + masks.len() + patches.len();
-        assert_eq!(decode(&parents, &lit, &refs, &bits, &data, n)?,
+        assert_eq!(decode(&parents, &lit, &refs, &bits, &data, n, true)?,
             [literals, masks.to_vec(), patches]);
-        assert!(decode(&parents, &lit, &refs, &bits, &data, n - 1).is_err());
-        assert!(decode(&parents, &lit, &refs, &bits, &data[..8], n).is_err());
+        assert!(decode(&parents, &lit, &refs, &bits, &data, n - 1, true).is_err());
+        assert!(decode(&parents, &lit, &refs, &bits, &data[..8], n, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn paired_matrices_wrap_and_unpaired_members_still_read() -> Result<()> {
+        let mut literal = vec![0; LITERAL];
+        literal[14..18].copy_from_slice(&2u32.to_le_bytes());
+        literal[18..22].copy_from_slice(&1u32.to_le_bytes());
+        literal[22..26].copy_from_slice(&u32::MAX.to_le_bytes());
+        literal[26..30].copy_from_slice(&5u32.to_le_bytes());
+        let parents = [0; 6];
+        let refs = [1, 2, 0];
+        let masks = [0x78, 0x50]; // both complete pairs, then only d and c
+        let patches: Vec<_> = [-1i32, 3, 7, 1, 5, 17]
+            .into_iter().flat_map(i32::to_le_bytes).collect();
+        let [lit, bits, data] = encode(&parents, &literal, &refs, &masks, &patches).unwrap();
+        assert_eq!(&lit[18..22], &u32::MAX.to_le_bytes());
+        assert_eq!(&lit[26..30], &6u32.to_le_bytes());
+        assert_eq!(bits, masks);
+        assert_eq!(data, [1, 8, 14, 11, 10, 34]);
+        let paired = decode(&parents, &lit, &refs, &bits, &data, 100, true)?;
+        let old = decode(&parents, &literal[..MIDDLE], &refs, &bits,
+            &[1, 6, 14, 2, 10, 34], 100, false)?;
+        assert_eq!(paired, old);
+        assert_eq!(paired, [literal, masks.to_vec(), patches]);
         Ok(())
     }
 
@@ -187,17 +238,17 @@ mod tests {
         let mut literal = vec![0; LITERAL];
         let [lit, bits, data] = encode(&parents, &literal, &[], &[], &[]).unwrap();
         assert_eq!(lit.len(), MIDDLE);
-        assert_eq!(decode(&parents, &lit, &[], &bits, &data, LITERAL)?[0], literal);
+        assert_eq!(decode(&parents, &lit, &[], &bits, &data, LITERAL, true)?[0], literal);
         literal[MIDDLE] = 1;
         assert!(encode(&parents, &literal, &[], &[], &[]).is_none());
         for bad in [&[0][..], &[2], &[1, 1], &[3], &[129, 0]] {
-            assert!(decode(&parents, &lit, bad, &[], &[], 100).is_err());
+            assert!(decode(&parents, &lit, bad, &[], &[], 100, true).is_err());
         }
-        assert!(decode(&parents, &lit, &[], &[0], &[], 100).is_err());
-        assert!(decode(&parents, &lit, &[], &[], &[0], 100).is_err());
-        assert!(decode(&parents, &literal, &[], &[], &[], 100).is_err());
-        assert!(decode(&[0; 4], &lit, &[1, 2], &[128, 4], &[], 100).is_err());
-        assert!(decode(&[0; 4], &lit, &[1, 2], &[1], &[255, 255, 255, 255, 16], 100).is_err());
+        assert!(decode(&parents, &lit, &[], &[0], &[], 100, true).is_err());
+        assert!(decode(&parents, &lit, &[], &[], &[0], 100, true).is_err());
+        assert!(decode(&parents, &literal, &[], &[], &[], 100, true).is_err());
+        assert!(decode(&[0; 4], &lit, &[1, 2], &[128, 4], &[], 100, true).is_err());
+        assert!(decode(&[0; 4], &lit, &[1, 2], &[1], &[255, 255, 255, 255, 16], 100, true).is_err());
         Ok(())
     }
 }

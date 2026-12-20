@@ -12,7 +12,7 @@ To record, select the folder containing `castle.exe`. Setup creates `plugins` fo
 
 Choose **Log** (`.cctlog`) for deeper analysis. Logs take more space and keep random number draws and changes within each tick. You can export a smaller Demo from a Log, but you cannot convert a Demo back into a Log.
 
-**Sharing recordings** — Demos recorded, exported or recompressed in 0.9.2 require **Studio 0.9.2 or newer**. Compressed Logs require **Studio 0.9.0 or newer**. Use **Export → Save compressed copy…** to keep every recorded value in a separate file.
+**Sharing recordings** — Demos recorded, exported or recompressed in 0.9.2 require **Studio 0.9.2 or newer**. Compressed Logs require **Studio 0.9.0 or newer**. Use **Export → Save compressed copy…** to keep every recorded value in a separate file. Studio can now compress different parts of a Demo in different ways while preserving the order and timing of every event.
 
 Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
