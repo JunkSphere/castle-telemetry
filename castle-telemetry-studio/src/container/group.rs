@@ -1,7 +1,8 @@
-//! Codec 5 stores like columns of neighbouring codec 4 blocks together.
+//! Codecs 5 and 6 store like columns of neighbouring codec 4 blocks together.
 //! Prediction and CRC still restart at every member. A seek decompresses
 //! at most one group of columns, then expands just the requested block.
-use super::{COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, delta::{get, put}, fields};
+mod adaptive;
+use super::{ancestry, motion, timing, COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, delta::{get, put}, fields};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::{BufWriter, Read, Seek, SeekFrom, Write},
@@ -37,7 +38,9 @@ fn clock(mut src: &[u8], inverse: bool) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+#[derive(Clone, Default)]
 struct Row {
+    flags: u8,
     parts: [Range<usize>; COLUMNS],
     fields: bool,
 }
@@ -46,6 +49,7 @@ pub(super) struct Cache {
     first: usize,
     rows: Vec<Row>,
     columns: Vec<Vec<u8>>,
+    chunks: Option<adaptive::Chunks>,
 }
 
 fn section(src: &mut &[u8], limit: usize) -> Result<Vec<u8>> {
@@ -70,11 +74,12 @@ impl Cache {
         let first = id.checked_sub(at).context("Missing Demo group start")?;
         ensure!((2..=MEMBERS).contains(&count) && at < count && count <= c.frames.len() - first,
             "Invalid or incomplete Demo group");
+        let codec = c.frames[id].codec;
         let frames = &c.frames[first..first+count];
         let mut data = Vec::with_capacity(frames.iter().map(|f| f.stored).sum());
         for (i, f) in frames.iter().enumerate() {
             c.load.check()?;
-            ensure!(f.codec == 5 && f.stored >= 3, "Inconsistent Demo group");
+            ensure!(f.codec == codec && f.stored >= 3, "Inconsistent Demo group");
             c.source.seek(SeekFrom::Start(f.offset))?;
             c.source.read_exact(&mut tag)?;
             ensure!(tag == [i as u8, count as u8], "Out-of-order Demo group");
@@ -82,17 +87,20 @@ impl Cache {
             data.resize(start + f.stored - 2, 0);
             c.source.read_exact(&mut data[start..])?;
         }
-        Self::parse(&data, first, count, &c.load)
+        Self::parse(&data, first, count, &c.load, codec)
     }
 
-    fn parse(mut src: &[u8], first: usize, count: usize, load: &super::LoadControl) -> Result<Self> {
-        let directory = section(&mut src, DIRECTORY)?;
+    fn parse(mut src: &[u8], first: usize, count: usize, load: &super::LoadControl, codec: u32) -> Result<Self> {
+        let directory = section(&mut src, DIRECTORY + if codec == 6 { count + 1 } else { 0 })?;
         let mut dir = directory.as_slice();
+        let plain = [0u8; MEMBERS + 1];
+        let modes = if codec == 6 { take(&mut dir, count + 1)? } else { &plain[..count+1] };
+        ensure!(modes[0] <= 1 && modes[1..].iter().all(|n| *n < 8), "Unknown Demo predictor");
         let mut offsets = [0; COLUMNS];
         let mut rows = Vec::with_capacity(count);
-        for _ in 0..count {
+        for &flags in &modes[1..] {
             let mut size = 0;
-            let mut row = Row { parts: Default::default(), fields: false };
+            let mut row = Row { flags, ..Default::default() };
             for (i, offset) in offsets.iter_mut().enumerate() {
                 let mut n = usize::try_from(get(&mut dir)?)?;
                 if i == COLUMNS - 1 {
@@ -108,28 +116,49 @@ impl Cache {
         }
         ensure!(dir.is_empty() && offsets.iter().sum::<usize>() <= LIMIT, "Invalid Demo directory");
         let mut columns = Vec::with_capacity(COLUMNS);
-        for n in offsets {
+        for (i, n) in offsets.into_iter().enumerate() {
             load.check()?;
             let bytes = section(&mut src, n)?;
-            ensure!(bytes.len() == n, "Wrong Demo column length");
+            ensure!((i == 9 && modes[0] == 1) || bytes.len() == n, "Wrong Demo column length");
             columns.push(bytes);
         }
         ensure!(src.is_empty(), "Trailing Demo group data");
-        Ok(Self { first, rows, columns })
+        let chunks = if modes[0] == 1 {
+            Some(adaptive::Chunks::read(&columns[9], count)?)
+        } else { None };
+        Ok(Self { first, rows, columns, chunks })
     }
 
-    fn restore(&self, id: usize, raw: usize) -> Result<Vec<u8>> {
-        let row = &self.rows[id - self.first];
-        let part = |i: usize| &self.columns[i][row.parts[i].clone()];
-        let qpc = clock(part(0), true)?;
+    fn restore(&mut self, id: usize, raw: usize) -> Result<Vec<u8>> {
+        let index = id - self.first;
+        let row = &self.rows[index];
+        let mut parts: [&[u8]; COLUMNS] =
+            std::array::from_fn(|i| if i == 9 { &[][..] } else { &self.columns[i][row.parts[i].clone()] });
+        let qpc = if row.flags & adaptive::CLOCK != 0 {
+            timing::decode(parts[0], &[], raw)?
+        } else { clock(parts[0], true)? };
+        parts[0] = &qpc;
+        let parents;
+        if row.flags & adaptive::PARENT != 0 {
+            parents = ancestry::decode(parts[3], raw)?;
+            parts[3] = &parents;
+        }
+        let drawings;
+        if row.flags & adaptive::DRAW != 0 {
+            drawings = motion::decode(parts[3], parts[4], parts[6], parts[7], parts[8], raw)?;
+            parts[4] = &drawings[0];
+            parts[7] = &drawings[1];
+            parts[8] = &drawings[2];
+        }
         let mut out = Vec::new();
-        for i in 0..COLUMNS-1 {
-            let src = if i == 0 { qpc.as_slice() } else { part(i) };
+        for src in &parts[..COLUMNS-1] {
             put(&mut out, src.len() as u64);
             ensure!(out.len() + src.len() <= raw, "Oversized Demo scene");
             out.extend_from_slice(src);
         }
-        let text = part(COLUMNS-1);
+        let text = if let Some(chunks) = &mut self.chunks {
+            chunks.member(&self.columns[9], &self.rows, index)?
+        } else { &self.columns[9][row.parts[9].clone()] };
         if row.fields {
             out.extend_from_slice(&fields::decode(text, raw - out.len())?);
         } else {
@@ -146,15 +175,15 @@ pub(super) fn packet(c: &mut Container, id: usize) -> Result<Packet> {
         c.group = Some(Cache::read(c, id)?);
     }
     let frame = c.frames[id].clone();
-    let packed = c.group.as_ref().context("Missing Demo group")?.restore(id, frame.raw)?;
+    let packed = c.group.as_mut().context("Missing Demo group")?.restore(id, frame.raw)?;
     Ok(Packet { frame, packed })
 }
 
 #[derive(Default)]
 struct Batch {
-    columns: [Vec<u8>; COLUMNS + 1],
+    columns: [Vec<u8>; COLUMNS],
+    rows: Vec<Row>,
     size: usize,
-    count: usize,
 }
 
 impl Batch {
@@ -174,38 +203,15 @@ impl Batch {
         parts[COLUMNS-1] = coded.as_deref().unwrap_or(bytes);
         let extra = parts.iter().map(|p| p.len()).sum::<usize>();
         if extra > COMPRESSED_BLOCK || self.size + extra > LIMIT { return Ok(false); }
+        let mut row = Row { fields: coded.is_some(), ..Default::default() };
         for (i, part) in parts.into_iter().enumerate() {
-            let length = if i == COLUMNS-1 {
-                (part.len() << 1) | usize::from(coded.is_some())
-            } else { part.len() };
-            put(&mut self.columns[0], length as u64);
-            self.columns[i+1].extend_from_slice(part);
+            let begin = self.columns[i].len();
+            self.columns[i].extend_from_slice(part);
+            row.parts[i] = begin..self.columns[i].len();
         }
-        self.count += 1;
+        self.rows.push(row);
         self.size += extra;
         Ok(true)
-    }
-
-    fn pack(self, budget: usize) -> Result<Option<Vec<u8>>> {
-        use zstd::zstd_safe::CParameter;
-        let mut data = Vec::new();
-        for (i, column) in self.columns.into_iter().enumerate() {
-            let mut encoder = zstd::bulk::Compressor::new(9)?;
-            for setting in [
-                CParameter::WindowLog(27), CParameter::HashLog(19),
-                CParameter::ChainLog(20), CParameter::SearchLog(6),
-                CParameter::MinMatch(if matches!(i, 1 | 9) { 4 } else { 6 }),
-            ] {
-                encoder.set_parameter(setting)?;
-            }
-            let packed = encoder.compress(&column)?;
-            if data.len() + 4 + packed.len() + 2 * self.count >= budget { return Ok(None); }
-            let start = data.len();
-            data.extend_from_slice(&(packed.len() as u32).to_le_bytes());
-            data.extend_from_slice(&packed);
-            ensure!(section(&mut &data[start..], column.len())? == column, "Demo section round trip failed");
-        }
-        Ok((data.len() >= self.count).then_some(data))
     }
 }
 
@@ -215,7 +221,7 @@ impl Batch {
 pub(crate) fn optimise(file: &mut NamedTempFile, dir: &Path) -> Result<()> {
     let mut c = Container::from_source(Box::new(file.reopen()?))?;
     ensure!(c.clean, "Incomplete Demo before grouping");
-    if !c.frames.windows(2).any(|p| p[0].codec == 4 && p[1].codec == 4) { return Ok(()); }
+    if !c.frames.windows(2).any(|p| p[0].codec == 5 || (p[0].codec == 4 && p[1].codec == 4)) { return Ok(()); }
     let mut dest = tempfile::Builder::new().prefix(".cct-group-").tempfile_in(dir)?;
     let mut sink = BufWriter::new(dest.as_file_mut());
     c.source.rewind()?;
@@ -225,25 +231,36 @@ pub(crate) fn optimise(file: &mut NamedTempFile, dir: &Path) -> Result<()> {
     let mut start = 0;
     while start < c.frames.len() {
         let mut batch = Batch::default();
-        while batch.count < MEMBERS && start + batch.count < c.frames.len() {
-            let id = start + batch.count;
-            if c.frames[id].codec != 4 { break; }
-            let p = c.packet(id)?;
-            let bytes = zstd::bulk::decompress(&p.packed, p.frame.raw)?;
-            if !batch.add(&bytes)? { break; }
-        }
-        let count = batch.count.max(1);
+        let count = if c.frames[start].codec == 5 {
+            // Revisit one complete old group at a time. Never split an
+            // existing set of shared columns if the new candidate loses.
+            let mut old = Cache::read(&mut c, start)?;
+            ensure!(old.first == start, "Invalid group start");
+            for i in 0..old.rows.len() {
+                if !batch.add(&old.restore(start+i, c.frames[start+i].raw)?)? { break; }
+            }
+            old.rows.len()
+        } else {
+            while batch.rows.len() < MEMBERS && start + batch.rows.len() < c.frames.len() {
+                let id = start + batch.rows.len();
+                if c.frames[id].codec != 4 { break; }
+                let p = c.packet(id)?;
+                let bytes = zstd::bulk::decompress(&p.packed, p.frame.raw)?;
+                if !batch.add(&bytes)? { break; }
+            }
+            batch.rows.len().max(1)
+        };
         let frames = &c.frames[start..start+count];
         let budget = frames.iter().map(|f| f.stored).sum::<usize>();
-        let data = if count >= 2 { batch.pack(budget)? } else { None };
+        let data = if count >= 2 && count == batch.rows.len() { batch.pack(budget)? } else { None };
         c.source.seek(SeekFrom::Start(frames[0].offset - 32))?;
-        if let Some(payload) = data {
+        if let Some((codec, payload)) = data {
             for (i, f) in frames.iter().enumerate() {
                 let piece = &payload[payload.len()*i/count..payload.len()*(i+1)/count];
                 let mut h = [0u8; 32];
                 c.source.seek(SeekFrom::Start(f.offset - 32))?;
                 c.source.read_exact(&mut h)?;
-                h[4..8].copy_from_slice(&5u32.to_le_bytes());
+                h[4..8].copy_from_slice(&codec.to_le_bytes());
                 h[12..16].copy_from_slice(&((piece.len() + 2) as u32).to_le_bytes());
                 sink.write_all(&h)?;
                 sink.write_all(&[i as u8, count as u8])?;
@@ -290,10 +307,10 @@ mod tests {
         let mut batch = Batch::default();
         let input = [0u8; 9];
         for _ in 0..2 { assert!(batch.add(&input)?); }
-        let mut data = batch.pack(1024)?.unwrap();
+        let (codec, mut data) = batch.pack(1024)?.unwrap();
         let load = super::super::LoadControl::default();
-        let parse = |data: &[u8]| Cache::parse(data, 0, 2, &load);
-        let cache = parse(&data)?;
+        let parse = |data: &[u8]| Cache::parse(data, 0, 2, &load, codec);
+        let mut cache = parse(&data)?;
         assert_eq!(cache.restore(1, 9)?, input);
         assert!(cache.restore(0, 8).is_err());
         for n in 0..data.len() { assert!(parse(&data[..n]).is_err()); }
