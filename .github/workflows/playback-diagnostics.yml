@@ -1,0 +1,32 @@
+name: Playback comparison baseline
+on:
+  push:
+    branches: [testing/0.9.0-replay-baseline]
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build headless playback audit with Studio
+        working-directory: castle-telemetry-studio
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --bin castle-telemetry-studio
+          strip target/debug/castle-telemetry-studio
+          target/debug/castle-telemetry-studio audit-render --help
+          sha256sum target/debug/castle-telemetry-studio
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audit-viewer
+          path: castle-telemetry-studio/target/debug/castle-telemetry-studio
+          retention-days: 1
+          if-no-files-found: error
