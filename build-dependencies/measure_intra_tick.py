@@ -673,17 +673,71 @@ def entity_markers(data, pattern, start=0, predicted=False):
             yield match.start(), tag
 
 
-def entity_values(source, size, predicted=False):
+def decode_writes(data, limit):
+    """Restore the exact write tuples and the bytes between them."""
+    source = data if isinstance(data, Column) else Column(data)
+    packed = len(source)
+    size = source.number()
+    if not packed < size <= min(limit, 8 * (ARCHIVE_LIMIT + 4)):
+        raise ValueError("Invalid attribute write size.")
+    columns = [source.column() for _ in range(9)]
+    gaps, order, qpc, actor, dictionary, indices, types, old, new = columns
+    names = []
+    while dictionary:
+        n = dictionary.number()
+        if not 1 <= n <= 128 or len(names) >= 4096:
+            raise ValueError("Invalid attribute name size.")
+        names.append(bytes(dictionary.read(n)))
+    if not names or not gaps:
+        raise ValueError("Missing attribute writes.")
+
+    def counter(previous, column):
+        code = column.number()
+        return (previous + ((code >> 1) ^ -(code & 1))) & U64
+
+    values = [0] * 4096
+    used = ordinal = stamp = uid = 0
+    result = bytearray()
+    while gaps:
+        gap = source.read(gaps.number())
+        ordinal = counter(ordinal, order)
+        stamp = counter(stamp, qpc)
+        uid = counter(uid, actor)
+        index = indices.number()
+        if index > used or index >= len(names):
+            raise ValueError("Invalid attribute name index.")
+        if index == used:
+            used += 1
+        kind_before, kind_after = types.u32(), types.u32()
+        slot = (uid * 0x9e3779b1 + index) & 4095
+        before = (values[slot] + old.delta32()) & 0xffffffff
+        after = (before + new.delta32()) & 0xffffffff
+        values[slot] = after
+        item = b'[%d,%d,%d,"%s",[%d,%d],[%d,%d]]' % (
+            ordinal, stamp, uid, names[index], kind_before, before, kind_after, after)
+        if len(result) + len(gap) + len(item) > size:
+            raise ValueError("Oversized attribute writes.")
+        result.extend(gap)
+        result.extend(item)
+    if len(result) + len(source) != size or used != len(names) or any(columns):
+        raise ValueError("Wrong attribute write length or unused data.")
+    result.extend(source.read(len(source)))
+    return Column(result)
+
+
+def entity_values(source, size, predicted=False, writes=False):
     tags = (6, 7, 8, 11, 12, 25, 26, 27, 28, 29, 30)
     keys = (b',"frame":', b',"inner_frame":', b',"body_frame":', b',"child_frame":',
             b',"display_depth":', b',"slot":', b',"uid":', b',"allocation_cookie":',
             b',"body_offset_x":', b',"body_offset_y":', b'\x15')
-    columns = [source.column() for _ in range(16 if predicted else len(tags))]
+    count = 18 if writes else 16 if predicted else len(tags)
+    columns = [source.column() for _ in range(count)]
     codes = source.read(len(source))
-    markers = re.compile(rb"[\x04-\x08\x0a-\x0c\x17-\x1e]")
+    markers = re.compile(rb"[\x04-\x08\x0a-\x0c\x17-\x1f]" if writes
+                         else rb"[\x04-\x08\x0a-\x0c\x17-\x1e]")
     integers = [0] * 8
-    decimals = [[0] * 256 for _ in range(3)]
-    positions = [0] * 3
+    decimals = [[0] * 256 for _ in range(4)]
+    positions = [0] * 4
     attributes = [0] * 512
 
     def restore(history, slot, column):
@@ -694,7 +748,7 @@ def entity_values(source, size, predicted=False):
     start = 0
     for pos, tag in entity_markers(codes, markers, predicted=predicted):
         if tag == 10:
-            positions = [0] * 3
+            positions = [0] * 4
             continue
         if tag in (23, 24):
             key = columns[14].u32()
@@ -710,7 +764,7 @@ def entity_values(source, size, predicted=False):
         else:
             # Keep signed zero and every trailing fractional digit.
             kind = tag - 28
-            index = 8 + kind * (2 if predicted else 1)
+            index = 16 if tag == 31 else 8 + kind * (2 if predicted else 1)
             flags = columns[index].byte()
             scale = flags & 127
             if scale > 9:
@@ -725,7 +779,11 @@ def entity_values(source, size, predicted=False):
                 value = value[:-scale] + b"." + value[-scale:]
             if flags & 128:
                 value = b"-" + value
-            replacement = keys[8 + kind] + value
+            if tag == 31:
+                bits = property_bits(value, True)
+                replacement = b'"status":"ok","type":16,"raw_bits":"0x%08x","value":%s' % (bits, value)
+            else:
+                replacement = keys[8 + kind] + value
         if len(result) + pos - start + len(replacement) > size:
             raise ValueError("Expanded entity values exceed declared size.")
         result.extend(codes[start:pos])
@@ -744,9 +802,14 @@ def restore_entities(data, limit):
     predicted = size == 0
     if predicted:
         size = source.number()
+    writes = size == 0
+    if writes:
+        size = source.number()
     if not len(data) < size <= min(limit, 8 * (ARCHIVE_LIMIT + 4)):
         raise ValueError("Invalid entity block size.")
     gaps, order, lengths, rest = (source.column() for _ in range(4))
+    if writes:
+        rest = decode_writes(rest, size)
     sizes = []
     total = 0
     while lengths:
@@ -757,7 +820,7 @@ def restore_entities(data, limit):
         sizes.append(n)
     if not sizes:
         raise ValueError("No entity lanes.")
-    rows = entity_values(source, total, predicted)
+    rows = entity_values(source, total, predicted, writes)
     lanes = [Column(rows.read(n)) for n in sizes]
     previous = [None] * len(lanes)
     lines = re.compile(rb"[\x04\x05\x17\x18\n]")
@@ -969,6 +1032,69 @@ def group_frames(source, codec, seq, first, raw, crc, group_codec):
         yield 1, data, stored
 
 
+def decode_rng_columns(data, raw):
+    """Decode one self-contained codec 7 frame including all residuals."""
+    if len(data) != raw or not 128 <= raw <= LIMIT:
+        raise ValueError("Invalid RNG column frame size.")
+    count, prefix = divmod(raw, 128)
+    kinds = struct.unpack_from(f"<{count}I", data, prefix)
+    if any(not 1 <= k <= 9 for k in kinds):
+        raise ValueError("Unknown RNG column kind.")
+    lanes = {}
+    position = prefix + 4 * count
+    for k in sorted(set(kinds)):
+        n = kinds.count(k)
+        cols = []
+        for j in range(32):
+            if j == 8:
+                cols.append((k,) * n)
+            else:
+                cols.append(struct.unpack_from(f"<{n}I", data, position))
+                position += 4 * n
+        lanes[k] = zip(*cols)
+
+    mask = 0xffffffff
+    previous = [[0] * 32 for _ in range(10)]
+    words, index, draw = [0] * 624, 0, 0
+    output = bytearray(data[:prefix])
+    for k in kinds:
+        delta = next(lanes[k])
+        base = previous[k].copy()
+        base[:4] = previous[0][:4]
+        base[8] = 0
+        row = [(d + b) & mask for d, b in zip(delta, base)]
+        start = row[12]
+        if k == 1:
+            index = start if start <= 625 else 0
+        elif k == 2 and start < 624:
+            for j in range(min(19, 624 - start)):
+                value = (delta[13+j] + words[start+j]) & mask
+                row[13+j] = words[start+j] = value
+        elif k == 4 or (k == 3 and index == 625):
+            words[0] = start if k == 4 else 4357
+            for j in range(1, 624):
+                words[j] = (words[j-1] * 69069) & mask
+            index = 624
+        if k == 3:
+            if index == 624:
+                for j in range(624):
+                    y = (words[j] & 0x80000000) | (words[(j+1) % 624] & 0x7fffffff)
+                    words[j] = words[(j+397) % 624] ^ (y >> 1) ^ (0x9908b0df if y & 1 else 0)
+                index = 0
+            value = words[index]
+            index += 1
+            value ^= value >> 11
+            value ^= (value << 7) & 0x9d2c5680
+            value ^= (value << 15) & 0xefc60000
+            row[12] = draw = (delta[12] + (value ^ (value >> 18))) & mask
+        elif k == 5:
+            result = (draw & row[26]) % row[20] if row[20] else 0
+            row[18] = (delta[18] + result) & mask
+        output.extend(struct.pack("<32I", *row))
+        previous[0] = previous[k] = row
+    return bytes(output)
+
+
 def frames(source, codec):
     # Yield data one frame at a time. Neither recording contents nor its name
     # appears in the output, even when validation fails.
@@ -991,7 +1117,9 @@ def frames(source, codec):
                 raise ValueError("Invalid final frame.")
             return
         limit = ARCHIVE_LIMIT if encoding in (3, 4, 5, 6) else LIMIT
-        if (stream > header[8]+1 or encoding > (6 if stream == 1 else 1) or not 0 < raw <= limit
+        valid_codec = (encoding <= 1 or (stream == 1 and encoding <= 6)
+                       or (stream == 2 and encoding == 7))
+        if (stream > header[8]+1 or not valid_codec or not 0 < raw <= limit
                 or not 0 < stored <= LIMIT+65536):
             raise ValueError("Unsupported frame format or size.")
         data = source.read(stored)
@@ -1007,7 +1135,9 @@ def frames(source, codec):
                 raise ValueError("Invalid zstd frame size.")
             reader = archive if encoding in (3, 4) else decoder
             data = reader.decompress(data, max_output_size=raw, allow_extra_data=False)
-            if encoding == 2:
+            if encoding == 7:
+                data = decode_rng_columns(data, raw)
+            elif encoding == 2:
                 data = decode_prediction(data, raw)
             elif encoding in (3, 4):
                 data = decode_counters(data, raw, artwork=encoding == 4)
