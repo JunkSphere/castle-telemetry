@@ -18,6 +18,158 @@ begin
   Result := (Kind = 2) or (Kind = 3) or (Kind = 6);
 end;
 
+const
+  HoldDuration = 2000;
+  HoldTimer = $4354;
+  HoldMouse = 1;
+  HoldSpace = 32;
+
+{ Inno Setup 6 is a 32-bit process even on 64-bit Windows. }
+type
+#if VER >= EncodeVer(7,0,0)
+  THoldPtr = NativeInt;
+#else
+  THoldPtr = LongInt;
+#endif
+
+var
+  HoldForm: TSetupForm;
+  HoldButton: TNewButton;
+  HoldBar: TNewProgressBar;
+  HoldStart, HoldLast: Int64;
+  HoldInput: Integer;
+  HoldComplete: Boolean;
+
+function InstallHoldHandler(Wnd: HWND; Proc, ID, Data: THoldPtr): Boolean;
+  external 'SetWindowSubclass@comctl32.dll stdcall';
+function RemoveHoldHandler(Wnd: HWND; Proc, ID: THoldPtr): Boolean;
+  external 'RemoveWindowSubclass@comctl32.dll stdcall';
+function DefaultHoldHandler(Wnd: HWND; Msg: Cardinal; W, L: THoldPtr): THoldPtr;
+  external 'DefSubclassProc@comctl32.dll stdcall';
+function StartHoldTimer(Wnd: HWND; ID: THoldPtr; Millis: Cardinal; Proc: THoldPtr): THoldPtr;
+  external 'SetTimer@user32.dll stdcall';
+function StopHoldTimer(Wnd: HWND; ID: THoldPtr): Boolean;
+  external 'KillTimer@user32.dll stdcall';
+function HoldTicks: Int64;
+  external 'GetTickCount64@kernel32.dll stdcall';
+function HoldKeyState(Key: Integer): SmallInt;
+  external 'GetAsyncKeyState@user32.dll stdcall';
+function HoldMetric(Index: Integer): Integer;
+  external 'GetSystemMetrics@user32.dll stdcall';
+
+procedure ResetHold(Wnd: HWND);
+begin
+  if HoldInput = 0 then Exit;
+  HoldInput := 0;
+  StopHoldTimer(Wnd, HoldTimer);
+  HoldBar.Position := 0;
+end;
+
+{ Match Studio's two-second gesture. A timer only advances a fresh press.
+  Handle releases and exits directly so even a quick interruption between
+  timer messages requires a new press. A normal click never accepts. }
+function HoldButtonProc(Wnd: HWND; Msg: Cardinal; W, L, ID, Data: THoldPtr): THoldPtr;
+var Tick: Int64; Key: Integer;
+begin
+  if (Msg = $0113) and (W = HoldTimer) then begin  { WM_TIMER }
+    Result := 0;
+    if HoldInput = 0 then Exit;
+    Tick := HoldTicks;
+    Key := HoldInput;
+    if (Key = HoldMouse) and (HoldMetric(23) <> 0) then Key := 2;
+    if not HoldForm.Active or not HoldButton.Focused or
+       (HoldKeyState(Key) >= 0) or (Tick - HoldLast > 500) or
+       ((SendMessage(Wnd, $00F2, 0, 0) and 4) = 0) then begin  { BM_GETSTATE / BST_PUSHED }
+      ResetHold(Wnd);
+      Exit;
+    end;
+    HoldLast := Tick;
+    if Tick - HoldStart >= HoldDuration then begin
+      ResetHold(Wnd);
+      HoldComplete := True;
+      HoldForm.Close;
+    end else HoldBar.Position := Tick - HoldStart;
+    Exit;
+  end;
+  case Msg of
+    $0008, $001F, $0215, $0202, $0101:  { focus, cancel, capture, mouse up, key up }
+      ResetHold(Wnd);
+    $0200:  { WM_MOUSEMOVE, negative client coordinates also fail this check }
+      if (HoldInput = HoldMouse) and
+        (((L and $FFFF) >= HoldButton.ClientWidth) or
+         (((L shr 16) and $FFFF) >= HoldButton.ClientHeight)) then ResetHold(Wnd);
+    $0201, $0100:  { WM_LBUTTONDOWN or WM_KEYDOWN, ignore Space autorepeat }
+      if (Msg = $0201) or ((W = HoldSpace) and ((L and $40000000) = 0)) then begin
+        ResetHold(Wnd);
+        if StartHoldTimer(Wnd, HoldTimer, 25, 0) <> 0 then begin
+          HoldStart := HoldTicks;
+          HoldLast := HoldStart;
+          if Msg = $0201 then HoldInput := HoldMouse else HoldInput := HoldSpace;
+        end;
+      end;
+  end;
+  Result := DefaultHoldHandler(Wnd, Msg, W, L);
+end;
+
+procedure RequireRecordingHold(Directory: String);
+var Info: TNewStaticText; CancelButton: TNewButton; Handler: THoldPtr; Wnd: HWND;
+begin
+  HoldComplete := False;
+  HoldInput := 0;
+#if VER >= EncodeVer(6,6,0)
+  HoldForm := CreateCustomForm(550, 270, True, True);
+#else
+  HoldForm := CreateCustomForm;
+  HoldForm.ClientWidth := ScaleX(550);
+  HoldForm.ClientHeight := ScaleY(270);
+#endif
+  try
+    HoldForm.Caption := CustomMessage('Remove');
+    Info := TNewStaticText.Create(HoldForm);
+    Info.Parent := HoldForm;
+    Info.AutoSize := False;
+    Info.WordWrap := True;
+    Info.ShowAccelChar := False;
+    Info.SetBounds(ScaleX(16), ScaleY(14), HoldForm.ClientWidth - ScaleX(32), ScaleY(180));
+    Info.Caption := CustomMessage('ConfirmRecordings') + #13#10#13#10 +
+      Directory + #13#10#13#10 + CustomMessage('HoldHelp');
+    Info.AdjustHeight;
+    HoldBar := TNewProgressBar.Create(HoldForm);
+    HoldBar.Parent := HoldForm;
+    HoldBar.SetBounds(Info.Left, Info.Top + Info.Height + ScaleY(16), Info.Width, ScaleY(12));
+    HoldBar.Max := HoldDuration;
+    CancelButton := TNewButton.Create(HoldForm);
+    CancelButton.Parent := HoldForm;
+    CancelButton.SetBounds(HoldForm.ClientWidth - ScaleX(132),
+      HoldBar.Top + HoldBar.Height + ScaleY(12), ScaleX(116), ScaleY(28));
+    CancelButton.Caption := SetupMessage(msgButtonCancel);
+    CancelButton.Cancel := True;
+    CancelButton.ModalResult := mrCancel;
+    HoldButton := TNewButton.Create(HoldForm);
+    HoldButton.Parent := HoldForm;
+    HoldButton.SetBounds(Info.Left, CancelButton.Top, CancelButton.Left - Info.Left - ScaleX(12),
+      CancelButton.Height);
+    HoldButton.Caption := CustomMessage('HoldDelete');
+    HoldForm.ClientHeight := HoldButton.Top + HoldButton.Height + ScaleY(16);
+    HoldForm.ActiveControl := HoldButton;
+    Wnd := HoldButton.Handle;
+    Handler := CreateCallback(@HoldButtonProc);
+    if not InstallHoldHandler(Wnd, Handler, 1, 0) then begin
+      MsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK);
+      Abort;
+    end;
+    try
+      HoldForm.ShowModal;
+    finally
+      ResetHold(Wnd);
+      RemoveHoldHandler(Wnd, Handler, 1);
+    end;
+  finally
+    HoldForm.Free;
+  end;
+  if not HoldComplete then Abort;
+end;
+
 function ConfirmRecordingRemoval(Directory: String): Boolean;
 var
   Dialog: TSetupForm;
@@ -28,13 +180,10 @@ var
 begin
   Result := False;
   if not SafeUninstallPath(Directory) or not DirExists(Directory) then Exit;
-  if UninstallSilent then begin
-    { Unattended callers must supply two independent acknowledgements.
-      Neither a switch alone nor a path from a different installation works. }
-    Result := (ExpandConstant('{param:CTDeleteRecordings|0}') = '1') and
-      (ExpandConstant('{param:CTConfirmRecordingFolder|}') = Directory);
-    Exit;
-  end;
+  { No command-line flag or silent invocation may authorise deletion. }
+  if IsUninstaller then begin
+    if UninstallSilent then Exit;
+  end else if WizardSilent then Exit;
 #if VER >= EncodeVer(6,6,0)
   Dialog := CreateCustomForm(510, 230, True, True);
 #else
@@ -74,9 +223,7 @@ begin
     Dialog.Free;
   end;
   if Outcome <> mrOk then Abort;
-  if Result then
-    Result := MsgBox(CustomMessage('ConfirmRecordings') + #13#10#13#10 + Directory,
-      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if Result then RequireRecordingHold(Directory);
 end;
 
 function UninstallPathsSafe: Boolean;
