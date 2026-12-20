@@ -1,11 +1,11 @@
 # Castle Telemetry changelog
 
-[0.9.3](#093-unreleased) · [0.9.2](#092-unreleased) · [0.9.1](#091-unreleased) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.3](#093-unreleased) · [0.9.2](#092-unreleased) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
 ## 0.9.3 (unreleased)
 
 - Added **Blue Knight**, **Green Knight**, **Grey Knight**, **Orange Knight** and **Red Knight**. The Knights share white windows and black text. Their panels match the armour, with name-tag colours for gameplay and magic auras for pauses.
-- Added colour presets for **Barbarian**, **Bee Keeper**, **Fencer**, **Industrialist** and **Thief**.
+- Added colour presets for **Alien**, **Barbarian**, **Bee Keeper**, **Fencer**, **Industrialist** and **Thief**.
 - **Lethal** pairs white text with burgundy panels, a near-black canvas and a red timeline.
 - **Dark** and **Light** stay at the top of the colour presets. The remaining choices appear in alphabetical order.
 
@@ -18,9 +18,11 @@
 - 001 — Remove the cached installer and the unmodified loader supplied by Setup when no other plugins remain. Preserve existing loaders, other mods and custom files.
 - BossR playback keeps the Corn Boss hidden while it is underground and restores the blue fill in two scissor animation poses.
 
-## 0.9.1 (unreleased)
+## 0.9.1
 
-- 001 — Uninstall removes Studio preferences and managed caches. Keeping recordings is the default. Removing them requires a separate confirmation.
+[Released 20 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.1)
+
+- 001 — Uninstall removes Studio preferences and managed caches. It keeps recordings by default and asks for separate confirmation before deleting them. An empty installation folder can remain.
 - 003, 006, 012 — Appearance shows modified colours and offers Revert. Studio refreshes managed Windows icons after palette changes.
 - 004, 005, 008 — File Explorer opens recordings in the running Studio window. The browser shows UTC start and end times. File dialogs remember successful folders independently.
 - 007, 009 — BSP lines can be styled by type. World hazards includes fire, geysers and recorded hazard zones.
