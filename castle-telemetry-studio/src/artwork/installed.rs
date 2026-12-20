@@ -170,7 +170,7 @@ pub fn from_packs(c: &mut Container, progress: impl FnMut(&str)) -> Result<(Cata
     generate(c, None, progress)
 }
 
-pub(super) fn preview(
+pub fn preview(
     c: &mut Container, approved: &PackPreview, progress: impl FnMut(&str),
 ) -> Result<(Catalog, auto::Report)> {
     generate(c, Some(approved), progress)

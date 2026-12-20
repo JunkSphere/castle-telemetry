@@ -48,6 +48,10 @@ enum Command {
         /// Audit only these tick numbers, in the given order (including repeated seeks).
         #[arg(long, value_delimiter = ',')]
         ticks: Vec<u64>,
+        /// Explicitly preview an otherwise matching pack with exactly these differing PAK stems.
+        /// Example: --preview-differences main,map. No substitute scripts are used.
+        #[arg(long, value_delimiter = ',')]
+        preview_differences: Vec<String>,
         /// Restrict the audit to a single simulation context.
         #[arg(long)]
         context: Option<u32>,
@@ -201,8 +205,8 @@ fn run() -> Result<()> {
         #[cfg(all(windows, feature = "gui"))]
         Some(Command::ConfigureInstall(options)) => options.run()?,
         #[cfg(feature = "gui")]
-        Some(Command::AuditRender { file, output, jobs, ticks, context }) =>
-            gui::audit(&file, &output, jobs, context, &ticks)?,
+        Some(Command::AuditRender { file, output, jobs, ticks, context, preview_differences }) =>
+            gui::audit(&file, &output, jobs, context, &ticks, &preview_differences)?,
         Some(Command::PackMod { data, name, output }) => {
             let folder = if let Some(dir) = output {
                 dir
