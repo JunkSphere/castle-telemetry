@@ -154,6 +154,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
     """Exercise the real executable on a disposable Windows runner, including per-user state."""
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Use --smoke-test only on a disposable GitHub-hosted Windows runner")
+    small_package = Path(exe).stat().st_size < 128 * 1024 * 1024
     folder = payload.parent / "Setup test"
     app = folder / "Studio"
     game = folder / "CastleCrashers"
@@ -258,7 +259,14 @@ def smoke_test(version, exe, payload, verify_choices=False):
         subprocess.run([*install, "/CTSkipPlugins=1"], check=True, timeout=600)
         if installed.read_bytes() != b"External recorder change":
             raise ValueError("Setup ignored the plugin opt-out")
-        installed.write_bytes(original_dll)
+        if small_package:
+            # Reopening Setup must still find the game after a repair and a
+            # Studio-only update have both rewritten the uninstall registry key.
+            installed.unlink()
+            subprocess.run([exe, *quiet, "/LANG=enGB", "/CTRepair"], check=True, timeout=600)
+            check_install()
+        else:
+            installed.write_bytes(original_dll)
     if verify_choices and config.read_bytes() != before:
         raise ValueError("Repair reset the player profile")
     if any(p.read_bytes() != b"Keep this file" for p in keep):
@@ -289,7 +297,6 @@ def smoke_test(version, exe, payload, verify_choices=False):
 
     # Run two extra maintenance passes with the small CI package. Avoid
     # extracting another two full copies of the official packs in release CI.
-    small_package = Path(exe).stat().st_size < 128 * 1024 * 1024
     repair_viewer = [exe, *quiet, "/LANG=enGB", f"/DIR={viewer}"]
     if small_package:
         subprocess.run([*repair_viewer, f"/CTGame={stock}"], check=True, timeout=600)
