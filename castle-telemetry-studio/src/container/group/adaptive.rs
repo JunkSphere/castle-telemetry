@@ -17,7 +17,15 @@ const CHUNK: usize = 8;
 #[derive(Default)]
 pub(super) struct Chunks {
     items: Vec<(Range<usize>, bool)>,
-    recent: Option<(usize, Vec<u8>)>,
+    recent: Option<Recent>,
+}
+
+// Keep the member lengths in place. The spans skip their prefixes, so
+// encoded chunks need one expansion and plain chunks use the source slice.
+struct Recent {
+    index: usize,
+    decoded: Option<Vec<u8>>,
+    spans: [Range<usize>; CHUNK],
 }
 
 impl Chunks {
@@ -37,30 +45,76 @@ impl Chunks {
     pub(super) fn member<'a>(&'a mut self, text: &'a [u8], rows: &[Row], i: usize) -> Result<&'a [u8]> {
         let k = i / CHUNK;
         let first = k * CHUNK;
-        let range = &rows[first..rows.len().min(first + CHUNK)];
-        let start = rows[first].parts[9].start;
-        if !self.recent.as_ref().is_some_and(|(id, _)| *id == k) {
+        let (part, encoded) = self.items.get(k).context("Missing Demo text chunk")?;
+        let data = text.get(part.clone()).context("Truncated Demo text chunk")?;
+        if !self.recent.as_ref().is_some_and(|chunk| chunk.index == k) {
             self.recent = None;
-            let (part, encoded) = &self.items[k];
-            let size = range.last().context("Missing Demo text")?.parts[9].end - start;
-            let data = &text[part.clone()];
-            let decoded;
-            let mut plain = if *encoded {
-                decoded = entity::decode(data, size + CHUNK * 4)?;
-                decoded.as_slice()
-            } else { data };
-            let mut joined = Vec::with_capacity(size);
-            for row in range {
+            let range = &rows[first..rows.len().min(first + CHUNK)];
+            let size = range.iter().map(|row| row.parts[9].len()).sum::<usize>();
+            let decoded = if *encoded {
+                Some(entity::decode(data, size + CHUNK * 4)?)
+            } else { None };
+            let mut plain = decoded.as_deref().unwrap_or(data);
+            let len = plain.len();
+            let mut spans = std::array::from_fn(|_| 0..0);
+            for (row, span) in range.iter().zip(&mut spans) {
                 let n = row.parts[9].len();
                 ensure!(get(&mut plain)? == n as u64, "Inconsistent Demo text lengths");
-                joined.extend_from_slice(take(&mut plain, n)?);
+                let start = len - plain.len();
+                take(&mut plain, n)?;
+                *span = start..len - plain.len();
             }
             ensure!(plain.is_empty(), "Trailing Demo text");
-            self.recent = Some((k, joined));
+            self.recent = Some(Recent { index: k, decoded, spans });
         }
-        let span = &rows[i].parts[9];
-        Ok(&self.recent.as_ref().context("Missing Demo text chunk")?.1[span.start-start..span.end-start])
+        let chunk = self.recent.as_ref().context("Missing Demo text chunk")?;
+        let bytes = chunk.decoded.as_deref().unwrap_or(data);
+        Ok(&bytes[chunk.spans[i - first].clone()])
     }
+}
+
+#[test]
+fn seek_across_encoded_and_plain_text_without_copying_plain_members() -> Result<()> {
+    let mut rows = Vec::new();
+    let mut bytes = Vec::new();
+    for i in 0..CHUNK + 2 {
+        let mut row = Row::default();
+        let start = bytes.len();
+        if i < CHUNK {
+            let line = b"{\"event\":\"entity\",\"uid\":32,\"frame\":7}\n";
+            put(&mut bytes, (line.len() * 12 + 256) as u64);
+            bytes.extend([0; 7]);
+            bytes.extend_from_slice(&line.repeat(12));
+        } else if i == CHUNK + 1 {
+            bytes.extend([255; 200]);
+        }
+        row.parts[9] = start..bytes.len();
+        rows.push(row);
+    }
+    let text = text_chunks(&bytes, &rows)?.unwrap();
+    let mut chunks = Chunks::read(&text, rows.len())?;
+    assert!(chunks.items[0].1 && !chunks.items[1].1);
+    for i in [3, 0, 7, 8, 9, 8, 1, 9] {
+        let value = chunks.member(&text, &rows, i)?;
+        assert_eq!(value, &bytes[rows[i].parts[9].clone()]);
+        if i == 9 {
+            assert_eq!(value.as_ptr(), text[text.len() - 200..].as_ptr());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn validate_the_whole_text_chunk_before_caching_a_member() -> Result<()> {
+    let mut rows = vec![Row::default(); 2];
+    rows[0].parts[9] = 0..1;
+    rows[1].parts[9] = 1..3;
+    for text in [&[8, 1, 42, 1, 9][..], &[8, 1, 42, 2, 9], &[12, 1, 42, 2, 9, 9, 0]] {
+        let mut chunks = Chunks::read(text, rows.len())?;
+        assert!(chunks.member(text, &rows, 0).is_err());
+        assert!(chunks.recent.is_none());
+    }
+    Ok(())
 }
 
 fn text_chunks(bytes: &[u8], rows: &[Row]) -> Result<Option<Vec<u8>>> {

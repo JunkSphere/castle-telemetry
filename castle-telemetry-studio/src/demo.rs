@@ -64,9 +64,64 @@ struct Event<'a> {
     fields: &'a serde_json::Map<String, Value>,
 }
 
+// The producer owns one block of JSON. On larger captures a single writer
+// holds a second block during compression. A pair of synchronous handoffs
+// lets the parser reuse the previous buffer and bounds the number of blocks.
+fn write_blocks(
+    dest: &mut Writer<impl Write + Send>,
+    parallel: bool,
+    produce: impl FnOnce(&mut dyn FnMut(&mut Vec<u8>) -> Result<()>) -> Result<u64>,
+) -> Result<u64> {
+    use std::{sync::mpsc::sync_channel, thread};
+    if !parallel {
+        return produce(&mut |block| {
+            dest.compressed_frame(block)?;
+            block.clear();
+            Ok(())
+        });
+    }
+    thread::scope(|scope| {
+        let (send, work) = sync_channel::<Vec<u8>>(0);
+        let (recycle, free) = sync_channel::<Vec<u8>>(0);
+        let worker = thread::Builder::new().name("demo-writer".into())
+            .spawn_scoped(scope, move || -> Result<()> {
+                let mut buffer = Vec::with_capacity(COMPRESSED_BLOCK);
+                loop {
+                    if recycle.send(buffer).is_err() { break; }
+                    let Ok(block) = work.recv() else { break };
+                    dest.compressed_frame(&block)?;
+                    buffer = block;
+                    buffer.clear();
+                }
+                Ok(())
+            })?;
+        let ticks = produce(&mut |block| {
+            let buffer = free.recv().context("Demo writer stopped")?;
+            send.send(std::mem::replace(block, buffer))
+                .map_err(|_| anyhow::anyhow!("Demo writer stopped"))
+        });
+        // Close both channels even when parsing failed. The writer may
+        // still be finishing a block or waiting to return its empty one.
+        drop(send);
+        drop(free);
+        worker.join().map_err(|_| anyhow::anyhow!("Demo writer panicked"))??;
+        ticks
+    })
+}
+
 fn convert(
-    c: &mut Container, dest: &mut Writer<impl Write>, properties: &BTreeSet<String>,
+    c: &mut Container, dest: &mut Writer<impl Write + Send>, properties: &BTreeSet<String>,
     options: Options, progress: &mut impl FnMut(&str),
+) -> Result<u64> {
+    let parallel = c.lengths[0] > COMPRESSED_BLOCK as u64
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    write_blocks(dest, parallel, |flush| project(c, properties, options, progress, flush))
+}
+
+fn project(
+    c: &mut Container, properties: &BTreeSet<String>,
+    options: Options, progress: &mut impl FnMut(&str),
+    flush: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
 ) -> Result<u64> {
     let mut timing = timing::Timing::default();
     let mut state = filter::Filter::default();
@@ -112,15 +167,14 @@ fn convert(
         line.push(b'\n');
         ensure!(line.len() <= MAX_FRAME, "Demo record exceeds 1 MiB");
         if block.len() + line.len() > COMPRESSED_BLOCK {
-            dest.compressed_frame(&block)?;
-            block.clear();
+            flush(&mut block)?;
         }
         block.extend_from_slice(&line);
         Ok(())
     })?;
     ensure!(ticks > 0 && stopped && c.warnings.is_empty(),
         "Expected a completed recording with gameplay. Recover unfinished recordings first.");
-    if !block.is_empty() { dest.compressed_frame(&block)?; }
+    if !block.is_empty() { flush(&mut block)?; }
     Ok(ticks)
 }
 
@@ -153,6 +207,9 @@ pub fn copy_with_options(
     let ticks = convert(&mut c, &mut writer, &props, options, &mut progress)?;
     let linked = art::copy(&mut c, &mut writer, &mut progress)?;
     writer.finish()?.flush()?;
+    // No further reads of the recording. Release its decoded group, recent
+    // text chunk and frame cache before allocating the destination columns.
+    drop(c);
     crate::container::group::optimise(&mut file, folder(output), &mut progress)?;
     if options.max_compression {
         crate::container::group::strong::repack(&mut file, folder(output), &mut progress)?;
@@ -309,6 +366,51 @@ mod tests {
         assert!(copy(&src,&src,&[],|_|{}).is_err());
         assert!(copy(&src,&out,&[],|_|{}).is_err());
         assert_eq!(original,fs::read(src)?);
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_writer_preserves_order_and_reuses_two_blocks() -> Result<()> {
+        let encode = |parallel| -> Result<Vec<u8>> {
+            let mut writer = Writer::new(Vec::new())?;
+            let ticks = write_blocks(&mut writer, parallel, |flush| {
+                let mut block = Vec::with_capacity(COMPRESSED_BLOCK);
+                let mut seen = BTreeSet::new();
+                for n in 0..7 {
+                    assert!(block.is_empty());
+                    seen.insert(block.as_ptr());
+                    writeln!(block, "{{\"event\":\"tick_end\",\"seq\":{n},\"tick\":{n}}}")?;
+                    flush(&mut block)?;
+                }
+                assert_eq!(seen.len(), if parallel { 2 } else { 1 });
+                Ok(7)
+            })?;
+            assert_eq!(ticks, 7);
+            writer.finish()
+        };
+        assert_eq!(encode(true)?, encode(false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_writer_exits_on_producer_or_destination_error() -> Result<()> {
+        for started in [false, true] {
+            let mut writer = Writer::new(Vec::new())?;
+            let result = write_blocks(&mut writer, true, |flush| {
+                if started { flush(&mut vec![1; 32])?; }
+                anyhow::bail!("Invalid source")
+            });
+            assert_eq!(result.unwrap_err().to_string(), "Invalid source");
+        }
+        // Header fits. A write error on the final block must still reach
+        // the caller even when no subsequent buffer exchange takes place.
+        let mut header = [0u8; 16];
+        let mut writer = Writer::new(header.as_mut_slice())?;
+        let err = write_blocks(&mut writer, true, |flush| {
+            flush(&mut vec![1; 32])?;
+            Ok(1)
+        }).unwrap_err();
+        assert!(err.downcast_ref::<std::io::Error>().is_some());
         Ok(())
     }
 
