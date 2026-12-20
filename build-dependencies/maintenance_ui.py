@@ -195,6 +195,29 @@ try:
         if not app.exists() and proc.poll() is not None:break
     assert not app.exists() and not logs.exists() and not profile.exists() and not local.exists()
     print('All hold tests passed, 0.9.2 removed with recordings and folder')
+    subprocess.run([new,*quiet,'/TASKS=associations',f'/CTRecordings={logs}'],check=True,timeout=90)
+    proc=subprocess.Popen([new,'/SP-','/LANG=fr','/NORESTART'])
+    wizard=wait(lambda: next((h for h in controls() if cls(h)=='TWizardForm' and 'Castle Telemetry' in name(h)),None))
+    time.sleep(.35)
+    print('French Welcome',visible(wizard))
+    click(wait(lambda:button(wizard,'Suivant')))
+    rows=sorted((x for x in controls(wizard) if cls(x)=='TNewRadioButton'),key=lambda x:box(x)[1])
+    print('French maintenance',visible(wizard))
+    capture(wizard,'french')
+    assert len(rows)==3
+    assert [u.SendMessageW(x,0xf0,0,0) for x in rows]==[1,0,0]
+    click(rows[2])
+    click(button(wizard,'Suivant'))
+    for n in range(100):
+        time.sleep(.22)
+        for d in controls():
+            if 'Castle Telemetry Studio' in name(d) or name(d) in ('Uninstall Studio','Désinstaller Studio'):
+                choice=button(d,'Yes') or button(d,'Oui') or button(d,'OK') or button(d,'Uninstall Studio') or button(d,'Désinstaller Studio')
+                if choice and cls(d) in ('TSetupForm','#32770'):click(choice)
+        if proc.poll() is not None:break
+    assert not app.exists() and logs.exists() and proc.poll() is not None
+    print('French repair and removal completed')
+
 except Exception:
     print('Dialog on failure',inspect())
     raise

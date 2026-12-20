@@ -457,7 +457,7 @@ def issue_001_uninstall(exe, folder, quiet, studio, payload):
         if case == "pre-existing":
             shutil.copyfile(payload / "cc-plugins/dinput8.dll", loader)
         subprocess.run([exe, *quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={clean}",
-                        f"/CTRecordings={logs}"], check=True, timeout=600)
+                        f"/CTRecordings={clean / 'telemetry-logs'}"], check=True, timeout=600)
         assert sha256(loader) == LOADER_SHA256
         if case == "shared":
             (clean / "plugins/another.dll").write_bytes(b"Keep")
