@@ -2,6 +2,8 @@
 //! A seek reads one group, restores up to eight members of shared drawing
 //! and text data, then expands just the requested block. CRCs stay local.
 mod adaptive;
+mod artopt;
+mod density;
 mod chains;
 pub(crate) mod strong;
 use super::{ancestry, motion, timing, COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, delta::{get, put}, fields};
@@ -97,8 +99,9 @@ impl Cache {
         let mut dir = directory.as_slice();
         let plain = [0u8; MEMBERS + 1];
         let modes = if codec == 6 { take(&mut dir, count + 1)? } else { &plain[..count+1] };
-        ensure!(modes[0] <= 1 && modes[1..].iter().all(|&n| {
-            n < 64 && (n & adaptive::PAIRED == 0 || n & adaptive::DRAW != 0)
+        ensure!(modes[0] <= 7 && (modes[0] & 4 == 0 || modes[0] & 1 != 0) && modes[1..].iter().all(|&n| {
+            (n & artopt::DEPTH == 0 || n & adaptive::PARENT != 0)
+                && (n & adaptive::PAIRED == 0 || n & adaptive::DRAW != 0)
         }), "Unknown Demo predictor");
         chains::validate_flags(&modes[1..])?;
         let mut offsets = [0; COLUMNS];
@@ -123,12 +126,18 @@ impl Cache {
         let mut columns = Vec::with_capacity(COLUMNS);
         for (i, n) in offsets.into_iter().enumerate() {
             load.check()?;
-            let bytes = section(&mut src, n)?;
-            ensure!((i == 9 && modes[0] == 1) || bytes.len() == n, "Wrong Demo column length");
+            let mut bytes = section(&mut src, n)?;
+            if i == 0 && modes[0] & 2 != 0 {
+                let layout: Vec<_> = rows.iter().map(|row| (row.flags, row.parts[0].len())).collect();
+                bytes = super::qpc::decode(&bytes, &layout)?;
+            } else if i == 9 && modes[0] & 4 != 0 {
+                bytes = density::unrotate(&bytes, count, n)?;
+            }
+            ensure!((i == 9 && modes[0] & 1 != 0) || bytes.len() == n, "Wrong Demo column length");
             columns.push(bytes);
         }
         ensure!(src.is_empty(), "Trailing Demo group data");
-        let chunks = if modes[0] == 1 {
+        let chunks = if modes[0] & 1 != 0 {
             Some(adaptive::Chunks::read(&columns[9], count)?)
         } else { None };
         Ok(Self { first, rows, columns, chunks })
@@ -146,13 +155,24 @@ impl Cache {
             timing::decode(parts[0], &[], raw)?
         } else { clock(parts[0], true)? };
         parts[0] = &qpc;
+        let text = if let Some(chunks) = &mut self.chunks {
+            chunks.member(&self.columns[9], &self.rows, index)?
+        } else { &self.columns[9][row.parts[9].clone()] };
+        let depths;
+        if row.flags & artopt::DEPTH != 0 {
+            depths = artopt::depths(parts[3], parts[6])?;
+            parts[3] = &depths;
+        }
         let parents;
         if row.flags & adaptive::PARENT != 0 {
             parents = ancestry::decode(parts[3], raw)?;
             parts[3] = &parents;
         }
         let colours;
-        if row.flags & adaptive::COLOUR != 0 {
+        if row.flags & artopt::TINT != 0 {
+            colours = artopt::tints(parts[5], parts[6], text, row.fields)?;
+            parts[5] = &colours;
+        } else if row.flags & adaptive::COLOUR != 0 {
             colours = adaptive::colours(parts[5])?;
             parts[5] = &colours;
         }
@@ -169,9 +189,6 @@ impl Cache {
             ensure!(out.len() + src.len() <= raw, "Oversized Demo scene");
             out.extend_from_slice(src);
         }
-        let text = if let Some(chunks) = &mut self.chunks {
-            chunks.member(&self.columns[9], &self.rows, index)?
-        } else { &self.columns[9][row.parts[9].clone()] };
         if row.fields {
             out.extend_from_slice(&fields::decode(text, raw - out.len())?);
         } else {

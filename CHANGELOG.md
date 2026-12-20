@@ -5,6 +5,8 @@
 ## 0.9.2 (unreleased)
 
 - Command line users can add `--max-compression` to `compress` and `save-demo`. For smaller playback exports, `save-demo --compact-timing` also omits selected event timestamps and records the omission in the Demo header.
+- `--max-compression` now tries smaller encodings for precise timestamps, subtick writes and repeated drawing depths and colours. It also groups matching columns across text blocks. These options keep every byte selected for export.
+- On multicore systems Studio can compress one block of a large Demo while reading the next. Studio also avoids extra copies of artwork strings during indexing and reuses decoded text when seeking within a block.
 - The recorder compresses repeated drawing data, timing values and tick counters in Demos. **Save compressed copy…** now uses the same lossless techniques for Logs and Demos. Studio now stores changes in actor attributes, animation frames and positions, and groups drawing changes for the same symbol across nearby blocks. It checks that each group decodes exactly and keeps the smaller result.
 - New compressed copies of Logs and Demos and all Demos recorded or exported with 0.9.2 require **Studio 0.9.2 or newer**. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies.
 - **Save compressed copy…** can now shrink Logs further by storing changes between subtick writes and predicting RNG values. It keeps every timestamp, raw value and correction needed to restore the original data.
