@@ -51,9 +51,13 @@ With recording enabled, Setup places the recorder DLL and `castle-telemetry.ini`
 
 Close Studio, the game and the helper. Run the same version of `castle-telemetry-setup.exe` again and choose **Repair this installation** to restore missing or damaged program files and official packs in the existing folders. This preserves your settings. A newer installer offers **Update this installation**.
 
-Choose **Uninstall Studio** in Setup or remove **Castle Telemetry Studio** in Windows Settings → Apps. Setup removes its programs, managed packs, preferences and generated cache entries. It leaves shared loaders, unrelated plugins, pre-existing INI files and custom files in place.
+Close Studio, the game and the artwork helper. Choose **Uninstall Studio** in Setup or remove **Castle Telemetry Studio** in Windows Settings → Apps. To remove an earlier version with the new recording controls, run the 0.9.2 installer and choose **Uninstall Studio**.
 
-**Recordings are kept by default.** To remove them, tick **Also delete recordings in this folder** and confirm the displayed location. This permanently deletes recognised .cctlog, .cctdemo and .cctpart files directly in that folder. Files in subfolders and other locations stay in place.
+Setup removes Studio, its managed resource packs, settings and caches, the recorder and the artwork helper. It removes the recorder INI if Setup created it. It removes its own unchanged loader when no other plugins remain. It keeps pre-existing or shared loaders, custom files and other mods. Older releases did not track ownership of the loader, so an earlier loader can remain.
+
+**Recordings are kept by default.** To permanently remove them, check the folder shown in the dialog and tick **Also delete recordings and remove the folder if empty**. Choose **Uninstall Studio**, then hold **Hold to delete recordings** for two seconds. You can also focus that button and hold Space. Release early or move off the button to stop the countdown. Cancel to leave the recordings in place.
+
+This removes recognised .cctlog, .cctdemo and .cctpart files directly in the displayed folder. Setup removes the dedicated `telemetry-logs` folder once it is empty. Other files, subfolders and custom folder roots stay in place. Silent uninstall always keeps recordings.
 
 ## Opening recordings
 

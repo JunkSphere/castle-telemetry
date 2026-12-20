@@ -24,7 +24,7 @@ At 1× speed, hover over **Dropped frames** to compare the recorded timing with 
 
 ## What changed in 0.9.0
 
-Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Setup selects **Demo** by default. Choose **Log** to keep more data for analysis. Run the same installer again to add recording, repair or uninstall. Recordings, custom files and any shared loader remain in place.
+Run Windows Setup to choose your language, where Studio saves files, shortcuts, update checks and optional game integration. Installing 0.9 for the first time starts with fresh settings. Setup selects **Demo** by default. Choose **Log** to keep more data for analysis. Run the same installer again to add recording, repair or uninstall. Uninstall keeps recordings by default. Deleting them requires a separate two-second hold. Shared loaders and custom files stay in place.
 
 The recordings list distinguishes playable older files from unsupported recordings. Missing features alone do not make a file unusable. Review an unsupported file before sending it to the Windows Recycle Bin.
 

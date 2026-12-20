@@ -585,9 +585,10 @@ impl Browser {
                 complete = false;
                 continue;
             };
-            if let Some(tile) = self.paint_tile(ctx, w, (n.symbol, n.symbol, 0), groups, ink.colour)
-            {
-                layers.push(Layer {
+            match self.paint_tile(ctx, w, (n.symbol, n.symbol, 0), groups, ink.colour) {
+                TilePaint::Clipped => continue,
+                TilePaint::Failed => complete = false,
+                TilePaint::Visible(tile) => layers.push(Layer {
                     rgb: modulation(n),
                     // Screen preorder stays global through any number of
                     // nested loaders. The level's sky uses its subtree base.
@@ -602,9 +603,7 @@ impl Browser {
                     tile,
                     matrix: n.matrix,
                     opacity: ink.opacity,
-                });
-            } else {
-                complete = false;
+                }),
             }
         }
         self.dictionary = old;
@@ -1717,6 +1716,39 @@ mod capture_tests {
                 depth: -16383, ..sample_node() },
         ];
         (w, tree)
+    }
+
+    #[test]
+    fn buried_actor_stays_blank_until_it_emerges_from_its_stencil() {
+        let (mut w, mut tree) = staged_enemy(20);
+        let frame = &mut w.clips.get_mut(&7).unwrap()[0];
+        frame[0].depth = 2;
+        frame.insert(0, serde_json::from_value(serde_json::json!({
+            "id":21, "depth":1, "name":"", "mask":2,
+            "transform":[1,0,0,1,0,0],
+            "tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}
+        })).unwrap());
+        tree.nodes.push(Node { depth: -16382, ..tree.nodes[3].clone() });
+        tree.nodes[3].symbol = 21;
+        let movies = BTreeMap::from([("@actor-corn".into(), w)]);
+        let mut browser = Browser::default();
+        let ctx = egui::Context::default();
+        let render = |browser: &mut Browser, tree: &Tree| {
+            let mut layers = Vec::new();
+            let complete = browser.movie_layers(
+                &ctx, tree, 1, &movies, &Settings::default(), &mut layers, 0, false,
+                Some("@actor-corn"), None,
+            );
+            (complete, layers.len())
+        };
+        // Both early rejection and a fully clipped raster (inside the 3 px
+        // bounds guard) must suppress the standing sprite, including on seek.
+        for (dy, count) in [(100., 0), (12., 0), (0., 1), (12., 0), (100., 0)] {
+            tree.nodes[4].matrix[5] = tree.nodes[3].matrix[5] + dy;
+            assert_eq!(render(&mut browser, &tree), (true, count));
+        }
+        tree.nodes[4].symbol = 99;
+        assert_eq!(render(&mut browser, &tree), (false, 0));
     }
 
     #[test]

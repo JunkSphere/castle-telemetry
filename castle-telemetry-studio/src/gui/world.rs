@@ -165,10 +165,18 @@ struct Tile {
     rect: [f64; 4],
     cost: usize,
 }
+// A fully clipped leaf is evidence of a blank frame, even on a cache hit.
+// Only a failed draw should make an actor movie incomplete.
+#[derive(Clone)]
+enum TilePaint {
+    Visible(Tile),
+    Clipped,
+    Failed,
+}
 // An animation can introduce a new masked texture every tick. A second
 // chance keeps frequently used scenery resident at the same memory budget.
 struct Resident {
-    tile: Option<Tile>,
+    tile: TilePaint,
     reused: bool,
 }
 
@@ -732,7 +740,10 @@ fn outside_masks(w: &World, leaf: u16, groups: &[artwork::MaskGroup]) -> bool {
 }
 impl Browser {
     fn tile(&mut self, ctx: &egui::Context, w: &World, key: Key) -> Option<Tile> {
-        self.paint_tile(ctx, w, key, Vec::new(), Default::default())
+        match self.paint_tile(ctx, w, key, Vec::new(), Default::default()) {
+            TilePaint::Visible(tile) => Some(tile),
+            _ => None,
+        }
     }
     fn paint_tile(
         &mut self,
@@ -741,11 +752,11 @@ impl Browser {
         key: Key,
         groups: Vec<artwork::MaskGroup>,
         colour: artwork::Colour,
-    ) -> Option<Tile> {
+    ) -> TilePaint {
         // A scrolling stencil changes its exact transform on every tick.
         // Do not fill the tile cache with pictures that have no visible area.
         if !groups.is_empty() && outside_masks(w, key.0, &groups) {
-            return None;
+            return TilePaint::Clipped;
         }
         let stamp = (key, groups, colour.key(), self.movie_key());
         if let Some(t) = self.cache.get_mut(&stamp) {
@@ -757,11 +768,13 @@ impl Browser {
         } else {
             w.coloured_leaf(key.0, &stamp.1, colour)
         }
-        .ok()
-        .map(|pic| {
+        .map_or(TilePaint::Failed, |pic| {
+            if !stamp.1.is_empty() && pic.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+                return TilePaint::Clipped;
+            }
             let pixels = egui::ColorImage::from_rgba_premultiplied(pic.size, &pic.rgba);
             self.used += pic.rgba.len() + pic.rgba.len() / 4;
-            Tile {
+            TilePaint::Visible(Tile {
                 image: ctx.load_texture(
                     format!("scenery-{}-{}-{}-{}", self.scene, key.0, key.1, key.2),
                     pixels,
@@ -770,7 +783,7 @@ impl Browser {
                 alpha: pic.rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
                 cost: pic.rgba.len() + pic.rgba.len() / 4,
                 rect: pic.rect,
-            }
+            })
         });
         self.cache.insert(
             stamp.clone(),
@@ -794,7 +807,7 @@ impl Browser {
             if std::mem::take(&mut row.reused) {
                 self.queue.push_back(key);
             } else if let Some(row) = self.cache.remove(&key)
-                && let Some(tile) = row.tile
+                && let TilePaint::Visible(tile) = row.tile
             {
                 self.used -= tile.cost;
             }
@@ -1103,7 +1116,7 @@ impl Browser {
                     let mut local = p.coefficients();
                     local[4] /= 20.;
                     local[5] /= 20.;
-                    if let Some(tile) =
+                    if let TilePaint::Visible(tile) =
                         self.paint_tile(ui.ctx(), w, (p.id, p.id, 0), Vec::new(), p.colour())
                     {
                         layers.push(Layer {
@@ -1162,7 +1175,7 @@ impl Browser {
                 continue;
             };
             let clipped = !masks.is_empty();
-            if let Some(tile) =
+            if let TilePaint::Visible(tile) =
                 self.paint_tile(ui.ctx(), w, (n.symbol, n.symbol, 0), masks, ink.colour)
             {
                 let layer = Layer {
@@ -1326,7 +1339,7 @@ mod filter_tests {
         let player = b.movie_key();
         for id in [first, player] {
             let key = ((3,1,0), vec![], [0; 6], id);
-            b.cache.insert(key.clone(), Resident { tile: None, reused: false });
+            b.cache.insert(key.clone(), Resident { tile: TilePaint::Failed, reused: false });
             b.queue.push_back(key);
         }
         b.enter_scene("");
@@ -1351,7 +1364,7 @@ mod filter_tests {
             b.cache.insert(
                 key(i),
                 Resident {
-                    tile: None,
+                    tile: TilePaint::Failed,
                     reused: i < 2,
                 },
             );
