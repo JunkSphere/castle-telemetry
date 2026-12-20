@@ -2,6 +2,7 @@
 //! writing together. Only the finished, validated temporary file is published.
 mod art;
 mod filter;
+mod timing;
 
 use crate::container::{COMPRESSED_BLOCK, Container, MAX_FRAME, Writer};
 use anyhow::{Context, Result, ensure};
@@ -35,6 +36,12 @@ fn check_output(path: &Path) -> Result<()> {
 
 pub const DEFAULT_PROPERTIES: &str = "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget";
 
+#[derive(Default, Clone, Copy)]
+pub struct Options {
+    pub compact_timing: bool,
+    pub max_compression: bool,
+}
+
 pub struct Report {
     pub bytes: u64,
     pub ticks: u64,
@@ -59,8 +66,9 @@ struct Event<'a> {
 
 fn convert(
     c: &mut Container, dest: &mut Writer<impl Write>, properties: &BTreeSet<String>,
-    progress: &mut impl FnMut(&str),
+    options: Options, progress: &mut impl FnMut(&str),
 ) -> Result<u64> {
+    let mut timing = timing::Timing::default();
     let mut state = filter::Filter::default();
     let (mut started, mut stopped) = (false, false);
     let (mut ticks, mut seq) = (0u64, 0u64);
@@ -78,7 +86,7 @@ fn convert(
             ensure!(!started && row["schema"] == 1 && row["qpc_frequency"].as_u64().unwrap_or(0) > 0,
                 "Expected a single supported recording header");
             started = true;
-            row["demo_conversion"] = serde_json::json!({"version":1,"purpose":"playback"});
+            timing::describe(&mut row, options.compact_timing);
             row["demo"] = true.into();
             if let Some(m) = row.get_mut("selection").and_then(Value::as_object_mut) {
                 m.remove("rng_checkpoint");
@@ -96,6 +104,9 @@ fn convert(
             *n = seq.into();
         }
         let event = fields.remove("event").context("Missing event")?;
+        if options.compact_timing {
+            timing.apply(event.as_str().context("Invalid event")?, fields);
+        }
         line.clear();
         serde_json::to_writer(&mut line, &Event {event: event.as_str().context("Invalid event")?, fields})?;
         line.push(b'\n');
@@ -117,7 +128,13 @@ fn folder(path: &Path) -> &Path {
     path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl FnMut(&str)) -> Result<Report> {
+pub fn copy(input: &Path, output: &Path, extra: &[String], progress: impl FnMut(&str)) -> Result<Report> {
+    copy_with_options(input, output, extra, Options::default(), progress)
+}
+
+pub fn copy_with_options(
+    input: &Path, output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
+) -> Result<Report> {
     check_output(output)?;
     let mut props: BTreeSet<_> = DEFAULT_PROPERTIES.split(',').map(str::to_owned).collect();
     for key in extra {
@@ -133,10 +150,13 @@ pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl Fn
     let mut file = tempfile::Builder::new().prefix(".cct-demo-").tempfile_in(folder(output))?;
     let sink = BufWriter::new(file.as_file_mut());
     let mut writer = if c.lengths[2] > 0 { Writer::with_assets(sink)? } else { Writer::new(sink)? };
-    let ticks = convert(&mut c, &mut writer, &props, &mut progress)?;
+    let ticks = convert(&mut c, &mut writer, &props, options, &mut progress)?;
     let linked = art::copy(&mut c, &mut writer, &mut progress)?;
     writer.finish()?.flush()?;
     crate::container::group::optimise(&mut file, folder(output), &mut progress)?;
+    if options.max_compression {
+        crate::container::group::strong::repack(&mut file, folder(output), &mut progress)?;
+    }
     file.as_file().sync_all()?;
     progress("Checking the finished Demo…");
     {
@@ -157,7 +177,14 @@ pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl Fn
 
 pub fn selection(
     source: &mut crate::session::Session, ctx: u32, first: u64, last: u64,
-    output: &Path, extra: &[String], mut progress: impl FnMut(&str),
+    output: &Path, extra: &[String], progress: impl FnMut(&str),
+) -> Result<Report> {
+    selection_with_options(source, ctx, first, last, output, extra, Options::default(), progress)
+}
+
+pub fn selection_with_options(
+    source: &mut crate::session::Session, ctx: u32, first: u64, last: u64,
+    output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
 ) -> Result<Report> {
     check_output(output)?;
     let staging = tempfile::Builder::new().prefix(".cct-range-").tempdir_in(folder(output))?;
@@ -165,7 +192,7 @@ pub fn selection(
     // Use Studio's existing cut logic so delta attributes, names, input mappings
     // and equipment are rebased at the left endpoint before any filtering.
     source.stage_demo_selection(ctx, first, last, &range, &mut progress)?;
-    copy(&range, output, extra, progress)
+    copy_with_options(&range, output, extra, options, progress)
 }
 
 #[cfg(test)]
@@ -208,6 +235,36 @@ mod tests {
         writer.frame(1, &data[..28])?;
         writer.frame(1, &data[28..])?;
         writer.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn compact_timing_is_opt_in_and_preserves_tick_clocks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("source.cctlog");
+        let mut writer = Writer::new(fs::File::create(&src)?)?;
+        let data = concat!(
+            r#"{"event":"session","schema":1,"qpc_frequency":1000}"#, "\n",
+            r#"{"event":"tick_begin","seq":1,"context":1,"tick":1,"qpc":10}"#, "\n",
+            r#"{"event":"player_name","seq":2,"context":1,"tick":1,"qpc":11,"uid":1,"name":"A"}"#, "\n",
+            r#"{"event":"tick_end","seq":3,"context":1,"tick":1,"qpc":13}"#, "\n",
+            r#"{"event":"stopped"}"#, "\n",
+        );
+        writer.frame(1, data.as_bytes())?;
+        writer.finish()?;
+        for compact_timing in [true, false] {
+            let dst = dir.path().join(format!("test-{compact_timing}.cctdemo"));
+            let options = Options { compact_timing, max_compression: true };
+            copy_with_options(&src, &dst, &[], options, |_| {})?;
+            let mut rows = Vec::new();
+            Container::open(&dst)?.visit_json(|_, _, v| { rows.push(v); Ok(()) })?;
+            assert_eq!(rows.len(), 5);
+            assert_eq!(rows[0]["demo_conversion"]["event_timing_omitted"].is_array(), compact_timing);
+            assert_eq!(rows[1]["qpc"], 10);
+            assert_eq!(rows[2].get("qpc").is_none(), compact_timing);
+            assert_eq!(rows[2]["name"], "A");
+            assert_eq!(rows[3]["qpc"], 13);
+        }
         Ok(())
     }
 

@@ -11,6 +11,7 @@
 
 ## 0.9.2 (unreleased)
 
+- Command line users can add `--max-compression` to `compress` and `save-demo`. For smaller playback exports, `save-demo --compact-timing` also omits selected event timestamps and records the omission in the Demo header.
 - The recorder compresses repeated drawing data, timing values and tick counters in Demos. **Save compressed copy…** now uses the same lossless techniques for Logs and Demos. Studio compares ways to store repeated movements, timestamps and events across blocks and keeps the smaller result for each group.
 - New compressed copies of Logs and Demos and all Demos recorded or exported with 0.9.2 require **Studio 0.9.2 or newer**. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies.
 - **Save compressed copy…** preserves every gameplay byte, recorded RNG draw and embedded artwork asset. The original stays in place. Older compressed recordings may shrink further.

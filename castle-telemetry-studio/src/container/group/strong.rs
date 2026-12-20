@@ -1,0 +1,276 @@
+//! Optional final pass on a verified staging file. Change only the Zstd
+//! encoding of individual columns, never the group layout or predictors.
+use super::{COLUMNS, DIRECTORY, LIMIT, MAX_FRAME, MEMBERS, section};
+use crate::container::u32le;
+use anyhow::{Result, ensure};
+use std::{
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    path::Path,
+    thread,
+};
+use tempfile::NamedTempFile;
+
+struct Section<'a> {
+    original: &'a [u8], // includes the little-endian Zstd frame length
+    plain: Vec<u8>,
+}
+
+impl<'a> Section<'a> {
+    fn read(src: &mut &'a [u8], limit: usize) -> Result<Self> {
+        let before = *src;
+        let plain = section(src, limit)?;
+        Ok(Self { original: &before[..before.len() - src.len()], plain })
+    }
+
+    fn append(self, out: &mut Vec<u8>) -> Result<()> {
+        let packed = zstd::bulk::compress(&self.plain, 19)?;
+        if 4 + packed.len() >= self.original.len() {
+            out.extend_from_slice(self.original);
+        } else {
+            let start = out.len();
+            out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+            out.extend_from_slice(&packed);
+            let mut check = &out[start..];
+            ensure!(section(&mut check, self.plain.len())? == self.plain && check.is_empty(),
+                "High compression column round trip failed");
+        }
+        Ok(())
+    }
+}
+
+fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec<u8>> {
+    let mut src = data;
+    let mut remaining = LIMIT;
+    let directory = DIRECTORY + if codec == 6 { count + 1 } else { 0 };
+    let mut columns = vec![Section::read(&mut src, directory)?];
+    for _ in 0..COLUMNS - 1 {
+        let part = Section::read(&mut src, remaining)?;
+        remaining -= part.plain.len();
+        columns.push(part);
+    }
+    let text = Section::read(&mut src, remaining)?;
+    ensure!(src.is_empty(), "Trailing Demo sections");
+
+    // Usually the text takes about as long as the other columns combined.
+    // Process only one group at a time, with at most one extra Zstd worker.
+    let mut out = Vec::with_capacity(data.len());
+    if parallel && text.plain.len() >= MAX_FRAME {
+        thread::scope(|scope| -> Result<()> {
+            let job = thread::Builder::new().spawn_scoped(scope, move || -> Result<Vec<u8>> {
+                let mut tail = Vec::new();
+                text.append(&mut tail)?;
+                Ok(tail)
+            })?;
+            for part in columns { part.append(&mut out)?; }
+            let tail = job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))??;
+            out.extend_from_slice(&tail);
+            Ok(())
+        })?;
+    } else {
+        for part in columns { part.append(&mut out)?; }
+        text.append(&mut out)?;
+    }
+    Ok(out)
+}
+
+fn read_group(
+    src: &mut impl Read, mut header: [u8; 32], codec: u32,
+) -> Result<(Vec<[u8; 32]>, Vec<u8>)> {
+    let mut headers = Vec::new();
+    let mut payload = Vec::new();
+    let mut count = 0;
+    loop {
+        let stored = u32le(&header, 12) as usize;
+        ensure!(u32le(&header, 0) == 1 && u32le(&header, 4) == codec
+            && (3..=MAX_FRAME + 65536).contains(&stored), "Invalid Demo group frame");
+        let mut tag = [0; 2];
+        src.read_exact(&mut tag)?;
+        if headers.is_empty() {
+            count = usize::from(tag[1]);
+            ensure!((2..=MEMBERS).contains(&count), "Invalid Demo group size");
+        }
+        ensure!(tag == [headers.len() as u8, count as u8], "Out-of-order Demo group");
+        headers.push(header);
+        let offset = payload.len();
+        payload.resize(offset + stored - 2, 0);
+        src.read_exact(&mut payload[offset..])?;
+        if headers.len() == count { return Ok((headers, payload)); }
+        src.read_exact(&mut header)?;
+    }
+}
+
+// Copy untouched intervals verbatim, including non-grouped gameplay, RNG,
+// embedded artwork, the recording header, and its final end marker.
+fn copy(src: &mut (impl Read + Seek), dst: &mut impl Write, start: u64, end: u64) -> Result<()> {
+    if end > start {
+        src.seek(SeekFrom::Start(start))?;
+        let n = end - start;
+        ensure!(io::copy(&mut src.take(n), dst)? == n, "Short recording copy");
+    }
+    Ok(())
+}
+
+pub(crate) fn repack(
+    file: &mut NamedTempFile, dir: &Path, mut progress: impl FnMut(&str),
+) -> Result<()> {
+    let size = file.as_file().metadata()?.len();
+    let mut src = BufReader::new(file.reopen()?);
+    let mut dest = tempfile::Builder::new().prefix(".cct-strong-").tempfile_in(dir)?;
+    let mut sink = BufWriter::new(dest.as_file_mut());
+    let parallel = thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    let mut copied = 0;
+    let mut last = None;
+    src.seek(SeekFrom::Start(16))?;
+    loop {
+        let start = src.stream_position()?;
+        let mut header = [0; 32];
+        src.read_exact(&mut header)?;
+        let codec = u32le(&header, 4);
+        let stored = u32le(&header, 12);
+        if u32le(&header, 0) == 0 {
+            ensure!(codec == 0 && stored == 0 && start + 32 == size, "Invalid recording end");
+            break;
+        }
+        if !matches!(codec, 5 | 6) {
+            src.seek_relative(i64::from(stored))?;
+            continue;
+        }
+        let percent = start.saturating_mul(100) / size;
+        if last != Some(percent) {
+            progress(&format!("Applying highest compression · {percent}%"));
+            last = Some(percent);
+        }
+        let (headers, data) = read_group(&mut src, header, codec)?;
+        let count = headers.len();
+        let packed = stronger(&data, codec, count, parallel)?;
+        if packed.len() >= data.len() { continue; }
+        ensure!(packed.len() >= count, "Empty group member");
+        let end = src.stream_position()?;
+        copy(&mut src, &mut sink, copied, start)?;
+        src.seek(SeekFrom::Start(end))?;
+        copied = end;
+        let mut at = 0;
+        for (i, mut h) in headers.into_iter().enumerate() {
+            let next = (packed.len() as u64 * (i + 1) as u64 / count as u64) as usize;
+            let piece = &packed[at..next];
+            h[12..16].copy_from_slice(&((piece.len() + 2) as u32).to_le_bytes());
+            sink.write_all(&h)?;
+            sink.write_all(&[i as u8, count as u8])?;
+            sink.write_all(piece)?;
+            at = next;
+        }
+    }
+    if copied != 0 {
+        copy(&mut src, &mut sink, copied, size)?;
+        sink.flush()?;
+        drop(sink);
+        drop(src);
+        ensure!(dest.as_file().metadata()?.len() < size, "Expanded high compression output");
+        *file = dest;
+    }
+    if last.is_some() { progress("Applying highest compression · 100%"); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::{Container, Writer, delta::put};
+    use std::{fs, io::Cursor};
+
+    fn group(writer: &mut Writer<Vec<u8>>, codec: u32) -> Result<()> {
+        let raw = format!("{{\"event\":\"draw\",\"qpc\":1,\"nodes\":\"{}\"}}\n", "0".repeat(88));
+        let columns: [&[u8]; COLUMNS] = [
+            &[2], &[], &[], &[0, 0], &[0; 42], &[], &[], &[], &[],
+            b"{\"event\":\"draw\"\x01\x04\x2c}\n",
+        ];
+        let mut directory = if codec == 6 { vec![0; 3] } else { Vec::new() };
+        for _ in 0..2 {
+            for (i, part) in columns.iter().enumerate() {
+                let len = if i == 9 { 2 * part.len() } else { part.len() };
+                put(&mut directory, len as u64);
+            }
+        }
+        // A frame checksum makes even an already level-19 section beatable.
+        let mut encoder = zstd::bulk::Compressor::new(19)?;
+        encoder.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))?;
+        let mut payload = Vec::new();
+        for data in std::iter::once(directory).chain(columns.iter().map(|col| col.repeat(2))) {
+            let packed = encoder.compress(&data)?;
+            payload.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+            payload.extend_from_slice(&packed);
+        }
+        // The directory itself spans the physical frame boundary.
+        for (id, piece) in [&payload[..5], &payload[5..]].into_iter().enumerate() {
+            let mut block = vec![id as u8, 2];
+            block.extend_from_slice(piece);
+            writer.emit(1, codec, raw.as_bytes(), &block)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_members_and_unrelated_frames_on_both_group_codecs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut file = NamedTempFile::new_in(dir.path())?;
+        let mut writer = Writer::with_assets(Vec::new())?;
+        writer.frame(1, b"ungrouped gameplay")?;
+        group(&mut writer, 5)?;
+        writer.frame(2, b"RNG")?;
+        group(&mut writer, 6)?;
+        writer.frame(3, b"artwork")?;
+        let before = writer.finish()?;
+        file.write_all(&before)?;
+        repack(&mut file, dir.path(), |_| {})?;
+        let after = fs::read(file.path())?;
+        assert!(after.len() < before.len());
+        let mut a = Container::from_source(Box::new(Cursor::new(before.clone())))?;
+        let mut b = Container::from_source(Box::new(Cursor::new(after.clone())))?;
+        assert!(a.clean && b.clean);
+        assert_eq!(a.frames.len(), b.frames.len());
+        for i in 0..a.frames.len() {
+            assert_eq!(a.packet(i)?.decode()?, b.packet(i)?.decode()?);
+            let old = &a.frames[i];
+            let new = &b.frames[i];
+            assert_eq!(old.codec, new.codec);
+            if old.codec < 5 {
+                let x = old.offset as usize;
+                let y = new.offset as usize;
+                assert_eq!(before[x - 32..x + old.stored], after[y - 32..y + new.stored]);
+            }
+        }
+        let path = file.path().to_owned();
+        repack(&mut file, dir.path(), |_| {})?;
+        assert_eq!(file.path(), path);
+        assert_eq!(fs::read(file.path())?, after);
+        Ok(())
+    }
+
+    #[test]
+    fn checks_sections_and_preserves_the_staged_file_on_failure() -> Result<()> {
+        let mut input = Vec::new();
+        for i in 0..=COLUMNS {
+            let plain = if i == COLUMNS { vec![7; MAX_FRAME] } else { Vec::new() };
+            let bytes = zstd::bulk::compress(&plain, 1)?;
+            input.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            input.extend_from_slice(&bytes);
+        }
+        assert_eq!(stronger(&input, 5, 2, true)?, stronger(&input, 5, 2, false)?);
+        assert!(stronger(&input[..input.len() - 1], 5, 2, false).is_err());
+        input.push(0);
+        assert!(stronger(&input, 5, 2, false).is_err());
+
+        let dir = tempfile::tempdir()?;
+        let mut file = NamedTempFile::new_in(dir.path())?;
+        let mut writer = Writer::with_assets(Vec::new())?;
+        group(&mut writer, 5)?;
+        group(&mut writer, 6)?;
+        let mut bad = writer.finish()?;
+        let c = Container::from_source(Box::new(Cursor::new(bad.clone())))?;
+        bad[c.frames[3].offset as usize] = 0; // second member out of order
+        file.write_all(&bad)?;
+        assert!(repack(&mut file, dir.path(), |_| {}).is_err());
+        assert_eq!(fs::read(file.path())?, bad);
+        Ok(())
+    }
+}

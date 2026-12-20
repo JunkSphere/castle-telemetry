@@ -129,6 +129,8 @@ Click **Log** or **Demo** beside the viewer tabs to open **Session**. If an acto
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
 
+The command line offers two optional size controls. `--max-compression` on `compress` or `save-demo` takes extra time to try stronger lossless compression. `--compact-timing` on `save-demo` omits some individual timestamps on drawing pages, calls, camera samples and player names. It keeps tick timing, input, sound and actor timestamps. Leave it off for event-level timing analysis. Both options are off by default.
+
 Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
 
 To convert any supported log, choose **Export → Save as Demo…**. For a clip, choose **Export selection**, set both ends and select **Save as Demo…**. Studio keeps the original log. **Conversion is one-way.** You cannot turn a Demo back into a Log.
