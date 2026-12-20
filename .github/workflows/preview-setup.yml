@@ -7,6 +7,8 @@ permissions:
   contents: read
 jobs:
   preview:
+    outputs:
+      digest: ${{ steps.compile.outputs.digest }}
     if: github.repository == 'JunkSphere/castle-telemetry'
     runs-on: windows-2025
     timeout-minutes: 45
@@ -33,6 +35,7 @@ jobs:
           name: setup-test-binaries
           path: tested
       - name: Compile one EXE with the tested preview and all pinned packs
+        id: compile
         shell: python
         run: |
           import hashlib, json, os, shutil, subprocess, sys, zipfile
@@ -83,6 +86,8 @@ jobs:
           with exe.open('rb') as f:
               assert f.read(2) == b'MZ'
           print(b.sha256(exe), exe.name, exe.stat().st_size, flush=True)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
+              print('digest='+b.sha256(exe), file=stream)
           # Internal transport only. Reassemble and check against this digest before delivery.
           parts = Path('transfer')
           parts.mkdir()
@@ -134,6 +139,54 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+      - name: Exercise a clean installation, repair and uninstall with all official packs
+        shell: python
+        run: |
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path('build-dependencies').resolve()))
+          import build_installer as b
+          b.smoke_test('0.9.1', Path('preview/castle-telemetry-setup-v0.9.1.exe').resolve(),
+                       Path('check/payload').resolve(), verify_choices=False)
+  upgrade:
+    needs: preview
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50665130281
+          name: setup-test-binaries
+          path: tested
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: preview-*
+          merge-multiple: true
+          path: transfer
+      - name: Check exact setup and comparison files
+        shell: python
+        env:
+          EXPECTED: ${{ needs.preview.outputs.digest }}
+        run: |
+          import os,sys,shutil,zipfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path('build-dependencies').resolve()))
+          import build_installer as b
+          exe = Path('preview/castle-telemetry-setup-v0.9.1.exe')
+          exe.parent.mkdir()
+          with exe.open('wb') as out:
+              for n in range(6):
+                  with Path(f'transfer/part-{n}').open('rb') as f:
+                      shutil.copyfileobj(f, out)
+          assert b.sha256(exe)==os.environ['EXPECTED']
+          software, = Path('tested').rglob('*-without-packs.zip')
+          assert b.sha256(software)=='6616947f2a19345eda58b9bd7a1d3e8a32df2bbc03b17f1f9f122e92a625e986'
+          with zipfile.ZipFile(software) as z:
+              z.extractall('check/payload')
       - name: Get the published 0.9.0 installer for in-place upgrade testing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -171,6 +224,7 @@ jobs:
           run(new, '/LANG=enGB')
           assert all(p.read_bytes()==v for p,v in before.items())
           assert not any(p.exists() for p in legacy)
+          assert not list((game/'plugins').glob('*.ct-setup-rollback'))
           studio = app/'castle-telemetry-studio-v0.9.1.exe'
           for dst,src in [(studio, payload/studio.name),
                           (game/'plugins/castle-telemetry-v0.9.1.dll', payload/'plugins/castle-telemetry-v0.9.1.dll'),
@@ -183,13 +237,3 @@ jobs:
           run(app/'unins000.exe')
           assert data.read_bytes()==before[data] and not studio.exists()
           print('Uninstalled preview and kept the test recording')
-      - name: Exercise a clean installation, repair and uninstall with all official packs
-        if: success() || failure()
-        shell: python
-        run: |
-          import sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path('build-dependencies').resolve()))
-          import build_installer as b
-          b.smoke_test('0.9.1', Path('preview/castle-telemetry-setup-v0.9.1.exe').resolve(),
-                       Path('check/payload').resolve(), verify_choices=False)
