@@ -193,43 +193,132 @@ def decode_prediction(data, raw):
     return bytes(result)
 
 
-def decode_counters(data, raw):
+def varint(data, pos, end):
+    value = 0
+    for shift in range(0, 64, 7):
+        if pos == end:
+            break
+        byte = data[pos]
+        pos += 1
+        if (shift == 63 and byte > 1) or (shift and byte == 0):
+            break
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value, pos
+    raise ValueError("Invalid frame varint.")
+
+
+def decode_nodes(parents, literals, refs, masks, patches, raw):
+    """Restore codec 4 nodes in block order, including references across pages."""
+    count = len(parents) // 2
+    if not count or len(parents) % 2 or count > raw // 88 or len(literals) % 42:
+        raise ValueError("Invalid node column length.")
+    # Each literal stores its middle 38 bytes and a separate 4-byte life value.
+    life = len(literals) // 42 * 38
+    middle = ref = mask_pos = patch = distance = parent = 0
+    nodes = bytearray()
+    for index, (delta,) in enumerate(struct.iter_unpack("<H", parents)):
+        parent = (parent + delta) & 0xffff
+        cmd = 1
+        if refs:
+            cmd, ref = varint(refs, ref, len(refs))
+        if cmd == 1:
+            if life + 4 > len(literals):
+                raise ValueError("Missing node literal.")
+            nodes.extend(struct.pack("<H", parent))
+            nodes.extend(literals[middle:middle + 38])
+            nodes.extend(literals[life:life + 4])
+            middle += 38
+            life += 4
+            continue
+        distance += -(cmd >> 1) if cmd & 1 else cmd >> 1
+        if not 1 <= distance <= index:
+            raise ValueError("Invalid node reference.")
+        start = (index - distance) * 44
+        nodes.extend(nodes[start:start + 44])
+        struct.pack_into("<H", nodes, index * 44, parent)
+        mask, mask_pos = varint(masks, mask_pos, len(masks))
+        if mask >= 512 or patch + 4 * mask.bit_count() > len(patches):
+            raise ValueError("Invalid node patch.")
+        # Patches are ordered by increasing word offset.
+        offset = index * 44 + 4
+        while mask:
+            if mask & 1:
+                value = struct.unpack_from("<I", nodes, offset)[0]
+                change = struct.unpack_from("<I", patches, patch)[0]
+                struct.pack_into("<I", nodes, offset, (value + change) & 0xffffffff)
+                patch += 4
+            mask >>= 1
+            offset += 4
+    if life != len(literals) or ref != len(refs) or mask_pos != len(masks) or patch != len(patches):
+        raise ValueError("Unused node data.")
+    return nodes
+
+
+def decode_artwork(data, start, raw):
+    """Expand the six artwork columns back to codec 3 without parsing the JSON."""
+    result = bytearray(data[:start])
+    columns = []
+    for _ in range(6):
+        size, start = varint(data, start, len(data))
+        if size > len(data) - start:
+            raise ValueError("Truncated artwork column.")
+        columns.append(memoryview(data)[start:start + size])
+        start += size
+    parents, literals, colours, refs, masks, patches = columns
+    nodes = decode_nodes(parents, literals, refs, masks, patches, raw)
+    node = colour = 0
+    markers = re.compile(rb"[\x04\x05]")
+    while marker := markers.search(data, start):
+        size, end = varint(data, marker.end(), len(data))
+        if data[marker.start()] == 4:
+            if not 44 <= size <= 28 * 44 or size % 44 or node + size > len(nodes):
+                raise ValueError("Invalid node page.")
+            key, page = b',"nodes":"', nodes[node:node + size]
+            node += size
+        else:
+            if size > 1024 or colour + size > len(colours):
+                raise ValueError("Invalid colour page.")
+            key, page = b',"colours":"', colours[colour:colour + size]
+            colour += size
+        if len(result) + marker.start() - start + len(key) + 2 * size + 1 > raw:
+            raise ValueError("Artwork exceeds its declared length.")
+        result.extend(data[start:marker.start()])
+        result.extend(key)
+        result.extend(page.hex().encode("ascii"))
+        result.extend(b'"')
+        start = end
+    if node != len(nodes) or colour != len(colours) or len(result) + len(data) - start > raw:
+        raise ValueError("Invalid artwork length or unused artwork data.")
+    result.extend(data[start:])
+    return result
+
+
+def decode_counters(data, raw, artwork=False):
     """Restore Studio's codec 3 timing and sequence columns, exactly as recorded."""
     if not 0 < len(data) <= raw <= ARCHIVE_LIMIT:
         raise ValueError("Invalid counter frame size.")
     keys = (b',"qpc":', b',"seq":', b',"tick":')
     mask = (1 << 64) - 1
 
-    def varint(pos, end):
-        value = 0
-        for shift in range(0, 64, 7):
-            if pos == end:
-                break
-            byte = data[pos]
-            pos += 1
-            if (shift == 63 and byte > 1) or (shift and byte == 0):
-                break
-            value |= (byte & 127) << shift
-            if byte < 128:
-                return value, pos
-        raise ValueError("Invalid counter varint.")
-
     # Each column is length-prefixed. A truncated delta must never read
     # bytes from the next column, or from the remaining literal JSON.
     offsets, ends, previous = [], [], [0, 0, 0]
     start = 0
     for _ in keys:
-        size, start = varint(start, len(data))
+        size, start = varint(data, start, len(data))
         if size > len(data) - start:
             raise ValueError("Truncated counter column.")
         offsets.append(start)
         start += size
         ends.append(start)
 
+    if artwork:
+        data = decode_artwork(data, start, raw)
     result = bytearray()
     for marker in re.compile(rb"[\x01-\x03]").finditer(data, start):
         field = data[marker.start()] - 1
-        value, offsets[field] = varint(offsets[field], ends[field])
+        value, offsets[field] = varint(data, offsets[field], ends[field])
         # QPC can go backwards. Signed ZigZag deltas wrap modulo 2^64.
         previous[field] = (previous[field] + ((value >> 1) ^ -(value & 1))) & mask
         literal = keys[field] + str(previous[field]).encode("ascii")
@@ -265,8 +354,8 @@ def frames(source, codec):
             if encoding or raw or stored or crc or source.read(1):
                 raise ValueError("Invalid final frame.")
             return
-        limit = ARCHIVE_LIMIT if encoding == 3 else LIMIT
-        if (stream > header[8]+1 or encoding > (3 if stream == 1 else 1) or not 0 < raw <= limit
+        limit = ARCHIVE_LIMIT if encoding in (3, 4) else LIMIT
+        if (stream > header[8]+1 or encoding > (4 if stream == 1 else 1) or not 0 < raw <= limit
                 or not 0 < stored <= LIMIT+65536):
             raise ValueError("Unsupported frame format or size.")
         data = source.read(stored)
@@ -276,12 +365,12 @@ def frames(source, codec):
             size = codec.frame_content_size(data)
             if size not in (-1, codec.CONTENTSIZE_UNKNOWN) and not 0 < size <= raw:
                 raise ValueError("Invalid zstd frame size.")
-            reader = archive if encoding == 3 else decoder
+            reader = archive if encoding in (3, 4) else decoder
             data = reader.decompress(data, max_output_size=raw, allow_extra_data=False)
             if encoding == 2:
                 data = decode_prediction(data, raw)
-            elif encoding == 3:
-                data = decode_counters(data, raw)
+            elif encoding in (3, 4):
+                data = decode_counters(data, raw, artwork=encoding == 4)
         if len(data) != raw or zlib.crc32(data) != crc:
             raise ValueError("Frame length or checksum mismatch.")
         yield stream, data, stored

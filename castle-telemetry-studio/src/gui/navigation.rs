@@ -280,12 +280,12 @@ impl App {
                         (
                             "save-demo",
                             "Save as Demo…",
-                            "Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged.",
+                            "Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged. New Demos require Studio 0.9.2 or newer.",
                         ),
                         (
                             "compress",
                             "Save compressed copy…",
-                            "Keep all recorded data, including RNG data and embedded artwork. The copy requires Studio 0.9.0 or newer.",
+                            "Keep all recorded data, including RNG data and embedded artwork. To open the copy, use Studio 0.9.0 or newer for Logs and 0.9.2 or newer for Demos.",
                         ),
                         (
                             "compact",

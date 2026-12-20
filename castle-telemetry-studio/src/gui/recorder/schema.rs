@@ -47,7 +47,7 @@ pub(super) const FIELDS: &[Field] = &[
         "demo",
         Toggle,
         "Use prediction for demos",
-        "Save a separate .cctdemo with predictions and corrections. This switch keeps your current capture rules.",
+        "Save a separate .cctdemo with predictions and corrections. This switch keeps your current capture rules. New Demos require Studio 0.9.2 or newer.",
     ),
     field(
         "Recording",

@@ -22,7 +22,7 @@ public:
 
     // Only replace complete, canonical unsigned decimals. A split number,
     // leading zero, sign or overflow must round-trip without normalisation.
-    bool encode(const Bytes& raw,Bytes& out) {
+    bool encode(const Bytes& raw,Bytes& out,size_t* body_offset=nullptr) {
         if(raw.size()<16||memchr(raw.data(),1,raw.size())||
            memchr(raw.data(),2,raw.size())||memchr(raw.data(),3,raw.size()))return false;
         for(auto& field:fields_)field.clear();
@@ -75,6 +75,7 @@ public:
             *dst++=static_cast<unsigned char>(n);
             if(!field.empty()){memcpy(dst,field.data(),field.size());dst+=field.size();}
         }
+        if(body_offset)*body_offset=header;
         return true;
     }
 };
