@@ -25,7 +25,7 @@ b.previous_plugins('0.9.0',payload/'legacy-plugins.txt')
 def compile_setup(root, version):
     out=scratch/version
     out.mkdir()
-    subprocess.run([b.compiler(),'/Qp',f'/DAppVersion={version}', f'/DPayloadDir={payload}',
+    subprocess.run([b.compiler(),f'/DAppVersion={version}', f'/DPayloadDir={payload}',
                     f'/O{out}',(root/'installer/setup.iss').resolve()],check=True)
     return out/b.SETUP
 old=compile_setup(Path('previous'),'0.9.0')
