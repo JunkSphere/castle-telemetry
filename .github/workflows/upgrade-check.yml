@@ -81,7 +81,7 @@ jobs:
               print('Exit',result.returncode, 'folders', [str(p.relative_to(root)) for p in root.rglob('*') if p.suffix in ('.exe','.dll','.ini','.ct-setup-rollback')])
               if logfile.is_file():
                   for line in logfile.read_text(encoding='utf-8-sig',errors='replace').splitlines():
-                      if any(s in line.lower() for s in ('error','failed','rollback','configure-install','exception','confirm','suppressed','conflict','invalid','denied','another recorder','blocked')):
+                      if any(s in line.lower() for s in ('error','failed','rollback','configure-install','exception','confirm','suppressed','conflict','invalid','denied','recorder','blocked')):
                           print(line[:250])
               result.check_returncode()
           run(old, '/LANG=enGB', f'/DIR={app}', f'/CTGame={game}', f'/CTRecordings={logs}', '/CTMode=log')
@@ -99,6 +99,12 @@ jobs:
               print("Preserved",p,p.is_file() and p.read_bytes()==v)
               assert p.read_bytes()==v,p
           assert not any(p.exists() for p in legacy),legacy
+          assert not list((game/'plugins').glob('*.ct-setup-rollback'))
+          recorder = game/'plugins/castle-telemetry-v0.9.1.dll'
+          assert b.sha256(recorder) == b.sha256(payload/'plugins'/recorder.name)
+          recorder.unlink()
+          run(new,'/LANG=enGB','/CTRepair')
+          assert all(p.read_bytes()==v for p,v in before.items())
           studio = app/'castle-telemetry-studio-v0.9.1.exe'
           for dst,src in [(studio, payload/studio.name),
                           (game/'plugins/castle-telemetry-v0.9.1.dll', payload/'plugins/castle-telemetry-v0.9.1.dll'),
