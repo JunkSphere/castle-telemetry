@@ -442,6 +442,7 @@ pub(super) fn prepare(
     let rebuilding = !matches!(&inputs, Inputs::Folder(_));
     progress("Finding recorded scene visits…");
     let mut actors = Index::default();
+    actors.legacy_actor_movies = matches!(&inputs, Inputs::Packed { revision: 1 | 2, .. });
     let mut targets = locate::scan_with_actors(c, automatic && !rebuilding, &mut actors)?;
     // Linked recordings verify the entire generated manifest. Reproduce
     // the old movie selection exactly for existing revision 1 recipes.
@@ -478,7 +479,8 @@ pub(super) fn prepare(
     c.load.check()?;
     let mut builder = Builder {
         load: c.load.clone(),
-        legacy_actor_movies: matches!(&inputs, Inputs::Packed { revision: 1 | 2, .. }),
+        legacy_actor_movies: actors.legacy_actor_movies,
+        needs_actor_movies: actors.needs_actor_movies,
         ..Default::default()
     };
     let mut differing: &[String] = &[];

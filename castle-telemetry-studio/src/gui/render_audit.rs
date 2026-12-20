@@ -431,16 +431,28 @@ fn scan(
 }
 pub(crate) fn run(
     file: &Path, dir: &Path, jobs: usize, context: Option<u32>, ticks: &[u64],
+    preview_differences: &[String],
 ) -> Result<()> {
     ensure!(
         jobs > 0 && !dir.exists(),
         "Choose a new audit directory and at least one reader"
     );
     let mut f = Session::open(file, |s| eprintln!("{s}"))?;
-    // Apply the same exact pack match as Studio. A headless audit must
-    // never approve a partial preview or write a cache next to the original.
+    // Preview is opt-in. Compare the requested exceptions with the offer
+    // from the recording, then revalidate its full identity on the worker.
     if f.info.assets.is_none() {
-        let (catalog, report) = artwork::from_packs(&mut f.container, |s| eprintln!("{s}"))?;
+        let progress = |s: &str| eprintln!("{s}");
+        let (catalog, report) = if preview_differences.is_empty() {
+            artwork::from_packs(&mut f.container, progress)?
+        } else {
+            let offer = artwork::PackPreview::for_open(&f.info)
+                .context("There is no available pack preview for this recording.")?;
+            eprintln!("{offer}");
+            let mut expected = preview_differences.to_vec();
+            expected.sort();
+            ensure!(expected == offer.differing, "Requested preview differs from the installed pack");
+            artwork::preview_from_packs(&mut f.container, &offer, progress)?
+        };
         eprintln!("{}", report.summary());
         for line in &report.details { eprintln!("{line}"); }
         crate::gui::attach_catalog(&mut f.info, catalog, &report);
@@ -516,7 +528,7 @@ fn selected_death_flashes() {
     let path = std::path::PathBuf::from(std::env::var_os("CT_FLASH_SECTION").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("render");
-    run(&path, &out, 1, None, &[]).unwrap();
+    run(&path, &out, 1, None, &[], &[]).unwrap();
     let ticks = std::fs::read_to_string(out.join("ticks-000.tsv")).unwrap();
     assert_eq!(ticks.lines().count(), 12);
     for row in ticks.lines().skip(1) {

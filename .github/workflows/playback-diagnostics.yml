@@ -5,43 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  inputs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Verify pinned release inputs for offline playback checks
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v0.8.2 -p castle-telemetry-windows.zip -D "$RUNNER_TEMP"
-          python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/castle-telemetry-windows.zip"
-          du -h resource_packs/*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: playback-base
-          path: resource_packs/castle-playback-vanilla-3.3.cctpack
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: playback-boss
-          path: resource_packs/castle-playback-bossr-2.0.cctpack
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: base-resources
-          path: |
-            resource_packs/castle-vanilla-3.3.cctpack
-            resource_packs/castle-bossr-2.0.cctpack
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
   viewer:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
