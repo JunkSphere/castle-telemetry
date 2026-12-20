@@ -51,7 +51,7 @@ int main(){
         scanner.run(actor);
         assert(scanner.count==expected&&scanner.issues==flags);
     };
-    // Verification retains all three nested arrays by default.
+    // The Log preset retains all three nested arrays by default.
     sample(13);
     assert(data.read_unrelated);
     cfg.stat_arrays=false;

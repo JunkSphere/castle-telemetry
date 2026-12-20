@@ -50,9 +50,9 @@ For the optional reference checks, put the four packs in `resource_packs` next t
 
 ## Studio and Setup translations
 
-Studio’s [tab-separated catalogue](castle-telemetry-studio/src/gui/i18n.tsv) uses one row per original UI string. Keep columns in the order `en-GB`, `en-US`, `es`, `pt`, `fr`, `de`, `ru`, `zh-CN`. The first column is the exact British English key. An empty translation falls back to that key. Keep code, widget IDs, filenames, player names and recorded fields outside the lookup.
+Studio’s [tab-separated catalogue](castle-telemetry-studio/src/gui/i18n.tsv) uses one row per original UI string. Keep columns in the order `en-GB`, `en-US`, `es`, `pt`, `fr`, `de`, `ru`, `zh-CN`, `it`, `ja`, `ko`, `zh-TW`, `pt-BR`, `es-419`. The first column is the exact British English key. An empty translation falls back to that key. Keep code, widget IDs, filenames, player names and recorded fields outside the lookup.
 
-Run `python build-dependencies/localize_studio.py` after adding keys for static widget text. Review its diff and use `i18n::tr` explicitly for captions chosen at runtime. Run `python build-dependencies/localize_studio.py --check` to check for duplicate keys, incorrect column counts and remaining recognised static captions. The normal GUI test suite includes the localisation tests. On Windows, verify Simplified Chinese with a local CJK font such as Microsoft YaHei installed.
+Run `python build-dependencies/localize_studio.py` after adding keys for static widget text. Review its diff and use `i18n::tr` explicitly for captions chosen at runtime. Run `python build-dependencies/localize_studio.py --check` to check for duplicate keys, incorrect column counts and remaining recognised static captions. The normal GUI test suite includes the localisation tests. Studio bundles CJK subsets for the catalogue. To regenerate them after adding characters, use FontTools 4.61.1 with Noto Sans CJK 2.004 and run `python build-dependencies/subset_studio_fonts.py`. Repeat with `--check` and test the language picker on Windows without additional language packs.
 
 Setup uses [installer/messages.isi](installer/messages.isi) for custom messages and Inno Setup language files for standard wizard pages. Keep the language codes in [setup.iss](installer/setup.iss), Studio’s setup command and its language picker in sync.
 
@@ -80,7 +80,7 @@ On Windows, install Inno Setup 6 with its language files and make `ISCC.exe` ava
 python build-dependencies/build_installer.py 0.9.0 releases/0.9.0
 ```
 
-The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned Simplified Chinese language file and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.
+The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned additional language files and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.
 
 Local builds use [the reviewed list of older binaries](installer/legacy-plugins.txt). The release workflow adds later published recorder and helper hashes from the matching GitHub release indexes. It runs `--smoke-test` on a disposable GitHub-hosted Windows runner. The test starts with a mock game folder containing only `castle.exe`. It checks loader installation and opt-out, adding recording after a viewer-only install, repair, uninstall and preservation of shared and user-owned files. The development branch runs these checks with a small test pack. Release checks use the official packs.
 
@@ -88,7 +88,7 @@ For manual tests, use a disposable Windows account. **A fresh installation reset
 
 ## Check logs and Demo storage
 
-Check that the supplied defaults produce a Verification and that adding fields keeps it eligible. Disable a required capture setting and confirm Studio warns before saving an ordinary log configuration. Both log types use `.cctlog`. Export each to a predictive `.cctdemo`, reopen it and confirm Studio offers no conversion back to a log.
+Install the recorder with no mode override and check for `demo=1` and `rng_enabled=0`. Choose Log on a second fresh installation and check for `demo=0`, `rng_enabled=1` and `intra_tick=1`. Confirm repair keeps modified settings. Export a Log to a Demo, reopen both files and confirm Studio offers no conversion back to a Log.
 
 Run these checks from the repository root with the Python dependencies above.
 

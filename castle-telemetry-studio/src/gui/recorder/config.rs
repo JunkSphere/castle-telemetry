@@ -5,7 +5,7 @@ use super::{
     schema::{self, FIELDS},
 };
 use anyhow::{Context, Result, ensure};
-use castle_telemetry_studio::{demo::DEFAULT_PROPERTIES, verification::Assessment};
+use castle_telemetry_studio::demo::DEFAULT_PROPERTIES;
 use std::{
     collections::BTreeMap,
     fs,
@@ -44,14 +44,14 @@ static DEMO: LazyLock<Values> = LazyLock::new(|| {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Preset {
-    Verification,
+    Log,
     Demo,
 }
 
 impl Preset {
     pub(super) fn values(self) -> &'static Values {
         match self {
-            Self::Verification => &DEFAULTS,
+            Self::Log => &DEFAULTS,
             Self::Demo => &DEMO,
         }
     }
@@ -124,31 +124,10 @@ impl Draft {
         self.values.clone_from(preset.values());
     }
     pub fn preset(&self) -> Option<Preset> {
-        [Preset::Verification, Preset::Demo]
+        [Preset::Log, Preset::Demo]
             .into_iter()
             .find(|p| p.values() == &self.values)
     }
-    pub fn assessment(&self) -> Assessment {
-        Assessment::draft(&self.values)
-    }
-
-    // Never drop custom names to make room at the recorder's list limit.
-    pub fn restore_required(&mut self) -> Result<(), String> {
-        let mut next = self.values.clone();
-        for (key, required) in self.assessment().missing {
-            let value = next.get_mut(key).expect("known recorder key");
-            if matches!(key, "properties" | "trace_functions") && !value.is_empty() {
-                value.push(',');
-                value.push_str(&required);
-            } else {
-                *value = required;
-            }
-            schema::validate(key, value).map_err(|e| format!("{key} · {e}"))?;
-        }
-        self.values = next;
-        Ok(())
-    }
-
     pub fn revert(&mut self) {
         self.values = self.starting.clone();
     }
@@ -236,7 +215,6 @@ mod tests {
     use super::*;
     #[test]
     fn ordinary_logs_can_be_saved_and_restored_without_losing_extras() -> Result<()> {
-        use castle_telemetry_studio::verification::Kind;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(NAME);
         let mut d = Draft::new(Some(path.clone()))?;
@@ -244,31 +222,24 @@ mod tests {
         d.values.insert("sounds".into(), "0".into());
         d.values.insert("auxiliary_ticks".into(), "1".into());
         d.save(&path)?;
-        assert_eq!(d.assessment().kind, Kind::Log);
-        assert_eq!(d.assessment().missing["properties"], "body_y");
-        d.restore_required().unwrap();
-        assert_eq!(d.assessment().kind, Kind::Verification);
-        assert!(d.on("sounds") && d.on("auxiliary_ticks"));
-        assert!(d.values["properties"].ends_with("wander,body_y"));
-        d.values.insert("properties".into(), (1..=24).map(|i| format!("extra{i}")).collect::<Vec<_>>().join(","));
-        let before = d.values.clone();
-        assert!(d.restore_required().is_err());
-        assert_eq!(d.values, before);
+        assert_eq!(d.preset(), None);
+        assert!(!d.on("sounds") && d.on("auxiliary_ticks"));
+        assert!(d.values["properties"].ends_with(",wander"));
+        d.apply(Preset::Demo);
+        d.revert();
+        assert!(!d.on("demo") && d.values["properties"].ends_with(",wander"));
         Ok(())
     }
     #[test]
     fn actor_budget_preserves_existing_settings_and_resets_to_the_new_default() -> Result<()> {
-        use castle_telemetry_studio::verification::Kind;
         let folder = tempfile::tempdir()?;
         let path = folder.path().join(NAME);
         fs::write(&path, "[telemetry]\r\nsnapshot_budget_us=2000\r\n")?;
         let mut d = Draft::new(Some(path))?;
         assert_eq!(d.values["snapshot_budget_us"], "2000");
-        assert_eq!(d.assessment().kind, Kind::Verification);
         assert!(!d.dirty());
         d.reset_rule("snapshot_budget_us");
         assert_eq!(d.values["snapshot_budget_us"], "4000");
-        assert_eq!(d.assessment().kind, Kind::Verification);
         assert!(d.dirty());
         Ok(())
     }
@@ -279,7 +250,7 @@ mod tests {
         let original = "[telemetry]\r\n; keep me\r\nmy_mod=1\r\n";
         fs::write(&path, original)?;
         let mut d = Draft::new(Some(path.clone()))?;
-        assert_eq!(d.preset(), Some(Preset::Verification));
+        assert_eq!(d.preset(), Some(Preset::Log));
         assert!(!d.on("demo") && d.on("rng_enabled") && d.on("intra_tick"));
         d.apply(Preset::Demo);
         assert_eq!(d.preset(), Some(Preset::Demo));
@@ -303,7 +274,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path)?, original);
         d.save(&path)?;
         assert!(d.on("intra_tick") && d.on("demo") && d.values["properties"].ends_with(",agility"));
-        d.apply(Preset::Verification);
+        d.apply(Preset::Log);
         assert_eq!(d.values, *DEFAULTS);
         d.revert();
         assert!(d.on("demo") && d.values["properties"].ends_with(",agility"));
@@ -332,7 +303,7 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             original.replace("enabled=1", "enabled=0")
         );
-        draft.apply(Preset::Verification);
+        draft.apply(Preset::Log);
         draft.save(&path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
@@ -352,7 +323,7 @@ mod tests {
         );
         d.save(&path).unwrap();
         assert!(!d.dirty() && !d.on("enabled"));
-        d.apply(Preset::Verification);
+        d.apply(Preset::Log);
         d.save(&path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }

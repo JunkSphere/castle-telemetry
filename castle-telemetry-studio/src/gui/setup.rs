@@ -25,7 +25,8 @@ pub(crate) struct Options {
     #[arg(long)]
     packs: Option<PathBuf>,
     #[arg(long, default_value = "en-GB", value_parser = [
-        "en-GB", "en-US", "es", "pt", "fr", "de", "ru", "zh-CN"
+        "en-GB", "en-US", "es", "pt", "fr", "de", "ru", "zh-CN",
+        "it", "ja", "ko", "zh-TW", "pt-BR", "es-419"
     ])]
     language: String,
     #[arg(long)]
@@ -446,6 +447,9 @@ mod tests {
         assert_eq!(fs::read(file)?, b"old settings");
         assert_eq!(fs::read_dir(profile)?.count(), 1);
         assert_eq!(fs::read_dir(local)?.count(), 0);
+        for code in ["it", "ja", "ko", "zh-TW", "pt-BR", "es-419"] {
+            assert!(Command::try_parse_from(["setup", "--language", code]).is_ok());
+        }
         assert!(Command::try_parse_from(["setup", "--language", "unknown"]).is_err());
         assert!(Command::try_parse_from(["setup", "--check-game"]).is_err());
         Ok(())

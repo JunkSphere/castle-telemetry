@@ -8,13 +8,17 @@ You only need **castle-telemetry-setup.exe**. This single installer includes Stu
 
 To record, select the folder containing `castle.exe`. Setup creates `plugins` for the recorder and `CastleTelemetry` for its helper. Leave the loader selected to install `dinput8.dll` if missing. Setup keeps any existing loader. Installing the recorder resets its INI, so save a copy of any custom settings first.
 
-Choose **Verification** for a full record or **Demo** for smaller playback recordings. Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
+**Demo is selected by default and is a work in progress in 0.9.0.** Demos (`.cctdemo`) are smaller and easier to share. Some characters, effects and animations may be missing or look wrong during playback.
+
+Choose **Log** (`.cctlog`) for deeper analysis. Logs take more space and keep random number draws and changes within each tick. You can export a smaller Demo from a Log, but you cannot convert a Demo back into a Log.
+
+Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
 <!-- version-history -->
 
 ## Features
 
-- **Recording** — Local gameplay logs at 30 simulation ticks per second. Player names, inputs, entity attributes, ActionScript calls and RNG state.
+- **Recording** — Record gameplay at 30 simulation ticks per second. Choose Demo for smaller files or Log for extra detail, including RNG state.
 - **Playback** — Timeline, scene selection, single-tick stepping, reverse playback and adjustable speed.
 - **Display** — Level artwork, character animations, projectiles, effects, camera bounds, BSP lines, waypoints and hitboxes.
 - **Inspection** — Tracking by entity ID or slot, changes within a tick, live values and graphs.

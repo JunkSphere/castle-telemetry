@@ -22,4 +22,3 @@ pub mod session;
 pub mod slots;
 pub mod targeting;
 pub mod vanilla;
-pub mod verification;

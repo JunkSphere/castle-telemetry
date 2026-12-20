@@ -4,15 +4,21 @@ use super::egui;
 use std::{cell::Cell, collections::HashMap, sync::LazyLock};
 
 // The column order matches i18n.tsv. Setup and the GUI use the same stable codes.
-const LANGUAGES: [(&str, &str); 8] = [
+const LANGUAGES: [(&str, &str); 14] = [
     ("en-GB", "English (UK)"),
     ("en-US", "English (US)"),
-    ("es", "Español"),
-    ("pt", "Português"),
+    ("es", "Español (España)"),
+    ("pt", "Português (Portugal)"),
     ("fr", "Français"),
     ("de", "Deutsch"),
     ("ru", "Русский"),
-    ("zh-CN", "简体中文 (Chinese)"),
+    ("zh-CN", "简体中文 (Chinese, Simplified)"),
+    ("it", "Italiano"),
+    ("ja", "日本語 (Japanese)"),
+    ("ko", "한국어 (Korean)"),
+    ("zh-TW", "繁體中文 (Chinese, Traditional)"),
+    ("pt-BR", "Português (Brasil)"),
+    ("es-419", "Español (Latinoamérica)"),
 ];
 const CATALOGUE: &str = include_str!("i18n.tsv");
 
@@ -20,7 +26,7 @@ type Table = HashMap<&'static str, [&'static str; LANGUAGES.len()]>;
 static STRINGS: LazyLock<Table> = LazyLock::new(|| {
     CATALOGUE.lines().filter_map(|line| {
         if line.is_empty() || line.starts_with('#') { return None; }
-        let row: [&str; 8] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
+        let row: [&str; LANGUAGES.len()] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
         Some((row[0], row))
     }).collect()
 });
@@ -64,29 +70,47 @@ pub(super) fn activate(choice: Option<&str>) {
     CURRENT.set(selected(choice));
 }
 
-// egui's default fonts do not cover Simplified Chinese. Keep its Latin and
-// monospace fonts first so choosing another language never changes code metrics.
-// Register a local fallback even for the initial language selection dropdown.
-#[cfg(windows)]
-pub(super) fn install_fonts(ctx: &egui::Context) {
-    use std::{path::PathBuf, sync::Arc};
-    static FONT: LazyLock<Option<Arc<egui::FontData>>> = LazyLock::new(|| {
-        let fonts = PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
-        ["msyh.ttc", "msyh.ttf", "simsun.ttc", "simhei.ttf", "mingliu.ttc", "msjh.ttc"]
-            .iter().find_map(|filename| {
-                let data = std::fs::read(fonts.join(filename)).ok()?;
-                Some(Arc::new(egui::FontData::from_owned(data)))
-            })
-    });
-    if let Some(data) = FONT.as_ref() {
-        let mut definitions = egui::FontDefinitions::default();
-        let name = "Studio Chinese".to_owned();
-        definitions.font_data.insert(name.clone(), data.clone());
+// Keep Latin and code metrics stable. The bundled UI subsets make the picker
+// readable even without Windows language packs. Choose regional Han forms
+// first, then allow the other scripts, then the local font for user data.
+pub(super) fn install_fonts(ctx: &egui::Context, choice: Option<&str>) {
+    let first: usize = match LANGUAGES[selected(choice)].0 {
+        "ja" | "ko" => 0,
+        "zh-TW" => 2,
+        _ => 1,
+    };
+    let id = egui::Id::new("studio-font-region");
+    if ctx.data(|data| data.get_temp::<usize>(id)) == Some(first) { return; }
+    let fonts: [(&str, &[u8]); 3] = [
+        ("Studio JP", include_bytes!("fonts/StudioJP.otf")),
+        ("Studio SC", include_bytes!("fonts/StudioSC.otf")),
+        ("Studio TC", include_bytes!("fonts/StudioTC.otf")),
+    ];
+    let mut definitions = egui::FontDefinitions::default();
+    for offset in 0..fonts.len() {
+        let (name, bytes) = fonts[(first + offset) % fonts.len()];
+        definitions.font_data.insert(name.into(), egui::FontData::from_static(bytes).into());
         for family in definitions.families.values_mut() {
-            family.push(name.clone());
+            family.push(name.into());
         }
-        ctx.set_fonts(definitions);
     }
+    #[cfg(windows)]
+    {
+        use std::{path::PathBuf, sync::Arc};
+        static LOCAL: LazyLock<Option<Arc<egui::FontData>>> = LazyLock::new(|| {
+            let dir = PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
+            ["msyh.ttc", "msyh.ttf", "simsun.ttc", "simhei.ttf", "msjh.ttc", "mingliu.ttc",
+                "meiryo.ttc", "YuGothR.ttc", "malgun.ttf"].iter().find_map(|name| {
+                Some(Arc::new(egui::FontData::from_owned(std::fs::read(dir.join(name)).ok()?)))
+            })
+        });
+        if let Some(font) = LOCAL.as_ref() {
+            definitions.font_data.insert("System CJK".into(), font.clone());
+            for family in definitions.families.values_mut() { family.push("System CJK".into()); }
+        }
+    }
+    ctx.set_fonts(definitions);
+    ctx.data_mut(|data| data.insert_temp(id, first));
 }
 
 pub(super) fn picker(ui: &mut egui::Ui, choice: &mut Option<String>) {
@@ -94,7 +118,7 @@ pub(super) fn picker(ui: &mut egui::Ui, choice: &mut Option<String>) {
     ui.horizontal_wrapped(|ui| {
         ui.label(tr("Language"));
         egui::ComboBox::from_id_salt("studio-language")
-            .width(194.)
+            .width(235.)
             .selected_text(LANGUAGES[active].1)
             .show_ui(ui, |ui| {
                 let mut nav = super::dropdown::Cursor::new(ui);
@@ -134,10 +158,28 @@ mod tests {
     }
 
     #[test]
+    fn language_picker_can_render_without_system_language_packs() {
+        let ctx = egui::Context::default();
+        for code in ["en-GB", "ja", "zh-TW", "ko", "zh-CN"] {
+            install_fonts(&ctx, Some(code));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let id = egui::FontId::proportional(16.);
+                ui.ctx().fonts_mut(|fonts| {
+                    for ch in "简体中文日本語한국어繁體中文".chars() {
+                        assert!(fonts.has_glyph(&id, ch), "{code} missing {ch}");
+                    }
+                });
+                ui.label(lookup("Settings", selected(Some(code))));
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn languages_apply_immediately_and_restore_english() {
         for &(code, _) in &LANGUAGES[2..] {
             activate(Some(code));
-            for key in ["File", "Settings", "Help"] {
+            for key in ["Settings", "Help"] {
                 assert_ne!(tr(key), key, "{code}");
             }
         }

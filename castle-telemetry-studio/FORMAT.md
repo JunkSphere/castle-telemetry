@@ -202,7 +202,7 @@ The terminator is a frame with stream 0, next sequence number, and every other h
 
 ### Lossless compression in Studio 0.9.0
 
-Only stream 1 accepts codecs 2 and 3. The codec describes storage. Read the session header to determine whether a recording is a Demo. A lossless copy preserves the exact logical bytes of every stream and the original verification evidence. Physical offsets, interleaving, frame numbers and whole-file hashes may change. Keep the original when an external challenge requires its exact hash.
+Only stream 1 accepts codecs 2 and 3. The codec describes storage. Read the session header to determine whether a recording is a Demo. A lossless copy preserves the exact logical bytes of every stream including RNG and timing data. Physical offsets, interleaving, frame numbers and whole-file hashes may change. Keep the original when an external challenge requires its exact hash.
 
 Codec 3 compresses a block with Zstandard after separating three integer columns. Bound Zstandard output by the declared decoded length. Read each column as an unsigned LEB128 byte count immediately followed by that many bytes, in the order `qpc`, `seq`, `tick`. The remaining bytes form the body. All unsigned integers use shortest-form LEB128 and fit in 64 bits.
 

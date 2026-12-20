@@ -81,13 +81,20 @@ def stage(version, assets, payload):
 
 
 def language_file(payload):
-    # This translation from Inno Setup is not yet in all Windows compiler bundles.
-    source = "https://raw.githubusercontent.com/jrsoftware/issrc/dc47b555e51186bc4652ca88bbba6dfc04435b43/Files/Languages/ChineseSimplified.isl"
-    with urllib.request.urlopen(source, timeout=60) as response:
-        data = response.read(128 * 1024)
-    if hashlib.sha256(data).hexdigest() != "e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d":
-        raise ValueError("Unexpected Inno Setup translation")
-    (payload / "ChineseSimplified.isl").write_bytes(data)
+    # These official translations are missing in some Windows compiler bundles.
+    source = "https://raw.githubusercontent.com/jrsoftware/issrc/dc47b555e51186bc4652ca88bbba6dfc04435b43/Files/Languages/"
+    pins = {
+        "ChineseSimplified.isl": "e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d",
+        "ChineseTraditional.isl": "031684fc769259291fd563338b5abe20b7753c88ab5a2976b83a80788deb8455",
+        "Japanese.isl": "4b5b3343eaf1a04c768979e92648e9080b2d0888f187c7a4300cc7ac89b2fc22",
+        "Korean.isl": "53bc596325fa967cfc9321a3e95fdcabe209735e2c9d88f05325dad313ebb5cb",
+    }
+    for name, expected in pins.items():
+        with urllib.request.urlopen(source + name, timeout=60) as response:
+            data = response.read(128 * 1024)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Unexpected Inno Setup translation for {name}")
+        (payload / name).write_bytes(data)
 
 
 def previous_plugins(version, output, history=None):
@@ -162,10 +169,11 @@ def smoke_test(version, exe, payload, verify_choices=False):
     def fresh_install(studio_dir, game_dir, tasks):
         return [exe, *quiet, "/LANG=enGB", f"/DIR={studio_dir}", f"/CTGame={game_dir}",
                 f"/CTPacks={packs}", f"/CTRecordings={logs}", f"/CTCache={cache}",
-                f"/TASKS={tasks}"]
+                *([f"/TASKS={tasks}"] if tasks is not None else [])]
 
-    # Select the recorder as a parent task, including its default child tasks.
-    install = fresh_install(app, game, "associations,*recorder")
+    # Exercise the actual defaults. No /TASKS means a fresh game must get
+    # the loader, recorder, matching helper and file associations.
+    install = fresh_install(app, game, None)
     studio = f"castle-telemetry-studio-v{version}.exe"
     plugin = f"castle-telemetry-v{version}.dll"
     helper = f"castle-telemetry-art-v{version}.exe"
@@ -207,15 +215,13 @@ def smoke_test(version, exe, payload, verify_choices=False):
         if (plugins / helper).exists():
             raise ValueError("The artwork helper was left in plugins")
 
-    if verify_choices:
-        install.append("/CTMode=demo")
     subprocess.run(install, check=True, timeout=600)
     check_install()
     if verify_choices:
         config = plugins / "castle-telemetry.ini"
         settings = config.read_text(encoding="utf-8-sig").splitlines()
         if not all(line in settings for line in ("demo=1", "resistances=1", "rng_enabled=0", "intra_tick=0")):
-            raise ValueError("Studio did not apply the selected Demo profile")
+            raise ValueError("Studio did not apply the default Demo profile")
         config.write_bytes(config.read_bytes() + b"\r\n; user preference\r\n")
         before = config.read_bytes()
     if sha256(loader) != LOADER_SHA256:
@@ -280,7 +286,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
     shared = stock / "dinput8.dll"
     shared.write_bytes(b"Existing game loader")
     installation = (local / "installation.json").read_bytes()
-    subprocess.run([*repair_viewer, "/CTAddRecorder=1", f"/CTGame={stock}", "/CTMode=demo"],
+    subprocess.run([*repair_viewer, "/CTAddRecorder=1", f"/CTGame={stock}", "/CTMode=log"],
                    check=True, timeout=600)
     if (local / "installation.json").read_bytes() != installation:
         raise ValueError("Adding the recorder changed the Studio installation settings")
@@ -290,7 +296,8 @@ def smoke_test(version, exe, payload, verify_choices=False):
     ini = stock / "plugins/castle-telemetry.ini"
     if (sha256(recorder) != sha256(payload / "plugins" / plugin)
             or sha256(stock / "CastleTelemetry" / helper) != sha256(payload / "plugins" / helper)
-            or "demo=1" not in ini.read_text(encoding="utf-8-sig").splitlines()
+            or not {"demo=0", "rng_enabled=1", "intra_tick=1", "all_attributes=1"}.issubset(
+                ini.read_text(encoding="utf-8-sig").splitlines())
             or shared.read_bytes() != b"Existing game loader"):
         raise ValueError("Could not add the recorder and keep the existing loader")
     if small_package:

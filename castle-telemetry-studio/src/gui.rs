@@ -988,8 +988,7 @@ impl App {
     }
     fn with_settings(ctx: egui::Context, path: Option<PathBuf>, primary: bool, settings: Settings) -> Self {
         if primary {
-            #[cfg(windows)]
-            i18n::install_fonts(&ctx);
+            i18n::install_fonts(&ctx, settings.ui.language.as_deref());
             ctx.set_visuals(egui::Visuals::dark());
         }
         let load = container::LoadControl::default();
@@ -2983,6 +2982,7 @@ fn record_header(
 impl App {
     fn render(&mut self, ui: &mut egui::Ui) {
         i18n::activate(self.settings.ui.language.as_deref());
+        i18n::install_fonts(ui.ctx(), self.settings.ui.language.as_deref());
         self.start_settings_frame(ui.ctx());
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
@@ -3808,19 +3808,14 @@ mod tests {
     }
     #[test]
     fn recording_status_opens_session_and_explains_the_result() {
-        use castle_telemetry_studio::verification::{Assessment, Kind};
-        for (kind, missing, unknown, badge, description) in [
-            (Kind::Demo, false, false, "Demo", "Demo · Predicts values and saves corrections for exact playback."),
-            (Kind::Verification, false, false, "Qualifies for verification",
-                "This checks the recorded data. It cannot prove that a run was unmodified."),
-            (Kind::Log, true, false, "Log · Not eligible", "Required for verification"),
-            (Kind::Log, false, true, "Log · Unconfirmed", "Log · The recording does not list all capture settings."),
+        for (demo, badge, description) in [
+            (true, "Demo", "Demos are a work in progress in 0.9.0. Some visuals may be missing or look wrong."),
+            (false, "Log", "You can export a smaller Demo and keep the original log."),
         ] {
             let (ctx, mut app) = fixture();
-            let mut status = Assessment { kind, ..Default::default() };
-            if missing { status.missing.insert("screens", "1".into()); }
-            if unknown { status.unknown.push("trace_functions"); }
-            Arc::make_mut(app.info.as_mut().unwrap()).capture = status;
+            Arc::make_mut(app.info.as_mut().unwrap()).metadata.insert(
+                0, serde_json::json!({"event":"session", "demo":demo}),
+            );
             for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
             let pos = label_pos(&frame(&ctx, &mut app, vec![]), badge);
             click(&ctx, &mut app, pos);
@@ -4290,7 +4285,7 @@ mod tests {
         action(&mut app,"Keep editing");
         action(&mut app,"Demo");
         action(&mut app,"Apply to draft");
-        action(&mut app,"Verification");
+        action(&mut app,"Log");
         action(&mut app,"Apply to draft");
         for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
         label_pos(&frame(&ctx, &mut app, vec![]), "Enable recording");

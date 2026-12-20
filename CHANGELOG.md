@@ -1,24 +1,28 @@
 # Castle Telemetry changelog
 
-[0.9.0](#090-unreleased) · [0.8.2](#082-unreleased) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## 0.9.0 (unreleased)
+## 0.9.0
+
+[Released 20 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.0)
 
 - Windows Setup offers per-user installation, repair and uninstall. The first installation resets Studio and recorder preferences. Recordings and custom packs stay in place.
-- A single installer supports a clean game folder containing `castle.exe`. It creates `plugins`, offers the missing loader and lets you add recording later without resetting Studio. The update screen explains which files Setup keeps temporarily.
+- A single installer supports a clean game folder containing `castle.exe`. It installs the recorder and artwork helper by default, creates `plugins`, adds the loader if missing and lets you add recording later without resetting Studio. The update screen explains which files Setup keeps temporarily.
 - Setup registers Studio for logs, demos and split recordings. Double-click any part to open the set. Existing Windows defaults are respected.
-- Choose British or American English, Spanish, Portuguese, French, German, Russian or Simplified Chinese in Setup or Studio.
+- Choose from 14 languages and regional variants, including British and American English, Spanish (Spain and Latin America), Portuguese (Portugal and Brazil), French, German, Italian, Russian, Japanese, Korean and Chinese (Simplified and Traditional) in Setup or Studio.
 - The recorder and optional shared loader stay with the game. Setup installs the artwork helper in the CastleTelemetry subfolder outside plugins.
 - Studio flags unsupported recordings. On Windows, you can review a confirmed unsupported log before sending it to the Recycle Bin.
-- Logs use `.cctlog`. A **Verification** meets all the supplied capture requirements, with extra fields allowed. Studio warns when a requirement is disabled and still lets you save settings for an ordinary log.
-- New recorder configurations allow 4 ms for actor scans. **Session** identifies the first context and tick where an actor scan timed out. The verification requirements are unchanged.
-- Click the recording status beside the viewer tabs to see the verification checks in **Session**. Older logs with insufficient information are marked **Unconfirmed**.
-- Choose **Demo** explicitly for predictive playback in `.cctdemo`. **Export → Save as Demo…** converts any supported log or a selected tick range. The original stays in place. A Demo cannot be converted back into a log.
-- **Export → Save compressed copy…** keeps every recorded value in logs, Verifications and Demos. Demo exports use this compression automatically. These copies require Studio 0.9.0 or later.
+- **Demo** (`.cctdemo`) is selected by default for smaller recordings. **Demos are a work in progress in 0.9.0.** Characters, animations and effects may be missing or look wrong.
+- Choose **Log** (`.cctlog`) for detailed analysis, including random number draws and the order of changes within a tick.
+- New recorder configurations allow 4 ms for actor scans. **Session** identifies the first context and tick where an actor scan timed out.
+- **Export → Save as Demo…** converts any supported log or a selected tick range. The original stays in place. A Demo cannot be converted back into a log.
+- **Export → Save compressed copy…** keeps every recorded value in Logs and Demos. Demo exports use this compression automatically. These copies require Studio 0.9.0 or later.
 - For Demos with embedded artwork, **Compact copy** can replace matching resources with verified pack references.
 - Inspect enemy arrivals in a recording with the source tool `build-dependencies/enemy_spawns.py`. It reports first sightings separately when a spawn call is missing.
 
-## 0.8.2 (unreleased)
+## 0.8.2
+
+[Released 17 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.8.2)
 
 - Updates within 0.8 continue to use the portable ZIP. When 0.9 is available, Studio will offer to download and verify Windows Setup. The first setup starts with fresh settings and keeps your recordings.
 - After a successful plugin update, Studio can retire extra copies of older artwork helpers whose names and hashes match a published release.
