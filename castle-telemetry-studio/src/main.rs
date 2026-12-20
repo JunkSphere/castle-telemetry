@@ -118,12 +118,22 @@ enum Command {
         /// Up to seven additional recorded actor properties.
         #[arg(long, value_delimiter = ',')]
         fields: Vec<String>,
+        /// Omit redundant event timestamps on drawing, camera, name and call rows.
+        /// Keep tick clocks, actor data, input and sound timing. Affects event inspection.
+        #[arg(long)]
+        compact_timing: bool,
+        /// Try slower lossless compression on grouped columns.
+        #[arg(long)]
+        max_compression: bool,
     },
     /// Save a lossless copy of a Log or Demo, including RNG data and embedded artwork.
     /// Opening the copy requires Studio 0.9.2 or newer.
     Compress {
         /// Recording or any part of a complete set.
         file: PathBuf,
+        /// Try slower lossless compression on grouped columns.
+        #[arg(long)]
+        max_compression: bool,
         /// New filename ending in .cctlog for logs or .cctdemo for Demos.
         #[arg(short, long)]
         output: PathBuf,
@@ -292,20 +302,21 @@ fn run() -> Result<()> {
                 castle_telemetry_studio::recovery::recover(&file, &output, |s| eprintln!("{s}"))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        Some(Command::SaveDemo { file, mut output, context, first, last, fields }) => {
+        Some(Command::SaveDemo { file, mut output, context, first, last, fields, compact_timing, max_compression }) => {
+            let options = castle_telemetry_studio::demo::Options { compact_timing, max_compression };
             if output.extension().is_none() { output.set_extension(castle_telemetry_studio::demo::EXTENSION); }
             let progress = |s: &str| eprintln!("{s}");
             let result = if let (Some(ctx), Some(lo), Some(hi)) = (context, first, last) {
                 let mut session = Session::open(&file, progress)?;
-                castle_telemetry_studio::demo::selection(&mut session, ctx, lo, hi, &output, &fields, progress)?
+                castle_telemetry_studio::demo::selection_with_options(&mut session, ctx, lo, hi, &output, &fields, options, progress)?
             } else {
-                castle_telemetry_studio::demo::copy(&file, &output, &fields, progress)?
+                castle_telemetry_studio::demo::copy_with_options(&file, &output, &fields, options, progress)?
             };
             println!("{}", result.message(&output));
         }
-        Some(Command::Compress { file, output }) => {
+        Some(Command::Compress { file, output, max_compression }) => {
             let report =
-                castle_telemetry_studio::compression::copy(&file, &output, |s| eprintln!("{s}"))?;
+                castle_telemetry_studio::compression::copy_with_level(&file, &output, max_compression, |s| eprintln!("{s}"))?;
             println!("{}", report.message(&output));
         }
         Some(Command::Compact { file, output }) => {
