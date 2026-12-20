@@ -240,6 +240,19 @@ struct Stamp {
 }
 
 impl Stamp {
+    fn matches_opened(&self, opened: &Self, ancestor: bool) -> bool {
+        // On Linux, we walk through pinned directory descriptors. A sibling
+        // created in a shared parent (e.g. /tmp) can change its size or mtime
+        // between stat and open without changing the directory we pinned.
+        #[cfg(target_os = "linux")]
+        if ancestor && self.dir && opened.dir {
+            return self.identity == opened.identity;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = ancestor;
+        self == opened
+    }
+
     fn read(meta: &fs::Metadata) -> Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
@@ -271,7 +284,7 @@ struct Guard {
 }
 
 impl Guard {
-    fn open(path: &Path) -> Result<Self> {
+    fn open(path: &Path, ancestor: bool) -> Result<Self> {
         let stamp = Stamp::read(&path.symlink_metadata()?)?;
         let mut opts = File::options();
         opts.read(true);
@@ -286,7 +299,8 @@ impl Guard {
                 .share_mode(if stamp.dir { SHARE_READ } else { SHARE_READ | SHARE_DELETE });
         }
         let handle = opts.open(path).with_context(|| format!("Cannot open {}. Close any active recording.", path.display()))?;
-        ensure!(stamp == Stamp::read(&handle.metadata()?)?, "The selection changed. Review it again.");
+        let opened = Stamp::read(&handle.metadata()?)?;
+        ensure!(stamp.matches_opened(&opened, ancestor), "The selection changed. Review it again.");
         #[cfg(target_os = "linux")]
         let path = if stamp.dir {
             use std::os::fd::AsRawFd;
@@ -296,7 +310,7 @@ impl Guard {
         };
         #[cfg(not(target_os = "linux"))]
         let path = path.to_owned();
-        Ok(Self { handle, path, stamp })
+        Ok(Self { handle, path, stamp: opened })
     }
 }
 
@@ -313,7 +327,7 @@ impl Tree {
         if entry.stamp.dir {
             for item in fs::read_dir(&entry.path)? {
                 let item = item?;
-                let child = Guard::open(&item.path())
+                let child = Guard::open(&item.path(), false)
                     .with_context(|| format!("Cannot safely check {}", item.file_name().to_string_lossy()))?;
                 #[cfg(unix)]
                 ensure!(child.stamp.identity.0 == entry.stamp.identity.0, "Cannot cross a mounted filesystem.");
@@ -329,7 +343,7 @@ impl Tree {
         // is never swept up by a recursive pathname-based deletion.
         for (name, expected) in &self.children {
             let path = dir.path.join(name);
-            let child = Guard::open(&path)?;
+            let child = Guard::open(&path, false)?;
             ensure!(child.stamp == expected.stamp, "A recording changed. Review the folder again.");
             if child.stamp.dir {
                 expected.remove_children(&child, removed)?;
@@ -366,7 +380,7 @@ impl Review {
                 Some(parent) => parent.path.join(part.file_name().context("Missing folder name.")?),
                 None => part.to_owned(),
             };
-            let entry = Guard::open(&target)?;
+            let entry = Guard::open(&target, part != path)?;
             ensure!(entry.stamp.dir, "Select a directory.");
             #[cfg(unix)]
             if part == path && let Some(parent) = parents.last() {
@@ -411,6 +425,20 @@ mod tests {
         assert_eq!(hold.advance(8.0, false, true), 0.0);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_pinned_ancestors_tolerate_unrelated_directory_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let before = Stamp::read(&dir.path().metadata()?)?;
+        let mut after = Stamp::read(&dir.path().metadata()?)?;
+        after.bytes += 1;
+        assert!(before.matches_opened(&after, true));
+        assert!(!before.matches_opened(&after, false));
+        after.identity.1 ^= 1;
+        assert!(!before.matches_opened(&after, true));
+        Ok(())
+    }
+
     #[test]
     fn reviewing_then_cancelling_does_not_delete_or_keep_a_hold() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -420,7 +448,7 @@ mod tests {
         fs::write(&original, b"raw")?;
         let mut ui = Cleanup::default();
         ui.review_folder(root);
-        assert!(ui.review.is_some() && !ui.closed);
+        assert!(ui.review.is_some() && !ui.closed, "{:?}", ui.notice);
         ui.closed = true;
         ui.logs.advance(0.0, true, true);
         ui.reset();
