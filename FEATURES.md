@@ -207,7 +207,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Demos are a work in progress in 0.9.3.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
 
-Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Studio uses recorded spawn and display observations when reconstructing the scene. If the artwork is unavailable you can still open the original gameplay log.
+**New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
 
 If you have a Demo with embedded artwork, **Export → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
@@ -235,6 +235,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 
 | Goal | What to use |
 | --- | --- |
+| Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use Studio 0.9.2 or newer to open the copy. |
 | Share a run with people who have matching playback packs | Send the original `.cctlog`. The local cache stays on your PC. |
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |

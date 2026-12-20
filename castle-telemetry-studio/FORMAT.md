@@ -172,7 +172,7 @@ A projectile sprite rule matches `@frame`, `@frames`, `@body_frame` and `@body_f
 
 Short body selectors of up to three frames can report `inner_frame` and `inner_frames` for a directly displayed moving `body.body` clip. A three-frame selector can also report `laser_frame` and `laser_frames`. An actor tile key packs four unsigned 16-bit fields from least to most significant in order of body step, inner step, inner total and laser step. A missing child contributes zero. Legacy keys retain their meaning. Use Studio 0.6.5 or later for the new artwork.
 
-## CCTLOG01 (`.cctlog`)
+## CCTLOG01 (`.cctlog` and `.cctdemo`)
 
 The 16-byte file header:
 
@@ -187,28 +187,135 @@ Each frame has this 32-byte header followed by its stored payload:
 | Offset | Bytes | Meaning |
 |---|---:|---|
 | 0 | 4 | Stream: 1 = gameplay JSONL, 2 = RNG; 0 = clean terminator |
-| 4 | 4 | Codec: 0 = raw, 1 = independent Zstandard, 2 = Zstandard with Demo spans, 3 = Zstandard with counter columns |
+| 4 | 4 | Codec number (see below) |
 | 8 | 4 | Uncompressed payload length |
 | 12 | 4 | Stored payload length |
 | 16 | 8 | Physical frame sequence, starting at 1 |
 | 24 | 4 | IEEE CRC32 of the uncompressed bytes |
 | 28 | 4 | Reserved, zero |
 
-The current DLL buffers up to 1,048,576 bytes separately for each stream and compresses at Zstandard level 1. It emits raw payloads if compression would not save space. Full buffers and the approximately two-second flush interval emit frames. Startup diagnostics flush more often. Compression, CRC and disk writes run only on the writer thread. The reader checks decoded length and CRC. Codecs 0, 1 and 2 have a 1 MiB decoded limit. Codec 3 permits up to 8 MiB of decoded gameplay per block. All stored payloads are limited to 1 MiB plus 65,536 bytes. Individual gameplay records remain bounded at 1 MiB.
+The DLL buffers up to 1,048,576 bytes separately for each stream and compresses at Zstandard level 2. It emits raw payloads when compression would save no space. Full buffers and the configured flush interval (500 ms by default) emit frames. Startup diagnostics flush more often. Compression, CRC and disk writes run only on the writer thread. The reader checks decoded length and CRC. Individual gameplay records remain bounded at 1 MiB.
 
-Reconstruct a logical stream by concatenating the decompressed payloads with its stream number, in physical frame order. Frames may split JSON lines, the RNG header, or RNG records. A parser must not assume record-aligned frames. Frames from the two streams may interleave arbitrarily. Physical interleaving is a buffering detail, not execution order.
+| Codec | Encoding | Decoded limit per frame |
+| --- | --- | --- |
+| 0 | Raw bytes | 1 MiB |
+| 1 | Zstandard | 1 MiB |
+| 2 | Demo spans followed by Zstandard | 1 MiB |
+| 3 | Counter columns followed by Zstandard | 8 MiB |
+| 4 | Counter and drawing columns followed by Zstandard | 8 MiB |
+| 5 | Grouped gameplay columns | 8 MiB |
+| 6 | Adaptive grouped gameplay columns | 8 MiB |
+
+Each nonterminal frame stores at least one byte (three for codecs 5 and 6) and at most 1 MiB plus 65,536 bytes. Decoded payloads must be nonempty. For codec 0 the lengths must match.
+
+Reconstruct a logical stream by concatenating the decompressed payloads with its stream number, in physical frame order. Frames may split JSON lines, the RNG header, or RNG records. A parser must not assume record-aligned frames. Frames from the two streams may interleave between groups or independent frames. Physical interleaving is a buffering detail, not execution order.
 
 The terminator is a frame with stream 0, next sequence number, and every other header field zero, with no payload or trailing bytes. It means the container writer closed. Gameplay `stopped` and RNG End records retain their separate capture-completeness meaning. A clean container can contain an intentionally disabled startup with no hooks. A truncated final frame is discarded with a warning; corrupt complete frames are rejected.
 
-### Lossless compression in Studio 0.9.0
+### Lossless compression and reader compatibility
 
-Only stream 1 accepts codecs 2 and 3. The codec describes storage. Read the session header to determine whether a recording is a Demo. A lossless copy preserves the exact logical bytes of every stream including RNG and timing data. Physical offsets, interleaving, frame numbers and whole-file hashes may change. Keep the original when an external challenge requires its exact hash.
+Read the session header to distinguish a Log from a Demo. Both formats can use gameplay codecs 3–6 when saved with **Save compressed copy**. Only gameplay (stream 1) accepts codecs 2 and above. The live Log writer still uses codecs 0 and 1, so Logs recorded directly during play keep their previous compatibility. RNG and embedded artwork use codecs 0 and 1.
+
+Use Studio 0.9.2 or newer to open Logs or Demos compressed with 0.9.2 or 0.9.3. The same requirement applies to Demos recorded or exported by either version. Earlier compressed copies remain readable. Codecs 4–6 require Studio 0.9.2 or newer.
+
+**Save compressed copy** keeps the recording type and preserves every logical stream byte for byte, including gameplay timestamps, RNG draws and embedded artwork. Read each stream in its own frame order even when RNG or artwork frames appear between gameplay groups. Physical offsets, interleaving, sequence numbers and the file hash can change. **Save as Demo** first applies the Demo field selection, then compresses the retained rows.
+
+#### Codec 3 — counter columns
 
 Codec 3 compresses a block with Zstandard after separating three integer columns. Bound Zstandard output by the declared decoded length. Read each column as an unsigned LEB128 byte count immediately followed by that many bytes, in the order `qpc`, `seq`, `tick`. The remaining bytes form the body. All unsigned integers use shortest-form LEB128 and fit in 64 bits.
 
 Read the body from left to right. Copy literal bytes and replace markers 1, 2 and 3 with `,"qpc":`, `,"seq":` and `,"tick":` respectively, followed by the reconstructed unsigned decimal with no padding. Each marker consumes one value from the corresponding column. Decode that value as a ZigZag signed difference, add it to the previous value for this column modulo 2^64 and remember the result. Each column starts at zero for every block. Timestamps can go backwards. The encoder may leave any fields literal and uses an alternative codec if the original contains a reserved byte. No record alignment is required.
 
-Reject truncated or unused columns, invalid integers, oversized expansions, unknown codecs and incorrect CRCs. Compute the length and CRC on the fully restored bytes. Older readers can reject a file with codec 3. The live recorder continues to write the existing small frames.
+Reject truncated or unused columns, invalid integers, oversized expansions, unknown codecs and incorrect CRCs. Compute the length and CRC on the fully restored bytes. Codec 3 requires Studio 0.9.0 or newer.
+
+#### Codec 4 — drawing columns
+
+Decode Zstandard with the declared uncompressed length as the output bound. Keep the three codec 3 counter columns. Read six more columns, each preceded by its byte length in shortest-form unsigned LEB128. The rest is the text body. All integer codes and page lengths use the same unsigned LEB128 convention. Fixed-width values are little-endian.
+
+| Column | Contents |
+| --- | --- |
+| Parents | One 16-bit difference per node. Sum modulo 2^16, starting at zero for each block. |
+| Literal nodes | For N literals, first concatenate all N slices at offsets 2–39, then all N allocation cookies at offsets 40–43. The column length is 42 × N bytes. |
+| Colours | Concatenated binary colour pages in encounter order. |
+| References | One code per node. An empty column means every node is literal. |
+| Masks | One 9-bit mask per referenced node, encoded as an integer. |
+| Patches | One 32-bit difference for each set mask bit, in ascending bit order. |
+
+Rebuild the 44-byte nodes in order. The parent column fixes the node count and supplies bytes 0–1 of every node. Code 1 uses the next literal and leaves the reference distance unchanged. For any other code, start with the previous distance (initially zero) and add half the code rounded down for an even code, or subtract that amount for an odd code. Code 0 reuses the distance. Copy the specified earlier node in this block. Reject distances below one or beyond the number of nodes already restored. For each set bit `i`, add its patch modulo 2^32 to the word at byte offset `4 + 4*i`. Replace the parent bytes even for a referenced node.
+
+In the text body, byte 4 followed by a length in bytes represents `,"nodes":"…"`. Take 1–28 whole nodes from the reconstructed node stream. Byte 5 followed by a length represents `,"colours":"…"` and takes 0–1,024 bytes from the colour stream. Render each binary byte as two lowercase hex digits, including leading zeroes. Copy other bytes unchanged. Require exact consumption of all six columns and both page streams, then apply the codec 3 counter decoder. Validate the final byte length and CRC against the frame header.
+
+The live Demo writer compares the available encodings 0 through 4 in order and keeps the earlier one on a size tie. It limits each decoded frame to 1 MiB, uses up to 64 KiB of scratch space per counter column and stores literal drawing nodes only. Studio can use references and patches when exporting a Demo or compressing a Log or Demo. A reader needs no resource packs to restore the bytes.
+
+#### Codec 5 — grouped gameplay columns
+
+Studio can regroup 2–64 consecutive codec 4 frames when this saves space. Each member keeps its own sequence, decoded length and CRC. A seek needs the whole group to read the columns, but only the requested member needs to expand into gameplay bytes. All predictions reset at each member.
+
+Each stored payload starts with a zero-based member index and the member count, one byte each. Concatenate the remaining nonempty fragments in order. Reject missing, interleaved or inconsistent members. The combined bytes contain exactly eleven sections, a directory followed by ten columns. Each section starts with a little-endian 32-bit compressed byte count followed by exactly one standard Zstandard frame with a known content size.
+
+The directory expands to at most 2,560 bytes. Read ten unsigned LEB128 integers per member, in physical order. These give the byte lengths of the member's slices in the `qpc`, `seq`, `tick`, parent, literal, colour, reference, mask, patch and text columns. The final integer is twice the text length plus a one-bit flag for field encoding. Each column concatenates its slices in member order. Require exact lengths, at most 8 MiB across a member's slices and at most 192 MiB across the group's columns. Reject any trailing bytes.
+
+For `qpc`, each ZigZag code represents the sum of two consecutive codec 3 deltas modulo 2^64. Recover each delta by subtracting the previous recovered delta (initially zero) and encode it again as ZigZag unsigned LEB128. The other eight non-text columns use codec 4 bytes unchanged.
+
+When the field flag is set, read the original text length as unsigned LEB128, then seven byte-length-prefixed counter columns as in codec 3, then the marked text. The encoded text slice must be smaller than the original text. Copy drawing markers 4 and 5 together with their length codes without interpreting the bytes inside those codes.
+
+- Markers 14–20 restore `call_id`, `parent_call_id`, `duration_qpc`, `native_update_counter`, `begin_qpc`, `attribute_qpc` and `snapshot_qpc` respectively. Restore the leading comma, quoted key, colon and unsigned decimal as in codec 3.
+- Markers 21 and 22 restore `"raw_bits":"0xhhhhhhhh","status":"ok","type":T,"value":`. Read the following decimal up to `}` (at most 32 bytes) and leave it verbatim. For marker 21 use type 16 and the bits of the finite IEEE binary32 value. For marker 22 use type 4 and the bits of the signed 32-bit integer. Write the bits as eight lowercase hexadecimal digits.
+- Markers 23 and 24 consume two inline unsigned LEB128 values, each fitting in 32 bits. Restore `[id,1,T,raw]` using those unsigned decimal values for `id` and `raw` and type 16 or 4 respectively.
+- Copy other bytes unchanged. Require the original text length and full consumption of all seven columns.
+
+With the flag clear, use the text slice directly. Prefix each of the nine restored non-text columns with its unsigned LEB128 byte length and append the text. The result must fit the member's declared decoded length. Apply the codec 4 decoder after its Zstandard step and check the member's length and CRC.
+
+#### Codec 6 — adaptive gameplay groups
+
+Studio compares the compressed sizes of alternative encodings for timestamps, parents, drawing changes, colours and repeated rows. It checks that each candidate restores the exact input bytes and counts the directory and fragment headers when comparing group sizes. A Log or Demo can mix independent frames, codec 5 groups and codec 6 groups. The choice affects storage only. Every recorded row, timestamp and drawing in the input to compression survives in its original order.
+
+**Directory and limits.** Use the codec 5 group framing and eleven sections. All members of one group must have the same codec. The codec 6 directory adds a one-byte text mode (0 or 1) followed by one flag byte per member **before** the ten integers per member. Its decoded limit is 2,560 bytes plus this prefix. Reject flag bits outside `0x1f` and reject `0x08` without `0x04`. All other combinations are valid.
+
+| Member bit | Set | Clear |
+| --- | --- | --- |
+| `0x01` | Recent timestamps and steps from the peak | Codec 5 paired `qpc` deltas |
+| `0x02` | Parent depths and escapes | Codec 4 parent deltas |
+| `0x04` | Drawing changes grouped by literal | Codec 4 literals, masks and patches |
+| `0x08` | Paired matrix words in literals and patches | Independent matrix words |
+| `0x10` | Colour indices followed by their values | Interleaved codec 4 colours |
+
+The first nine lengths describe stored slices after section decompression. The last integer still gives twice the member text length plus the codec 5 field flag, measured **before** text chunking. Use these lengths for the 8 MiB member and 192 MiB group bounds. Restore parents before drawing changes. All member predictors reset at each member. For all nested columns below, read a shortest-form unsigned LEB128 byte count and then exactly that many bytes. Reject unused bytes, incomplete values and expansions beyond the declared bounds.
+
+**Timestamps (`0x01`).** Read the tags, low bytes, high parts and backward distances from four consecutive columns in the `qpc` slice. Start with a cache of 16 zero timestamps and a peak of zero. Each tag byte yields one timestamp.
+
+- Tags 0–15 select the corresponding zero-based cache entry. Require the first matching entry.
+- Tag 16 consumes one low byte. Start with its low seven bits. If the high bit is set, add a positive unsigned LEB128 high part shifted left seven bits. Add this distance to the peak.
+- Tag 17 subtracts a positive unsigned LEB128 backward distance from the peak.
+- Reject other tags, new timestamps already in the cache and results outside unsigned 64-bit range.
+
+Encode the difference from the old cache front modulo 2^64 as a codec 3 ZigZag delta. This directly restores the codec 3 column. Move the selected or new timestamp to the front, evicting the last entry on a miss. Update the peak to the largest timestamp seen.
+
+**Parents (`0x02`).** Start with an empty ancestor stack, node index zero and previous parent zero. Increment the index for every byte token. Token 0 sets the parent to zero, resets the index to one and replaces the stack with `[1]`. Tokens 1–254 select the parent at that one-based stack depth. Require the entry to exist, truncate the stack to that depth and push the current index if the depth is below 254 and the index fits in 16 bits. Token 255 consumes an explicit nonzero little-endian 16-bit parent and leaves the stack unchanged. Emit each parent minus the previous parent modulo 2^16, even at a new root. The restored column must be larger than its encoded slice.
+
+**Drawing changes (`0x04`).** Count nodes from the restored parents. Follow codec 4 references in drawing order. Each literal gets the next ordinal starting at zero, and each reference inherits the ordinal of its source. Read the first 38 bytes per literal as in codec 4. If bit 0 of byte 12 of that 38-byte slice is set, read a ZigZag 32-bit unsigned LEB128 delta from the trailing cookie stream and add it modulo 2^32 to the previous clip cookie, initially zero. Otherwise emit a zero cookie and leave the previous clip cookie unchanged. Append all reconstructed cookies as little-endian words after the 38-byte slices.
+
+Stably sort the references by the owning literal's symbol (first two bytes, little-endian), cookie and ordinal, all ascending. In that order, read one unsigned LEB128 mask below 512 per reference and one ZigZag 32-bit unsigned LEB128 patch per set bit, lowest bit first. Return the masks and their patches to drawing order. Write patches as little-endian 32-bit words for the codec 4 decoder.
+
+**Paired matrix words (`0x08` with `0x04`).** Work on little-endian 32-bit words with addition modulo 2^32. In each 38-byte literal slice, add the word at byte offset 14 to the word at 18, and the word at 22 to the word at 26. For each reference, first decode the ZigZag patch values. If both mask bits 3 and 4 are set, add patch 3 to patch 4. If both bits 5 and 6 are set, add patch 5 to patch 6. Bit numbers start at zero. A lone patch in either pair is unchanged.
+
+**Split colours (`0x10`).** The slice contains one byte per index followed by all associated 16-byte values in order. There is no count prefix. Scan indices from the beginning, adding 1 to a running byte count for a set high bit or 17 for a clear high bit. Stop when the count reaches the slice length and reject an overshoot. The next byte begins the values. Emit each index followed by its next 16-byte value only when the high bit is clear. An empty slice stays empty.
+
+**Text mode.** Mode 0 uses the codec 5 text column. In mode 1 the final section decompresses to at most the sum of the member text lengths. Read one item per eight members and one more for any remainder. Each item starts with an unsigned LEB128 integer equal to twice its payload byte count plus a row encoding bit. A plain item is the concatenation of the members' length-prefixed text slices. For an encoded item restore that same sequence as follows.
+
+1. Read the plain byte count as unsigned LEB128. It must exceed the encoded payload size and fit within the sum of the corresponding text lengths plus four bytes per member. Read four columns for gaps, row order, lane lengths and remaining bytes, then eleven numeric columns. The rest of the payload contains marked lines. Each lane groups related rows, such as updates to one actor, drawing page or function. The decoder uses the recorded lane lengths and order, so it never needs to infer the grouping from the JSON.
+2. Lane lengths are unsigned LEB128 byte counts. Require 1–65,536 nonempty lanes whose combined length plus the remaining bytes fits the plain byte count. Expand the marked lines to the combined lane length using the numeric columns below and split at those lengths. When scanning markers or newlines, skip the unsigned LEB128 operand after markers 4 and 5 and both operands after 23 and 24. Preserve those bytes verbatim.
+3. For each unsigned LEB128 row command, read an unsigned LEB128 gap count and copy that many remaining bytes. The command shifted right one bit selects a zero-based lane. A clear low bit consumes the next line in that lane, including its newline. A set low bit repeats the last line emitted from that lane, which must exist. Append the unused tail of the remaining bytes after the final command. Require all lanes and gap counts to be exhausted.
+4. Check the plain byte count and each member length against the directory. Apply each member's codec 5 field flag, rebuild the codec 4 columns and validate the fully decoded length and CRC for each member.
+
+The numeric columns follow marker order in this table. Restore each named key with its leading comma, double quotes and colon. Marker 30 restores just byte 21 before its number.
+
+| Markers | Keys in order | Values |
+| --- | --- | --- |
+| 6, 7, 8, 11, 12, 25, 26, 27 | `frame`, `inner_frame`, `body_frame`, `child_frame`, `display_depth`, `slot`, `uid`, `allocation_cookie` | Unsigned LEB128 values fitting in 32 bits, rendered as unpadded decimal |
+| 28, 29, 30 | `body_offset_x`, `body_offset_y`, byte 21 | One format byte followed by a little-endian unsigned 32-bit magnitude |
+
+For markers 28–30 the low seven bits of the format byte give the number of fractional digits (0–9). Insert a decimal point only for nonzero precision and pad with zeroes as needed. Bit 7 adds a leading minus sign even for zero. Preserve all other text bytes.
 
 ### Logical stream 1: gameplay
 
@@ -265,9 +372,10 @@ Additive gameplay fields/events stay in JSON schema 1 when their semantics remai
 
 The capture DLL continues to write CCTLOG01. Studio's artwork bundler produces a
 new CCTLOG02: the 16-byte header contains `CCTLOG02`, version 2 and header length
-16. Frame headers, CRCs, independent Zstandard compression and end markers are
-unchanged. Streams 1 (JSONL) and 2 (RNG) retain their exact logical bytes. Stream 3
-contains assets. Studio 0.2 reads both versions; 0.1 rejects version 2 explicitly.
+16. The same frame headers, codecs, CRCs and end markers apply as in CCTLOG01.
+Streams 1 (JSONL) and 2 (RNG) retain their exact logical bytes. Stream 3 contains
+assets and uses codecs 0 and 1. Studio 0.2 introduced support for the version 2
+container. Reader requirements also depend on the gameplay codecs listed above.
 The part format and byte limit are unchanged and cover every byte of all streams.
 
 Asset stream: little-endian u32 JSON length, UTF-8 manifest, then PNG blobs. Image
