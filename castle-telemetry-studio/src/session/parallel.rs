@@ -20,19 +20,57 @@ struct Page<'a> {
     event: &'a str,
     context: u32,
     tick: u64,
-    qpc: u64,
+    #[serde(default, deserialize_with = "present")]
+    qpc: Option<u64>,
     #[serde(rename = "nodes")]
     _nodes: &'a str,
+    #[serde(default, borrow, deserialize_with = "present")]
+    colours: Option<&'a str>,
     seq: u64,
     #[serde(rename = "flags")]
     _flags: u32,
     #[serde(rename = "thread")]
     _thread: u32,
-    #[serde(default, rename = "uid")]
-    _uid: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    uid: Option<u64>,
     #[serde(rename = "first")]
     _first: u32,
 }
+
+// An omitted key is distinct from an explicit null. Unknown shapes,
+// including nulls, must go through the ordinary JSON field discovery.
+fn present<'de, D, T>(input: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(input).map(Some)
+}
+
+// Each worker discovers every field on the first page of each shape. Later
+// pages with the same keys can borrow the artwork strings while indexing.
+#[derive(Default)]
+struct PageLayouts([u8; 4]);
+
+impl PageLayouts {
+    fn seen(&mut self, page: &Page<'_>) -> bool {
+        let event = match page.event {
+            "display_tree" => 0,
+            "screen_tree" => 1,
+            "visual_tree" => 2,
+            "vm_tree" => 3,
+            _ => return false,
+        };
+        let layout = u8::from(page.uid.is_some())
+            | (u8::from(page.colours.is_some()) << 1)
+            | (u8::from(page.qpc.is_some()) << 2);
+        let flag = 1u8 << layout;
+        let seen = self.0[event] & flag != 0;
+        self.0[event] |= flag;
+        seen
+    }
+}
+
 // Native effect records dominate busy scenes. Validate this one scalar
 // schema and keep only the timeline and slot keys during the index pass.
 // First use of every field combination takes the general path for discovery.
@@ -123,7 +161,7 @@ impl Effect<'_> {
     }
 }
 impl Batch {
-    fn parse(&mut self, fields: &mut Fields) -> Result<()> {
+    fn parse(&mut self, fields: &mut Fields, pages: &mut PageLayouts) -> Result<()> {
         self.rows.clear();
         for &(off, start, end) in &self.lines {
             let slice = &self.bytes[start..end];
@@ -132,18 +170,14 @@ impl Batch {
                 || slice.starts_with(b"{\"event\":\"screen_tree\",")
                 || slice.starts_with(b"{\"event\":\"vm_tree\","))
                 && let Ok(page) = serde_json::from_slice::<Page<'_>>(slice)
+                && pages.seen(&page)
             {
-                let key = match page.event {
-                    "display_tree" => "display_tree.nodes",
-                    "screen_tree" => "screen_tree.nodes",
-                    "visual_tree" => "visual_tree.nodes",
-                    _ => "vm_tree.nodes",
-                };
-                if fields.names.contains(key) {
-                    let v = serde_json::json!({"event":page.event,"seq":page.seq,"context":page.context,"tick":page.tick,"qpc":page.qpc});
-                    self.rows.push((off, (end - start) as u32, v));
-                    continue;
+                let mut v = serde_json::json!({"event":page.event,"seq":page.seq,"context":page.context,"tick":page.tick});
+                if let Some(qpc) = page.qpc {
+                    v["qpc"] = qpc.into();
                 }
+                self.rows.push((off, (end - start) as u32, v));
+                continue;
             }
             if slice.starts_with(b"{\"event\":\"entity\",")
                 && memchr::memmem::find(&slice[..slice.len().min(180)], b"\"role\":\"fx\",")
@@ -236,8 +270,9 @@ fn scan_with(
                     .name(format!("record-reader-{i}"))
                     .spawn_scoped(scope, move || {
                         let mut paths = Fields::default();
+                        let mut pages = PageLayouts::default();
                         for mut b in input {
-                            let result = b.parse(&mut paths).map(|()| b);
+                            let result = b.parse(&mut paths, &mut pages).map(|()| b);
                             if output.send(result).is_err() {
                                 break;
                             }
@@ -295,6 +330,70 @@ fn scan_with(
 mod tests {
     use super::*;
     use std::path::Path;
+
+    fn push(batch: &mut Batch, line: &str) {
+        let start = batch.bytes.len();
+        batch.bytes.extend_from_slice(line.as_bytes());
+        batch.lines.push((start as u64, start, batch.bytes.len()));
+    }
+
+    #[test]
+    fn borrowed_pages_preserve_optional_keys_discovery_and_timing() {
+        let mut fields = Fields::default();
+        let mut pages = PageLayouts::default();
+        let mut batch = Batch::default();
+        for event in ["display_tree", "screen_tree", "visual_tree", "vm_tree"] {
+            for flags in 0..8 {
+                let uid = if flags & 1 != 0 { r#","uid":42"# } else { "" };
+                let colours = if flags & 2 != 0 { r#","colours":"ffaacc""# } else { "" };
+                let qpc = if flags & 4 != 0 { r#","qpc":97"# } else { "" };
+                let line = format!(
+                    r#"{{"event":"{event}","seq":1,"context":2,"tick":3,"thread":4,"flags":0,"first":0,"nodes":"00"{uid}{colours}{qpc}}}"#
+                );
+                push(&mut batch, &line);
+                batch.parse(&mut fields, &mut pages).unwrap();
+                let first = serde_json::from_str::<Value>(&line).unwrap();
+                assert_eq!(batch.rows[0].2, first);
+                for key in first.as_object().unwrap().keys() {
+                    assert!(fields.names.contains(&format!("{event}.{key}")));
+                }
+                push(&mut batch, &line);
+                batch.parse(&mut fields, &mut pages).unwrap();
+                let (offset, len, row) = &batch.rows[0];
+                assert_eq!((*offset, *len), (0, line.len() as u32));
+                assert!(row.get("nodes").is_none() && row.get("colours").is_none());
+                for key in ["event", "seq", "tick", "context", "qpc"] {
+                    assert_eq!(row.get(key), first.get(key));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unfamiliar_or_malformed_pages_keep_generic_reader_behaviour() {
+        let mut fields = Fields::default();
+        let mut pages = PageLayouts([u8::MAX; 4]);
+        let mut batch = Batch::default();
+        let prefix = r#"{"event":"display_tree","seq":1,"context":2,"tick":3,"thread":4,"flags":0,"first":0"#;
+        for suffix in [
+            r#"}"#,
+            r#","nodes":"00","qpc":null}"#,
+            r#","nodes":"00","uid":null}"#,
+            r#","nodes":"00","colours":null}"#,
+            r#","nodes":"00","colours":[1,2]}"#,
+            r#","nodes":"00","colours":"ff","qpc":-1}"#,
+            r#","nodes":"00","future":{"value":17}}"#,
+        ] {
+            let line = format!("{prefix}{suffix}");
+            push(&mut batch, &line);
+            batch.parse(&mut fields, &mut pages).unwrap();
+            assert_eq!(batch.rows[0].2, serde_json::from_str::<Value>(&line).unwrap());
+        }
+        assert!(fields.names.contains("display_tree.future.value"));
+        push(&mut batch, prefix);
+        assert!(batch.parse(&mut fields, &mut pages).is_err());
+    }
+
     fn run(path: &Path, workers: usize) -> (u64, u64, u64, usize) {
         let mut c = Container::open(path).unwrap();
         let mut fields = Fields::default();
@@ -339,7 +438,7 @@ mod tests {
             batch.lines.push((start as u64, start, batch.bytes.len()));
         }
         let mut fields = Fields::default();
-        batch.parse(&mut fields).unwrap();
+        batch.parse(&mut fields, &mut PageLayouts::default()).unwrap();
         assert_eq!(fields.fx_seen.len(), 1);
         assert!(batch.rows[1].2.get("object").is_none());
         assert_eq!(visual_type(&batch.rows[1].2, &Value::Null), "FX · second");
