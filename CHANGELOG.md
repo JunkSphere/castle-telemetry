@@ -4,7 +4,7 @@
 
 ## 0.9.3 (unreleased)
 
-- **Green Knight** uses green armour, white windows and black lettering. The timeline takes its colours from the magic aura and name tag.
+- Added **Blue Knight**, **Green Knight**, **Grey Knight**, **Orange Knight** and **Red Knight**. The Knights share white windows and black text. Their panels match the armour, with name-tag colours for gameplay and magic auras for pauses.
 - **Lethal** pairs white text with burgundy panels, a near-black canvas and a red timeline.
 - **Dark** and **Light** stay at the top of the colour presets. The remaining choices appear in alphabetical order.
 

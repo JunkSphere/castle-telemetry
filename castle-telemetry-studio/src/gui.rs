@@ -4102,7 +4102,7 @@ mod tests {
         let out = draw(&mut app);
         assert!(visible(&out, "Green Knight"));
         click(&ctx, &mut app, label_pos(&out, "Green Knight"));
-        assert_eq!(app.settings.ui.panel, [0x67, 0xcb, 0x67]);
+        assert_eq!(app.settings.ui.panel, [0x97, 0xe4, 0x91]);
         assert_eq!(app.settings.ui.text, [0; 3]);
     }
 

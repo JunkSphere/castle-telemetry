@@ -1444,6 +1444,12 @@ mod tests {
 }
 
 struct Scheme(&'static str, bool, [u32; 8]);
+// The Knights share the faceplate, ink and neutral playfield. Each
+// uses its helmet highlight, dark accent, name tag and magic glow.
+const fn knight(name: &'static str, panel: u32, accent: u32, tag: u32, aura: u32) -> Scheme {
+    Scheme(name, true, [panel, 0xffffff, 0x000000, accent, 0x101010, 0x303030, tag, aura])
+}
+
 const SCHEMES: &[Scheme] = &[
     // Panel, window, text, accent, canvas, grid, timeline and inactive segments.
     Scheme("Oak", false, [0x302219,0x453123,0xffedcc,0xa7da79,0x1e1710,0x463627,0x55753e,0x604533]),
@@ -1524,7 +1530,11 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Peach", true, [0xffe6d6, 0xfff6ee, 0x472016, 0x8a3921, 0xfff0e7, 0xe2c2b1, 0x984528, 0x68463c]),
     Scheme("Afterglow", false, [0x332734, 0x473748, 0xfaecfc, 0xff8079, 0x221923, 0x4a3c4c, 0xc55049, 0x564357]),
     Scheme("Hominid", false, [0x271935, 0x382449, 0xf4edfd, 0x64fe68, 0x1a1023, 0x3c2c4b, 0x338734, 0x4c4157]),
-    Scheme("Green Knight", true, [0x67cb67, 0xffffff, 0x000000, 0x143f1d, 0x0e0e0e, 0x20391c, 0x99fd80, 0x51a353]),
+    knight("Blue Knight", 0x98c0fe, 0x0e2856, 0x6599fe, 0xe5f2f9),
+    knight("Green Knight", 0x97e491, 0x143f1d, 0x67ce75, 0x99fd80),
+    knight("Grey Knight", 0xc2c4c8, 0x30323c, 0x9d9d9d, 0xfdfdfd),
+    knight("Orange Knight", 0xfdbb66, 0x593200, 0xfeac00, 0xf9cd63),
+    knight("Red Knight", 0xfd7979, 0x640000, 0xfe0000, 0xfec2d0),
     Scheme("Lethal", false, [0x31040d, 0x56041d, 0xffffff, 0xff544e, 0x080101, 0x3e0013, 0xcf0d0d, 0x6f0527]),
 ];
 
@@ -1847,9 +1857,13 @@ impl Layout {
         let edited = self.swatches() != base;
         let visible = crate::gui::i18n::tr(name);
         let title = if edited { format!("{visible} ({})", crate::gui::i18n::tr("modified")) } else { visible.to_owned() };
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let title_width = ui.painter().layout_no_wrap(
+            title.clone(), font.clone(), ui.visuals().text_color(),
+        ).size().x;
         let combo = egui::ComboBox::from_label(crate::gui::i18n::tr("Presets"))
             .selected_text(title)
-            .width(230.)
+            .width((title_width + 36.).max(230.))
             .height(310.)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
@@ -1859,7 +1873,6 @@ impl Layout {
                 let mut picked = None;
                 let choices = preset_choices(custom);
                 // Leave room for five swatches even on longer character names.
-                let font = egui::TextStyle::Button.resolve(ui.style());
                 let width = choices.iter().map(|&(label, _)| {
                     let text = crate::gui::i18n::tr(label);
                     let size = ui.painter().layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color()).size();
@@ -1940,7 +1953,7 @@ fn lethal_keeps_white_text_on_the_interface_and_timeline() {
 }
 
 #[test]
-fn sampled_presets_keep_both_text_and_accent_legible() {
+fn all_presets_keep_both_text_and_accent_legible() {
     for (name, accent) in [
         ("Afterglow", [255, 128, 121]), ("Green Knight", [20, 63, 29]),
         ("Hominid", [100, 254, 104]), ("Lethal", [255, 84, 78]),
@@ -1948,9 +1961,13 @@ fn sampled_presets_keep_both_text_and_accent_legible() {
         let mut layout = Layout::default();
         layout.scheme(SCHEMES.iter().find(|s| s.0 == name).unwrap());
         assert_eq!(layout.accent, accent);
+    }
+    for scheme in SCHEMES {
+        let mut layout = Layout::default();
+        layout.scheme(scheme);
         for bg in [layout.panel, layout.window] {
-            assert!(contrast(layout.text, bg) >= 4.5);
-            assert!(contrast(layout.accent, bg) >= 4.5);
+            assert!(contrast(layout.text, bg) >= 4.5, "{} text", scheme.0);
+            assert!(contrast(layout.accent, bg) >= 4.5, "{} accent", scheme.0);
         }
     }
 }
