@@ -161,6 +161,109 @@ fn frost_king_requires_an_exact_level_and_actor_with_no_named_replacement() {
 }
 
 #[test]
+fn bossr_011_013_014_016_017_018_020_021_022_use_each_levels_own_movie() {
+    let mut idx = Index::default();
+    let mut scenes = BTreeMap::new();
+    idx.sources.entry("eboss".into()).or_default().unavailable = true;
+    idx.preview_differences.extend(["main".to_owned(), "map".to_owned()]);
+    for (i, (scene, name, total, pak, owner)) in [
+        ("level64", "e_warmach", 7, "lewarmach", "a5d98ae44e227ac9fd5a6d61d531f8320f13ae670fa1bb3c6c755c75cd82f5b1"),
+        ("level65", "e_barboss", 24, "lebarboss", "06f46aa10617bc66388560a4a85181db80be9a1cc8c7f6930ebaf7a43ba3718a"),
+        ("level71", "e_batboss", 10, "lebatboss", "c03892fb6487e63deb15fe47f46953a08b89a4baa5e48ce3587a351fed7e3927"),
+        ("level71", "e_poop8", 10, "lebatboss", "c03892fb6487e63deb15fe47f46953a08b89a4baa5e48ce3587a351fed7e3927"),
+        ("level74", "e_boss", 15, "lecyclops", "7a7d807f99c1786d2b92797347f996586e3c7be971de1fa93bc7fa67e2de8a79"),
+        ("level81", "e_cornboss", 14, "lecorn", "9001ca6207c87c47681a55ec548f5833c73362699e9a53a2863c0b00cc2e5a44"),
+        ("level82", "e_medusa", 6, "lemedusa", "06411824f38b49e3d70a6e5773072ae5c6a26d61706b08872a873a86bca43f4c"),
+        ("level83", "e_boss", 8, "lefrost", "8d461d3c67a0b8192017c9bb744c11695c8603f9fc1914dc11e4c2196a425887"),
+        ("level85", "e_boss", 6, "lepainter", "9cbd9d12f9327046d146741ecda33e4263313efe41dffe498304e48743ac0d47"),
+        ("level86", "e_boss", 17, "leundead", "51d0545f236d906c3ff22e3fc262c890712d0bd90b9a2c18cbe1cbcee953e014"),
+        ("level88", "e_boss", 25, "lewizard", "34ac3c14b330cd37835d01f60b29c923af4d0d1cfa9f7eee706e8e0fb3915a30"),
+    ].into_iter().enumerate() {
+        let uid = i as u64 + 1;
+        let mut level = Target::default();
+        level.hashes.insert(owner.into());
+        scenes.insert(scene.to_owned(), level);
+        feed(&mut idx, json!({"event":"appearance","context":4,"uid":uid,
+            "properties":{"instance_name":ok(name)}}));
+        let mut e = active("enemy", uid, uid);
+        e["frame"] = 2.into();
+        e["frames"] = total.into();
+        feed(&mut idx, e);
+        idx.tick(4, uid, Some(scene));
+        assert_eq!(idx.aliases[&(4, uid)].pak, pak);
+    }
+    for name in ["ecornboss", "epoop", "epoop8"] {
+        idx.sources.entry(name.to_owned()).or_default().unavailable = true;
+    }
+    idx.complete(&scenes);
+    assert!(idx.needs_actor_movies);
+    assert_eq!(idx.external.len(), 10);
+    assert_eq!(idx.external["lebatboss"].len(), 2);
+    assert!(idx.external.keys().all(|stem| idx.sources[stem].alias_only));
+    for name in ["eboss", "ecornboss", "epoop", "epoop8"] {
+        assert!(!idx.sources.contains_key(name));
+    }
+}
+
+#[test]
+fn bossr_021_preserves_replacements_and_legacy_recipe_selection() {
+    let resolve = |legacy, preview: &str, probe: &str| {
+        let mut idx = Index::default();
+        idx.legacy_actor_movies = legacy;
+        idx.preview_differences.insert(preview.into());
+        idx.sources.entry("ewarmach".into()).or_default().hashes.insert(probe.into());
+        let mut level = Target::default();
+        level.hashes.insert(
+            "a5d98ae44e227ac9fd5a6d61d531f8320f13ae670fa1bb3c6c755c75cd82f5b1".into(),
+        );
+        feed(&mut idx, json!({"event":"appearance","context":4,"uid":51,
+            "properties":{"instance_name":ok("e_warmach")}}));
+        let mut e = active("enemy", 51, 6);
+        e["frame"] = 5.into();
+        e["frames"] = 7.into();
+        feed(&mut idx, e);
+        idx.tick(4, 6, Some("level64"));
+        idx.complete(&BTreeMap::from([("level64".into(), level)]));
+        idx
+    };
+    let vanilla = "45f67be3efd94752e3b474d5d672e534c29b90e07fa5574ca8960082cdca3ca4";
+    let exact = resolve(false, "main", vanilla);
+    assert!(exact.needs_actor_movies && exact.external.contains_key("lewarmach"));
+    assert!(exact.sources["ewarmach"].hashes.contains(vanilla));
+    assert!(exact.sources["lewarmach"].hashes.contains(
+        "e212ab4f854281e4876eefc34ac92062e283352ae09c4ff14c27745e13423690"
+    ));
+    for idx in [resolve(true, "", vanilla), resolve(false, "level64", vanilla),
+                resolve(false, "lewarmach", vanilla), resolve(false, "", "replacement")] {
+        assert!(idx.external.contains_key("ewarmach"));
+        assert!(!idx.needs_actor_movies && !idx.sources.contains_key("lewarmach"));
+    }
+}
+
+#[test]
+fn bossr_019_requires_the_fish_pool_and_named_body_timeline() {
+    let mut idx = Index::default();
+    for (uid, pool, body) in [(1, "le_fish", 8), (2, "le_fish", 7), (3, "", 8)] {
+        feed(&mut idx, json!({"event":"appearance","context":4,"uid":uid,
+            "properties":{"instance_name":ok("le_fish"),"spawn_family":ok(pool)}}));
+        let mut e = active("enemy", uid, uid);
+        e["frame"] = 3.into();
+        e["frames"] = 13.into();
+        e["body_frame"] = 2.into();
+        e["body_frames"] = body.into();
+        feed(&mut idx, e);
+        idx.tick(4, uid, Some("level70"));
+    }
+    let mut level = Target::default();
+    level.hashes.insert(
+        "fe98e82ac417a550ea0efd1859a3a315a189f9b49e9821ecc87a58244a537040".into(),
+    );
+    idx.complete(&BTreeMap::from([("level70".into(), level)]));
+    assert_eq!(idx.external["lefish"], BTreeSet::from([(4, 1)]));
+    assert_eq!(idx.unknown, BTreeSet::from([(4, 2), (4, 3)]));
+}
+
+#[test]
 fn issues_011_014_016_017_only_recorded_unambiguous_alternates_enter_the_search() {
     let mut idx = Index::default();
     for stem in ["main", "ecorn", "efrost2", "eundead", "eboss", "ephase", "enamed"] {

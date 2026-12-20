@@ -1,6 +1,15 @@
 # Castle Telemetry changelog
 
-[0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.1](#091-unreleased) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.1 (unreleased)
+
+- 001 — Uninstall removes Studio preferences and managed caches. Keeping recordings is the default. Removing them requires a separate confirmation.
+- 003, 006, 012 — Appearance shows modified colours and offers Revert. Studio refreshes managed Windows icons after palette changes.
+- 004, 005, 008 — File Explorer opens recordings in the running Studio window. The browser shows UTC start and end times. File dialogs remember successful folders independently.
+- 007, 009 — BSP lines can be styled by type. World hazards includes fire, geysers and recorded hazard zones.
+- 010, 023–025 — Preserve the recorded pause frame when resuming, compare source and playback timing at 1×, keep long translated labels inside the panels and update the HUD list during playback.
+- 011, 013–022 — Resolve enemy animation dictionaries separately from shared thumbnails. Check the level and actor data when choosing BossR artwork and match nested animal orb pickups. Demos remain a work in progress.
 
 ## 0.9.0
 

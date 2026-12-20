@@ -104,6 +104,14 @@ int manage(const wchar_t* programs, const wchar_t* target, int action, const wch
     if (action == RemoveInstalled && state != 1) return 0;
     if (state < 0 || action == Query || (!state && action != Install)) return state;
     if (target && !wcsncmp(target, L"\\\\?\\", 4)) target += 4;
+    // The process image can contain DOS aliases (e.g. RUNNER~1) while
+    // IShellLink returns the long path after saving. Expand only our own
+    // executable, never a path read from an existing shortcut.
+    wchar_t expanded[MAX_PATH];
+    if (target && wcschr(target, L'~')) {
+        const DWORD n = GetLongPathNameW(target, expanded, ARRAYSIZE(expanded));
+        if (n && n < ARRAYSIZE(expanded)) target = expanded;
+    }
     if (action == RemoveInstalled && (!target || _wcsicmp(target, old))) return 0;
     if (action == Remove || action == RemoveInstalled) {
         if (!DeleteFileW(path)) return -1;

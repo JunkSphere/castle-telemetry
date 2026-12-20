@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What’s new in 0.9.0](CHANGELOG.md#090)** · One Windows installer, smaller recordings and a choice between Demo and Log. **Demos are a work in progress.** Some visuals may be missing or look wrong during playback.
+**[0.9.1 is in development](CHANGELOG.md#091-unreleased)**. The download link opens the stable Windows installer. The guide on this branch covers the next update.
 
 ## Features
 
@@ -24,7 +24,7 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 2. Choose from 14 languages and regional variants, including British and American English, Spanish (Spain and Latin America), Portuguese (Portugal and Brazil), French, German, Italian, Russian, Japanese, Korean and Chinese (Simplified and Traditional). Studio starts in the same language. Change it later in **Settings → Appearance → Language**. **Default** restores the installation language. Code, filenames and recorded values keep their original spelling.
 3. Review the Studio folder, shortcuts, update checks and playback choices. Setup adds Studio to Windows Search and offers to open Castle Telemetry recordings by default. The desktop shortcut and both startup update checks are optional.
 4. **Studio and game recorder** is selected by default. Choose the folder containing `castle.exe`. Setup creates `plugins` for the recorder and `CastleTelemetry` for the artwork helper. It adds `dinput8.dll` only if missing. Choose **Studio only** to leave the game folder untouched.
-5. For recording, choose **Demo** (selected by default) or **Log**. Demos are smaller and still a work in progress in 0.9.0. Some visuals may be missing or look wrong. Logs keep more detail for analysis and can be exported as Demos later.
+5. For recording, choose **Demo** (selected by default) or **Log**. Demos are smaller and still a work in progress in 0.9.1. Some visuals may be missing or look wrong. Logs keep more detail for analysis and can be exported as Demos later.
 6. Review the recording, resource pack and artwork cache folders. Choose **Install**. After playing, exit the game normally and use **Open recording** in Studio to select your `.cctlog` or `.cctdemo`. Studio can stay closed while you play.
 
 **Adding recording later** — Close Studio and the game. Run the same installer and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Studio keeps its settings and recording folder. Save a copy of any customised recorder INI first.
@@ -53,7 +53,11 @@ The optional game startup check uses the helper even if Studio is closed or reco
 
 ## Opening recordings
 
-**Open recording** lists recordings in the chosen folder newest first and groups matching original and artwork files. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
+Double-clicking another recording in File Explorer opens a tab in the running Studio window. Return to the previous tab to continue where you left off.
+
+Each file dialog remembers its own last successful folder. **Save compressed copy** starts in your configured recording folder. Browsing elsewhere and cancelling leaves your previous choice in place.
+
+**Open recording** shows session start and end in UTC. An ≈ marks an estimate from the original filename and recording clock. Unknown times remain blank or show a dash. Studio lists recordings in the chosen folder newest first and groups matching original and artwork files. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
 
 **Older recordings** can show a compatibility note. **Legacy** includes older JSONL logs and artwork copies with a matching original. **Limited** means you can open the log but some capture information is missing. **Unsupported** means this version cannot read the format. Select **Review file…** to see why. Checking compatibility leaves the files in place. On Windows, if **Delete…** is available, moving the selected file to the Recycle Bin requires a second confirmation. Choose **Keep file** to retain it. Keep all split parts together.
 
@@ -143,7 +147,7 @@ Recording rules have their own controls in the INI editor. Save the INI to apply
 
 Open **File → Recording settings (INI)** in Studio. You can do this without opening a log. Check the path at the top. If necessary, choose the Castle Crashers game folder to load its installed INI or create one beside the recorder.
 
-- **Demo** (`.cctdemo`) is the Setup default for watching and sharing. It keeps combat events and selected actor values, omitting random number draws and the order of changes within a tick. **Demos are a work in progress in 0.9.0.** Some characters, animations or effects may be missing or look wrong.
+- **Demo** (`.cctdemo`) is the Setup default for watching and sharing. It keeps combat events and selected actor values, omitting random number draws and the order of changes within a tick. **Demos are a work in progress in 0.9.1.** Some characters, animations or effects may be missing or look wrong.
 - **Log** (`.cctlog`) keeps more actor data, random number draws and the sequence of changes within each tick. Choose it for detailed analysis or if you may need that information later. Logs usually take more space.
 - **Standard rules** lists the available settings. Search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.

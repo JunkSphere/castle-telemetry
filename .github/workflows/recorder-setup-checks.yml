@@ -4,6 +4,8 @@ on:
     branches: [development/0.9.0, development/0.9.1]
     paths:
       - installer/**
+      - castle-telemetry-studio/src/gui/external.rs
+      - castle-telemetry/src/**
       - build-dependencies/build_installer.py
       - castle-telemetry-studio/windows/**
       - castle-telemetry-studio/src/gui/setup/**

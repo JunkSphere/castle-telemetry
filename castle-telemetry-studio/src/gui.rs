@@ -3861,7 +3861,7 @@ mod tests {
     #[test]
     fn recording_status_opens_session_and_explains_the_result() {
         for (demo, badge, description) in [
-            (true, "Demo", "Demos are a work in progress in 0.9.0. Some visuals may be missing or look wrong."),
+            (true, "Demo", "Demos are a work in progress in 0.9.1. Some visuals may be missing or look wrong."),
             (false, "Log", "You can export a smaller Demo and keep the original log."),
         ] {
             let (ctx, mut app) = fixture();
