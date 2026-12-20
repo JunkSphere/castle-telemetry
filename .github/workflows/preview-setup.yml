@@ -1,0 +1,217 @@
+name: Test the standalone 0.9.2 installer
+on:
+  push:
+    branches: [testing/0.9.2-installer]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  preview:
+    outputs:
+      digest: ${{ steps.compile.outputs.digest }}
+    if: github.repository == 'JunkSphere/castle-telemetry'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 92ad3fd5511e9742c60a749dde133675c8377531
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm the tested build and collect published component hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tested = '12250cce261c0b054e24b4ba9415a0cd1fc9cf63'
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50672297275" | ConvertFrom-Json
+          $target = '92ad3fd5511e9742c60a749dde133675c8377531'
+          if ($run.head_sha -ne $tested) { throw "Unexpected software source" }
+          $build = gh api "repos/$env:GITHUB_REPOSITORY/actions/jobs/156358890972" | ConvertFrom-Json
+          if (($build.run_id -ne 50672297275) -or ($build.conclusion -ne 'success')) { throw "Build is incomplete" }
+          $files = @(git diff --name-only $tested $target)
+          if ($files.Count -ne 1 -or $files[0] -ne 'build-dependencies/build_installer.py') { throw "Unexpected source changes" }
+          gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" > published.json
+          if ($LASTEXITCODE) { throw 'Release history unavailable' }
+          gh release download v0.9.0 -p castle-telemetry-windows.zip -D prior
+          if ($LASTEXITCODE) { throw 'Resource packs unavailable' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50672297275
+          name: setup-test-binaries
+          path: tested
+      - name: Compile one EXE with the tested preview and all pinned packs
+        id: compile
+        shell: python
+        run: |
+          import hashlib, json, os, shutil, subprocess, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path('build-dependencies').resolve()))
+          import build_installer as b
+          assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
+          base = Path('prior') / b.ZIP
+          software, = Path('tested').rglob('*-without-packs.zip')
+          assert b.sha256(base) == '37f729aabef85c2fe7ed0e8770232da6bc72eab1aff10fb1b8ada6d1fb69fa7f'
+          assert b.sha256(software) == '48a6809300045d33f3fd699ded7e45724dd171f84d3e5f9bdaf1283d00535ac0'
+          assert not subprocess.check_output(['git', 'diff', '--name-only', 'HEAD', '--', 'installer', 'build-dependencies'])
+          payload = Path('check/payload').resolve()
+          payload.mkdir(parents=True)
+          names = {'castle-telemetry-studio-v0.9.2.exe', 'plugins/castle-telemetry-v0.9.2.dll',
+                   'plugins/castle-telemetry-art-v0.9.2.exe', 'NOTICES.txt'} | b.OPTIONAL
+          with zipfile.ZipFile(software) as archive:
+              assert set(archive.namelist()) == names and len(archive.infolist()) == len(names)
+              for name in sorted(names):
+                  if name in b.OPTIONAL:
+                      b.verify_optional(archive, archive.getinfo(name))
+                  archive.extract(name, payload)
+          assert b.sha256(payload/'castle-telemetry-studio-v0.9.2.exe') == '48f27303de8620b595da5fc6c8227654689e45ee43ba4a5476b5d9e34f4f8910'
+          assert b.sha256(payload/'cc-plugins/dinput8.dll') == b.LOADER_SHA256
+          pins = json.loads(Path('build-dependencies/packs.json').read_text())
+          assert len(pins) == 18
+          with zipfile.ZipFile(base) as archive:
+              for name, digest in pins.items():
+                  assert Path(name).name == name and name.endswith('.cctpack')
+                  p = Path(archive.extract('resource_packs/'+name, payload))
+                  assert b.sha256(p) == digest, name
+          base.unlink()
+          print('Checked 18 official resource packs, the tested Windows components and the loader')
+          shutil.copyfile('castle-telemetry/castle-telemetry.ini', payload/'castle-telemetry.ini')
+          b.language_file(payload)
+          history = [r for page in json.loads(Path('published.json').read_text(encoding='utf-8-sig')) for r in page]
+          legacy = payload/'legacy-plugins.txt'
+          b.previous_plugins('0.9.2', legacy, history)
+          for file in ['castle-telemetry-v0.9.0.dll', 'castle-telemetry-art-v0.9.0.exe']:
+              assert any(line.startswith(file+' ') for line in legacy.read_text().splitlines())
+          out = Path('preview').resolve()
+          out.mkdir()
+          stem = 'castle-telemetry-setup-v0.9.2'
+          subprocess.run([b.compiler(), '/DAppVersion=0.9.2', f'/DPayloadDir={payload}',
+                          f'/O{out}', f'/F{stem}', Path('installer/setup.iss').resolve()], check=True)
+          exe = out/(stem+'.exe')
+          assert list(out.iterdir()) == [exe] and 0 < exe.stat().st_size < 2**31
+          with exe.open('rb') as f:
+              assert f.read(2) == b'MZ'
+          print(b.sha256(exe), exe.name, exe.stat().st_size, flush=True)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
+              print('digest='+b.sha256(exe), file=stream)
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b2cc0f5d369e6b34993d197e43eeeb5887f43c03
+          path: previous
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50665130281
+          name: setup-test-binaries
+          path: earlier
+      - name: Upgrade from the 0.9.1 test recorder to the complete 0.9.2 setup
+        shell: python
+        run: |
+          import os, subprocess, sys, shutil, zipfile, winreg, time
+          from pathlib import Path
+          sys.path.insert(0, str(Path('build-dependencies').resolve()))
+          import build_installer as b
+          assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
+          oldzip, = Path('earlier').rglob('*-without-packs.zip')
+          assert b.sha256(oldzip)=='6616947f2a19345eda58b9bd7a1d3e8a32df2bbc03b17f1f9f122e92a625e986'
+          root = Path(os.environ['RUNNER_TEMP'])/'Preview migration'
+          payload = Path('check/payload').resolve()
+          oldpayload = root/'old binaries'
+          with zipfile.ZipFile(oldzip) as z:
+              z.extractall(oldpayload)
+          (oldpayload/'resource_packs').mkdir()
+          (oldpayload/'resource_packs/test.cctpack').write_bytes(b'fixture')
+          for isl in payload.glob('*.isl'):
+              shutil.copyfile(isl,oldpayload/isl.name)
+          shutil.copyfile('previous/castle-telemetry/castle-telemetry.ini',oldpayload/'castle-telemetry.ini')
+          shutil.copyfile('previous/installer/legacy-plugins.txt',oldpayload/'legacy-plugins.txt')
+          subprocess.run([b.compiler(), '/Qp', '/DAppVersion=0.9.1', f'/DPayloadDir={oldpayload}',
+                          f'/O{root}',Path('previous/installer/setup.iss').resolve()],check=True)
+          old = root/b.SETUP
+          new = Path('preview/castle-telemetry-setup-v0.9.2.exe').resolve()
+          app,game,logs = root/'Studio',root/'CastleCrashers',root/'telemetry-logs'
+          game.mkdir()
+          (game/'castle.exe').write_bytes(b'placeholder')
+          def run(exe,*args):
+              subprocess.run([exe,'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANG=enGB',*args],check=True,timeout=600)
+          run(old,f'/CTGame={game}',f'/CTRecordings={logs}',f'/DIR={app}')
+          ini = game/'plugins/castle-telemetry.ini'
+          assert 'demo=1' in ini.read_text(encoding='utf-8-sig').splitlines()
+          recording = logs/'test.cctdemo'
+          recording.write_bytes(b'CCTLOG02'+bytes(24))
+          settings = Path(os.environ['APPDATA'])/'CastleCrashersCommunity/CastleTelemetryStudio/config/settings.json'
+          before = {p:p.read_bytes() for p in (ini, recording, settings, game/'dinput8.dll')}
+          run(new)
+          assert all(p.read_bytes()==v for p,v in before.items())
+          assert not (game/'plugins/castle-telemetry-v0.9.1.dll').exists()
+          assert not (game/'CastleTelemetry/castle-telemetry-art-v0.9.1.exe').exists()
+          assert not list((game/'plugins').glob('*.ct-setup-rollback'))
+          studio = app/'castle-telemetry-studio-v0.9.2.exe'
+          for dst,src in [(studio,payload/studio.name),
+                          (game/'plugins/castle-telemetry-v0.9.2.dll',payload/'plugins/castle-telemetry-v0.9.2.dll'),
+                          (game/'CastleTelemetry/castle-telemetry-art-v0.9.2.exe',payload/'plugins/castle-telemetry-art-v0.9.2.exe')]:
+              assert b.sha256(dst)==b.sha256(src)
+          packs=list((payload/'resource_packs').glob('*.cctpack'))
+          assert len(packs)==18 and all(b.sha256(src)==b.sha256(app/'resource_packs'/src.name) for src in packs)
+          for kind in ('Demo','Log','Part'):
+              with winreg.OpenKey(winreg.HKEY_CURRENT_USER,fr'Software\Classes\CastleTelemetryStudio.{kind}\shell\open\command') as k:
+                  assert winreg.QueryValueEx(k,'')[0] == f'"{studio}" "%1"'
+          print('Verified the 0.9.1 to 0.9.2 update, settings, loader, file associations, Demo and all 18 packs')
+          run(app/'unins000.exe')
+          until=time.monotonic()+20
+          while app.exists() and time.monotonic()<until:
+              time.sleep(.2)
+          assert not app.exists(),list(app.rglob('*'))
+          assert not settings.exists() and not ini.exists() and not (game/'plugins').exists()
+          assert not (game/'CastleTelemetry').exists()
+          assert recording.read_bytes()==before[recording]
+          print('Verified standard removal and retention of the recording')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checked-setup
+          path: preview/castle-telemetry-setup-v0.9.2.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  draft:
+    needs: preview
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/testing/0.9.2-installer'
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: 92ad3fd5511e9742c60a749dde133675c8377531
+      LABEL: test-0.9.2-92ad3fd
+      NAME: castle-telemetry-setup-v0.9.2.exe
+      DIGEST: ${{ needs.preview.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: checked-setup
+      - name: Keep the test installer in a draft visible to maintainers only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          echo "$DIGEST  $NAME" | sha256sum -c -
+          for run in 50672693442 50672693477; do
+            gh api "$repo/actions/runs/$run" | jq -e --arg sha "$TARGET" '.head_sha == $sha and .conclusion == "success"'
+          done
+          gh api "$repo/releases?per_page=100" | jq -e --arg label "$LABEL" 'all(.[]; .tag_name != $label)'
+          gh release create "$LABEL" "$NAME" --repo "$GITHUB_REPOSITORY" --target "$TARGET" --draft --prerelease \
+            --title 'Castle Telemetry 0.9.2 Windows installer test' \
+            --notes "Private test build for the installer and BossR playback fixes. Close Studio, Castle Crashers and the artwork helper. Choose Update this installation to keep your settings. No uninstall is needed.
+
+          Open the existing BossR Log and check the Corn Boss at 27,221 and the scissors at 49,517. The six-tick bear movement is in the recording. If testing removal, use disposable recordings. Holding the delete button for two seconds is irreversible.
+
+          SHA-256 · $DIGEST"
+          gh api "$repo/releases?per_page=100" | jq -e --arg label "$LABEL" --arg name "$NAME" --arg hash "sha256:$DIGEST" '
+            [.[] | select(.tag_name == $label)] | length == 1 and
+            (.[0] | .draft and .prerelease and (.assets|length == 1) and
+            .assets[0].name == $name and .assets[0].state == "uploaded" and .assets[0].digest == $hash)'
