@@ -1524,7 +1524,20 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Peach", true, [0xffe6d6, 0xfff6ee, 0x472016, 0x8a3921, 0xfff0e7, 0xe2c2b1, 0x984528, 0x68463c]),
     Scheme("Afterglow", false, [0x332734, 0x473748, 0xfaecfc, 0xff8079, 0x221923, 0x4a3c4c, 0xc55049, 0x564357]),
     Scheme("Hominid", false, [0x271935, 0x382449, 0xf4edfd, 0x64fe68, 0x1a1023, 0x3c2c4b, 0x338734, 0x4c4157]),
+    Scheme("Lethal", false, [0x31040d, 0x56041d, 0xffffff, 0xff544e, 0x080101, 0x3e0013, 0xcf0d0d, 0x6f0527]),
 ];
+
+pub(super) fn preset_choices(custom: Option<Swatches>) -> Vec<(&'static str, Swatches)> {
+    let mut choices = vec![("Dark", base_colours(false)), ("Light", base_colours(true))];
+    if let Some(palette) = custom {
+        choices.push(("Custom", palette));
+    }
+    choices.extend(SCHEMES.iter().map(|s| (s.0, s.2.map(colours))));
+    // Sort by the displayed label while keeping stable profile names.
+    choices[2..].sort_unstable_by_key(|&(name, _)| crate::gui::i18n::tr(name));
+    choices
+}
+
 fn colours(n: u32) -> [u8; 3] {
     [(n >> 16) as u8, (n >> 8) as u8, n as u8]
 }
@@ -1839,16 +1852,11 @@ impl Layout {
             .height(310.)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show_ui(ui, |ui| {
-                let mut choices = vec![("Dark", base_colours(false)), ("Light", base_colours(true))];
                 let custom = if edited { Some(self.swatches()) } else { self.saved_colours.map(|c| c.1) };
-                if let Some(palette) = custom {
-                    choices.push(("Custom", palette));
-                }
-                choices.extend(SCHEMES.iter().map(|s| (s.0, s.2.map(colours))));
                 let applied = if edited { "Custom" } else { name };
                 let mut nav = dropdown::Cursor::new(ui);
                 let mut picked = None;
-                for (label, palette) in choices {
+                for (label, palette) in preset_choices(custom) {
                     let active = label == applied;
                     let width = ui.available_width().max(198.);
                     let response = ui.add_sized(
@@ -1897,8 +1905,37 @@ fn revert_colour(ui: &mut egui::Ui, changed: bool, hint: String) -> bool {
 }
 
 #[test]
+fn presets_pin_dark_and_light_then_sort_visible_names() {
+    use crate::gui::i18n;
+    for language in ["en-GB", "de", "fr", "ja"] {
+        i18n::activate(Some(language));
+        for custom in [None, Some([[17; 3]; 8])] {
+            let choices = preset_choices(custom);
+            assert_eq!((choices[0].0, choices[1].0), ("Dark", "Light"));
+            assert_eq!(choices.len(), 2 + SCHEMES.len() + usize::from(custom.is_some()));
+            assert_eq!(choices.iter().find(|c| c.0 == "Custom").map(|c| c.1), custom);
+            assert!(choices[2..].windows(2).all(|w| i18n::tr(w[0].0) < i18n::tr(w[1].0)));
+        }
+    }
+    i18n::activate(None);
+}
+
+#[test]
+fn lethal_keeps_white_text_on_the_interface_and_timeline() {
+    let mut layout = Layout::default();
+    layout.scheme(SCHEMES.iter().find(|s| s.0 == "Lethal").unwrap());
+    assert_eq!(layout.text, [255; 3]);
+    assert_eq!(layout.visuals().override_text_color, Some(Color32::WHITE));
+    for (_, text) in layout.timeline_colours() {
+        assert_eq!(text, Color32::WHITE);
+    }
+}
+
+#[test]
 fn sampled_presets_keep_both_text_and_accent_legible() {
-    for (name, accent) in [("Afterglow", [255, 128, 121]), ("Hominid", [100, 254, 104])] {
+    for (name, accent) in [
+        ("Afterglow", [255, 128, 121]), ("Hominid", [100, 254, 104]), ("Lethal", [255, 84, 78]),
+    ] {
         let mut layout = Layout::default();
         layout.scheme(SCHEMES.iter().find(|s| s.0 == name).unwrap());
         assert_eq!(layout.accent, accent);
@@ -1956,7 +1993,7 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
         let _ = frame(app, vec![button(false)]);
     };
     click(&mut app, "Presets", -72.);
-    for name in ["Oak", "Arcade"] {
+    for name in ["Abyss", "Arcade"] {
         click(&mut app, name, 0.);
         let _ = frame(&mut app, vec![]);
         assert_eq!(app.settings.ui.preset().unwrap().0, name);
@@ -1974,7 +2011,7 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
 
 #[test]
 fn issue_003_inline_revert_preserves_other_swatches_and_profile() {
-    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.), ("Hominid", 640.)] {
+    for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.), ("Hominid", 640.), ("Lethal", 340.)] {
         let mut settings = Settings::default();
         let u = &mut settings.ui;
         if let Some(s) = SCHEMES.iter().find(|s| s.0 == name) {

@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.2 features
+# Castle Telemetry 0.9.3 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,7 +16,7 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
-## Testing 0.9.2
+## Testing 0.9.3
 
 Open another recording from Explorer to keep the current session in a separate tab. Studio now displays session times in UTC. File dialogs remember the last successful location for each operation.
 
@@ -205,7 +205,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Log** keeps random number draws, actor attributes and the order of observed changes inside each tick. Logs usually take more space, but you can export a smaller Demo from a Log later.
 
-**Demos are a work in progress in 0.9.2.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+**Demos are a work in progress in 0.9.3.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
 
 Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Studio uses recorded spawn and display observations when reconstructing the scene. If the artwork is unavailable you can still open the original gameplay log.
 
@@ -229,8 +229,8 @@ Save the copy with a `.cctdemo` extension. Logs use `.cctlog`. Studio keeps the 
 From a terminal you can add up to seven extra fields. The optional range requires a context and both endpoints.
 
 ```powershell
-.\castle-telemetry-studio-v0.9.2.exe save-demo run.cctlog -o run.cctdemo
-.\castle-telemetry-studio-v0.9.2.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
+.\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog -o run.cctdemo
+.\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
 ```
 
 | Goal | What to use |
@@ -249,7 +249,7 @@ A recording can include player names, text and scripts. Review what you are send
 
 In any open dropdown, use **Up** and **Down** to browse. The list scrolls to keep the highlight visible. Press **Enter** to select the highlighted option or **Escape** to dismiss the list. Your selection in the list behind the dropdown stays in place.
 
-Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. This list stays open after you choose a preset so you can try several in a row. Changing a colour adds **(modified)** to the preset name. **Revert** beside a colour restores that colour from the selected preset. **Revert** beside the preset and **Reset colours** both restore all eight colours and clear the marker. Click outside the list or press **Escape** to keep the last selection and close the list.
+Use **Default** beside a setting to restore just that value. Open **Settings → Appearance → Presets**. **Dark** and **Light** come first, followed by the other palettes in alphabetical order. Choose **Lethal** for white text, burgundy panels and a red timeline. This list stays open after you choose a preset so you can try several in a row. Changing a colour adds **(modified)** to the preset name. **Revert** beside a colour restores that colour from the selected preset. **Revert** beside the preset and **Reset colours** both restore all eight colours and clear the marker. Click outside the list or press **Escape** to keep the last selection and close the list.
 
 **Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio asks Windows to refresh the taskbar icon and the icons for registered .cctlog, .cctdemo and .cctpart files when you change the accent or panel colour. This leaves your default app choices unchanged.
 
