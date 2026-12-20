@@ -197,7 +197,7 @@ impl Container {
                         .push("Partial final frame payload discarded".into());
                     break;
                 }
-                if codec == 3 {
+                if raw > MAX_FRAME {
                     // Keep adjacent blocks and RNG hot when a tick crosses a boundary.
                     this.cache_limit = 3 * COMPRESSED_BLOCK;
                 }
@@ -868,6 +868,18 @@ mod demo_tests {
         let path = std::env::var("CT_DEMO_FIXTURE")?;
         let gameplay = std::fs::read(format!("{path}.raw"))?;
         let rng = std::fs::read(format!("{path}.rng"))?;
+        let mut clocks = Container::open(Path::new(&format!("{path}.counters")))?;
+        assert!(clocks.clean && clocks.frames.len() == 1);
+        assert_eq!(clocks.frames[0].codec, 3);
+        assert_eq!(clocks.cache_limit, 8 * MAX_FRAME);
+        let mut rows = Vec::new();
+        for i in 0..6000u64 {
+            writeln!(rows, "{{\"event\":\"clock\",\"seq\":{i},\"qpc\":{},\"tick\":{}}}",
+                9_870_000_000_000 + 53 * i, i / 5)?;
+        }
+        let columns = zstd::bulk::decompress(&clocks.packet(0)?.packed, rows.len())?;
+        assert_eq!(columns, delta::encode(&rows).unwrap());
+        assert_eq!(clocks.frame(0)?.as_slice(), rows.as_slice());
         let mut classic = Container::open(Path::new(&format!("{path}.classic")))?;
         let mut demo = Container::open(Path::new(&format!("{path}.cctlog")))?;
         assert!(classic.clean && demo.clean);
@@ -883,12 +895,15 @@ mod demo_tests {
         for id in demo.stream_frames(0).to_vec() {
             let packet = demo.packet(id)?;
             let f = &packet.frame;
-            if f.codec == 2 {
-                let start = f.logical as usize;
-                let spans = predict::encode(&gameplay[start..start + f.raw]).unwrap();
-                let recorder = zstd::bulk::decompress(&packet.packed, f.raw)?;
-                assert!(spans == recorder, "Demo prediction mismatch in frame {id}");
-            }
+            let start = f.logical as usize;
+            let raw = &gameplay[start..start + f.raw];
+            let expected = match f.codec {
+                2 => predict::encode(raw).unwrap(),
+                3 => delta::encode(raw).unwrap(),
+                _ => continue,
+            };
+            let recorder = zstd::bulk::decompress(&packet.packed, f.raw)?;
+            assert!(expected == recorder, "Demo encoding mismatch in frame {id}");
         }
         let mut art = Writer::with_assets(Vec::new())?;
         art.copy_recording(&mut demo)?;

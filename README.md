@@ -159,7 +159,7 @@ Click **Log** or **Demo** beside the viewer tabs to open **Session**. If an acto
 
 Open compressed copies with **Studio 0.9.0 or newer**. Keep the original if you need its file hash or support for an older viewer. Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
 
-Demo exports use the new compression automatically. To keep capture overhead low, live recordings still use the existing format while you play.
+Open Demos recorded with 0.9.2 in **Studio 0.9.0 or newer**. The recorder compresses timing and sequence numbers in small blocks while you play. **Save as Demo…** and **Save compressed copy…** use larger blocks and can reduce the file further. You can also try **Save compressed copy…** on an older compressed file. Studio keeps each original block when it is already as small or smaller.
 
 To convert any supported log, choose **Export → Save as Demo…**. For a clip, choose **Export selection**, set both ends and select **Save as Demo…**. Studio keeps the original log. **Conversion is one-way.** You cannot turn a Demo back into a Log.
 
