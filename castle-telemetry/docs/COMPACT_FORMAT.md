@@ -151,8 +151,8 @@ The DLL buffers up to 1,048,576 bytes separately for each stream and compresses 
 | 2 | Demo spans followed by Zstandard | 1 MiB |
 | 3 | Counter columns followed by Zstandard | 8 MiB |
 | 4 | Counter and drawing columns followed by Zstandard | 8 MiB |
-| 5 | Grouped Demo columns | 8 MiB |
-| 6 | Adaptive grouped Demo columns | 8 MiB |
+| 5 | Grouped gameplay columns | 8 MiB |
+| 6 | Adaptive grouped gameplay columns | 8 MiB |
 
 Each nonterminal frame stores at least one byte (three for codecs 5 and 6) and at most 1 MiB plus 65,536 bytes. Decoded payloads must be nonempty. For codec 0 the lengths must match.
 
@@ -162,9 +162,11 @@ The terminator is a frame with stream 0, next sequence number, and every other h
 
 ### Lossless compression and reader compatibility
 
-Read the session header to identify a Demo. Only gameplay (stream 1) accepts codecs 2 and above. Live Logs and RNG use codecs 0 and 1. Studio 0.9.0 or newer can open compressed Logs. Demos recorded, exported or recompressed with 0.9.2 require Studio 0.9.2 or newer.
+Read the session header to distinguish a Log from a Demo. Both formats can use gameplay codecs 3–6 when saved with **Save compressed copy**. Only gameplay (stream 1) accepts codecs 2 and above. The live Log writer still uses codecs 0 and 1, so Logs recorded directly during play keep their previous compatibility. RNG and embedded artwork use codecs 0 and 1.
 
-**Save compressed copy** preserves the exact logical bytes of every stream, including RNG, timing and embedded artwork. Physical offsets, interleaving, sequence numbers and the file hash can change. **Save as Demo** first applies the Demo field selection, then compresses the retained rows.
+Use Studio 0.9.2 or newer for compressed copies of either format made by 0.9.2 and for Demos recorded or exported by 0.9.2. Earlier compressed copies remain readable. Codecs 4–6 require Studio 0.9.2 or newer.
+
+**Save compressed copy** keeps the recording type and preserves every logical stream byte for byte, including gameplay timestamps, RNG draws and embedded artwork. Read each stream in its own frame order even when RNG or artwork frames appear between gameplay groups. Physical offsets, interleaving, sequence numbers and the file hash can change. **Save as Demo** first applies the Demo field selection, then compresses the retained rows.
 
 #### Codec 3 — counter columns
 
@@ -191,9 +193,9 @@ Rebuild the 44-byte nodes in order. The parent column fixes the node count and s
 
 In the text body, byte 4 followed by a length in bytes represents `,"nodes":"…"`. Take 1–28 whole nodes from the reconstructed node stream. Byte 5 followed by a length represents `,"colours":"…"` and takes 0–1,024 bytes from the colour stream. Render each binary byte as two lowercase hex digits, including leading zeroes. Copy other bytes unchanged. Require exact consumption of all six columns and both page streams, then apply the codec 3 counter decoder. Validate the final byte length and CRC against the frame header.
 
-The live Demo writer compares the available encodings 0 through 4 in order and keeps the earlier one on a size tie. It limits each decoded frame to 1 MiB, uses up to 64 KiB of scratch space per counter column and stores literal drawing nodes only. Studio can use references and patches when exporting or recompressing a Demo. A reader needs no resource packs to restore the bytes.
+The live Demo writer compares the available encodings 0 through 4 in order and keeps the earlier one on a size tie. It limits each decoded frame to 1 MiB, uses up to 64 KiB of scratch space per counter column and stores literal drawing nodes only. Studio can use references and patches when exporting a Demo or compressing a Log or Demo. A reader needs no resource packs to restore the bytes.
 
-#### Codec 5 — grouped Demo columns
+#### Codec 5 — grouped gameplay columns
 
 Studio can regroup 2–64 consecutive codec 4 frames when this saves space. Each member keeps its own sequence, decoded length and CRC. A seek needs the whole group to read the columns, but only the requested member needs to expand into gameplay bytes. All predictions reset at each member.
 
@@ -212,9 +214,9 @@ When the field flag is set, read the original text length as unsigned LEB128, th
 
 With the flag clear, use the text slice directly. Prefix each of the nine restored non-text columns with its unsigned LEB128 byte length and append the text. The result must fit the member's declared decoded length. Apply the codec 4 decoder after its Zstandard step and check the member's length and CRC.
 
-#### Codec 6 — adaptive Demo groups
+#### Codec 6 — adaptive gameplay groups
 
-Studio compares the compressed sizes of alternative encodings for timestamps, parents, drawing changes, colours and repeated rows. It checks that each candidate restores the exact input bytes and counts the directory and fragment headers when comparing group sizes. A Demo can mix independent frames, codec 5 groups and codec 6 groups. The choice affects storage only. Every recorded row, timestamp and drawing in the input to compression survives in its original order.
+Studio compares the compressed sizes of alternative encodings for timestamps, parents, drawing changes, colours and repeated rows. It checks that each candidate restores the exact input bytes and counts the directory and fragment headers when comparing group sizes. A Log or Demo can mix independent frames, codec 5 groups and codec 6 groups. The choice affects storage only. Every recorded row, timestamp and drawing in the input to compression survives in its original order.
 
 **Directory and limits.** Use the codec 5 group framing and eleven sections. All members of one group must have the same codec. The codec 6 directory adds a one-byte text mode (0 or 1) followed by one flag byte per member **before** the ten integers per member. Its decoded limit is 2,560 bytes plus this prefix. Reject flag bits outside `0x1f` and reject `0x08` without `0x04`. All other combinations are valid.
 
@@ -318,9 +320,10 @@ Additive gameplay fields/events stay in JSON schema 1 when their semantics remai
 
 The capture DLL continues to write CCTLOG01. Studio's artwork bundler produces a
 new CCTLOG02: the 16-byte header contains `CCTLOG02`, version 2 and header length
-16. Frame headers, CRCs, independent Zstandard compression and end markers are
-unchanged. Streams 1 (JSONL) and 2 (RNG) retain their exact logical bytes. Stream 3
-contains assets. Studio 0.2 reads both versions; 0.1 rejects version 2 explicitly.
+16. The same frame headers, codecs, CRCs and end markers apply as in CCTLOG01.
+Streams 1 (JSONL) and 2 (RNG) retain their exact logical bytes. Stream 3 contains
+assets and uses codecs 0 and 1. Studio 0.2 introduced support for the version 2
+container. Reader requirements also depend on the gameplay codecs listed above.
 The part format and byte limit are unchanged and cover every byte of all streams.
 
 Asset stream: little-endian u32 JSON length, UTF-8 manifest, then PNG blobs. Image
