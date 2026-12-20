@@ -1215,6 +1215,40 @@ def restore_transposed_text(data, rows, limit):
     return output
 
 
+def restore_references(data, lengths):
+    """Group mode 8 compresses runs and reversals in drawing references."""
+    size = sum(lengths)
+    if not len(data) < size <= GROUP_LIMIT:
+        raise ValueError("Invalid packed drawing reference size.")
+    src = Column(data)
+    out = bytearray()
+    for n in lengths:
+        if n > ARCHIVE_LIMIT:
+            raise ValueError("Oversized drawing reference member.")
+        end = len(out) + n
+        previous = 0
+        while len(out) < end:
+            count, tag = divmod(src.number(), 4)
+            if tag < 2:
+                if count >= end - len(out):
+                    raise ValueError("Invalid drawing reference run.")
+                out.extend(bytes([tag]) * (count + 1))
+            elif tag == 2:
+                code = count + 1 if count else previous ^ 1
+                if not 2 <= code <= 2 * (ARCHIVE_LIMIT // 88):
+                    raise ValueError("Invalid drawing reference step.")
+                append_varint(out, code)
+                previous = code
+            else:
+                raise ValueError("Unknown drawing reference tag.")
+        if len(out) != end:
+            raise ValueError("Incorrect drawing reference length.")
+    src.finish()
+    return out
+
+
+
+
 def group_sections(data, count, codec, encoding):
     """Decode the bounded directory before allocating any of the ten columns."""
     pos = 0
@@ -1248,7 +1282,7 @@ def group_sections(data, count, codec, encoding):
     modes = directory.byte() if header else 0
     chunks = modes & 1
     flags = directory.read(count) if header else bytes(count)
-    if (modes > 7 or (modes & 4 and not chunks)
+    if (modes > 15 or (modes & 4 and not chunks)
             or any((flag & 64 and not flag & 2) or (flag & 8 and not flag & 4) for flag in flags)):
         raise ValueError("Unknown Demo group option.")
     rows = []
@@ -1267,6 +1301,8 @@ def group_sections(data, count, codec, encoding):
         column = section(total)
         if i == 0 and modes & 2:
             column = decode_qpc_column(column, rows)
+        if i == 6 and modes & 8:
+            column = restore_references(column, [sizes[6] for sizes, _, _ in rows])
         if i == GROUP_COLUMNS - 1 and modes & 4:
             column = restore_transposed_text(column, rows, total)
         if len(column) != total and not (chunks and i == GROUP_COLUMNS - 1):

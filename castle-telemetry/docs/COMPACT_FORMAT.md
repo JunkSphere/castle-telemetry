@@ -225,13 +225,14 @@ With the flag clear, use the text slice directly. Prefix each of the nine restor
 
 Studio compares the compressed sizes of alternative encodings for timestamps, parents, drawing changes, colours and repeated rows. It checks that each candidate restores the exact input bytes and counts the directory and fragment headers when comparing group sizes. A Log or Demo can mix independent frames, codec 5 groups and codec 6 groups. The choice affects storage only. Every recorded row, timestamp and drawing in the input to compression survives in its original order.
 
-**Directory and limits.** Use the codec 5 group framing and eleven sections. All members of one group must have the same codec. The codec 6 directory adds one group flag byte followed by one flag byte per member **before** the ten integers per member. Its decoded limit is 2,560 bytes plus this prefix. Reject group bits outside `0x07`. In the member flags reject `0x08` without `0x04`, `0x20` without both `0x04` and `0x08`, and `0x40` without `0x02`.
+**Directory and limits.** Use the codec 5 group framing and eleven sections. All members of one group must have the same codec. The codec 6 directory adds one group flag byte followed by one flag byte per member **before** the ten integers per member. Its decoded limit is 2,560 bytes plus this prefix. Reject group bits outside `0x0f`. In the member flags reject `0x08` without `0x04`, `0x20` without both `0x04` and `0x08`, and `0x40` without `0x02`.
 
 | Group bit | Meaning | Requirement |
 | --- | --- | --- |
 | `0x01` | Chunked text | One item per run of up to eight members |
 | `0x02` | Range-coded forward clock bytes | Every member has bit `0x01` |
 | `0x04` | Transposed text columns | Group bit `0x01` is set |
+| `0x08` | Drawing reference runs and reversals | Decode before using references |
 
 | Member bit | Set | Clear |
 | --- | --- | --- |
@@ -277,6 +278,8 @@ Stably sort the references by the owning literal's symbol (first two bytes, litt
 **Paired matrix words (`0x08` with `0x04`).** Work on little-endian 32-bit words with addition modulo 2^32. In each 38-byte literal slice, add the word at byte offset 14 to the word at 18, and the word at 22 to the word at 26. For each reference, first decode the ZigZag patch values. If both mask bits 3 and 4 are set, add patch 3 to patch 4. If both bits 5 and 6 are set, add patch 5 to patch 6. Bit numbers start at zero. A lone patch in either pair is unchanged.
 
 **Split colours (`0x10`).** The slice contains one byte per index followed by all associated 16-byte values in order. There is no count prefix. Scan indices from the beginning, adding 1 to a running byte count for a set high bit or 17 for a clear high bit. Stop when the count reaches the slice length and reject an overshoot. The next byte begins the values. Emit each index followed by its next 16-byte value only when the high bit is clear. An empty slice stays empty.
+
+**Drawing references (group bit `0x08`).** Decode the reference section before drawing chunks. It must be shorter than the total reference lengths in the directory. Read ULEB128 tokens until each member has its declared byte length, resetting the previous distance step to zero per member. For a token `4 × h + tag`, tag 0 or 1 repeats that byte `h + 1` times. Tag 2 emits the ULEB128 code `h + 1` when `h` is positive. For zero, toggle the previous step's low bit instead. Remember the emitted step, which must be at least 2. Runs leave it unchanged. Reject tag 3, runs crossing a member boundary, length mismatches and trailing bytes.
 
 **Drawing chunks (`0x20`).** Divide the group into aligned runs of eight members and a possible shorter final run. The flag must be set for all members of a run or none. A flagged run must contain at least two members. Keep reference targets local to each member. Use its explicit reference codes and literals to identify nonempty chains of changes as for `0x04`. Each flagged member must have at least one such chain. Concatenate the member lists in member order and stably sort the chains by symbol and cookie. Preserve their internal order and break ties by member, then local literal ordinal. In this order read the chain's masks and corresponding patches from the concatenated slices of the run. Recover the member-local order and check the original mask and patch byte counts for every member before applying the member transforms.
 
