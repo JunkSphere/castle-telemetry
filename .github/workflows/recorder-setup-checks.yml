@@ -96,6 +96,9 @@ jobs:
           subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
                           f'/O{work}', root / 'installer/setup.iss'], check=True)
           b.smoke_test(version, work / b.SETUP, payload, verify_choices=True)
+          # Allow testers to compare a standalone Studio with the Windows-tested payload.
+          studio = payload / f"castle-telemetry-studio-v{version}.exe"
+          print(f"{b.sha256(studio)}  {studio.name}")
 
       - name: Exercise Explorer handoff and native taskbar notifications
         if: github.ref == 'refs/heads/development/0.9.1'

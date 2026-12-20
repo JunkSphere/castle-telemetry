@@ -229,6 +229,13 @@ pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> 
             }
             if flags & 16 != 0 {
                 if shape.tag == 2 {
+                    // Some legacy level shapes end with a redundant style reset.
+                    // Only accept the exact empty fill / line tables, zero bit
+                    // widths and EndShapeRecord at EOF. No new styles or edges
+                    // are allowed in a DefineShape extension.
+                    if flags == 31 && r.remaining() == 4 && r.take(4)? == [0; 4] {
+                        break;
+                    }
                     bail!("Invalid extended styles")
                 }
                 r.align();
@@ -282,4 +289,27 @@ pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> 
         .filter(|s| !s.edges.is_empty())
         .map(Style::path)
         .collect())
+}
+
+#[test]
+fn empty_terminal_style_reset_keeps_legacy_vector_edges() {
+    let decode = |bytes: &[u8]| {
+        let shape = Shape {
+            tag: 2,
+            bounds: vello_cpu::kurbo::Rect::new(0., 0., 1., 1.),
+            bytes: bytes.into(),
+        };
+        paths(&shape, &mut 12)
+    };
+    // Synthetic red edge with a normal end record and with the legacy trailer.
+    let normal = decode(&[1, 0, 255, 0, 0, 0, 16, 19, 128, 128]).unwrap();
+    let mut legacy = [1, 0, 255, 0, 0, 0, 16, 19, 128, 190, 0, 0, 0, 0, 0];
+    let decoded = decode(&legacy).unwrap();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].path, normal[0].path);
+    assert_eq!(decoded[0].color, normal[0].color);
+    assert!(decode(&legacy[..legacy.len() - 1]).is_err());
+    let styles = legacy.len() - 4;
+    legacy[styles] = 1;
+    assert!(decode(&legacy).is_err());
 }

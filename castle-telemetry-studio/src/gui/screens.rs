@@ -159,7 +159,7 @@ pub(super) fn independent_movie<'a>(
 }
 
 // When a level is being unloaded it can live exclusively in MAIN's screen
-// tree. Require a unique, exact multi-placement stage, never the next name.
+// tree. Require a unique stage match, independent of the next scene name.
 fn screen_stage<'a>(
     movies: &'a BTreeMap<String, World>,
     scenes: &'a [assets::Scene],
@@ -190,9 +190,17 @@ fn screen_stage<'a>(
         }
     }
     for (i, s) in scenes.iter().enumerate() {
-        if let Some(w) = &s.world
-            && !offer(movies.len() + 1 + i, s.name.as_str(), w, 2)
-        {
+        let Some(w) = &s.world else { continue };
+        // Some endings leave a single clip on the final stage while MAIN
+        // unloads the outgoing scene. Require the full nested display list,
+        // including frame counts, depths and a visible shape, in that case.
+        let single = !s.substitute
+            && root.total > 1
+            && root.frame == root.total
+            && w.stage.last().is_some_and(|page| page.len() == 1)
+            && exact_branch(w, tree, base);
+        let minimum = if single { 1 } else { 2 };
+        if !offer(movies.len() + 1 + i, s.name.as_str(), w, minimum) {
             return None;
         }
     }
@@ -1647,6 +1655,36 @@ mod capture_tests {
         movies.remove("@actor-candidate-other");
         tree.nodes.pop();
         assert!(unique_actor_movie(&movies, &tree, 1).is_none());
+    }
+
+    #[test]
+    fn single_clip_ending_requires_a_unique_complete_outgoing_scene() {
+        let (mut w, mut tree) = staged_enemy(20);
+        tree.nodes[0].game = false;
+        tree.nodes[1].depth = -16383;
+        w.stage[0] = w.stage[1].clone();
+        let mut scenes = vec![assets::Scene {
+            name: "outgoing".into(), world: Some(w), ..Default::default()
+        }];
+        let movies = BTreeMap::new();
+        let resolve = |scenes: &[assets::Scene], tree: &Tree| {
+            screen_stage(&movies, scenes, tree, 1).map(|v| v.0)
+        };
+        assert_eq!(resolve(&scenes, &tree), Some(1));
+        tree.nodes[1].frame = 1;
+        assert_eq!(resolve(&scenes, &tree), None);
+        tree.nodes[1].frame = 2;
+        tree.nodes[3].symbol = 21;
+        assert_eq!(resolve(&scenes, &tree), None);
+        tree.nodes[3].symbol = 20;
+        scenes[0].substitute = true;
+        assert_eq!(resolve(&scenes, &tree), None);
+        scenes[0].substitute = false;
+        scenes.push(scenes[0].clone());
+        assert_eq!(resolve(&scenes, &tree), None);
+        scenes.pop();
+        tree.nodes.pop();
+        assert_eq!(resolve(&scenes, &tree), None);
     }
 
     // A stand-in display tree with one nested body selector. The root and
