@@ -4096,14 +4096,19 @@ mod tests {
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, previous_palette[3]);
 
-        let knight = choices.iter().position(|c| c.0 == "Green Knight").unwrap();
-        press(&mut app, ArrowUp, choices.len());
-        press(&mut app, ArrowDown, knight);
-        let out = draw(&mut app);
-        assert!(visible(&out, "Green Knight"));
-        click(&ctx, &mut app, label_pos(&out, "Green Knight"));
-        assert_eq!(app.settings.ui.panel, [0x97, 0xe4, 0x91]);
-        assert_eq!(app.settings.ui.text, [0; 3]);
+        for (name, panel) in [
+            ("Green Knight", [0x97, 0xe4, 0x91]),
+            ("Open Faced Gray Knight", [0xd9, 0xdb, 0xe2]),
+        ] {
+            let index = choices.iter().position(|c| c.0 == name).unwrap();
+            press(&mut app, ArrowUp, choices.len());
+            press(&mut app, ArrowDown, index);
+            let out = draw(&mut app);
+            assert!(visible(&out, name), "{name}");
+            click(&ctx, &mut app, label_pos(&out, name));
+            assert_eq!(app.settings.ui.panel, panel);
+            assert_eq!(app.settings.ui.text, [0; 3]);
+        }
     }
 
     #[test]
