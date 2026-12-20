@@ -1,6 +1,8 @@
 //! CCTLOG01 is a lossless, interleaved pair of independently compressed streams.
 pub mod compression;
 mod delta;
+mod fields;
+pub(crate) mod group;
 mod predict;
 mod scene;
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +16,7 @@ use std::{
 };
 pub const CHUNK: usize = 256 * 1024;
 pub const MAX_FRAME: usize = 1024 * 1024;
-// Codecs 3 and 4 can group several pages. Never raise the limits for a single record,
+// Codecs 3 through 5 can group several pages. Never raise the limits for a single record,
 // an ordinary frame, an on-disk payload or a caller's logical range read.
 pub(crate) const COMPRESSED_BLOCK: usize = 8 * MAX_FRAME;
 pub trait ReadSeek: Read + Seek + Send {}
@@ -72,6 +74,7 @@ pub struct Container {
     streams: [Vec<usize>; 3],
     pub lengths: [u64; 3],
     cache: VecDeque<(usize, Arc<Vec<u8>>)>,
+    group: Option<group::Cache>,
     cache_bytes: usize,
     cache_limit: usize,
     pub warnings: Vec<String>,
@@ -144,6 +147,7 @@ impl Container {
             streams: [vec![], vec![], vec![]],
             lengths: [0; 3],
             cache: VecDeque::new(),
+            group: None,
             cache_bytes: 0,
             cache_limit: 8 * MAX_FRAME,
             warnings: vec![],
@@ -185,10 +189,10 @@ impl Container {
                 }
                 ensure!(
                     (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
-                        && (codec <= 1 || (matches!(codec, 2..=4) && stream == 1))
+                        && (codec <= 1 || (matches!(codec, 2..=5) && stream == 1))
                         && raw > 0
-                        && raw <= (if matches!(codec, 3 | 4) { COMPRESSED_BLOCK } else { MAX_FRAME })
-                        && stored > 0
+                        && raw <= (if matches!(codec, 3..=5) { COMPRESSED_BLOCK } else { MAX_FRAME })
+                        && stored >= (if codec == 5 { 3 } else { 1 })
                         && stored <= MAX_FRAME + 65536,
                     "Invalid or oversized frame at byte {offset}"
                 );
@@ -256,6 +260,9 @@ impl Container {
     }
     pub(crate) fn packet(&mut self, id: usize) -> Result<Packet> {
         self.load.check()?;
+        if self.frames[id].codec == 5 {
+            return group::packet(self, id);
+        }
         let f = &self.frames[id];
         self.source.seek(SeekFrom::Start(f.offset))?;
         let mut packed = vec![0; f.stored];
@@ -674,7 +681,8 @@ fn manifest_width_is_lossless() {
     }
 }
 
-/// Compressed data and its already bounds-checked frame header.
+/// Stored data and its bounds-checked header. For codec 5, group::packet
+/// has already unpacked the shared sections into a private scene block.
 #[derive(Clone)]
 pub(crate) struct Packet {
     frame: Frame,
@@ -683,7 +691,10 @@ pub(crate) struct Packet {
 impl Packet {
     pub(crate) fn decode(self) -> Result<Vec<u8>> {
         let Self { frame: f, packed } = self;
-        let data = if f.codec == 0 {
+        let data = if f.codec == 5 {
+            scene::decode(&packed, f.raw)
+                .with_context(|| format!("Invalid grouped drawings at byte {}", f.offset))?
+        } else if f.codec == 0 {
             packed
         } else {
             let bytes = zstd::bulk::decompress(&packed, f.raw).context("Invalid Zstandard frame")?;

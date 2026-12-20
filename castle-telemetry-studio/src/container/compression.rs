@@ -200,7 +200,7 @@ fn transcode(
     Ok(())
 }
 
-pub fn copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<Report> {
+pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Result<Report> {
     ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
     let mut source = Container::open(input)?;
     ensure!(source.clean && source.lengths[0] > 0, "Close or recover the recording before compressing it.");
@@ -217,11 +217,25 @@ pub fn copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<R
 
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut file = tempfile::Builder::new().prefix(".cct-compress-").tempfile_in(dir)?;
-    {
+    if source.frames.iter().any(|frame| frame.codec == 5) {
+        // Grouped packets share data. Validate every stream, then keep the
+        // original packet layout, including any interleaved RNG or artwork.
+        progress("Checking compressed recording…");
+        for id in 0..source.frames.len() {
+            source.packet(id)?.decode()?;
+        }
+        progress("Copying compressed recording…");
+        source.source.seek(SeekFrom::Start(0))?;
+        let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
+        ensure!(copied == before, "Recording changed while copying");
+    } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
         transcode(&mut source, &mut writer, demo, progress)?;
         writer.finish()?.flush()?;
+        if demo {
+            super::group::optimise(&mut file, dir)?;
+        }
     }
     file.as_file().sync_all()?;
     let after = file.as_file().metadata()?.len();
@@ -353,7 +367,7 @@ mod tests {
         fs::write(&src, w.finish()?)?;
         copy(&src, &log, |_| {})?;
         let mut c = Container::open(&log)?;
-        assert!(c.frames.iter().all(|f| f.codec != 4));
+        assert!(c.frames.iter().all(|f| f.codec < 4));
         for (i, chunk) in raw.chunks(MAX_FRAME).enumerate() {
             assert_eq!(c.read_stream(0, (i * MAX_FRAME) as u64, chunk.len())?, chunk);
         }
@@ -408,6 +422,45 @@ mod tests {
     }
 
     #[test]
+    fn grouped_demo_copy_keeps_the_layout_and_validates_late_artwork() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dst = dir.path().join("again.cctdemo");
+        let raw = tree_recording(true, 150)?;
+        let header = raw.iter().position(|&b| b == b'\n').unwrap() + 1;
+        let rows = raw[header..].strip_suffix(b"{\"event\":\"stopped\"}\n").unwrap();
+        let (codec, packed) = pack(rows, true)?.unwrap();
+        assert_eq!(codec, 4);
+        let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
+        let mut w = Writer::with_assets(file.as_file_mut())?;
+        w.frame(1, &raw[..header])?;
+        // Two groups even at the 64-block cap. Reuse the same synthetic
+        // motion so grouping can eliminate repeated data across blocks.
+        for _ in 0..66 {
+            w.emit(1, codec, rows, &packed)?;
+        }
+        w.frame(1, &raw[header + rows.len()..])?;
+        w.frame(3, b"embedded artwork")?;
+        w.finish()?.flush()?;
+        crate::container::group::optimise(&mut file, dir.path())?;
+        let mut c = Container::open(file.path())?;
+        assert!(c.frames.iter().filter(|f| f.codec == 5).count() >= 2);
+        let boundary = (header + 64 * rows.len()) as u64;
+        assert_eq!(c.read_stream(0, boundary, rows.len())?, rows);
+        assert_eq!(c.read_stream(0, header as u64, rows.len())?, rows);
+        let art = c.frames[c.stream_frames(2)[0]].offset;
+        drop(c);
+        let report = copy(file.path(), &dst, |_| {})?;
+        assert_eq!(report.after, report.before);
+        assert_eq!(fs::read(file.path())?, fs::read(&dst)?);
+        fs::remove_file(&dst)?;
+        file.as_file_mut().seek(SeekFrom::Start(art))?;
+        file.as_file_mut().write_all(&[0xff])?;
+        assert!(copy(file.path(), &dst, |_| {}).is_err());
+        assert!(!dst.exists());
+        Ok(())
+    }
+
+    #[test]
     fn demos_stay_demos_and_damage_never_publishes_a_copy() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("renamed.cctlog");
@@ -441,7 +494,7 @@ mod tests {
             w.compressed_frame(&rows)?;
             let valid = w.finish()?;
             assert_eq!(valid[20], codec);
-            for (at, n) in [(16, 2), (16, 3), (20, 5), (24, COMPRESSED_BLOCK as u32 + 1),
+            for (at, n) in [(16, 2), (16, 3), (20, 6), (24, COMPRESSED_BLOCK as u32 + 1),
                             (28, MAX_FRAME as u32 + 65537)] {
                 let mut bad = valid.clone();
                 bad[at..at+4].copy_from_slice(&n.to_le_bytes());

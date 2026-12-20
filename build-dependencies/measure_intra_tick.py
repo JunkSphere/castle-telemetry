@@ -127,6 +127,10 @@ def demo(ticks, actors, writes, multi_page=False):
 # CCTLOG01/02 frame layout and recorder defaults, see log_sink.cpp.
 LIMIT = 1024 * 1024
 ARCHIVE_LIMIT = 8 * LIMIT
+GROUP_LIMIT = 192 * LIMIT
+GROUP_FRAMES = 64
+GROUP_COLUMNS = 10
+U64 = (1 << 64) - 1
 FRAME = struct.Struct("<4IQII")
 
 
@@ -333,6 +337,214 @@ def decode_counters(data, raw, artwork=False):
     return bytes(result)
 
 
+def append_varint(out, n):
+    while n >= 128:
+        out.append(128 | (n & 127))
+        n >>= 7
+    out.append(n)
+
+
+def restore_qpc(data, limit):
+    # Codec 5 stores ZigZag(delta + previous_delta), restarting per member.
+    result = bytearray()
+    pos = previous = 0
+    while pos < len(data):
+        code, pos = varint(data, pos, len(data))
+        delta = (((code >> 1) ^ -(code & 1)) - previous) & U64
+        append_varint(result, ((delta << 1) ^ -(delta >> 63)) & U64)
+        if len(result) > limit:
+            raise ValueError("Restored QPC column exceeds frame size.")
+        previous = delta
+    return result
+
+
+def property_bits(token, floating):
+    """Recover the exact binary32 or signed integer used by fields.rs."""
+    if not floating:
+        if re.fullmatch(rb"[+-]?[0-9]+", token):
+            value = int(token)
+            if -(1 << 31) <= value < (1 << 31):
+                return value & 0xffffffff
+        raise ValueError("Invalid integer property.")
+    # Going through Python's binary64 float can round twice at a midpoint.
+    # Work with the exact decimal ratio, bounding powers before forming them.
+    match = re.fullmatch(rb"([+-]?)([0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE]([+-]?[0-9]+))?", token)
+    if not match:
+        raise ValueError("Invalid floating-point property.")
+    sign = 0x80000000 if match[1] == b"-" else 0
+    integer, _, fraction = match[2].partition(b".")
+    digits = int(integer + fraction)
+    power = int(match[3] or 0) - len(fraction)
+    if not digits or power < -80:  # At most 32 input bytes, below half the smallest subnormal.
+        return sign
+    if power > 38:
+        raise ValueError("Floating-point property out of range.")
+    n, d = digits * 10 ** max(power, 0), 10 ** max(-power, 0)
+    exponent = n.bit_length() - d.bit_length()
+    if (n << max(-exponent, 0)) < (d << max(exponent, 0)):
+        exponent -= 1
+    exponent = max(-126, exponent)
+    d <<= max(exponent - 23, 0)
+    significand, remainder = divmod(n << max(23 - exponent, 0), d)
+    if remainder * 2 > d or (remainder * 2 == d and significand & 1):
+        significand += 1
+    bits = ((exponent + 126) << 23) + significand
+    if bits >= 0x7f800000:
+        raise ValueError("Floating-point property out of range.")
+    return sign | bits
+
+
+def restore_fields(data, limit):
+    """Restore the optional counter, property and attribute markers in codec 5 text."""
+    keys = (b',"call_id":', b',"parent_call_id":', b',"duration_qpc":',
+            b',"native_update_counter":', b',"begin_qpc":', b',"attribute_qpc":', b',"snapshot_qpc":')
+    size, start = varint(data, 0, len(data))
+    if not len(data) < size <= limit:
+        raise ValueError("Invalid field block size.")
+    offsets, ends, previous = [], [], [0] * len(keys)
+    for _ in keys:
+        length, start = varint(data, start, len(data))
+        if length > len(data) - start:
+            raise ValueError("Truncated field column.")
+        offsets.append(start)
+        start += length
+        ends.append(start)
+
+    markers = re.compile(rb"[\x04\x05\x0e-\x18]")
+    result = bytearray()
+    while marker := markers.search(data, start):
+        code, end = data[marker.start()], marker.end()
+        if code in (4, 5):
+            # Artwork lengths may themselves contain field marker bytes.
+            _, end = varint(data, end, len(data))
+            text = data[marker.start():end]
+        elif code <= 20:
+            i = code - 14
+            delta, offsets[i] = varint(data, offsets[i], ends[i])
+            previous[i] = (previous[i] + ((delta >> 1) ^ -(delta & 1))) & U64
+            text = keys[i] + str(previous[i]).encode("ascii")
+        elif code <= 22:
+            token, close, _ = bytes(data[end:end + 33]).partition(b"}")
+            if not close:
+                raise ValueError("Missing property terminator.")
+            bits = property_bits(token, code == 21)
+            kind = 16 if code == 21 else 4
+            text = b'"raw_bits":"0x%08x","status":"ok","type":%d,"value":' % (bits, kind)
+        else:
+            key, end = varint(data, end, len(data))
+            value, end = varint(data, end, len(data))
+            if max(key, value) > 0xffffffff:
+                raise ValueError("Invalid attribute value.")
+            text = b"[%d,1,%d,%d]" % (key, 16 if code == 23 else 4, value)
+        if len(result) + marker.start() - start + len(text) > size:
+            raise ValueError("Field block exceeds its declared length.")
+        result.extend(data[start:marker.start()])
+        result.extend(text)
+        start = end
+    if offsets != ends or len(result) + len(data) - start != size:
+        raise ValueError("Invalid field block length or unused field data.")
+    result.extend(data[start:])
+    return result
+
+
+def group_sections(data, count, codec):
+    """Decode the bounded directory before allocating any of the ten columns."""
+    pos = 0
+    reader = codec.ZstdDecompressor(max_window_size=GROUP_LIMIT)
+
+    def section(limit):
+        nonlocal pos
+        if pos + 4 > len(data):
+            raise ValueError("Missing grouped section length.")
+        n = struct.unpack_from("<I", data, pos)[0]
+        pos += 4
+        if not n or n > len(data) - pos:
+            raise ValueError("Truncated grouped section.")
+        packed = memoryview(data)[pos:pos + n]
+        pos += n
+        if packed[:4] != b"\x28\xb5\x2f\xfd":
+            raise ValueError("Expected a standard Zstd section.")
+        info = codec.get_frame_parameters(packed)
+        if not 0 <= info.content_size <= limit or info.window_size > GROUP_LIMIT:
+            raise ValueError("Grouped section exceeds its size limit.")
+        if not info.content_size:
+            # One-shot decompression can skip trailing data for an empty frame.
+            obj = reader.decompressobj()
+            if obj.decompress(packed) or not obj.eof or obj.unused_data:
+                raise ValueError("Invalid empty grouped section.")
+            return b""
+        return reader.decompress(packed, max_output_size=limit, allow_extra_data=False)
+
+    directory = section(GROUP_FRAMES * GROUP_COLUMNS * 4)
+    cursor = 0
+    rows = []
+    totals = [0] * GROUP_COLUMNS
+    for _ in range(count):
+        sizes = []
+        for _ in totals:
+            n, cursor = varint(directory, cursor, len(directory))
+            sizes.append(n)
+        sizes[-1], fields = divmod(sizes[-1], 2)
+        if sum(sizes) > ARCHIVE_LIMIT:
+            raise ValueError("Oversized grouped member.")
+        rows.append((sizes, fields))
+        totals = [a + b for a, b in zip(totals, sizes)]
+    if cursor != len(directory) or sum(totals) > GROUP_LIMIT:
+        raise ValueError("Invalid group directory or expanded size.")
+    columns = []
+    for total in totals:
+        column = section(total)
+        if len(column) != total:
+            raise ValueError("Grouped column length mismatch.")
+        columns.append(memoryview(column))
+    if pos != len(data):
+        raise ValueError("Trailing data in grouped payload.")
+    return rows, columns
+
+
+def group_frames(source, codec, seq, first, raw, crc):
+    """Read one contiguous codec 5 group and check each restored member separately."""
+    if len(first) < 3 or first[0] or not 2 <= first[1] <= GROUP_FRAMES:
+        raise ValueError("Invalid group start.")
+    count = first[1]
+    packed = bytearray(first[2:])
+    members = [(raw, len(first), crc)]
+    for index in range(1, count):
+        header = source.read(FRAME.size)
+        if len(header) != FRAME.size:
+            raise ValueError("Truncated grouped frame header.")
+        stream, encoding, raw, stored, number, crc, pad = FRAME.unpack(header)
+        if (stream != 1 or encoding != 5 or pad or number != seq + index
+                or not 0 < raw <= ARCHIVE_LIMIT or not 3 <= stored <= LIMIT + 65536):
+            raise ValueError("Invalid grouped frame header.")
+        packet = source.read(stored)
+        if len(packet) != stored or packet[:2] != bytes((index, count)):
+            raise ValueError("Truncated or out-of-order grouped frame.")
+        packed.extend(packet[2:])
+        members.append((raw, stored, crc))
+
+    rows, columns = group_sections(packed, count, codec)
+    del packed
+    for (raw, stored, crc), (sizes, fields) in zip(members, rows):
+        frame = bytearray()
+        for i, length in enumerate(sizes):
+            part = columns[i][:length]
+            columns[i] = columns[i][length:]
+            if i == 0:
+                part = restore_qpc(part, raw)
+            if i < GROUP_COLUMNS - 1:
+                append_varint(frame, len(part))
+            elif fields:
+                part = restore_fields(part, raw - len(frame))
+            if len(frame) + len(part) > raw:
+                raise ValueError("Grouped member exceeds its declared size.")
+            frame.extend(part)
+        data = decode_counters(frame, raw, artwork=True)
+        if zlib.crc32(data) != crc:
+            raise ValueError("Grouped frame checksum mismatch.")
+        yield 1, data, stored
+
+
 def frames(source, codec):
     # Yield data one frame at a time. Neither recording contents nor its name
     # appears in the output, even when validation fails.
@@ -354,13 +566,17 @@ def frames(source, codec):
             if encoding or raw or stored or crc or source.read(1):
                 raise ValueError("Invalid final frame.")
             return
-        limit = ARCHIVE_LIMIT if encoding in (3, 4) else LIMIT
-        if (stream > header[8]+1 or encoding > (4 if stream == 1 else 1) or not 0 < raw <= limit
+        limit = ARCHIVE_LIMIT if encoding in (3, 4, 5) else LIMIT
+        if (stream > header[8]+1 or encoding > (5 if stream == 1 else 1) or not 0 < raw <= limit
                 or not 0 < stored <= LIMIT+65536):
             raise ValueError("Unsupported frame format or size.")
         data = source.read(stored)
         if len(data) != stored:
             raise ValueError("Truncated frame.")
+        if encoding == 5:
+            yield from group_frames(source, codec, sequence, data, raw, crc)
+            sequence += data[1] - 1
+            continue
         if encoding:
             size = codec.frame_content_size(data)
             if size not in (-1, codec.CONTENTSIZE_UNKNOWN) and not 0 < size <= raw:

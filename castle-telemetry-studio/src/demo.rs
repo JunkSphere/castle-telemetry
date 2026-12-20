@@ -136,6 +136,7 @@ pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl Fn
     let ticks = convert(&mut c, &mut writer, &props, &mut progress)?;
     let linked = art::copy(&mut c, &mut writer, &mut progress)?;
     writer.finish()?.flush()?;
+    crate::container::group::optimise(&mut file, folder(output))?;
     file.as_file().sync_all()?;
     progress("Checking the finished Demo…");
     {
