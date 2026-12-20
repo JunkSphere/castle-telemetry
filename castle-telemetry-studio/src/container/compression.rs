@@ -200,7 +200,13 @@ fn transcode(
     Ok(())
 }
 
-pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Result<Report> {
+pub fn copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<Report> {
+    copy_with_level(input, output, false, progress)
+}
+
+pub fn copy_with_level(
+    input: &Path, output: &Path, maximum: bool, mut progress: impl FnMut(&str),
+) -> Result<Report> {
     ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
     let mut source = Container::open(input)?;
     ensure!(source.clean && source.lengths[0] > 0, "Close or recover the recording before compressing it.");
@@ -228,16 +234,18 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
         source.source.seek(SeekFrom::Start(0))?;
         let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
         ensure!(copied == before, "Recording changed while copying");
-        if source.frames.iter().any(|f| f.codec == 5) {
-            source.group = None;
-            super::group::optimise(&mut file, dir, &mut progress)?;
-        }
+        source.group = None;
+        super::group::optimise(&mut file, dir, &mut progress)?;
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
         transcode(&mut source, &mut writer, &mut progress)?;
         writer.finish()?.flush()?;
         super::group::optimise(&mut file, dir, &mut progress)?;
+    }
+    if maximum {
+        source.group = None;
+        super::group::strong::repack(&mut file, dir, &mut progress)?;
     }
     file.as_file().sync_all()?;
     let after = file.as_file().metadata()?.len();

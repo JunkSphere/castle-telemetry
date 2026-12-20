@@ -125,11 +125,13 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Click **Log** or **Demo** beside the viewer tabs to open **Session**. If an actor scan timed out, Studio shows the first affected context and tick. New installations allow 4 ms per scan (`snapshot_budget_us=4000`).
 
-**Export → Save compressed copy…** saves a complete Log or Demo under a new filename. This keeps all recorded data, including exact timings, RNG, combat events and any embedded artwork. You can open any part of a complete split set and save it as one compressed recording. An already compressed recording may stay the same size.
+**Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Demo recorded, exported or recompressed with 0.9.2. Compressed Logs require **Studio 0.9.0 or newer**. Keep the original if you need its file hash or support for an older viewer.
+**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2. The same requirement applies to Demos recorded or exported with 0.9.2. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
 
-While you play, the recorder compresses Demo drawings and timestamps in small blocks. After recording, Studio can compare longer stretches of the Demo. It tries different ways to store repeated movements, timestamps and events, then keeps the smaller result for each group. Playback gets every record back in its original order, with the exact timing. You still need matching resource packs for any artwork the file references.
+The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
+
+The command line offers two optional size controls. `--max-compression` on `compress` or `save-demo` takes extra time to try stronger lossless compression. `--compact-timing` on `save-demo` omits some individual timestamps on drawing pages, calls, camera samples and player names. It keeps tick timing, input, sound and actor timestamps. Leave it off for event-level timing analysis. Both options are off by default.
 
 Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
 
