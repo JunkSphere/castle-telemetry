@@ -162,8 +162,10 @@ var
   AddLoader, LaunchBox, DefaultsBox: TNewCheckBox;
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
+  OldRecorder, OldLoader, OldDesktop, OldAssociations: Boolean;
+  StagedGame: String;
   NewApp, NewPacks, NewCache, NewPlugins, NewHelper, NewIni: Boolean;
-  Retired, Originals: TArrayOfString;
+  Retired, Originals, KnownComponents: TArrayOfString;
 
 { Keep command-line task names compatible with earlier unattended installs.
   Normal wizard choices are independent controls, with no mixed checkbox state. }
@@ -180,7 +182,7 @@ end;
 
 function HasRecorder: Boolean;
 begin
-  if Existing then Result := AddingRecorder or (GetPreviousData('Game', '') <> '')
+  if Existing then Result := AddingRecorder or OldRecorder
   else if WizardSilent then Result := WizardIsTaskSelected('recorder')
   else Result := FullInstall.Checked;
 end;
@@ -199,20 +201,20 @@ end;
 function WithLoader: Boolean;
 begin
   if AddingRecorder then Result := AddLoader.Checked
-  else if Existing then Result := GetPreviousData('Loader', '') = '1'
+  else if Existing then Result := OldLoader
   else Result := Chosen(Loader, 'recorder\loader');
   Result := WithRecorder and Result;
 end;
 
 function WithDesktop: Boolean;
 begin
-  if Existing then Result := GetPreviousData('Desktop', '') = '1'
+  if Existing then Result := OldDesktop
   else Result := Chosen(DesktopLink, 'desktop');
 end;
 
 function WithAssociations: Boolean;
 begin
-  if Existing then Result := GetPreviousData('Associations', '1') = '1'
+  if Existing then Result := OldAssociations
   else Result := Chosen(Associations, 'associations');
 end;
 
@@ -410,6 +412,12 @@ end;
 procedure InitializeWizard;
 var Y: Integer;
 begin
+  { Inno Setup recreates the uninstall key before RegisterPreviousData.
+    Remember these choices while the previous registration is still intact. }
+  OldRecorder := GetPreviousData('Game', '') <> '';
+  OldLoader := GetPreviousData('Loader', '') = '1';
+  OldDesktop := GetPreviousData('Desktop', '') = '1';
+  OldAssociations := GetPreviousData('Associations', '1') = '1';
   OldDir := GetPreviousData('Studio', '');
   OldVersion := GetPreviousData('Version', '');
   OldUninstaller := OldDir + '\unins000.exe';
@@ -420,7 +428,7 @@ begin
   if OldVersion = '{#AppVersion}' then Maintenance.Add(CustomMessage('Repair'))
   else Maintenance.Add(CustomMessage('Upgrade'));
   AddRecorderIndex := -1;
-  if Existing and (GetPreviousData('Game', '') = '') and
+  if Existing and not OldRecorder and
      (ExpandConstant('{param:CTSkipPlugins|0}') <> '1') then
     AddRecorderIndex := Maintenance.Add(CustomMessage('AddRecorder'));
   RemoveIndex := Maintenance.Add(CustomMessage('Remove'));
@@ -596,7 +604,7 @@ begin
   SetPreviousData(PreviousDataKey, 'Cache', Folder('cache'));
   if HasRecorder then SetPreviousData(PreviousDataKey, 'Game', Folder('game'))
   else SetPreviousData(PreviousDataKey, 'Game', '');
-  if WithLoader or (Existing and (GetPreviousData('Loader','') = '1')) then SetPreviousData(PreviousDataKey, 'Loader', '1');
+  if WithLoader or (Existing and OldLoader) then SetPreviousData(PreviousDataKey, 'Loader', '1');
   if WithAssociations then SetPreviousData(PreviousDataKey, 'Associations', '1')
   else SetPreviousData(PreviousDataKey, 'Associations', '0');
   if WithDesktop then SetPreviousData(PreviousDataKey, 'Desktop', '1');
@@ -707,8 +715,9 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var App, Packs, Logs, Cache, Game: String; Releases: TArrayOfString;
+var App, Packs, Logs, Cache, Game: String;
 begin
+  StagedGame := '';
   RestorePrevious;
   Result := CustomMessage('CloseApps');
   if AppsRunning then Exit;
@@ -746,9 +755,10 @@ begin
   if not CanWrite(App) or not CanWrite(Packs) or not CanWrite(Cache) or not CanWrite(Logs) then Exit;
   if WithRecorder then begin
     ExtractTemporaryFile('legacy-plugins.txt');
-    if not LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'),Releases) then Exit;
-    Result := StageOldRecorder(Game + '\plugins',Releases);
-    if Result <> '' then RestorePrevious;
+    if not LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'), KnownComponents) then Exit;
+    Result := StageOldRecorder(Game + '\plugins', KnownComponents);
+    if Result <> '' then RestorePrevious
+    else StagedGame := Game;
   end else Result := '';
 end;
 
@@ -810,14 +820,15 @@ begin
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
-var I: Integer; Releases: TArrayOfString;
+var I: Integer;
 begin
-  if (Step = ssPostInstall) and Configured and WithRecorder then begin
+  { Only clean the validated folder for this successful recorder installation. }
+  if (Step = ssPostInstall) and Configured and (StagedGame <> '') then begin
+    Log('Finalizing staged recorder update');
     for I := 0 to GetArrayLength(Retired)-1 do DeleteFile(Retired[I]);
-    if LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'),Releases) then begin
-      RetireHelpers(Folder('game') + '\plugins', Releases);
-      RetireHelpers(Folder('game') + '\CastleTelemetry', Releases);
-    end;
+    RetireHelpers(StagedGame + '\plugins', KnownComponents);
+    RetireHelpers(StagedGame + '\CastleTelemetry', KnownComponents);
+    StagedGame := '';
   end;
 end;
 
