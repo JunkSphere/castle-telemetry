@@ -215,13 +215,26 @@ def smoke_test(version, exe, payload, verify_choices=False):
         if (plugins / helper).exists():
             raise ValueError("The artwork helper was left in plugins")
 
-    subprocess.run(install, check=True, timeout=600)
+    def configuration_log(path):
+        if not path.is_file():
+            return "No Setup log"
+        return " | ".join(line for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                          if "Studio configure-install" in line) or "Setup never called Studio"
+
+    first_log = folder / "first install.log"
+    result = subprocess.run([*install, f"/LOG={first_log}"], timeout=600)
+    if result.returncode:
+        raise ValueError(f"Setup exited with {result.returncode}: {configuration_log(first_log)}")
     check_install()
     if verify_choices:
         config = plugins / "castle-telemetry.ini"
         settings = config.read_text(encoding="utf-8-sig").splitlines()
-        if not all(line in settings for line in ("demo=1", "resistances=1", "rng_enabled=0", "intra_tick=0")):
-            raise ValueError("Studio did not apply the default Demo profile")
+        expected = ("demo=1", "resistances=1", "rng_enabled=0", "intra_tick=0")
+        if not all(line in settings for line in expected):
+            keys = tuple(line.split("=")[0] + "=" for line in expected)
+            actual = [line for line in settings if line.startswith(keys)]
+            raise ValueError(f"Studio did not apply the default Demo profile: {actual}. "
+                             f"{configuration_log(first_log)}")
         config.write_bytes(config.read_bytes() + b"\r\n; user preference\r\n")
         before = config.read_bytes()
     if sha256(loader) != LOADER_SHA256:
@@ -282,6 +295,18 @@ def smoke_test(version, exe, payload, verify_choices=False):
         subprocess.run([*repair_viewer, f"/CTGame={stock}"], check=True, timeout=600)
         if set(stock.iterdir()) != {stock / "castle.exe"} or redirect.exists():
             raise ValueError("Repair added the recorder without permission")
+        # A directory in place of a settings file makes configure-install
+        # reject the repair. The silent caller must see that failure.
+        blocked = local / "update-studio.json"
+        blocked.mkdir()
+        failure_log = folder / "rejected repair.log"
+        try:
+            result = subprocess.run([*repair_viewer, f"/LOG={failure_log}"], timeout=600)
+            status = configuration_log(failure_log)
+            if not result.returncode or "Studio configure-install failed" not in status:
+                raise ValueError(f"Unexpected result for failed repair: {result.returncode}, {status}")
+        finally:
+            blocked.rmdir()
 
     shared = stock / "dinput8.dll"
     shared.write_bytes(b"Existing game loader")
@@ -326,7 +351,10 @@ def smoke_test(version, exe, payload, verify_choices=False):
 def build(version, assets, test=False):
     if (assets / SETUP).exists():
         raise FileExistsError(f"Remove the previous {SETUP} before building")
-    with tempfile.TemporaryDirectory() as temp:
+    # Use the same GitHub-hosted scratch drive as the development checks.
+    # Windows TEMP can contain the runner account's 8.3 alias.
+    scratch = os.environ.get("RUNNER_TEMP") if test else None
+    with tempfile.TemporaryDirectory(dir=scratch) as temp:
         work = Path(temp)
         payload = work / "payload"
         stage(version, assets, payload)

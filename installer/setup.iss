@@ -729,10 +729,22 @@ begin
       if not Chosen(UpdatePlugins, 'recorder\updates') then Args := Args + ' --no-plugin-updates';
     end;
   end;
+  Log('Studio configure-install started');
   if not Exec(ExpandConstant('{app}\{#Studio}'), Args, ExpandConstant('{app}'),
-        SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+        SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then begin
+    Log('Studio configure-install failed with code ' + IntToStr(Code));
     RaiseException(CustomMessage('Failed') + ' (' + IntToStr(Code) + ')');
+  end;
   Configured := True;
+  Log('Studio configure-install complete');
+end;
+
+{ An AfterInstall exception can be handled by Setup. Never report success
+  to the updater if Studio failed and rolled back the requested settings. }
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if not Configured and not Removing then Result := 10;
 end;
 
 procedure RetireHelpers(Dir: String; var Releases: TArrayOfString);
