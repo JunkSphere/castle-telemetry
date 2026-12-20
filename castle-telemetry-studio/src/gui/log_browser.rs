@@ -1,7 +1,8 @@
 //! Recording picker with explicit, individual review of unsupported files. Both directory reads and estimates stay off the UI thread.
 mod compatibility;
 mod session_times;
-use castle_telemetry_studio::demo;
+mod tail;
+use castle_telemetry_studio::{container::LoadControl, demo};
 use compatibility::Issue;
 pub(super) use compatibility::Review;
 use super::{egui, list_focus};
@@ -41,6 +42,7 @@ struct Entry {
     demo: bool,
     sort_date: String,
     times: session_times::Times,
+    pending_time: bool,
     modified: Option<SystemTime>,
     size: u64,
     search: String,
@@ -50,6 +52,25 @@ struct Entry {
     review: Option<Review>,
 }
 impl Entry {
+    fn newest_first(&self, other: &Self) -> std::cmp::Ordering {
+        other.sort_date.cmp(&self.sort_date)
+            .then(other.modified.cmp(&self.modified))
+            .then(self.path.cmp(&other.path))
+    }
+
+    fn set_times(&mut self, times: session_times::Times) {
+        self.pending_time = false;
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        self.sort_date = if times.start.is_empty() {
+            date(&name, self.modified)
+        } else {
+            times.start.clone()
+        };
+        self.search = format!("{} {} {} {}", name.to_lowercase(), date(&name, None),
+            times.start, times.end);
+        self.times = times;
+    }
+
     fn issue(&self) -> Option<Issue> {
         if let Some(r) = &self.review { return Some(r.issue); }
         if self.kind == Kind::Legacy { return Some(Issue::Json); }
@@ -190,9 +211,10 @@ fn artwork_stem(stem: &str) -> Option<&str> {
     stem.strip_suffix("-art-updated").or_else(|| stem.strip_suffix("-art"))
 }
 
-fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
+// 005. Return the list after the bounded compatibility previews. Indexing
+// every block just to learn the end times can take longer than opening a file.
+fn scan(dir: &Path, load: &LoadControl) -> std::io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    let mut clocks = session_times::Scan::default();
     let mut locations = vec![dir.to_owned()];
     if named(dir, "telemetry-logs") {
         for name in ["with-artwork", "ready"] {
@@ -204,6 +226,7 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
     }
     for location in locations {
         for f in fs::read_dir(&location)?.flatten() {
+            if load.cancelled() { return Ok(Vec::new()); }
             let path = f.path();
             let Some(ext) = path.extension() else {
                 continue;
@@ -229,12 +252,12 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
                 continue;
             }
             let modified = meta.modified().ok();
-            let (demo, review) = if kind == Kind::Legacy { (false, None) } else { Review::inspect(&path) };
-            let times = if review.as_ref().is_some_and(|r| r.issue.unavailable()) {
-                session_times::Times::default()
+            let (demo, review, times) = if kind == Kind::Legacy {
+                (false, None, session_times::Times::default())
             } else {
-                clocks.read(&path, kind)
+                Review::inspect(&path)
             };
+            let pending_time = !review.as_ref().is_some_and(|r| r.issue.unavailable());
             let sort_date = if times.start.is_empty() {
                 date(&name, modified)
             } else {
@@ -251,6 +274,7 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
                 search,
                 sort_date,
                 times,
+                pending_time,
                 modified,
                 size: meta.len(),
                 estimate: None,
@@ -259,12 +283,7 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
             });
         }
     }
-    entries.sort_unstable_by(|a, b| {
-        b.sort_date
-            .cmp(&a.sort_date)
-            .then(b.modified.cmp(&a.modified))
-            .then(a.path.cmp(&b.path))
-    });
+    entries.sort_unstable_by(Entry::newest_first);
     // A demo and a classic recording can share a stem. Prefer a matching
     // extension, but verify the telemetry bytes before pairing either one.
     let mut originals = std::collections::BTreeMap::<String, Vec<usize>>::new();
@@ -276,6 +295,7 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
         }
     }
     for i in 0..entries.len() {
+        if load.cancelled() { return Ok(Vec::new()); }
         if entries[i].kind != Kind::Art || entries[i].unavailable() {
             continue;
         }
@@ -296,13 +316,46 @@ fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
 enum Event {
     List(std::io::Result<Vec<Entry>>),
     Estimate(usize, String),
+    Times(usize, session_times::Times),
 }
+
+// All messages for a listing use stable row IDs. Only the visible index
+// is sorted again when a previously unknown start time arrives.
+fn list_recordings(
+    path: &Path,
+    load: &LoadControl,
+    send: &mpsc::Sender<Event>,
+    mut resolve: impl FnMut(&Path, Kind, &LoadControl) -> session_times::Times,
+) {
+    let rows = match scan(path, load) {
+        Ok(rows) => rows,
+        Err(e) => { let _ = send.send(Event::List(Err(e))); return; }
+    };
+    let mut dates: Vec<_> = rows.iter().enumerate().filter(|(_, e)| e.pending_time)
+        .map(|(i, e)| (i, e.path.clone(), e.kind)).collect();
+    if load.cancelled() || send.send(Event::List(Ok(rows))).is_err() { return; }
+    // A split set requires full validation. Do the cheaper files first.
+    dates.sort_by_key(|(_, _, kind)| *kind == Kind::Part);
+    for (i, path, kind) in dates {
+        if load.cancelled() { return; }
+        let result = resolve(&path, kind, load);
+        if send.send(Event::Times(i, result)).is_err() { return; }
+    }
+}
+
+struct Listing(LoadControl);
+impl Drop for Listing {
+    fn drop(&mut self) { self.0.cancel(); }
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     open: bool,
     folder: Option<PathBuf>,
     work: Option<mpsc::SyncSender<(usize, PathBuf)>>,
     events: Option<mpsc::Receiver<Event>>,
+    listing: Option<Listing>,
+    pending_times: usize,
     rows: Vec<Entry>,
     matches: Vec<usize>,
     filter: Kind,
@@ -337,6 +390,8 @@ impl Browser {
     fn refresh(&mut self) {
         // Retire the previous folder's receiver before discarding its row
         // indices, even when starting a replacement worker fails.
+        self.listing = None;
+        self.pending_times = 0;
         self.events = None;
         self.work = None;
         self.loading = false;
@@ -348,12 +403,26 @@ impl Browser {
         };
         let (send, recv) = mpsc::channel();
         let (ask, jobs) = mpsc::sync_channel::<(usize, PathBuf)>(1);
+        let load = LoadControl::default();
+        load.begin();
+        self.listing = Some(Listing(load.clone()));
+        let dates = send.clone();
         let worker = std::thread::Builder::new()
             .name("recording-list".to_owned())
             .spawn(move || {
-                if send.send(Event::List(scan(&path))).is_err() {
-                    return;
-                }
+                let mut clocks = session_times::Scan::default();
+                list_recordings(&path, &load, &dates, |file, kind, control|
+                    clocks.read(file, kind, control));
+            });
+        if let Err(e) = worker {
+            self.listing = None;
+            self.issue = Some(format!("{} {e}", crate::gui::i18n::tr("Could not start recording search.")));
+            return;
+        }
+        // A slow split set must not block mod estimates for visible rows.
+        let estimates = std::thread::Builder::new()
+            .name("recording-estimates".to_owned())
+            .spawn(move || {
                 while let Ok((row, file)) = jobs.recv() {
                     let name =
                         super::mod_estimate::estimate(&file).unwrap_or_else(|| "Unknown".into());
@@ -362,17 +431,16 @@ impl Browser {
                     }
                 }
             });
-        if let Err(e) = worker {
-            self.issue = Some(format!("{} {e}", crate::gui::i18n::tr("Could not start recording search.")));
-            return;
-        }
+        if estimates.is_ok() { self.work = Some(ask); }
         self.loading = true;
         self.events = Some(recv);
-        self.work = Some(ask);
     }
     fn filter_rows(&mut self) {
         self.selected = 0;
         self.reset_scroll = true;
+        self.rebuild_matches();
+    }
+    fn rebuild_matches(&mut self) {
         let q = self.query.trim().to_lowercase();
         let uk = q.split('/').collect::<Vec<_>>();
         let q = if let [day, month, year] = uk.as_slice()
@@ -399,14 +467,19 @@ impl Browser {
             })
             .map(|(i, _)| i)
             .collect();
+        self.matches.sort_unstable_by(|&a, &b| self.rows[a].newest_first(&self.rows[b]));
     }
     fn poll(&mut self) {
+        let mut recheck = false;
         while let Some(rx) = &self.events {
             match rx.try_recv() {
                 Ok(Event::List(res)) => {
                     self.loading = false;
                     match res {
-                        Ok(rows) => self.rows = rows,
+                        Ok(rows) => {
+                            self.pending_times = rows.iter().filter(|e| e.pending_time).count();
+                            self.rows = rows;
+                        }
                         Err(e) => {
                             self.issue = Some(format!("{} {e}", crate::gui::i18n::tr("Cannot read the recording folder.")))
                         }
@@ -414,16 +487,32 @@ impl Browser {
                     self.filter_rows();
                 }
                 Ok(Event::Estimate(i, name)) => self.rows[i].estimate = Some(name),
+                Ok(Event::Times(i, times)) => {
+                    let row = &mut self.rows[i];
+                    recheck |= times.start != row.times.start || !self.query.is_empty();
+                    row.set_times(times);
+                    self.pending_times -= 1;
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.events = None;
                     self.work = None;
+                    self.pending_times = 0;
                     if self.loading {
                         self.issue =
                             Some(crate::gui::i18n::tr("Recording search stopped. Choose Refresh to retry.").into());
                     }
                     self.loading = false;
                 }
+            }
+        }
+        if recheck {
+            let active = self.matches.get(self.selected).copied();
+            self.rebuild_matches();
+            let pos = active.and_then(|i| self.matches.iter().position(|&j| i == j)).unwrap_or(0);
+            if self.selected != pos {
+                self.selected = pos;
+                self.reset_scroll = true;
             }
         }
     }
@@ -500,6 +589,7 @@ impl Browser {
         let name = if name == "Unknown" { crate::gui::i18n::tr("Unknown") } else { name };
         let stamp = |value: &str| {
             if value.is_empty() {
+                if e.pending_time && self.pending_times > 0 { return "…".into(); }
                 return crate::gui::i18n::tr("Unknown").to_owned();
             }
             let prefix = if e.times.approximate { "≈ " } else { "" };
@@ -598,6 +688,9 @@ impl Browser {
             return None;
         }
         self.poll();
+        if self.pending_times > 0 {
+            ctx.request_repaint_after(Duration::from_millis(90));
+        }
         let mut close = false;
         let mut choice = None;
         let mut explicit_original = false;
@@ -779,6 +872,77 @@ mod tests {
     use super::*;
     use castle_telemetry_studio::container;
 
+    fn scan(dir: &Path) -> std::io::Result<Vec<Entry>> {
+        super::scan(dir, &LoadControl::default())
+    }
+
+    #[test]
+    fn issue_005_list_is_usable_before_split_validation_and_refresh_cancels_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("recording.cctpart");
+        fs::write(&part, b"CCTPART1").unwrap();
+        fs::write(dir.path().join("second.cctpart"), b"CCTPART1").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let load = LoadControl::default();
+        assert!(load.begin());
+        let mut browser = Browser {
+            loading: true, events: Some(rx), listing: Some(Listing(load.clone())),
+            ..Default::default()
+        };
+        let mut reads = 0;
+        list_recordings(dir.path(), &load, &tx, |_, kind, control| {
+            reads += 1;
+            assert!(kind == Kind::Part);
+            // Resolve nothing until the UI has consumed the first message.
+            browser.poll();
+            assert!(!browser.loading);
+            assert_eq!(browser.pending_times, 2);
+            assert_eq!(browser.matches.len(), 2);
+            assert!(browser.rows.iter().any(|e| e.path == part));
+            browser.refresh();
+            assert!(control.cancelled());
+            session_times::Times::default()
+        });
+        browser.poll();
+        assert_eq!(reads, 1);
+        assert!(browser.rows.is_empty());
+        assert_eq!(browser.pending_times, 0);
+    }
+
+    #[test]
+    fn issue_005_late_dates_keep_the_selected_file_and_mod_and_update_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = dir.path().join("telemetry-20261111T010203-2.cctlog");
+        let older = dir.path().join("telemetry-20261110T010203-1.cctlog");
+        for path in [&newer, &older] { fs::write(path, sample(false, false)).unwrap(); }
+        let (tx, rx) = mpsc::channel();
+        let mut browser = Browser { events: Some(rx), ..Default::default() };
+        tx.send(Event::List(scan(dir.path()))).unwrap();
+        browser.poll();
+        assert_eq!(browser.rows[browser.matches[0]].path, newer);
+        tx.send(Event::Times(1, session_times::Times {
+            start: "2026-12-11  00:00:01".into(), ..Default::default()
+        })).unwrap();
+        tx.send(Event::Estimate(0, "BossR".into())).unwrap();
+        browser.poll();
+        assert_eq!(browser.matches, [1, 0]);
+        assert_eq!(browser.selected, 1);
+        let selected = &browser.rows[browser.matches[browser.selected]];
+        assert_eq!(selected.path, newer);
+        assert_eq!(selected.estimate.as_deref(), Some("BossR"));
+        browser.query = "12/11/2026".into();
+        browser.filter_rows();
+        assert!(browser.matches.is_empty());
+        tx.send(Event::Times(0, session_times::Times {
+            start: "2026-11-11  23:59:59".into(),
+            end: "2026-11-12  00:00:01".into(),
+            approximate: false,
+        })).unwrap();
+        browser.poll();
+        assert_eq!(browser.matches, [0]);
+        assert_eq!(browser.pending_times, 0);
+    }
+
     #[test]
     fn issue_005_fallback_sort_keys_use_filename_then_utc_file_time() {
         assert_eq!(
@@ -816,6 +980,10 @@ mod tests {
             rows: scan(temp.path()).unwrap(),
             ..Default::default()
         };
+        assert_eq!(browser.rows[0].times.start, "2020-12-31  23:59:59");
+        assert!(browser.rows[0].pending_time && browser.rows[0].times.end.is_empty());
+        let times = session_times::Scan::default().read(&path, Kind::Original, &LoadControl::default());
+        browser.rows[0].set_times(times);
         for (date, count) in [("1970-01-01", 0), ("31/12/2020", 1), ("1/1/2021", 1)] {
             browser.query = date.into();
             browser.filter_rows();

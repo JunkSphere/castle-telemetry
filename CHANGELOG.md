@@ -4,6 +4,7 @@
 
 ## 0.9.2 (unreleased)
 
+- 005 — Open recording shows the file list before reading end times or checking split sets. Studio reads the last few blocks when possible and cancels pending checks when you close the list or change folders.
 - Fixed clipped radio buttons on the Manage Studio page in Windows Setup.
 - 001 — Setup now waits for removal to finish and cleans up the empty resource pack folder and settings left by 0.9.0. It also recognises the 0.9.1 test recorder and artwork helper.
 - 001 — Uninstall keeps recordings by default. Opt in and hold the delete button for two seconds to remove recognised recordings and the empty `telemetry-logs` folder. Silent removal keeps recordings.
