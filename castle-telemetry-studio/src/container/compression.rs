@@ -217,7 +217,7 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
 
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut file = tempfile::Builder::new().prefix(".cct-compress-").tempfile_in(dir)?;
-    if source.frames.iter().any(|frame| frame.codec == 5) {
+    if source.frames.iter().any(|frame| frame.codec >= 5) {
         // Grouped packets share data. Validate every stream, then keep the
         // original packet layout, including any interleaved RNG or artwork.
         progress("Checking compressed recording…");
@@ -228,6 +228,10 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
         source.source.seek(SeekFrom::Start(0))?;
         let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
         ensure!(copied == before, "Recording changed while copying");
+        if demo && source.frames.iter().any(|f| f.codec == 5) {
+            source.group = None;
+            super::group::optimise(&mut file, dir)?;
+        }
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
@@ -443,7 +447,7 @@ mod tests {
         w.finish()?.flush()?;
         crate::container::group::optimise(&mut file, dir.path())?;
         let mut c = Container::open(file.path())?;
-        assert!(c.frames.iter().filter(|f| f.codec == 5).count() >= 2);
+        assert!(c.frames.iter().filter(|f| f.codec >= 5).count() >= 2);
         let boundary = (header + 64 * rows.len()) as u64;
         assert_eq!(c.read_stream(0, boundary, rows.len())?, rows);
         assert_eq!(c.read_stream(0, header as u64, rows.len())?, rows);
@@ -494,7 +498,7 @@ mod tests {
             w.compressed_frame(&rows)?;
             let valid = w.finish()?;
             assert_eq!(valid[20], codec);
-            for (at, n) in [(16, 2), (16, 3), (20, 6), (24, COMPRESSED_BLOCK as u32 + 1),
+            for (at, n) in [(16, 2), (16, 3), (20, 7), (24, COMPRESSED_BLOCK as u32 + 1),
                             (28, MAX_FRAME as u32 + 65537)] {
                 let mut bad = valid.clone();
                 bad[at..at+4].copy_from_slice(&n.to_le_bytes());

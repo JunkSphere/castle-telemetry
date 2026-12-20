@@ -2,6 +2,10 @@
 pub mod compression;
 mod delta;
 mod fields;
+mod timing;
+mod entity;
+mod motion;
+mod ancestry;
 pub(crate) mod group;
 mod predict;
 mod scene;
@@ -189,10 +193,10 @@ impl Container {
                 }
                 ensure!(
                     (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
-                        && (codec <= 1 || (matches!(codec, 2..=5) && stream == 1))
+                        && (codec <= 1 || (matches!(codec, 2..=6) && stream == 1))
                         && raw > 0
-                        && raw <= (if matches!(codec, 3..=5) { COMPRESSED_BLOCK } else { MAX_FRAME })
-                        && stored >= (if codec == 5 { 3 } else { 1 })
+                        && raw <= (if matches!(codec, 3..=6) { COMPRESSED_BLOCK } else { MAX_FRAME })
+                        && stored >= (if codec >= 5 { 3 } else { 1 })
                         && stored <= MAX_FRAME + 65536,
                     "Invalid or oversized frame at byte {offset}"
                 );
@@ -260,7 +264,7 @@ impl Container {
     }
     pub(crate) fn packet(&mut self, id: usize) -> Result<Packet> {
         self.load.check()?;
-        if self.frames[id].codec == 5 {
+        if self.frames[id].codec >= 5 {
             return group::packet(self, id);
         }
         let f = &self.frames[id];
@@ -681,7 +685,7 @@ fn manifest_width_is_lossless() {
     }
 }
 
-/// Stored data and its bounds-checked header. For codec 5, group::packet
+/// Stored data and its bounds-checked header. For grouped codecs, group::packet
 /// has already unpacked the shared sections into a private scene block.
 #[derive(Clone)]
 pub(crate) struct Packet {
@@ -691,7 +695,7 @@ pub(crate) struct Packet {
 impl Packet {
     pub(crate) fn decode(self) -> Result<Vec<u8>> {
         let Self { frame: f, packed } = self;
-        let data = if f.codec == 5 {
+        let data = if f.codec >= 5 {
             scene::decode(&packed, f.raw)
                 .with_context(|| format!("Invalid grouped drawings at byte {}", f.offset))?
         } else if f.codec == 0 {
