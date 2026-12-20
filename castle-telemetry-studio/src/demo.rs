@@ -2,6 +2,7 @@
 //! writing together. Only the finished, validated temporary file is published.
 mod art;
 mod filter;
+mod timing;
 
 use crate::container::{COMPRESSED_BLOCK, Container, MAX_FRAME, Writer};
 use anyhow::{Context, Result, ensure};
@@ -35,6 +36,12 @@ fn check_output(path: &Path) -> Result<()> {
 
 pub const DEFAULT_PROPERTIES: &str = "x,y,health,active,alive,health_max,body_y,prey,target_x,target_y,wander,wander_timer,priority,temp_speed_x,temp_speed_y,chases,skiptarget";
 
+#[derive(Default, Clone, Copy)]
+pub struct Options {
+    pub compact_timing: bool,
+    pub max_compression: bool,
+}
+
 pub struct Report {
     pub bytes: u64,
     pub ticks: u64,
@@ -57,10 +64,66 @@ struct Event<'a> {
     fields: &'a serde_json::Map<String, Value>,
 }
 
-fn convert(
-    c: &mut Container, dest: &mut Writer<impl Write>, properties: &BTreeSet<String>,
-    progress: &mut impl FnMut(&str),
+// The producer owns one block of JSON. On larger captures a single writer
+// holds a second block during compression. A pair of synchronous handoffs
+// lets the parser reuse the previous buffer and bounds the number of blocks.
+fn write_blocks(
+    dest: &mut Writer<impl Write + Send>,
+    parallel: bool,
+    produce: impl FnOnce(&mut dyn FnMut(&mut Vec<u8>) -> Result<()>) -> Result<u64>,
 ) -> Result<u64> {
+    use std::{sync::mpsc::sync_channel, thread};
+    if !parallel {
+        return produce(&mut |block| {
+            dest.compressed_frame(block)?;
+            block.clear();
+            Ok(())
+        });
+    }
+    thread::scope(|scope| {
+        let (send, work) = sync_channel::<Vec<u8>>(0);
+        let (recycle, free) = sync_channel::<Vec<u8>>(0);
+        let worker = thread::Builder::new().name("demo-writer".into())
+            .spawn_scoped(scope, move || -> Result<()> {
+                let mut buffer = Vec::with_capacity(COMPRESSED_BLOCK);
+                loop {
+                    if recycle.send(buffer).is_err() { break; }
+                    let Ok(block) = work.recv() else { break };
+                    dest.compressed_frame(&block)?;
+                    buffer = block;
+                    buffer.clear();
+                }
+                Ok(())
+            })?;
+        let ticks = produce(&mut |block| {
+            let buffer = free.recv().context("Demo writer stopped")?;
+            send.send(std::mem::replace(block, buffer))
+                .map_err(|_| anyhow::anyhow!("Demo writer stopped"))
+        });
+        // Close both channels even when parsing failed. The writer may
+        // still be finishing a block or waiting to return its empty one.
+        drop(send);
+        drop(free);
+        worker.join().map_err(|_| anyhow::anyhow!("Demo writer panicked"))??;
+        ticks
+    })
+}
+
+fn convert(
+    c: &mut Container, dest: &mut Writer<impl Write + Send>, properties: &BTreeSet<String>,
+    options: Options, progress: &mut impl FnMut(&str),
+) -> Result<u64> {
+    let parallel = c.lengths[0] > COMPRESSED_BLOCK as u64
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    write_blocks(dest, parallel, |flush| project(c, properties, options, progress, flush))
+}
+
+fn project(
+    c: &mut Container, properties: &BTreeSet<String>,
+    options: Options, progress: &mut impl FnMut(&str),
+    flush: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
+) -> Result<u64> {
+    let mut timing = timing::Timing::default();
     let mut state = filter::Filter::default();
     let (mut started, mut stopped) = (false, false);
     let (mut ticks, mut seq) = (0u64, 0u64);
@@ -68,7 +131,7 @@ fn convert(
     let mut line = Vec::new();
     let total = c.lengths[0].max(1);
     let mut next = 0;
-    c.visit_json(|offset, _, mut row| {
+    c.visit_json(|offset, len, mut row| {
         if offset >= next {
             progress(&format!("Converting gameplay to Demo · {}%", offset.saturating_mul(100) / total));
             next = offset.saturating_add((total / 100).max(1));
@@ -78,7 +141,7 @@ fn convert(
             ensure!(!started && row["schema"] == 1 && row["qpc_frequency"].as_u64().unwrap_or(0) > 0,
                 "Expected a single supported recording header");
             started = true;
-            row["demo_conversion"] = serde_json::json!({"version":1,"purpose":"playback"});
+            timing::describe(&mut row, options.compact_timing);
             row["demo"] = true.into();
             if let Some(m) = row.get_mut("selection").and_then(Value::as_object_mut) {
                 m.remove("rng_checkpoint");
@@ -86,7 +149,16 @@ fn convert(
             }
         } else {
             ensure!(started, "Missing recording header");
-            stopped |= kind == "stopped";
+            // Recovery seals a verified prefix with a final report. Check its
+            // byte boundary and keep the report, including the interrupted
+            // tick. Never invent a normal stop event in the exported Demo.
+            stopped |= kind == "stopped" || (kind == "recovery"
+                && offset.checked_add(u64::from(len)) == Some(total)
+                && row["gameplay_bytes"].as_u64() == Some(offset)
+                && row["last_context"].as_u64().is_some()
+                && row["last_tick"].as_u64().is_some()
+                && row["original_stopped"].is_boolean()
+                && row["source_issues"].is_array());
             ticks += u64::from(kind == "tick_end");
         }
         if !state.filter(&mut row, properties)? { return Ok(()); }
@@ -96,20 +168,22 @@ fn convert(
             *n = seq.into();
         }
         let event = fields.remove("event").context("Missing event")?;
+        if options.compact_timing {
+            timing.apply(event.as_str().context("Invalid event")?, fields);
+        }
         line.clear();
         serde_json::to_writer(&mut line, &Event {event: event.as_str().context("Invalid event")?, fields})?;
         line.push(b'\n');
         ensure!(line.len() <= MAX_FRAME, "Demo record exceeds 1 MiB");
         if block.len() + line.len() > COMPRESSED_BLOCK {
-            dest.compressed_frame(&block)?;
-            block.clear();
+            flush(&mut block)?;
         }
         block.extend_from_slice(&line);
         Ok(())
     })?;
     ensure!(ticks > 0 && stopped && c.warnings.is_empty(),
         "Expected a completed recording with gameplay. Recover unfinished recordings first.");
-    if !block.is_empty() { dest.compressed_frame(&block)?; }
+    if !block.is_empty() { flush(&mut block)?; }
     Ok(ticks)
 }
 
@@ -117,7 +191,13 @@ fn folder(path: &Path) -> &Path {
     path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl FnMut(&str)) -> Result<Report> {
+pub fn copy(input: &Path, output: &Path, extra: &[String], progress: impl FnMut(&str)) -> Result<Report> {
+    copy_with_options(input, output, extra, Options::default(), progress)
+}
+
+pub fn copy_with_options(
+    input: &Path, output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
+) -> Result<Report> {
     check_output(output)?;
     let mut props: BTreeSet<_> = DEFAULT_PROPERTIES.split(',').map(str::to_owned).collect();
     for key in extra {
@@ -133,9 +213,16 @@ pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl Fn
     let mut file = tempfile::Builder::new().prefix(".cct-demo-").tempfile_in(folder(output))?;
     let sink = BufWriter::new(file.as_file_mut());
     let mut writer = if c.lengths[2] > 0 { Writer::with_assets(sink)? } else { Writer::new(sink)? };
-    let ticks = convert(&mut c, &mut writer, &props, &mut progress)?;
+    let ticks = convert(&mut c, &mut writer, &props, options, &mut progress)?;
     let linked = art::copy(&mut c, &mut writer, &mut progress)?;
     writer.finish()?.flush()?;
+    // No further reads of the recording. Release its decoded group, recent
+    // text chunk and frame cache before allocating the destination columns.
+    drop(c);
+    crate::container::group::optimise(&mut file, folder(output), &mut progress)?;
+    if options.max_compression {
+        crate::container::group::strong::repack(&mut file, folder(output), &mut progress)?;
+    }
     file.as_file().sync_all()?;
     progress("Checking the finished Demo…");
     {
@@ -156,7 +243,14 @@ pub fn copy(input: &Path, output: &Path, extra: &[String], mut progress: impl Fn
 
 pub fn selection(
     source: &mut crate::session::Session, ctx: u32, first: u64, last: u64,
-    output: &Path, extra: &[String], mut progress: impl FnMut(&str),
+    output: &Path, extra: &[String], progress: impl FnMut(&str),
+) -> Result<Report> {
+    selection_with_options(source, ctx, first, last, output, extra, Options::default(), progress)
+}
+
+pub fn selection_with_options(
+    source: &mut crate::session::Session, ctx: u32, first: u64, last: u64,
+    output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
 ) -> Result<Report> {
     check_output(output)?;
     let staging = tempfile::Builder::new().prefix(".cct-range-").tempdir_in(folder(output))?;
@@ -164,7 +258,7 @@ pub fn selection(
     // Use Studio's existing cut logic so delta attributes, names, input mappings
     // and equipment are rebased at the left endpoint before any filtering.
     source.stage_demo_selection(ctx, first, last, &range, &mut progress)?;
-    copy(&range, output, extra, progress)
+    copy_with_options(&range, output, extra, options, progress)
 }
 
 #[cfg(test)]
@@ -207,6 +301,36 @@ mod tests {
         writer.frame(1, &data[..28])?;
         writer.frame(1, &data[28..])?;
         writer.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn compact_timing_is_opt_in_and_preserves_tick_clocks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("source.cctlog");
+        let mut writer = Writer::new(fs::File::create(&src)?)?;
+        let data = concat!(
+            r#"{"event":"session","schema":1,"qpc_frequency":1000}"#, "\n",
+            r#"{"event":"tick_begin","seq":1,"context":1,"tick":1,"qpc":10}"#, "\n",
+            r#"{"event":"player_name","seq":2,"context":1,"tick":1,"qpc":11,"uid":1,"name":"A"}"#, "\n",
+            r#"{"event":"tick_end","seq":3,"context":1,"tick":1,"qpc":13}"#, "\n",
+            r#"{"event":"stopped"}"#, "\n",
+        );
+        writer.frame(1, data.as_bytes())?;
+        writer.finish()?;
+        for compact_timing in [true, false] {
+            let dst = dir.path().join(format!("test-{compact_timing}.cctdemo"));
+            let options = Options { compact_timing, max_compression: true };
+            copy_with_options(&src, &dst, &[], options, |_| {})?;
+            let mut rows = Vec::new();
+            Container::open(&dst)?.visit_json(|_, _, v| { rows.push(v); Ok(()) })?;
+            assert_eq!(rows.len(), 5);
+            assert_eq!(rows[0]["demo_conversion"]["event_timing_omitted"].is_array(), compact_timing);
+            assert_eq!(rows[1]["qpc"], 10);
+            assert_eq!(rows[2].get("qpc").is_none(), compact_timing);
+            assert_eq!(rows[2]["name"], "A");
+            assert_eq!(rows[3]["qpc"], 13);
+        }
         Ok(())
     }
 
@@ -255,6 +379,51 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_writer_preserves_order_and_reuses_two_blocks() -> Result<()> {
+        let encode = |parallel| -> Result<Vec<u8>> {
+            let mut writer = Writer::new(Vec::new())?;
+            let ticks = write_blocks(&mut writer, parallel, |flush| {
+                let mut block = Vec::with_capacity(COMPRESSED_BLOCK);
+                let mut seen = BTreeSet::new();
+                for n in 0..7 {
+                    assert!(block.is_empty());
+                    seen.insert(block.as_ptr());
+                    writeln!(block, "{{\"event\":\"tick_end\",\"seq\":{n},\"tick\":{n}}}")?;
+                    flush(&mut block)?;
+                }
+                assert_eq!(seen.len(), if parallel { 2 } else { 1 });
+                Ok(7)
+            })?;
+            assert_eq!(ticks, 7);
+            writer.finish()
+        };
+        assert_eq!(encode(true)?, encode(false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_writer_exits_on_producer_or_destination_error() -> Result<()> {
+        for started in [false, true] {
+            let mut writer = Writer::new(Vec::new())?;
+            let result = write_blocks(&mut writer, true, |flush| {
+                if started { flush(&mut vec![1; 32])?; }
+                anyhow::bail!("Invalid source")
+            });
+            assert_eq!(result.unwrap_err().to_string(), "Invalid source");
+        }
+        // Header fits. A write error on the final block must still reach
+        // the caller even when no subsequent buffer exchange takes place.
+        let mut header = [0u8; 16];
+        let mut writer = Writer::new(header.as_mut_slice())?;
+        let err = write_blocks(&mut writer, true, |flush| {
+            flush(&mut vec![1; 32])?;
+            Ok(1)
+        }).unwrap_err();
+        assert!(err.downcast_ref::<std::io::Error>().is_some());
+        Ok(())
+    }
+
+    #[test]
     fn converted_demo_spans_multiple_large_blocks() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("long.cctlog");
@@ -281,6 +450,49 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(seen, 80);
+        Ok(())
+    }
+
+    #[test]
+    fn a_recovered_prefix_exports_with_its_interruption_report() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("unfinished.cctlog");
+        let recovered = dir.path().join("recovered.cctlog");
+        let out = dir.path().join("copy.cctdemo");
+        fixture(&src, false)?;
+        let report = crate::recovery::recover(&src, &recovered, |_| {})?;
+        assert_eq!(report["original_stopped"], false);
+        let result = copy(&recovered, &out, &[], |_| {})?;
+        assert_eq!(result.ticks, 2);
+        let mut tail = Value::Null;
+        Container::open(&out)?.visit_json(|_, _, row| {
+            assert_ne!(row["event"], "stopped");
+            tail = row;
+            Ok(())
+        })?;
+        assert_eq!(tail, report);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_or_incomplete_recovery_metadata_cannot_close_a_capture() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("test.cctlog");
+        let out = dir.path().join("copy.cctdemo");
+        let rows = b"{\"event\":\"session\",\"schema\":1,\"qpc_frequency\":1000}\n{\"event\":\"tick_end\",\"context\":1,\"tick\":3}\n";
+        for case in 0..3 {
+            let mut w = Writer::new(fs::File::create(&src)?)?;
+            w.frame(1, rows)?;
+            let mut report = json!({"event":"recovery","gameplay_bytes":rows.len(),
+                "last_context":1,"last_tick":3,"original_stopped":false,"source_issues":[]});
+            if case == 0 { report["gameplay_bytes"] = 0.into(); }
+            if case == 1 { report["source_issues"] = Value::Null; }
+            w.frame(1, format!("{report}\n").as_bytes())?;
+            if case == 2 { w.frame(1, b"{\"event\":\"tick_begin\",\"context\":1,\"tick\":4}\n")?; }
+            w.finish()?;
+            assert!(copy(&src, &out, &[], |_| {}).is_err());
+            assert!(!out.exists());
+        }
         Ok(())
     }
 

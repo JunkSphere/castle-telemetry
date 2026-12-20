@@ -1,5 +1,6 @@
 //! A bounded preview on the folder worker. Bad CRCs, missing parts, unfinished
 //! writes and access failures must never be confused with an obsolete format.
+use super::session_times::{self, Times};
 use castle_telemetry_studio::container::{Container, MAX_FRAME, u32le, u64le};
 use std::{
     fs::{self, File},
@@ -65,6 +66,7 @@ pub(super) fn session(meta: &serde_json::Value) -> Option<Issue> {
 struct Preview {
     demo: bool,
     issue: Option<Issue>,
+    header: serde_json::Value,
 }
 
 fn preview(f: &mut File) -> Option<Preview> {
@@ -74,7 +76,7 @@ fn preview(f: &mut File) -> Option<Preview> {
     let version = u32le(&header, 8);
     if &header[..7] == b"CCTPART" && header[7].is_ascii_digit() {
         if header[7] != b'1' && version == u32::from(header[7] - b'0') {
-            return Some(Preview { demo: false, issue: Some(Issue::Parts) });
+            return Some(Preview { issue: Some(Issue::Parts), ..Preview::default() });
         }
         return None;
     }
@@ -85,7 +87,7 @@ fn preview(f: &mut File) -> Option<Preview> {
         return None;
     }
     if !matches!(version, 1 | 2) {
-        return Some(Preview { demo: false, issue: Some(Issue::Format) });
+        return Some(Preview { issue: Some(Issue::Format), ..Preview::default() });
     }
     // Live captures flush the header separately. Converted Demos may put
     // several records in the first frame. Decode that frame only, with CRC.
@@ -107,6 +109,7 @@ fn preview(f: &mut File) -> Option<Preview> {
         // Match Info::demo even if someone renamed the file.
         demo: meta["event"] == "session" && castle_telemetry_studio::demo::is_demo_header(&meta),
         issue: session(&meta),
+        header: meta,
     })
 }
 
@@ -178,11 +181,23 @@ fn read(path: &Path) -> Option<File> {
     opts.open(path).ok()
 }
 
+// Background only. Read both edges through the same handle, including
+// when the user renamed or replaced the file after the listing appeared.
+pub(super) fn edge_times(path: &Path) -> Option<Times> {
+    let mut file = read(path)?;
+    if file.metadata().ok()?.len() < 65536 { return None; }
+    let header = preview(&mut file)?.header;
+    if header["event"] != "session" || header["schema"] != 1 { return None; }
+    let stop = super::tail::stop(&mut file)?;
+    let stem = path.file_stem()?.to_str().unwrap_or_default();
+    Some(session_times::times(stem, &header, Some(&stop)).unwrap_or_default())
+}
+
 impl Review {
-    pub(super) fn inspect(path: &Path) -> (bool, Option<Self>) {
-        let Some(mut file) = read(path) else { return (false, None) };
-        let Preview { demo, issue } = preview(&mut file).unwrap_or_default();
-        let Some(issue) = issue else { return (demo, None) };
+    fn check(path: &Path) -> (Preview, Option<Self>) {
+        let Some(mut file) = read(path) else { return (Preview::default(), None) };
+        let info = preview(&mut file).unwrap_or_default();
+        let Some(issue) = info.issue else { return (info, None) };
         let stamp = if issue.unavailable() && issue != Issue::Parts && finished(&mut file)
             && allowed_path(path)
         {
@@ -190,11 +205,24 @@ impl Review {
         } else {
             None
         };
-        (demo, Some(Self { path: path.into(), issue, stamp }))
+        (info, Some(Self { path: path.into(), issue, stamp }))
+    }
+
+    pub(super) fn inspect(path: &Path) -> (bool, Option<Self>, Times) {
+        let (info, review) = Self::check(path);
+        // The checked first frame already contains the session start. A
+        // terminal event, including for a selection, requires a later read.
+        let times = if info.header["event"] == "session" && info.header["schema"] == 1 {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            session_times::times(stem, &info.header, None).unwrap_or_default()
+        } else {
+            Times::default()
+        };
+        (info.demo, review, times)
     }
 
     pub(in crate::gui) fn unsupported(path: &Path) -> Option<Self> {
-        Self::inspect(path).1.filter(|r| r.issue.unavailable())
+        Self::check(path).1.filter(|r| r.issue.unavailable())
     }
 
     pub(in crate::gui) fn message(&self) -> &'static str {
@@ -252,6 +280,26 @@ mod tests {
         let info = json!({"event":"session", "schema":schema, "build":"analysis-1"});
         w.frame(1, format!("{info}\n").as_bytes()).unwrap();
         w.finish().unwrap()
+    }
+
+    #[test]
+    fn issue_005_preview_gets_the_start_from_the_checked_first_frame_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("renamed.cctlog");
+        let mut w = Writer::new(Vec::new()).unwrap();
+        let header = json!({"event":"session","schema":1,"start_utc_ms":1609459199000u64,
+            "start_qpc":100,"qpc_frequency":1000});
+        w.frame(1, format!("{header}\n").as_bytes()).unwrap();
+        let mut bytes = w.finish().unwrap();
+        // An invalid trailing marker would prevent a full index scan.
+        *bytes.last_mut().unwrap() = 1;
+        fs::write(&path, &bytes).unwrap();
+        let (_, review, times) = Review::inspect(&path);
+        assert!(review.is_none() && times.end.is_empty());
+        assert_eq!(times.start, "2020-12-31  23:59:59");
+        bytes[40] ^= 1; // Invalid first-frame CRC
+        fs::write(&path, &bytes).unwrap();
+        assert!(Review::inspect(&path).2.start.is_empty());
     }
 
     #[test]

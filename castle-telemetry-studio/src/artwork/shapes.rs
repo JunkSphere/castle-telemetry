@@ -191,12 +191,29 @@ fn delta(r: &mut Reader<'_>, n: u32, point: Coord, x: bool, y: bool) -> Result<C
         point.1.checked_add(dy).context("Invalid edge Y")?,
     ))
 }
+// In two Level 85 scissor poses the fourth MoveTo starts the blade and
+// handle with blue on both sides, cancelling most of the blue boundary.
+// Match the exact vector data so other movies and modded poses are unchanged.
+fn broken_scissor_outline(shape: &Shape<'_>) -> bool {
+    use sha2::{Digest, Sha256};
+    shape.tag == 2
+        && matches!(shape.bytes.len(), 1690 | 1728)
+        && matches!(
+            crate::container::hex(&Sha256::digest(shape.bytes.as_ref())).as_str(),
+            "a5733aa9e0839dbeed7b8343b52e85adb3db8df5a77e4441e126d342cdfe871f"
+                | "fed7648d17d802af4d62f02a82c6d51ed44834541d9f36509f82f8f19b181ad5"
+        )
+}
+
 pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> {
     match shape.tag {
-        37 | 11 | 33 => return super::text::outlines(&shape.bytes, budget),
-        148 => return super::text::pixels(shape, budget),
-        _ => {}
+        37 | 11 | 33 => super::text::outlines(&shape.bytes, budget),
+        148 => super::text::pixels(shape, budget),
+        _ => vector_paths(shape, budget, broken_scissor_outline(shape)),
     }
+}
+
+fn vector_paths(shape: &Shape<'_>, budget: &mut usize, repair_scissors: bool) -> Result<Vec<Path>> {
     let mut r = Reader::new(&shape.bytes);
     let mut fills = Vec::new();
     let mut lines = Vec::new();
@@ -205,6 +222,7 @@ pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> 
     let (mut left, mut right, mut stroke): (Option<usize>, Option<usize>, Option<usize>) =
         (None, None, None);
     let mut p = (0, 0);
+    let mut contour = 0usize;
     loop {
         *budget = budget
             .checked_sub(1)
@@ -215,6 +233,7 @@ pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> 
                 break;
             }
             if flags & 1 != 0 {
+                contour += 1;
                 let n = r.bits(5)?;
                 p = (r.signed(n)?, r.signed(n)?);
             }
@@ -259,6 +278,13 @@ pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> 
             Some(c)
         };
         let e = Edge { a, control, b: p };
+        // The outer side is the black outline (first style). Keep the
+        // original style state for the following contour, which inherits it.
+        let left = if repair_scissors && contour == 4 {
+            Some(0)
+        } else {
+            left
+        };
         if left != right {
             if let Some(i) = left {
                 fills
@@ -289,6 +315,32 @@ pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> 
         .filter(|s| !s.edges.is_empty())
         .map(Style::path)
         .collect())
+}
+
+#[test]
+fn scissor_repair_only_restores_the_affected_boundary() {
+    // Synthetic black and blue fills. Two edges have blue on both sides.
+    // The fifth MoveTo inherits the fourth's fill indices.
+    let mut bytes: Vec<u8> = vec![
+        2, 0, 0, 0, 0, 0, 0, 0, 255, 0, 32, 4, 32, 33, 1, 8, 56, 74, 192, 65, 26, 24, 8, 0,
+    ];
+    bytes.resize(1728, 0);
+    let shape = Shape {
+        tag: 2,
+        bounds: vello_cpu::kurbo::Rect::new(0., 0., 3., 1.),
+        bytes: bytes.into(),
+    };
+    // Equal length alone must never trigger the correction.
+    assert!(paths(&shape, &mut 12).unwrap().is_empty());
+    let repaired = vector_paths(&shape, &mut 12, true).unwrap();
+    assert_eq!(repaired.len(), 2);
+    assert_eq!(repaired[0].color, [0, 0, 0, 255]);
+    assert_eq!(repaired[1].color, [0, 0, 255, 255]);
+    let mut boundary = BezPath::new();
+    boundary.move_to((0., 0.));
+    boundary.line_to((1., 0.));
+    assert_eq!(repaired[1].path, boundary);
+    assert_eq!(repaired[0].path.elements().len(), 2);
 }
 
 #[test]

@@ -8,6 +8,62 @@
 #include <iostream>
 #include <string>
 
+// Independent bitwise reference checks unaligned input and every tail size.
+static bool crc_boundaries(){
+    if(ct::log_crc32(nullptr,0)!=0 || ct::log_crc32("123456789",9)!=0xcbf43926u)return false;
+    std::array<unsigned char,272> data{};
+    for(size_t i=0;i<data.size();++i)data[i]=static_cast<unsigned char>(i*53+17);
+    for(size_t offset=0;offset<16;++offset){
+        uint32_t crc=0xffffffffu;
+        const auto p=data.data()+offset;
+        for(size_t length=0;length<=256;++length){
+            if(ct::log_crc32(p,length)!=~crc)return false;
+            if(length==256)break;
+            crc^=p[length];
+            for(unsigned i=0;i<8;++i)crc=(crc&1)?(crc>>1)^0xedb88320u:crc>>1;
+        }
+    }
+    return true;
+}
+
+// Mirror Studio's fixed vectors, including a backward clock and wraparound.
+// The last digits of an incomplete number must stay literal.
+static bool counter_columns(){
+    using Bytes=ct::demo::Bytes;
+    ct::CounterCodec counters;
+    counters.prepare();
+    Bytes encoded;
+    auto encode=[&](const std::string& text){
+        return counters.encode(Bytes(text.begin(),text.end()),encoded);
+    };
+    const std::string input=R"(, "event":"x","seq":1,"qpc":3,"tick":0,"qpc":2})";
+    const char expected[]="\x02\x06\x01\x01\x02\x01\x00, \"event\":\"x\"\x02\x01\x03\x01}";
+    if(!encode(input)||encoded!=Bytes(expected,expected+sizeof(expected)-1))return false;
+    for(unsigned char marker:{1,2,3})if(encode(input+char(marker)))return false;
+    const std::string tail=R"(,"seq":18446744073709551616,"qpc":01,"tick":-3,"tick":1.5,"seq":123)";
+    if(encode(tail))return false;
+    const std::string wrap=R"(,"seq":18446744073709551615,"seq":0)";
+    const Bytes prefix={0,2,1,2,0,2,2};
+    if(!encode(wrap+tail)||encoded.size()!=prefix.size()+tail.size()
+       ||!std::equal(prefix.begin(),prefix.end(),encoded.begin())
+       ||!std::equal(tail.begin(),tail.end(),encoded.begin()+prefix.size()))return false;
+    return true;
+}
+
+// The multi-page fixture favours span prediction. Also give Studio a frame
+// of timing events for which the column encoding should win decisively.
+static bool timing_frame(const std::string& path){
+    ct::LogSink sink;
+    if(!sink.open(fopen((path+".counters").c_str(),"wb"),true))return false;
+    for(unsigned i=0;i<6000;++i){
+        const std::string row="{\"event\":\"clock\",\"seq\":"+std::to_string(i)
+            +",\"qpc\":"+std::to_string(9870000000000ull+53*i)
+            +",\"tick\":"+std::to_string(i/5)+"}\n";
+        if(!sink.append(1,row.data(),row.size()))return false;
+    }
+    return sink.close();
+}
+
 // Repeated pages are interleaved by the recorder. Match like pages despite
 // changes in event sequence, tick width, and node data.
 static bool page_keys(){
@@ -27,9 +83,12 @@ static bool page_keys(){
 }
 
 int main(int argc,char** argv) {
+    if(!crc_boundaries()){std::cerr<<"CRC mismatch\n";return 1;}
+    if(!counter_columns()){std::cerr<<"Counter encoding mismatch\n";return 1;}
     if(!page_keys()){std::cerr<<"Mismatched predicted tree page\n";return 1;}
     if(argc!=2){std::cerr<<"usage: demo_codec PATH (reads PATH.raw)\n";return 1;}
     const std::string path=argv[1];
+    if(!timing_frame(path))return 1;
     std::ifstream input(path+".raw",std::ios::binary);
     std::ofstream rng(path+".rng",std::ios::binary);
     ct::LogSink demo,classic;

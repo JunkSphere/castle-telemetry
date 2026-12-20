@@ -18,6 +18,10 @@ pub(crate) struct Options {
     /// Exact folder confirmed in the uninstaller. Absence always keeps recordings.
     #[arg(long, requires = "uninstall", hide = true)]
     delete_recordings: Option<PathBuf>,
+    /// Setup 0.9.0 removed the program but kept its cache and settings.
+    /// A newer Setup runs its own bundled cleanup worker after that uninstall.
+    #[arg(long, requires = "uninstall", hide = true)]
+    removed_studio_090: Option<PathBuf>,
     #[arg(long, requires_all = ["plugins", "recordings"], conflicts_with_all = ["repair", "uninstall"])]
     add_recorder: bool,
     #[arg(long)]
@@ -250,10 +254,21 @@ impl Options {
         let exe = std::env::current_exe()?;
         let marker = update::game_check_path().context("Missing local settings path")?;
         if self.uninstall {
-            shortcut::uninstall(&exe).map_err(anyhow::Error::msg)?;
+            let owner = if let Some(dir) = &self.removed_studio_090 {
+                let previous = dir.join("castle-telemetry-studio-v0.9.0.exe");
+                ensure!(dir.is_absolute() && dir.file_name().is_some()
+                    && !previous.try_exists()? && !dir.join("unins000.exe").try_exists()?,
+                    "The previous Studio installation is still present");
+                // remove() independently checks the installation receipt and
+                // recording folder. Never launch a file from this old location.
+                previous
+            } else {
+                shortcut::uninstall(&exe).map_err(anyhow::Error::msg)?;
+                exe
+            };
             let settings = settings_path().context("Missing Studio settings path")?;
             let profile = settings.parent().context("Missing settings folder")?;
-            return uninstall::remove(&exe, &marker, profile, self.cache.as_deref(),
+            return uninstall::remove(&owner, &marker, profile, self.cache.as_deref(),
                 self.delete_recordings.as_deref());
         }
         if self.repair {

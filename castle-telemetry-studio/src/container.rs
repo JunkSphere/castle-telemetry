@@ -1,7 +1,18 @@
 //! CCTLOG01 is a lossless, interleaved pair of independently compressed streams.
 pub mod compression;
 mod delta;
+mod fields;
+mod timing;
+mod range;
+mod qpc;
+mod entity;
+mod writes;
+mod rng_columns;
+mod motion;
+mod ancestry;
+pub(crate) mod group;
 mod predict;
+mod scene;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::VecDeque,
@@ -13,7 +24,7 @@ use std::{
 };
 pub const CHUNK: usize = 256 * 1024;
 pub const MAX_FRAME: usize = 1024 * 1024;
-// Codec 3 groups several pages. Never raise the limits for a single record,
+// Codecs 3 through 6 can group several pages. Never raise the limits for a single record,
 // an ordinary frame, an on-disk payload or a caller's logical range read.
 pub(crate) const COMPRESSED_BLOCK: usize = 8 * MAX_FRAME;
 pub trait ReadSeek: Read + Seek + Send {}
@@ -71,6 +82,9 @@ pub struct Container {
     streams: [Vec<usize>; 3],
     pub lengths: [u64; 3],
     cache: VecDeque<(usize, Arc<Vec<u8>>)>,
+    group: Option<group::Cache>,
+    metadata: VecDeque<(u64, Vec<u8>)>,
+    metadata_bytes: usize,
     cache_bytes: usize,
     cache_limit: usize,
     pub warnings: Vec<String>,
@@ -143,6 +157,9 @@ impl Container {
             streams: [vec![], vec![], vec![]],
             lengths: [0; 3],
             cache: VecDeque::new(),
+            group: None,
+            metadata: VecDeque::new(),
+            metadata_bytes: 0,
             cache_bytes: 0,
             cache_limit: 8 * MAX_FRAME,
             warnings: vec![],
@@ -184,10 +201,11 @@ impl Container {
                 }
                 ensure!(
                     (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
-                        && (codec <= 1 || (matches!(codec, 2 | 3) && stream == 1))
+                        && (codec <= 1 || (matches!(codec, 2..=6) && stream == 1)
+                            || (codec == 7 && stream == 2))
                         && raw > 0
-                        && raw <= (if codec == 3 { COMPRESSED_BLOCK } else { MAX_FRAME })
-                        && stored > 0
+                        && raw <= (if matches!(codec, 3..=6) { COMPRESSED_BLOCK } else { MAX_FRAME })
+                        && stored >= (if matches!(codec, 5 | 6) { 3 } else { 1 })
                         && stored <= MAX_FRAME + 65536,
                     "Invalid or oversized frame at byte {offset}"
                 );
@@ -197,7 +215,7 @@ impl Container {
                         .push("Partial final frame payload discarded".into());
                     break;
                 }
-                if codec == 3 {
+                if raw > MAX_FRAME {
                     // Keep adjacent blocks and RNG hot when a tick crosses a boundary.
                     this.cache_limit = 3 * COMPRESSED_BLOCK;
                 }
@@ -255,6 +273,9 @@ impl Container {
     }
     pub(crate) fn packet(&mut self, id: usize) -> Result<Packet> {
         self.load.check()?;
+        if matches!(self.frames[id].codec, 5 | 6) {
+            return group::packet(self, id);
+        }
         let f = &self.frames[id];
         self.source.seek(SeekFrom::Start(f.offset))?;
         let mut packed = vec![0; f.stored];
@@ -287,6 +308,26 @@ impl Container {
         self.cache.push_back((id, data.clone()));
         Ok(data)
     }
+    // Actor appearance, equipment and player names can be many minutes
+    // older than the tick on screen. Keep just the requested rows so that
+    // following a character does not repeatedly unpack a distant group.
+    pub(crate) fn metadata(&mut self, offset: u64, len: usize) -> Result<&[u8]> {
+        self.load.check()?;
+        if let Some(i) = self.metadata.iter().position(|(pos, row)| *pos == offset && row.len() == len) {
+            let entry = self.metadata.remove(i).context("Missing cached metadata")?;
+            self.metadata.push_front(entry);
+        } else {
+            let bytes = self.read_stream(0, offset, len)?;
+            while self.metadata.len() >= 256 || self.metadata_bytes + bytes.len() > 4 * MAX_FRAME {
+                let Some((_, old)) = self.metadata.pop_back() else { break };
+                self.metadata_bytes -= old.len();
+            }
+            self.metadata_bytes += bytes.len();
+            self.metadata.push_front((offset, bytes));
+        }
+        Ok(&self.metadata[0].1)
+    }
+
     pub fn read_stream(&mut self, stream: usize, offset: u64, len: usize) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         self.append_stream(stream, offset, len, &mut out)?;
@@ -673,7 +714,8 @@ fn manifest_width_is_lossless() {
     }
 }
 
-/// Compressed data and its already bounds-checked frame header.
+/// Stored data and its bounds-checked header. For grouped codecs, group::packet
+/// has already unpacked the shared sections into a private scene block.
 #[derive(Clone)]
 pub(crate) struct Packet {
     frame: Frame,
@@ -682,11 +724,20 @@ pub(crate) struct Packet {
 impl Packet {
     pub(crate) fn decode(self) -> Result<Vec<u8>> {
         let Self { frame: f, packed } = self;
-        let data = if f.codec == 0 {
+        let data = if matches!(f.codec, 5 | 6) {
+            scene::decode(&packed, f.raw)
+                .with_context(|| format!("Invalid grouped drawings at byte {}", f.offset))?
+        } else if f.codec == 0 {
             packed
         } else {
             let bytes = zstd::bulk::decompress(&packed, f.raw).context("Invalid Zstandard frame")?;
-            if f.codec == 3 {
+            if f.codec == 7 {
+                rng_columns::decode(&bytes, f.raw)
+                    .with_context(|| format!("Invalid compressed RNG at byte {}", f.offset))?
+            } else if f.codec == 4 {
+                scene::decode(&bytes, f.raw)
+                    .with_context(|| format!("Invalid Demo drawings at byte {}", f.offset))?
+            } else if f.codec == 3 {
                 delta::decode(&bytes, f.raw)
                     .with_context(|| format!("Invalid compressed recording at byte {}", f.offset))?
             } else if f.codec == 2 {
@@ -868,11 +919,24 @@ mod demo_tests {
         let path = std::env::var("CT_DEMO_FIXTURE")?;
         let gameplay = std::fs::read(format!("{path}.raw"))?;
         let rng = std::fs::read(format!("{path}.rng"))?;
+        let mut clocks = Container::open(Path::new(&format!("{path}.counters")))?;
+        assert!(clocks.clean && clocks.frames.len() == 1);
+        assert_eq!(clocks.frames[0].codec, 3);
+        assert_eq!(clocks.cache_limit, 8 * MAX_FRAME);
+        let mut rows = Vec::new();
+        for i in 0..6000u64 {
+            writeln!(rows, "{{\"event\":\"clock\",\"seq\":{i},\"qpc\":{},\"tick\":{}}}",
+                9_870_000_000_000 + 53 * i, i / 5)?;
+        }
+        let columns = zstd::bulk::decompress(&clocks.packet(0)?.packed, rows.len())?;
+        assert_eq!(columns, delta::encode(&rows).unwrap());
+        assert_eq!(clocks.frame(0)?.as_slice(), rows.as_slice());
         let mut classic = Container::open(Path::new(&format!("{path}.classic")))?;
         let mut demo = Container::open(Path::new(&format!("{path}.cctlog")))?;
         assert!(classic.clean && demo.clean);
         assert!(classic.frames.iter().all(|f| f.codec <= 1));
         assert!(demo.frames.iter().any(|f| f.codec == 2));
+        assert!(demo.frames.iter().any(|f| f.codec == 4));
         assert_eq!(classic.frames.len(), demo.frames.len());
         for (a, b) in classic.frames.iter().zip(&demo.frames) {
             assert_eq!((a.raw, a.crc), (b.raw, b.crc));
@@ -883,12 +947,16 @@ mod demo_tests {
         for id in demo.stream_frames(0).to_vec() {
             let packet = demo.packet(id)?;
             let f = &packet.frame;
-            if f.codec == 2 {
-                let start = f.logical as usize;
-                let spans = predict::encode(&gameplay[start..start + f.raw]).unwrap();
-                let recorder = zstd::bulk::decompress(&packet.packed, f.raw)?;
-                assert!(spans == recorder, "Demo prediction mismatch in frame {id}");
-            }
+            let start = f.logical as usize;
+            let raw = &gameplay[start..start + f.raw];
+            let expected = match f.codec {
+                2 => predict::encode(raw).unwrap(),
+                3 | 4 => delta::encode(raw).unwrap(),
+                _ => continue,
+            };
+            let recorder = zstd::bulk::decompress(&packet.packed, f.raw)?;
+            let recorder = if f.codec == 4 { scene::expand(&recorder, f.raw)? } else { recorder };
+            assert!(expected == recorder, "Demo encoding mismatch in frame {id}");
         }
         let mut art = Writer::with_assets(Vec::new())?;
         art.copy_recording(&mut demo)?;
@@ -909,4 +977,25 @@ mod demo_tests {
         assert_eq!(bundled.read_stream(2, 0, 3)?, b"art");
         Ok(())
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn historical_metadata_does_not_evict_the_current_frame_on_reuse() -> Result<()> {
+    let mut writer = Writer::new(Vec::new())?;
+    writer.frame(1, &vec![b'a'; 512])?;
+    writer.frame(1, b"now")?;
+    let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+    c.cache_limit = 512;
+    assert_eq!(c.metadata(5, 3)?, b"aaa");
+    assert_eq!(c.read_stream(0, 512, 3)?, b"now");
+    assert_eq!(c.metadata(5, 3)?, b"aaa");
+    assert_eq!(c.cache.front().unwrap().0, 1);
+    assert_eq!(c.metadata(5, 2)?, b"aa");
+    assert!(c.metadata(515, 1).is_err());
+    for i in 0..400 { assert_eq!(c.metadata(i, 1)?, b"a"); }
+    assert_eq!(c.metadata.len(), 256);
+    assert_eq!(c.metadata_bytes, 256);
+    Ok(())
 }
