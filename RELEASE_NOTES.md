@@ -14,6 +14,10 @@ Choose **Log** (`.cctlog`) for deeper analysis. Logs take more space and keep ra
 
 Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
+**Upgrading from 0.9.0** — Close Studio, Castle Crashers and the artwork helper. Run the installer and choose **Update this installation** to keep your settings and recordings.
+
+**Opening recordings** — Folders with large or split recordings can take longer to list while Studio reads session times. Choose **File Explorer…** in the recording window to open a file directly.
+
 <!-- version-history -->
 
 ## Features
