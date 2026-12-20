@@ -20,7 +20,7 @@ pub(super) fn badge(ui: &mut egui::Ui, info: &Info) -> bool {
 pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
     ui.strong(format_name(info));
     if info.demo() {
-        ui.label(tr("Demos are a work in progress in 0.9.0. Some visuals may be missing or look wrong."));
+        ui.label(tr("Demos are a work in progress in 0.9.1. Some visuals may be missing or look wrong."));
     } else {
         ui.label(tr("You can export a smaller Demo and keep the original log."));
     }
@@ -207,7 +207,7 @@ impl Editor {
         } else if d.on("diagnostic_only") {
             ui.small(tr("Startup checks only"));
         } else if d.on("demo") {
-            ui.small(tr("Demos are a work in progress in 0.9.0. Some visuals may be missing or look wrong."));
+            ui.small(tr("Demos are a work in progress in 0.9.1. Some visuals may be missing or look wrong."));
         } else if current == Some(Preset::Log) {
             ui.small(Preset::Log.description());
         } else {

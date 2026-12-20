@@ -159,6 +159,7 @@ pub(super) struct Index {
     pub screens: bool,
     pub legacy_actor_movies: bool,
     pub needs_actor_movies: bool,
+    pub preview_differences: BTreeSet<String>,
     pub paranoid: bool,
     pub recorded_movies: BTreeSet<String>,
     pub attack_trees: bool,
@@ -645,7 +646,11 @@ impl Index {
             {
                 alias = super::aliases::troll_scorpion();
             }
-            if !alias.confirmed(scenes, &self.sources) {
+            if !alias.confirmed(scenes, &self.sources)
+                || (alias.is_bossr()
+                    && (self.preview_differences.contains(alias.owner)
+                        || self.preview_differences.contains(alias.pak)))
+            {
                 continue;
             }
             // Respect an actual named replacement captured in a mod.
@@ -653,13 +658,20 @@ impl Index {
                 ids.contains(&id)
                     && stem != alias.pak
                     && self.sources.get(stem).is_some_and(|s| {
-                        (s.ambiguous || !s.hashes.is_empty()) && !alias.known_probe(stem, s)
+                        (!s.hashes.is_empty() || (alias.is_bossr() && s.ambiguous))
+                            && !alias.known_probe(stem, s)
                     })
             }) {
                 continue;
             }
             let bossr = alias.is_bossr();
             self.needs_actor_movies |= bossr;
+            if bossr
+                && let Some(look) = self.lives.get(&id).and_then(|l| l.appearance.as_ref())
+                && let Some(probe) = external_name(&look.instance)
+            {
+                resolved_probes.insert(probe);
+            }
             for (stem, ids) in &mut self.external {
                 if ids.remove(&id) && bossr {
                     resolved_probes.insert(stem.clone());

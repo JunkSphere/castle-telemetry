@@ -104,3 +104,9 @@ The Python comparison estimates the cost of intermediate writes using the same c
 For a byte comparison, the release workflow feeds generated data through the actual C++ writer and decodes it in Rust. To repeat that test without intermediate writes, add `--no-writes` to the `--emit-demo --multi-page` command. Keep the clock, inputs, actor count and number of display pages the same. Use the gameplay stream alone when reporting sizes, as the fixture adds a second stream of test bytes to check decoder isolation.
 
 The pack test builds a Demo with embedded artwork and a second copy that uses verified pack references. It compares the original compressed recording frames and the full reconstructed artwork signature. Keep the matching resource packs installed when opening a linked copy.
+
+### Playback checks for 0.9.1
+
+Run `castle-telemetry-studio audit-render recording.cctlog --output report --context 10 --jobs 1 --ticks 120,121,122,120` with a new output folder. The command also accepts Demos. Omit the tick list to inspect a full recording. Use one reader to check normal and repeated seeks in order. Compare the counts in `ticks-000.tsv` and the selected movie and actor branches in `details-000.tsv` against the source. A nonempty branch alone cannot confirm that a texture is correct.
+
+For a recording without embedded art, put matching official packs beside Studio in `resource_packs`. If the original files are unavailable, review the reported differences first. For example, `--preview-differences main,map` explicitly accepts a visual preview only when those two files differ. Record that limitation alongside the results. Keep personal recordings and generated reports out of source control.

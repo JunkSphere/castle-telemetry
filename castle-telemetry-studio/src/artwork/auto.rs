@@ -429,6 +429,26 @@ fn embed_impl(
     Ok(builder.report)
 }
 
+// Bossr's le*.pak names don't use the vanilla e* prefix. Include verified
+// actor targets in the local file search, without adding them as script
+// candidates or extending the scan to every level in the installation.
+fn folder_library(
+    root: &Path,
+    candidates: &BTreeMap<String, Target>,
+    actors: &Index,
+) -> Result<locate::Library> {
+    if !actors.needs_actor_movies {
+        return locate::Library::open(root, candidates);
+    }
+    let mut files = candidates.clone();
+    for (stem, source) in &actors.sources {
+        if stem.starts_with("le") && source.hashes.len() == 1 {
+            files.entry(stem.clone()).or_default();
+        }
+    }
+    locate::Library::open(root, &files)
+}
+
 // Both capture and playback use the same selectors, animation renderer and
 // recorded events. Rebuilding from verified pack pages never enters catalog().
 pub(super) fn prepare(
@@ -443,6 +463,9 @@ pub(super) fn prepare(
     progress("Finding recorded scene visits…");
     let mut actors = Index::default();
     actors.legacy_actor_movies = matches!(&inputs, Inputs::Packed { revision: 1 | 2, .. });
+    if let Inputs::Installed(Some(offer)) = &inputs {
+        actors.preview_differences.extend(offer.differing.iter().cloned());
+    }
     let mut targets = locate::scan_with_actors(c, automatic && !rebuilding, &mut actors)?;
     // Linked recordings verify the entire generated manifest. Reproduce
     // the old movie selection exactly for existing revision 1 recipes.
@@ -510,7 +533,7 @@ pub(super) fn prepare(
     let (data, strings, font) = match inputs {
         Inputs::Installed(_) => unreachable!(),
         Inputs::Folder(root) => (
-            locate::Library::open(root, &candidates)?,
+            folder_library(root, &candidates, &actors)?,
             super::locale::english(root).unwrap_or_default(),
             super::ScreenFont::load(root),
         ),
@@ -887,6 +910,29 @@ fn finish_inner(input: &Path, first_open: bool, mut progress: impl FnMut(&str)) 
 mod regeneration_tests {
     use super::*;
     use crate::animation::{Animation, Pose, Tile, popup_key, tile_key};
+
+    #[test]
+    fn issue_017_folder_includes_verified_bossr_movies_outside_the_script_list() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let levels = folder.path().join("levels");
+        fs::create_dir(&levels)?;
+        fs::write(levels.join("LeFrost.PAK"), b"fixture")?;
+        fs::write(levels.join("LeOther.PAK"), b"unrelated")?;
+        let mut actors = Index::default();
+        actors.needs_actor_movies = true;
+        let src = actors.sources.entry("lefrost".into()).or_default();
+        src.alias_only = true;
+        src.hashes.insert(hex(&Sha256::digest(b"fixture")));
+        let candidates = BTreeMap::new();
+        let library = folder_library(folder.path(), &candidates, &actors)?;
+        assert!(library.has("lefrost") && !library.has("leother"));
+        assert!(candidates.is_empty());
+        let target = &actors.sources["lefrost"];
+        assert_eq!(library.read("lefrost", target, true)?.0, b"fixture");
+        fs::write(levels.join("LeFrost.PAK"), b"changed")?;
+        assert!(library.read("lefrost", target, false).is_err());
+        Ok(())
+    }
 
     #[test]
     fn issues_017_020_021_identical_idle_pixels_do_not_merge_movie_dictionaries() -> Result<()> {

@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.0 features
+# Castle Telemetry 0.9.1 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,12 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## Testing 0.9.1
+
+Open another recording from Explorer to keep the current session in a separate tab. Studio now displays session times in UTC. File dialogs remember the last successful location for each operation.
+
+At 1× speed, hover over **Dropped frames** to compare the recorded timing with the timing of Studio’s displayed ticks. The panel tracks up to 240 intervals in the current scene. It distinguishes missing tick numbers in the source from ticks that Studio skipped. Changing scenes or toggling the HUD list starts a new sample. The panel measures changes in the viewer, including any time spent waiting on decoding or updating the interface.
 
 ## What changed in 0.9.0
 
@@ -148,8 +154,8 @@ Use the **Display** search field to find an option or attribute. New profiles st
 - **Attack hitboxes** (**H**) shows recorded checks. **Hitbox targets** (**Ctrl+H**) jumps between checks. Depth captions distinguish verified ground ranges from unknown ones. A check alone does not establish that damage occurred. For a Refracted geyser with an unknown target range, Studio draws only the known width.
 - **Hurtbox targets** marks a defender’s ground position at the check when captured. Older logs can show a uniquely matched tick sample in a different colour. Click the cross to inspect the check. Its size carries no collision information.
 - **Overlays** previews line patterns, colours and fills. Choose another style in the same menu to edit several guides in sequence.
-- In **Overlays → BSP lines**, select a numbered `n_type` to set its colour, opacity, width and line pattern. Studio lists the types found across the recording and any saved overrides. **Base** applies to types without an override. **Reset this style** on a numbered type restores its link to **Base**. Use **Display → Guides → BSP lines** to show the lines.
-- **Overlays → World hazards** controls fire, geysers and named trap zones. Enable **Attack hitboxes** to display them. **Hazard zone · tick sample** outlines the recorded position of a recognised collision marker on that frame. It requires matching level artwork and a complete placement sample. These outlines cannot establish when damage was applied. Only recorded attack checks appear in **Hitbox targets**.
+- In **Overlays → BSP lines**, select a numbered `n_type` to set its colour, opacity, width and line pattern. Studio lists the types found across the recording and any saved overrides. The playback packs contain types 1–5, 100, 101, 300, 400, 700, 701, 702, 1000 and 2000. Other numeric types appear automatically. **Base** applies to types without an override. **Reset this style** on a numbered type restores its link to **Base**. Use **Display → Guides → BSP lines** to show the lines.
+- **Overlays → World hazards** controls fire, geysers, named trap zones and Industrial Castle hazards. Enable **Attack hitboxes** to display them. **Hazard zone · tick sample** outlines the recorded position of a recognised collision marker on that frame. It requires matching level artwork and a complete placement sample. In Industrial Castle (Vanilla level58 and BossR level77), Studio checks the level fingerprint and looks for the active collision handlers. It shows the spike floor area and the sloping electric wall between its live endpoints. Height, invincibility and script state can prevent damage inside a zone. Only recorded attack checks appear in **Hitbox targets**.
 
 ## Actors and attributes
 
@@ -199,7 +205,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Log** keeps random number draws, actor attributes and the order of observed changes inside each tick. Logs usually take more space, but you can export a smaller Demo from a Log later.
 
-**Demos are a work in progress in 0.9.0.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+**Demos are a work in progress in 0.9.1.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset saves selected actor values at the end of a tick and keeps the evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
 
 Studio 0.9 reads Demo frames using exact copies of matching bytes from earlier samples plus the differences. It verifies the reconstructed bytes before use. Artwork comes from matching packs. Studio uses recorded spawn and display observations when reconstructing the scene. If the artwork is unavailable you can still open the original gameplay log.
 
@@ -223,8 +229,8 @@ Save the copy with a `.cctdemo` extension. Logs use `.cctlog`. Studio keeps the 
 From a terminal you can add up to seven extra fields. The optional range requires a context and both endpoints.
 
 ```powershell
-.\castle-telemetry-studio-v0.9.0.exe save-demo run.cctlog -o run.cctdemo
-.\castle-telemetry-studio-v0.9.0.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
+.\castle-telemetry-studio-v0.9.1.exe save-demo run.cctlog -o run.cctdemo
+.\castle-telemetry-studio-v0.9.1.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
 ```
 
 | Goal | What to use |
