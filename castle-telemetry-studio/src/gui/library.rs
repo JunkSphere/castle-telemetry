@@ -1134,7 +1134,7 @@ mod tests {
             app.settings.ui.swap = swapped;
             for language in ["en-GB", "ru", "ru", "de", "fr", "en-GB"] {
                 crate::gui::i18n::activate(Some(language));
-                let out = ctx.run_ui(egui::RawInput {
+                let mut out = ctx.run_ui(egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 780.))),
                     ..Default::default()
                 }, |ui| {
@@ -1151,6 +1151,7 @@ mod tests {
                     app.art_contents(&mut art);
                     assert!((initial - ui.available_width() - 415.).abs() < 1., "{language}");
                 });
+                out.textures_delta.clear();
                 for key in ["Display", "Inspect", "Raw fields", "Art", "Close"] {
                     let label = crate::gui::i18n::tr(key);
                     assert!(out.shapes.iter().any(|s| matches!(&s.shape,
@@ -1180,7 +1181,7 @@ mod tests {
                 context: 1, tick, records: vec![], rng: vec![],
                 state: None, state_phase: String::new(),
             });
-            let out = ctx.run_ui(egui::RawInput {
+            let mut out = ctx.run_ui(egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 780.))),
                 ..Default::default()
             }, |ui| {
@@ -1200,6 +1201,7 @@ mod tests {
                 app.world.wheels.register(1, &tree, 0, 0);
                 app.art_contents(&mut art);
             });
+            out.textures_delta.clear();
             let label = format!("P1 · Item wheel #434 · {tick}/4");
             let y = out.shapes.iter().find_map(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
