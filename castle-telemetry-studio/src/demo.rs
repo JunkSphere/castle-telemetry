@@ -131,7 +131,7 @@ fn project(
     let mut line = Vec::new();
     let total = c.lengths[0].max(1);
     let mut next = 0;
-    c.visit_json(|offset, _, mut row| {
+    c.visit_json(|offset, len, mut row| {
         if offset >= next {
             progress(&format!("Converting gameplay to Demo · {}%", offset.saturating_mul(100) / total));
             next = offset.saturating_add((total / 100).max(1));
@@ -149,7 +149,16 @@ fn project(
             }
         } else {
             ensure!(started, "Missing recording header");
-            stopped |= kind == "stopped";
+            // Recovery seals a verified prefix with a final report. Check its
+            // byte boundary and keep the report, including the interrupted
+            // tick. Never invent a normal stop event in the exported Demo.
+            stopped |= kind == "stopped" || (kind == "recovery"
+                && offset.checked_add(u64::from(len)) == Some(total)
+                && row["gameplay_bytes"].as_u64() == Some(offset)
+                && row["last_context"].as_u64().is_some()
+                && row["last_tick"].as_u64().is_some()
+                && row["original_stopped"].is_boolean()
+                && row["source_issues"].is_array());
             ticks += u64::from(kind == "tick_end");
         }
         if !state.filter(&mut row, properties)? { return Ok(()); }
@@ -441,6 +450,49 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(seen, 80);
+        Ok(())
+    }
+
+    #[test]
+    fn a_recovered_prefix_exports_with_its_interruption_report() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("unfinished.cctlog");
+        let recovered = dir.path().join("recovered.cctlog");
+        let out = dir.path().join("copy.cctdemo");
+        fixture(&src, false)?;
+        let report = crate::recovery::recover(&src, &recovered, |_| {})?;
+        assert_eq!(report["original_stopped"], false);
+        let result = copy(&recovered, &out, &[], |_| {})?;
+        assert_eq!(result.ticks, 2);
+        let mut tail = Value::Null;
+        Container::open(&out)?.visit_json(|_, _, row| {
+            assert_ne!(row["event"], "stopped");
+            tail = row;
+            Ok(())
+        })?;
+        assert_eq!(tail, report);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_or_incomplete_recovery_metadata_cannot_close_a_capture() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("test.cctlog");
+        let out = dir.path().join("copy.cctdemo");
+        let rows = b"{\"event\":\"session\",\"schema\":1,\"qpc_frequency\":1000}\n{\"event\":\"tick_end\",\"context\":1,\"tick\":3}\n";
+        for case in 0..3 {
+            let mut w = Writer::new(fs::File::create(&src)?)?;
+            w.frame(1, rows)?;
+            let mut report = json!({"event":"recovery","gameplay_bytes":rows.len(),
+                "last_context":1,"last_tick":3,"original_stopped":false,"source_issues":[]});
+            if case == 0 { report["gameplay_bytes"] = 0.into(); }
+            if case == 1 { report["source_issues"] = Value::Null; }
+            w.frame(1, format!("{report}\n").as_bytes())?;
+            if case == 2 { w.frame(1, b"{\"event\":\"tick_begin\",\"context\":1,\"tick\":4}\n")?; }
+            w.finish()?;
+            assert!(copy(&src, &out, &[], |_| {}).is_err());
+            assert!(!out.exists());
+        }
         Ok(())
     }
 
