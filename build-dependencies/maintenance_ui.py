@@ -109,12 +109,18 @@ capture(wizard,'remove')
 click(button(wizard,'Next'))
 # Click only the test wizard's and registered uninstaller's confirmations.
 handled=set()
-for step in range(140):
+def pid(h):
+    proc=w.DWORD()
+    u.GetWindowThreadProcessId(h,c.byref(proc))
+    return proc.value
+owner=pid(wizard)
+for step in range(55):
     time.sleep(.25)
     for d in controls():
-        if 'castle telemetry' not in name(d).lower() or d==wizard: continue
+        if d==wizard or not (pid(d)==owner or 'castle telemetry' in name(d).lower() or
+                (cls(d)=='#32770' and any('Castle Telemetry Studio' in name(x) for x in controls(d)))):continue
         if d not in handled:
-            print('Dialog',cls(d),name(d),visible(d))
+            print('Dialog',cls(d),name(d),visible(d),[name(x)[:130] for x in controls(d)][:8])
             handled.add(d)
         if cls(d) in ('#32770','TTaskDialogForm','TNewMessageForm'):
             choice=button(d,'Yes') or button(d,'OK')
