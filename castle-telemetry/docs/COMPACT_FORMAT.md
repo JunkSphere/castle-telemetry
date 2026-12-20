@@ -195,6 +195,12 @@ In the text body, byte 4 followed by a length in bytes represents `,"nodes":"…
 
 The live Demo writer compares the available encodings 0 through 4 in order and keeps the earlier one on a size tie. It limits each decoded frame to 1 MiB, uses up to 64 KiB of scratch space per counter column and stores literal drawing nodes only. Studio can use references and patches when exporting a Demo or compressing a Log or Demo. A reader needs no resource packs to restore the bytes.
 
+#### Optional Demo timing filter
+
+`save-demo --compact-timing` marks `demo_conversion.derived` true and lists the affected event types in `demo_conversion.event_timing_omitted`. Only the top-level `qpc` on `visual_tree`, `screen_tree`, `display_tree`, `display_text`, `attack_tree`, `camera_state`, `player_name`, `call_enter` and `call_exit` is eligible. A clock can be omitted only after another nonzero clock was kept for that context and tick. Readers must treat missing timestamps as unknown. Re-export preserves this disclosure. The filter never runs during capture or lossless compression.
+
+`--max-compression` on either `compress` or `save-demo` can replace individual Zstandard sections of codecs 5 and 6 when a higher level produces a shorter encoding of the same bytes. This introduces no new format requirements.
+
 #### Codec 5 — grouped gameplay columns
 
 Studio can regroup 2–64 consecutive codec 4 frames when this saves space. Each member keeps its own sequence, decoded length and CRC. A seek needs the whole group to read the columns, but only the requested member needs to expand into gameplay bytes. All predictions reset at each member.

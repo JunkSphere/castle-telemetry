@@ -2,6 +2,7 @@
 //! Prediction and CRC still restart at every member. A seek decompresses
 //! at most one group of columns, then expands just the requested block.
 mod adaptive;
+pub(crate) mod strong;
 use super::{ancestry, motion, timing, COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, delta::{get, put}, fields};
 use anyhow::{Context, Result, ensure};
 use std::{
