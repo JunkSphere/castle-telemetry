@@ -4,9 +4,10 @@
 
 ## 0.9.2 (unreleased)
 
-- The recorder compresses repeated drawing data, timing values and tick counters in Demos. **Save as Demo…** and **Save compressed copy…** can shrink Demos further. Studio compares different ways to store repeated movements, timestamps and events across blocks and keeps the smaller result for each group.
-- Demos recorded, exported or recompressed in 0.9.2 require **Studio 0.9.2 or newer**. Compressed Logs still open in **Studio 0.9.0 or newer**.
-- **Save compressed copy…** keeps every recorded value and leaves the original in place. Older compressed recordings may shrink further.
+- Command line users can add `--max-compression` to `compress` and `save-demo`. For smaller playback exports, `save-demo --compact-timing` also omits selected event timestamps and records the omission in the Demo header.
+- The recorder compresses repeated drawing data, timing values and tick counters in Demos. **Save compressed copy…** now uses the same lossless techniques for Logs and Demos. Studio now stores changes in actor attributes, animation frames and positions, and groups drawing changes for the same symbol across nearby blocks. It checks that each group decodes exactly and keeps the smaller result.
+- New compressed copies of Logs and Demos and all Demos recorded or exported with 0.9.2 require **Studio 0.9.2 or newer**. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies.
+- **Save compressed copy…** preserves every gameplay byte, recorded RNG draw and embedded artwork asset. The original stays in place. Older compressed recordings may shrink further.
 - 005 — Open recording shows the file list before reading end times or checking split sets. Studio reads the last few blocks when possible and cancels pending checks when you close the list or change folders.
 - Fixed clipped radio buttons on the Manage Studio page in Windows Setup.
 - 001 — Setup now waits for removal to finish and cleans up the empty resource pack folder and settings left by 0.9.0. It also recognises the 0.9.1 test recorder and artwork helper.

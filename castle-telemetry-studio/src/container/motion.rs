@@ -14,7 +14,7 @@ fn word(src: &mut &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(head.try_into()?))
 }
 
-fn read_delta(src: &mut &[u8]) -> Result<u32> {
+pub(super) fn read_delta(src: &mut &[u8]) -> Result<u32> {
     let z = u32::try_from(get(src)?)?;
     Ok((z >> 1) ^ 0u32.wrapping_sub(z & 1))
 }
@@ -25,7 +25,7 @@ fn write_delta(dst: &mut Vec<u8>, d: u32) {
 
 // Count changes per literal, recording each change's owner in drawing
 // order. Even several references to the same earlier node are unambiguous.
-fn chains(count: usize, mut refs: &[u8]) -> Result<(Vec<usize>, Vec<usize>)> {
+pub(super) fn chains(count: usize, mut refs: &[u8]) -> Result<(Vec<usize>, Vec<usize>)> {
     let mut owner = Vec::with_capacity(count);
     let mut lengths = Vec::new();
     let mut changes = Vec::new();

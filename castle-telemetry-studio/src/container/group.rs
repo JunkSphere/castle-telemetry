@@ -1,7 +1,9 @@
 //! Codecs 5 and 6 store like columns of neighbouring codec 4 blocks together.
-//! Prediction and CRC still restart at every member. A seek decompresses
-//! at most one group of columns, then expands just the requested block.
+//! A seek reads one group, restores up to eight members of shared drawing
+//! and text data, then expands just the requested block. CRCs stay local.
 mod adaptive;
+mod chains;
+pub(crate) mod strong;
 use super::{ancestry, motion, timing, COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, delta::{get, put}, fields};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -96,8 +98,9 @@ impl Cache {
         let plain = [0u8; MEMBERS + 1];
         let modes = if codec == 6 { take(&mut dir, count + 1)? } else { &plain[..count+1] };
         ensure!(modes[0] <= 1 && modes[1..].iter().all(|&n| {
-            n < 32 && (n & adaptive::PAIRED == 0 || n & adaptive::DRAW != 0)
+            n < 64 && (n & adaptive::PAIRED == 0 || n & adaptive::DRAW != 0)
         }), "Unknown Demo predictor");
+        chains::validate_flags(&modes[1..])?;
         let mut offsets = [0; COLUMNS];
         let mut rows = Vec::with_capacity(count);
         for &flags in &modes[1..] {
@@ -133,6 +136,9 @@ impl Cache {
 
     fn restore(&mut self, id: usize, raw: usize) -> Result<Vec<u8>> {
         let index = id - self.first;
+        if self.rows[index].flags & chains::FLAG != 0 {
+            chains::restore(&mut self.rows, &mut self.columns, index)?;
+        }
         let row = &self.rows[index];
         let mut parts: [&[u8]; COLUMNS] =
             std::array::from_fn(|i| if i == 9 { &[][..] } else { &self.columns[i][row.parts[i].clone()] });
@@ -230,7 +236,7 @@ pub(crate) fn optimise(
 ) -> Result<()> {
     let mut c = Container::from_source(Box::new(file.reopen()?))?;
     ensure!(c.clean, "Incomplete recording before grouping");
-    if !c.frames.windows(2).any(|p| p[0].codec == 5 || (p[0].codec == 4 && p[1].codec == 4)) { return Ok(()); }
+    if !c.frames.windows(2).any(|p| matches!(p[0].codec, 5 | 6) || (p[0].codec == 4 && p[1].codec == 4)) { return Ok(()); }
     let mut dest = tempfile::Builder::new().prefix(".cct-group-").tempfile_in(dir)?;
     let mut sink = BufWriter::new(dest.as_file_mut());
     c.source.rewind()?;
@@ -246,7 +252,7 @@ pub(crate) fn optimise(
             last = Some(percent);
         }
         let mut batch = Batch::default();
-        let count = if c.frames[start].codec == 5 {
+        let count = if matches!(c.frames[start].codec, 5 | 6) {
             // Revisit one complete old group at a time. Never split an
             // existing set of shared columns if the new candidate loses.
             let mut old = Cache::read(&mut c, start)?;
