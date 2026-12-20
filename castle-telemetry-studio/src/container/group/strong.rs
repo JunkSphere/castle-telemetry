@@ -1,10 +1,10 @@
 //! Optional final pass on a verified staging file. Reuse drawing references,
 //! compress event clocks and transpose text only inside one seekable group.
-use super::{artopt, density};
+use super::{artopt, density, refs};
 use crate::container::qpc;
 use super::{COLUMNS, DIRECTORY, LIMIT, MAX_FRAME, MEMBERS, section};
 use crate::container::u32le;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -84,9 +84,9 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
     let mut dir = columns.remove(0);
     let times = columns.remove(0);
     let modes = if codec == 6 { dir.plain.first().copied().context("Empty group directory")? } else { 0 };
-    let (rows, limit) = if codec == 6 {
+    let (rows, lengths, limit) = if codec == 6 {
         density::layout(&dir.plain, count)?
-    } else { (Vec::new(), 0) };
+    } else { (Vec::new(), Vec::new(), 0) };
     let text_job = move || -> Result<(Vec<u8>, u8)> {
         let alternative = if modes & 5 == 1 { density::text(&text.plain, count, limit)? } else { None };
         choose(text, alternative)
@@ -100,11 +100,24 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
             ensure!(qpc::decode(&coded, &rows)? == times.plain, "Clock group did not round-trip");
             alternative = Some((coded, 2));
         }
-        let (mut output, mode) = choose(times, alternative)?;
-        for part in columns { part.append(&mut output)?; }
+        let (mut output, mut mode) = choose(times, alternative)?;
+        for (index, part) in columns.into_iter().enumerate() {
+            // The directory and clock have already been removed.
+            if index + 1 == 6 && modes & 8 == 0 && !lengths.is_empty()
+                && let Some(packed) = refs::encode(&part.plain, &lengths)
+            {
+                ensure!(refs::decode(&packed, &lengths)? == part.plain,
+                    "Drawing references did not round-trip");
+                let (chosen, bit) = choose(part, Some((packed, 8)))?;
+                mode |= bit;
+                output.extend_from_slice(&chosen);
+            } else {
+                part.append(&mut output)?;
+            }
+        }
         Ok((output, mode))
     };
-    let ((body, clock), (tail, transposed)) = if parallel && limit >= MAX_FRAME {
+    let ((body, modes_used), (tail, transposed)) = if parallel && limit >= MAX_FRAME {
         thread::scope(|scope| -> Result<_> {
             let job = thread::Builder::new().spawn_scoped(scope, text_job)?;
             let body = column_job();
@@ -113,8 +126,8 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
         })?
     } else { (column_job()?, text_job()?) };
     let mut out = Vec::with_capacity(data.len());
-    if clock | transposed != 0 {
-        dir.plain[0] |= clock | transposed;
+    if modes_used | transposed != 0 {
+        dir.plain[0] |= modes_used | transposed;
         // The original directory no longer describes these columns.
         let packed = zstd::bulk::compress(&dir.plain, 22)?;
         ensure!(zstd::bulk::decompress(&packed, dir.plain.len())? == dir.plain, "Invalid new directory");

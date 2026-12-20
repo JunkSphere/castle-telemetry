@@ -18,10 +18,11 @@ fn append(out: &mut Vec<u8>, part: &[u8]) {
     out.extend_from_slice(part);
 }
 
-pub(super) fn layout(dir: &[u8], count: usize) -> Result<(Vec<(u8, usize)>, usize)> {
+pub(super) fn layout(dir: &[u8], count: usize) -> Result<(Vec<(u8, usize)>, Vec<usize>, usize)> {
     ensure!((2..=MEMBERS).contains(&count) && dir.len() > count, "Invalid group size");
     let mut sizes = &dir[1 + count..];
     let mut rows = Vec::with_capacity(count);
+    let mut refs = Vec::with_capacity(count);
     let mut text_limit = 0;
     for &flag in &dir[1..=count] {
         let mut total = 0;
@@ -31,11 +32,12 @@ pub(super) fn layout(dir: &[u8], count: usize) -> Result<(Vec<(u8, usize)>, usiz
             ensure!(len <= COMPRESSED_BLOCK - total, "Invalid member size");
             total += len;
             if j == 0 { rows.push((flag, len)); }
+            if j == 6 { refs.push(len); }
             if j == COLUMNS - 1 { text_limit += len; }
         }
     }
     ensure!(text_limit <= LIMIT && sizes.is_empty(), "Wrong group directory");
-    Ok((rows, text_limit))
+    Ok((rows, refs, text_limit))
 }
 
 // Range coding is optional per writes item. Preserve an old item verbatim

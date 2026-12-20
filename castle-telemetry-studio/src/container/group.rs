@@ -4,6 +4,7 @@
 mod adaptive;
 mod artopt;
 mod density;
+mod refs;
 mod chains;
 pub(crate) mod strong;
 use super::{ancestry, motion, timing, COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, delta::{get, put}, fields};
@@ -99,7 +100,7 @@ impl Cache {
         let mut dir = directory.as_slice();
         let plain = [0u8; MEMBERS + 1];
         let modes = if codec == 6 { take(&mut dir, count + 1)? } else { &plain[..count+1] };
-        ensure!(modes[0] <= 7 && (modes[0] & 4 == 0 || modes[0] & 1 != 0) && modes[1..].iter().all(|&n| {
+        ensure!(modes[0] <= 15 && (modes[0] & 4 == 0 || modes[0] & 1 != 0) && modes[1..].iter().all(|&n| {
             (n & artopt::DEPTH == 0 || n & adaptive::PARENT != 0)
                 && (n & adaptive::PAIRED == 0 || n & adaptive::DRAW != 0)
         }), "Unknown Demo predictor");
@@ -130,6 +131,9 @@ impl Cache {
             if i == 0 && modes[0] & 2 != 0 {
                 let layout: Vec<_> = rows.iter().map(|row| (row.flags, row.parts[0].len())).collect();
                 bytes = super::qpc::decode(&bytes, &layout)?;
+            } else if i == 6 && modes[0] & 8 != 0 {
+                let sizes: Vec<_> = rows.iter().map(|row| row.parts[6].len()).collect();
+                bytes = refs::decode(&bytes, &sizes)?;
             } else if i == 9 && modes[0] & 4 != 0 {
                 bytes = density::unrotate(&bytes, count, n)?;
             }
