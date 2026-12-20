@@ -174,6 +174,27 @@ fn verified_stage_frame(w: &World, tree: &Tree, i: usize) -> bool {
     children.next().is_none()
 }
 
+// 017, 019. A loader can keep the level's placeholder symbol even if the
+// incoming clip has the same number of frames. A different authored child
+// at that depth rules out the local dictionary. Dynamic additions provide
+// no such evidence.
+fn conflicts_with_placeholder(w: &World, tree: &Tree, i: usize) -> bool {
+    let node = &tree.nodes[i];
+    let Some(page) = w.clips.get(&node.symbol)
+        .and_then(|frames| frames.get(usize::from(node.frame.checked_sub(1)?))) else {
+        return false;
+    };
+    tree.nodes[i + 1..].iter().take_while(|n| n.level > node.level)
+        .filter(|n| n.parent == Some(i) && (-16384..0).contains(&n.depth))
+        .any(|n| {
+            let depth = (n.depth + 16384) as u16;
+            match page.binary_search_by_key(&depth, |p| p.depth) {
+                Ok(j) => page[j].id != n.symbol,
+                Err(_) => page.is_empty(),
+            }
+        })
+}
+
 impl Plan {
     pub fn build(w: &World, tree: &Tree, records: &[Value]) -> Self {
         let keys: BTreeSet<_> = records
@@ -223,7 +244,9 @@ impl Plan {
                 }
                 let key = (node.life, node.depth);
                 if node.clip && !node.game && keys.contains(&key) {
-                    if !ink.external && node.total > 0 && w.clips.contains_key(&node.symbol) {
+                    if !ink.external && node.total > 0 && w.clips.contains_key(&node.symbol)
+                        && !conflicts_with_placeholder(w, tree, i)
+                    {
                         ink.actor = Some(key);
                         plan.actors.insert(key);
                     } else {
@@ -362,6 +385,25 @@ mod tests {
             ],
         )
     }
+    #[test]
+    fn issues_017_019_equal_length_placeholder_cannot_claim_an_unrelated_enemy() {
+        let (mut w, mut tree, records) = fixture();
+        tree.nodes.truncate(3);
+        tree.nodes[1].level = 1;
+        tree.nodes[2].level = 2;
+        tree.nodes[1].total = 1;
+        let external = |w: &World, tree: &Tree| Plan::build(w, tree, &records).info[2].external;
+        assert!(external(&w, &tree));
+        let mut shape = w.clips[&20][0][0].clone();
+        shape.depth = 1;
+        w.clips.get_mut(&10).unwrap()[0].push(shape);
+        assert!(!external(&w, &tree));
+        tree.nodes[2].symbol = 99;
+        assert!(external(&w, &tree));
+        tree.nodes[2].depth = 10;
+        assert!(!external(&w, &tree));
+    }
+
     #[test]
     fn runtime_loop_extra_frame_needs_matching_stage_and_current_children() {
         let (mut w, mut tree, events) = fixture();

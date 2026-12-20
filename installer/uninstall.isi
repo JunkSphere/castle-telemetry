@@ -1,0 +1,140 @@
+﻿{ 001. Both the Windows Apps entry and Setup's maintenance page invoke
+  this same uninstaller. A silent uninstall keeps recordings by default. }
+function InstalledFolder(Key: String): String;
+begin
+  if not RegQueryStringValue(HKCU, '{#InstallKey}', Key, Result) then
+    Result := '';
+end;
+
+function UninstallDriveType(Root: String): Cardinal;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+
+function SafeUninstallPath(Path: String): Boolean;
+var Kind: Cardinal;
+begin
+  Result := False;
+  if not IsLocal(Path, 255) then Exit;
+  Kind := UninstallDriveType(Copy(Path, 1, 3));
+  Result := (Kind = 2) or (Kind = 3) or (Kind = 6);
+end;
+
+function ConfirmRecordingRemoval(Directory: String): Boolean;
+var
+  Dialog: TSetupForm;
+  Info: TNewStaticText;
+  DeleteBox: TNewCheckBox;
+  Proceed, CancelButton: TNewButton;
+  Outcome: Integer;
+begin
+  Result := False;
+  if not SafeUninstallPath(Directory) or not DirExists(Directory) then Exit;
+  if UninstallSilent then begin
+    { Unattended callers must supply two independent acknowledgements.
+      Neither a switch alone nor a path from a different installation works. }
+    Result := (ExpandConstant('{param:CTDeleteRecordings|0}') = '1') and
+      (ExpandConstant('{param:CTConfirmRecordingFolder|}') = Directory);
+    Exit;
+  end;
+#if VER >= EncodeVer(6,6,0)
+  Dialog := CreateCustomForm(510, 230, True, True);
+#else
+  Dialog := CreateCustomForm;
+  Dialog.ClientWidth := ScaleX(510);
+  Dialog.ClientHeight := ScaleY(230);
+#endif
+  try
+    Dialog.Caption := CustomMessage('Remove');
+    Info := TNewStaticText.Create(Dialog);
+    Info.Parent := Dialog;
+    Info.AutoSize := False;
+    Info.WordWrap := True;
+    Info.ShowAccelChar := False;
+    Info.SetBounds(ScaleX(16), ScaleY(14), Dialog.ClientWidth - ScaleX(32), ScaleY(122));
+    Info.Caption := CustomMessage('KeepRecordings') + #13#10#13#10 + Directory;
+    DeleteBox := TNewCheckBox.Create(Dialog);
+    DeleteBox.Parent := Dialog;
+    DeleteBox.SetBounds(Info.Left, ScaleY(140), Info.Width, ScaleY(26));
+    DeleteBox.Caption := CustomMessage('DeleteRecordings');
+    DeleteBox.Checked := False;
+    CancelButton := TNewButton.Create(Dialog);
+    CancelButton.Parent := Dialog;
+    CancelButton.SetBounds(Dialog.ClientWidth - ScaleX(132), ScaleY(184), ScaleX(116), ScaleY(28));
+    CancelButton.Caption := SetupMessage(msgButtonCancel);
+    CancelButton.Cancel := True;
+    CancelButton.ModalResult := mrCancel;
+    Proceed := TNewButton.Create(Dialog);
+    Proceed.Parent := Dialog;
+    Proceed.SetBounds(Info.Left, CancelButton.Top, CancelButton.Left - Info.Left - ScaleX(12), CancelButton.Height);
+    Proceed.Caption := CustomMessage('Remove');
+    Proceed.Default := True;
+    Proceed.ModalResult := mrOk;
+    Outcome := Dialog.ShowModal;
+    Result := (Outcome = mrOk) and DeleteBox.Checked;
+  finally
+    Dialog.Free;
+  end;
+  if Outcome <> mrOk then Abort;
+  if Result then
+    Result := MsgBox(CustomMessage('ConfirmRecordings') + #13#10#13#10 + Directory,
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+end;
+
+function UninstallPathsSafe: Boolean;
+var App, Game: String;
+begin
+  App := ExpandConstant('{app}');
+  Game := InstalledFolder('Game');
+  Result := (CompareText(App, InstalledFolder('Studio')) = 0) and
+    SafeUninstallPath(App + '\{#Studio}') and
+    SafeUninstallPath(App + '\cc-plugins') and
+    SafeUninstallPath(InstalledFolder('Packs'));
+  if Result and (Game <> '') then
+    Result := SafeUninstallPath(Game + '\plugins\castle-telemetry.ini') and
+      SafeUninstallPath(Game + '\CastleTelemetry');
+end;
+
+procedure RemoveOwnAssociation(Extension, ProgID: String);
+var Key, Current, Command: String;
+begin
+  Key := 'Software\Classes\' + Extension;
+  if RegQueryStringValue(HKCU, Key, '', Current) and (Current = ProgID) and
+    RegQueryStringValue(HKCU, 'Software\Classes\' + ProgID + '\shell\open\command', '', Command) and
+    (CompareText(Command, '"' + ExpandConstant('{app}\{#Studio}') + '" "%1"') = 0) then begin
+    RegDeleteValue(HKCU, Key, '');
+    RegDeleteKeyIfEmpty(HKCU, Key);
+  end;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var Directory, CachePath, ProgramPath, Args: String; Code: Integer;
+begin
+  if Step <> usUninstall then Exit;
+  if AppsRunning then begin
+    SuppressibleMsgBox(CustomMessage('CloseApps'), mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  Directory := InstalledFolder('Recordings');
+  CachePath := InstalledFolder('OwnedCache');
+  ProgramPath := ExpandConstant('{app}\{#Studio}');
+  Args := 'configure-install --uninstall';
+  if SafeUninstallPath(CachePath) then Args := Args + ' --cache "' + CachePath + '"';
+  if ConfirmRecordingRemoval(Directory) then
+    Args := Args + ' --delete-recordings "' + Directory + '"';
+  { Check again after the dialog, before executing Studio or allowing Inno
+    to process its file list. Never uninstall through a replaced junction. }
+  if not UninstallPathsSafe then begin
+    SuppressibleMsgBox(CustomMessage('BadFolder'), mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  if FileExists(ProgramPath) then begin
+    if not Exec(ProgramPath, Args, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code)
+      or (Code <> 0) then begin
+      SuppressibleMsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end else
+    SuppressibleMsgBox(CustomMessage('CleanupFailed'), mbInformation, MB_OK, IDOK);
+  RemoveOwnAssociation('.cctlog', 'CastleTelemetryStudio.Log');
+  RemoveOwnAssociation('.cctdemo', 'CastleTelemetryStudio.Demo');
+  RemoveOwnAssociation('.cctpart', 'CastleTelemetryStudio.Part');
+end;

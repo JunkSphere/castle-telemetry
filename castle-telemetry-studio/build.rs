@@ -44,6 +44,7 @@ fn main() {
         ("castle-telemetry-art", "launch"),
         ("castle-telemetry-studio", "audio"),
         ("castle-telemetry-studio", "shortcut"),
+        ("castle-telemetry-studio", "open"),
         ("castle-telemetry-studio", "recycle"),
     ] {
         if binary == "castle-telemetry-studio" && !gui {

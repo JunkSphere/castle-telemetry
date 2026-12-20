@@ -1,6 +1,7 @@
 //! Both kinds of caching use the same per-user folder. Review a proposed
 //! location before changing the preference or enabling background work.
 use super::{artwork::cache, egui};
+use crate::gui::dialogs::Operation;
 #[cfg(windows)]
 use super::defaults;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,7 @@ impl Change {
 pub(super) struct Location {
     // None means the suggested default. Some means the selected parent.
     pending: Option<Option<PathBuf>>,
+    picked: bool,
     enabling: bool,
     notice: String,
     before: Option<Change>,
@@ -101,17 +103,26 @@ impl Location {
     }
 
     fn pick(&mut self) {
-        if let Some(parent) = rfd::FileDialog::new()
+        let current = cache::folder().ok();
+        if let Some(parent) = Operation::CacheFolder.dialog(current.as_deref().and_then(Path::parent))
             .set_title(crate::gui::i18n::tr("Choose where to keep the artwork-cache folder"))
             .pick_folder()
         {
             self.pending = Some(Some(parent));
+            self.picked = true;
             self.notice.clear();
         }
     }
 
     fn apply(&mut self, change: Change) -> anyhow::Result<()> {
+        let commit_folder = self.picked && change.folder.is_some();
         let before = change.apply()?;
+        // 008. Enabling the existing cache and restoring the default do
+        // not constitute a folder selection. Failed changes stay pending.
+        if commit_folder && let Some(Some(parent)) = &self.pending {
+            Operation::CacheFolder.folder(parent);
+        }
+        self.picked = false;
         if before != Change::default() {
             self.before = Some(before);
         }
@@ -166,6 +177,7 @@ impl Location {
                 if defaults::checkbox(ui, &mut active, false, crate::gui::i18n::tr("Cache artwork when the game closes")).changed() {
                     if active {
                         self.pending = Some(current.as_ref().ok().filter(|p| **p != default).cloned());
+                        self.picked = false;
                         self.enabling = true;
                     } else if !was_active {
                         // Cancelling the folder review did not change a setting.

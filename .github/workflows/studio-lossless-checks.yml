@@ -1,7 +1,7 @@
 name: Studio lossless compression checks
 on:
   push:
-    branches: [development/0.9.0]
+    branches: [development/0.9.0, development/0.9.1]
 permissions:
   contents: read
 jobs:
@@ -56,3 +56,14 @@ jobs:
             "$cli" inspect "$out" > "$RUNNER_TEMP/compressed.json"
             cmp "$RUNNER_TEMP/original.json" "$RUNNER_TEMP/compressed.json"
           done
+
+      - name: Check level geometry and hazard identifiers against the pinned packs
+        if: github.ref == 'refs/heads/development/0.9.1'
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern castle-telemetry-windows.zip --dir "$RUNNER_TEMP"
+          python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/castle-telemetry-windows.zip"
+          CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib issues_007_009_level_inventory -- --ignored --nocapture

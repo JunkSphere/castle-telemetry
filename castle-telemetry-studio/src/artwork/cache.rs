@@ -77,6 +77,28 @@ pub fn clear() -> Result<usize> {
     prune(&folder()?, 0)
 }
 
+/// 001. Reuse exactly the normal eviction rules. The current cache can
+/// differ from both the default and the one selected during installation.
+pub fn clear_setup_caches(installed: Option<&Path>) -> Result<()> {
+    let default = default_folder().ok();
+    let selected = folder().ok();
+    for dir in [installed, selected.as_deref(), default.as_deref()].into_iter().flatten() {
+        if !dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("artwork-cache"))
+            || !check_local_folder(dir, false).unwrap_or(false)
+        {
+            continue;
+        }
+        prune(dir, 0)?;
+        // Preserve pre-existing custom directories even when empty.
+        if (installed == Some(dir) || default.as_deref() == Some(dir))
+            && check_local_folder(dir, false).unwrap_or(false)
+        {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+    Ok(())
+}
+
 fn key(c: &mut Container) -> Result<String> {
     let mut packs = Vec::new();
     for pack in crate::playback_pages::available() {

@@ -163,7 +163,7 @@ pub(super) const MELEE: usize = 1;
 pub(super) const PROJECTILE: usize = 2;
 pub(super) const MAGIC: usize = 3;
 pub(super) const EXPLOSION: usize = 4;
-pub(super) const FIRE: usize = 5;
+pub(super) const WORLD_HAZARD: usize = 5;
 pub(super) const BSP: usize = 6;
 pub(super) const WAYPOINT: usize = 7;
 pub(super) const HEIGHT: usize = 8;
@@ -174,7 +174,7 @@ pub(super) const NAMES: [&str; 10] = [
     "Projectiles",
     "Magic",
     "Explosions",
-    "Fire and geysers",
+    "World hazards",
     "BSP lines",
     "Waypoints",
     "Body height",
@@ -186,6 +186,10 @@ pub(super) struct Styles {
     pub items: [Style; 10],
     pub enabled: [bool; 5],
     pub custom: [bool; 4],
+    // In older profiles items[BSP] and custom[0] control every line.
+    // Preserve that pair as the fallback for types without overrides.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    bsp_types: BTreeMap<i32, (bool, Style)>,
 }
 impl Default for Styles {
     fn default() -> Self {
@@ -208,6 +212,7 @@ impl Default for Styles {
             items,
             enabled: [true; 5],
             custom: [false; 4],
+            bsp_types: BTreeMap::new(),
         }
     }
 }
@@ -281,15 +286,24 @@ fn line_slider(
     }).inner
 }
 impl Styles {
+    fn bsp_entry(&self, kind: i32) -> (bool, Style) {
+        self.bsp_types.get(&kind).copied().unwrap_or((self.custom[0], self.items[BSP]))
+    }
+
+    pub(super) fn bsp_style(&self, kind: i32) -> Option<Style> {
+        let (custom, style) = self.bsp_entry(kind);
+        custom.then_some(style)
+    }
+
     pub(super) fn sanitize(&mut self) {
-        for st in &mut self.items {
+        for st in self.items.iter_mut().chain(self.bsp_types.values_mut().map(|(_, st)| st)) {
             st.weight = st.weight.clamp(0.5, 8.);
             st.gap = st.gap.clamp(1., 32.);
             st.dash = st.dash.clamp(1., 64.);
         }
     }
 }
-pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
+pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings, info: Option<&Info>) {
     let menu = egui::menu::MenuConfig::default()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     // Browsing styles belongs to this popup, not to the settings or Undo.
@@ -307,7 +321,9 @@ pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
             if current.is_none() {
                 scroll = scroll.vertical_scroll_offset(0.);
             }
-            scroll.show(ui, |ui| editor(ui, &mut s.styles, &mut selected));
+            let scenes = info.and_then(|i| i.assets.as_ref())
+                .map_or(&[][..], |art| art.manifest.scenes.as_slice());
+            scroll.show(ui, |ui| editor(ui, &mut s.styles, &mut selected, scenes));
             ui.ctx().data_mut(|data| data.insert_temp(selection, selected));
             if s.styles != old {
                 s.save();
@@ -319,7 +335,39 @@ pub(super) fn menu(ui: &mut egui::Ui, s: &mut Settings) {
     super::navigation::dismiss_on_leave(&button, popup.map(|inner| inner.response.rect));
 }
 
-fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
+// Authored n_type values and native PDAG kinds use the same integer key.
+// Discover the union for this recording, including zero and mod-specific
+// values, and keep saved overrides accessible even without a recording.
+fn bsp_types(scenes: &[assets::Scene], style: &Styles) -> BTreeSet<i32> {
+    scenes.iter().flat_map(|s| s.lines.iter().map(|l| l.kind))
+        .chain(style.bsp_types.keys().copied()).collect()
+}
+
+fn bsp_selector(ui: &mut egui::Ui, scenes: &[assets::Scene], style: &Styles) -> Option<i32> {
+    let kinds = bsp_types(scenes, style);
+    let key = ui.make_persistent_id("bsp_type");
+    let mut selected = ui.data(|d| d.get_temp::<i32>(key)).filter(|k| kinds.contains(k));
+    ui.horizontal(|ui| {
+        ui.label("n_type");
+        ui.selectable_value(&mut selected, None, i18n::tr("Base"));
+        egui::ScrollArea::horizontal().id_salt("bsp_type_choices")
+            .max_width(190.).show(ui, |ui| {
+                for kind in kinds {
+                    ui.selectable_value(&mut selected, Some(kind), kind.to_string());
+                }
+            });
+    });
+    ui.data_mut(|d| {
+        if let Some(k) = selected {
+            d.insert_temp(key, k);
+        } else {
+            d.remove::<i32>(key);
+        }
+    });
+    selected
+}
+
+fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize, scenes: &[assets::Scene]) {
     ui.set_min_width(280.);
     ui.spacing_mut().slider_width = 84.;
     let d = &defaults::settings().styles;
@@ -333,7 +381,7 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
         .show(ui, |ui| {
             for (id, name) in NAMES.into_iter().enumerate() {
                 let (section, control) = match id {
-                    MELEE..=FIRE => ("Guides", "Attack hitboxes"),
+                    MELEE..=WORLD_HAZARD => ("Guides", "Attack hitboxes"),
                     HEIGHT => ("Guides", "Height guides"),
                     ORIGIN => ("Guides", "World origin (0, 0)"),
                     _ => ("Guides", name),
@@ -351,7 +399,25 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
     ui.small(crate::gui::i18n::tr("Show or hide overlays in Display."));
     ui.separator();
     let id = *selected;
-    if (MELEE..=FIRE).contains(&id) {
+    if id == BSP && let Some(kind) = bsp_selector(ui, scenes, style) {
+        // Editing a value must never change its siblings or the shared base.
+        // Simply browsing the selector must not create an override.
+        let before = style.bsp_entry(kind);
+        let (mut enabled, mut line) = before;
+        let reset = ui.push_id(("bsp", kind), |ui| {
+            defaults::checkbox(ui, &mut enabled, false, i18n::tr("Use custom style"));
+            let (edited, reset) = style_controls(ui, id, &mut line, d.items[id]);
+            enabled |= edited;
+            reset
+        }).inner;
+        if reset {
+            style.bsp_types.remove(&kind);
+        } else if before != (enabled, line) {
+            style.bsp_types.insert(kind, (enabled, line));
+        }
+        return;
+    }
+    if (MELEE..=WORLD_HAZARD).contains(&id) {
         defaults::checkbox(
             ui,
             &mut style.enabled[id - MELEE],
@@ -361,8 +427,20 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
     } else if id >= BSP {
         defaults::checkbox(ui, &mut style.custom[id - BSP], d.custom[id - BSP], crate::gui::i18n::tr("Use custom style"));
     }
-    let st = &mut style.items[id];
     let default = d.items[id];
+    let (edited, reset) = style_controls(ui, id, &mut style.items[id], default);
+    if edited && id >= BSP {
+        style.custom[id - BSP] = true;
+    }
+    if reset {
+        style.items[id] = default;
+        if id >= BSP {
+            style.custom[id - BSP] = false;
+        }
+    }
+}
+
+fn style_controls(ui: &mut egui::Ui, id: usize, st: &mut Style, default: Style) -> (bool, bool) {
     let mut edited = false;
     let point = matches!(id, WAYPOINT | ORIGIN);
     if id != BSP && id != HEIGHT {
@@ -428,23 +506,91 @@ fn editor(ui: &mut egui::Ui, style: &mut Styles, selected: &mut usize) {
                 r.right_bottom(),
                 r.left_bottom(),
             ],
-            NAMES[id],
+            i18n::tr(NAMES[id]),
         );
     }
-    if edited && id >= BSP {
-        style.custom[id - BSP] = true;
-    }
-    if ui.button(crate::gui::i18n::tr("Reset this style")).clicked() {
-        style.items[id] = default;
-        if id >= BSP {
-            style.custom[id - BSP] = false;
-        }
-    }
+    (edited, ui.button(i18n::tr("Reset this style")).clicked())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_007_bsp_overrides_are_per_type_and_preserve_old_profiles() {
+        let mut styles: Styles = serde_json::from_str(r#"{"custom":[true,false,false,false]}"#).unwrap();
+        let line = |kind| assets::Line {
+            kind, label: "wall".into(), a: [0., 0.], b: [2., 3.],
+        };
+        let scenes = [
+            assets::Scene { lines: vec![line(0), line(5), line(5)], ..Default::default() },
+            assets::Scene { lines: vec![line(-12)], ..Default::default() },
+        ];
+        assert_eq!(bsp_types(&scenes, &styles), BTreeSet::from([-12, 0, 5]));
+        let base = styles.items[BSP];
+        assert!(styles.bsp_style(5) == Some(base));
+        let mut wall = base;
+        wall.pattern = Pattern::Dashed;
+        wall.stroke = [20, 50, 100, 200];
+        styles.bsp_types.insert(5, (true, wall));
+        styles.bsp_types.insert(-12, (false, base));
+        let mut restored: Styles = serde_json::from_slice(&serde_json::to_vec(&styles).unwrap()).unwrap();
+        assert!(restored.bsp_style(0) == Some(base));
+        assert!(restored.bsp_style(5) == Some(wall));
+        assert!(restored.bsp_style(-12).is_none());
+        restored.bsp_types.remove(&5);
+        assert!(restored.bsp_style(5) == Some(base));
+        assert!(restored.bsp_style(-12).is_none());
+        assert_eq!(bsp_types(&[], &restored), BTreeSet::from([-12]));
+    }
+
+    #[test]
+    fn issue_007_editor_does_not_modify_sibling_styles() {
+        let ctx = egui::Context::default();
+        let mut styles = Styles::default();
+        let scenes = [assets::Scene {
+            lines: [1, 5].map(|kind| assets::Line {
+                kind, label: String::new(), a: [0., 0.], b: [2., 3.],
+            }).to_vec(),
+            ..Default::default()
+        }];
+        let mut selected = BSP;
+        let mut frame = |styles: &mut Styles, events| {
+            let mut out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 800.))),
+                events, ..Default::default()
+            }, |ui| editor(ui, styles, &mut selected, &scenes));
+            out.textures_delta.clear();
+            out
+        };
+        let mut click = |styles: &mut Styles, text: &str| {
+            frame(styles, vec![]);
+            let out = frame(styles, vec![]);
+            let pos = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).expect("BSP editor control");
+            for pressed in [true, false] {
+                frame(styles, vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+        click(&mut styles, "5");
+        assert!(styles == Styles::default());
+        click(&mut styles, "Dotted");
+        assert!(styles.bsp_style(5).is_some_and(|s| s.pattern == Pattern::Dotted));
+        assert!(styles.bsp_style(1).is_none());
+        click(&mut styles, "1");
+        click(&mut styles, "Dashed");
+        click(&mut styles, "Reset this style");
+        assert!(styles.bsp_style(1).is_none());
+        assert!(styles.bsp_style(5).is_some_and(|s| s.pattern == Pattern::Dotted));
+        assert!(!styles.custom[0]);
+    }
 
     #[test]
     fn fill_defaults_restore_colour_and_opacity_independently() {
@@ -508,7 +654,7 @@ mod tests {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 800.))),
                         ..Default::default()
                     },
-                    |ui| editor(ui, &mut styles, &mut selected),
+                    |ui| editor(ui, &mut styles, &mut selected, &[]),
                 );
                 output.textures_delta.clear();
             }
@@ -521,7 +667,7 @@ mod tests {
             }
             assert!(visible("Line") && visible("Reset this style"));
             assert_eq!(visible("Fill"), !matches!(id, BSP | HEIGHT));
-            assert_eq!(visible("Include this attack type"), (MELEE..=FIRE).contains(&id));
+            assert_eq!(visible("Include this attack type"), (MELEE..=WORLD_HAZARD).contains(&id));
             assert_eq!(visible("Use custom style"), id >= BSP);
             assert_eq!(visible("Dashed"), !matches!(id, WAYPOINT | ORIGIN));
             assert_eq!(visible("Show name"), id < BSP || id == ORIGIN);

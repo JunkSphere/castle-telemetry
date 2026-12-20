@@ -10,6 +10,7 @@ pub(super) struct Tabs {
     font: Option<Arc<game_font::Atlas>>,
     slot: usize,
     scroll: bool,
+    resume_on_return: bool,
     pub(super) loading: Option<PathBuf>,
     // Keep the terminal reply in this tab until it becomes active. Applying
     // it changes the displayed font, opening history and possibly a dialog.
@@ -210,6 +211,11 @@ impl App {
         mem::swap(&mut self.prefs, &mut other.prefs);
         mem::swap(&mut self.home_icon, &mut other.home_icon);
         mem::swap(&mut self.documents.others, &mut other.documents.others);
+        if std::mem::take(&mut other.documents.resume_on_return) {
+            other.playing = true;
+            other.play_cursor = other.cursor;
+            other.play_at = Instant::now();
+        }
         other.documents.scroll = true;
         mem::swap(self, &mut other);
         other
@@ -258,10 +264,19 @@ impl App {
         }
         ctx.request_repaint();
     }
-    pub(super) fn open_tab(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.open_tab_mode(ctx, path, false);
+    #[cfg(any(windows, test))]
+    pub(super) fn open_external(&mut self, ctx: &egui::Context, path: PathBuf) {
+        // Manual tab changes still pause. An external open suspends the old
+        // clock, then resumes at its exact cursor when the user returns.
+        self.documents.resume_on_return = self.playing;
+        self.open_tab(ctx, path);
+        self.documents.resume_on_return = false;
     }
-    pub(super) fn open_tab_mode(&mut self, ctx: &egui::Context, path: PathBuf, original: bool) {
+
+    pub(super) fn open_tab(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.open_tab_mode(ctx, path, false, log_browser::Source::External);
+    }
+    pub(super) fn open_tab_mode(&mut self, ctx: &egui::Context, path: PathBuf, original: bool, source: log_browser::Source) {
         // A pending load has already chosen whether to consult the cache.
         // Switching to it can immediately apply a reply and show a prompt,
         // so match the requested mode before activating any document.
@@ -271,6 +286,9 @@ impl App {
                 && doc.skip_artwork_prompt == original
                 && doc.doc_path() == Some(path.as_path())
         }) {
+            if self.document(at).info.is_some() {
+                source.remember(&path);
+            }
             self.select_document(ctx, at, false);
             ctx.request_repaint();
             return;
@@ -282,7 +300,7 @@ impl App {
             self.documents.slot = self.documents.others.len();
             self.restore_layout();
         }
-        self.open_mode(path, original);
+        self.open_mode(path, original, source);
         ctx.request_repaint();
     }
     pub(super) fn document_bar(&mut self, ui: &mut egui::Ui) {
@@ -425,6 +443,26 @@ mod tests {
     }
 
     #[test]
+    fn issue_004_external_open_suspends_clock_and_restores_tab() {
+        let ctx = egui::Context::default();
+        let (mut app, _tx) = indexing_tab(&ctx);
+        app.select_document(&ctx, 1, false);
+        app.playing = true;
+        app.open_external(&ctx, "large.cctlog".into());
+        assert_eq!(app.documents.slot, 0);
+        assert_eq!(app.documents.others.len(), 1);
+        assert!(!app.document(1).playing);
+        app.select_document(&ctx, 1, false);
+        assert_eq!((app.playing, app.cursor, app.play_cursor), (true, 27, 27));
+        app.playing = false;
+        app.open_external(&ctx, "another.cctdemo".into());
+        assert_eq!(app.documents.slot, 2);
+        assert_eq!(app.documents.others.len(), 2);
+        assert_eq!(app.document(1).cursor, 27);
+        assert!(!app.document(1).documents.resume_on_return);
+    }
+
+    #[test]
     fn tab_shortcuts_respect_dialogs_and_close_once_per_press() {
         let ctx = egui::Context::default();
         let (mut app, _tx) = indexing_tab(&ctx);
@@ -481,14 +519,14 @@ mod tests {
             if !matches!(r, Reply::Progress(_)) { break r; }
         };
         assert!(load.begin() && load.cancel());
-        tx.send(Work::Open(path.clone(), false)).unwrap();
+        tx.send(Work::Open(path.clone(), false, log_browser::Source::External)).unwrap();
         assert!(matches!(receive(), Reply::Cancelled(_)));
         assert!(!load.active());
         let mut file = container::Writer::new(Vec::new()).unwrap();
         file.frame(1, b"{\"event\":\"tick_end\",\"tick\":1,\"context\":1}\n").unwrap();
         std::fs::write(&path, file.finish().unwrap()).unwrap();
         assert!(load.begin());
-        tx.send(Work::Open(path.clone(), false)).unwrap();
+        tx.send(Work::Open(path.clone(), false, log_browser::Source::External)).unwrap();
         assert!(matches!(receive(), Reply::Loaded(..)));
         assert!(load.begin() && load.cancel());
         tx.send(Work::PackArt(path, None)).unwrap();
@@ -572,7 +610,7 @@ mod tests {
             tx.send(Reply::Loaded(info, None, ctx.clone())).unwrap();
         }
         app.background_progress();
-        app.open_tab_mode(&ctx, path.clone(), true);
+        app.open_tab_mode(&ctx, path.clone(), true, log_browser::Source::List);
         assert_eq!(app.documents.slot, 2);
         assert!(app.skip_artwork_prompt && app.artwork_notice.is_none());
         assert!(app.document(0).documents.pending.is_some());
@@ -580,7 +618,7 @@ mod tests {
         assert_eq!(app.documents.slot, 0);
         assert!(!app.skip_artwork_prompt && app.artwork_notice.is_some());
         app.artwork_notice = None;
-        app.open_tab_mode(&ctx, path, true);
+        app.open_tab_mode(&ctx, path, true, log_browser::Source::List);
         assert_eq!(app.documents.slot, 2);
         assert!(app.opening.artwork && app.artwork_notice.is_none());
         assert_eq!(app.documents.others.len(), 2);
@@ -593,7 +631,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("same.cctlog");
         app.documents.loading = Some(path.clone());
-        app.open_tab_mode(&ctx, path.clone(), true);
+        app.open_tab_mode(&ctx, path.clone(), true, log_browser::Source::List);
         assert_eq!(app.documents.slot, 2);
         assert!(app.skip_artwork_prompt && app.opening.artwork);
         assert_eq!(app.doc_path(), Some(path.as_path()));

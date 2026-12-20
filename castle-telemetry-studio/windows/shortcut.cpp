@@ -172,9 +172,13 @@ extern "C" int ct_studio_shortcut(const wchar_t* target, int action, const wchar
     return result;
 }
 
-// Explorer can show the taskbar group's relaunch icon instead of WM_SETICON.
-// Refresh only Studio's resources. A null icon clears the properties on exit.
-extern "C" void ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int changed) {
+// 006/012. Explorer can show the taskbar group's relaunch resource instead
+// of the window icon. A null icon clears the properties on exit. Notify the
+// association cache only after an actual change to Studio's own ProgIDs.
+extern "C" void ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int flags) {
+    const bool changed = (flags & 1) != 0;
+    if (flags & 2)
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, nullptr, nullptr);
     wchar_t exe[MAX_PATH] = {}, command[MAX_PATH + 3] = {}, resource[MAX_PATH + 3] = {};
     if (icon) {
         DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -205,6 +209,13 @@ extern "C" void ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int changed) {
             for (auto id : keys) property(store, id, nullptr);
         }
         store->Release();
+    }
+    // winit sets the large icon while the picker moves. Re-announce its
+    // existing handle *after* updating the group resource, without taking
+    // ownership, changing grouping, or removing the window from the taskbar.
+    if (icon && changed) {
+        LRESULT large = SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
+        if (large) SendMessageW(hwnd, WM_SETICON, ICON_BIG, large);
     }
     if (SUCCEEDED(init)) CoUninitialize();
 }

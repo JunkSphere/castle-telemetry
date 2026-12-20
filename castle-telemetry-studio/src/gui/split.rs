@@ -153,7 +153,7 @@ impl App {
             Action::Cancel => return,
             Action::Edit => {}
             Action::Choose(limit) => {
-                if let Some(parent) = rfd::FileDialog::new()
+                if let Some(parent) = crate::gui::dialogs::Operation::Split.dialog(None)
                     .set_title(crate::gui::i18n::tr("Choose a destination for the new folder of parts"))
                     .pick_folder()
                 {

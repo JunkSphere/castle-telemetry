@@ -161,6 +161,25 @@ fn frost_king_requires_an_exact_level_and_actor_with_no_named_replacement() {
 }
 
 #[test]
+fn issues_011_014_016_017_only_recorded_unambiguous_alternates_enter_the_search() {
+    let mut idx = Index::default();
+    for stem in ["main", "ecorn", "efrost2", "eundead", "eboss", "ephase", "enamed"] {
+        idx.sources.entry(stem.to_owned()).or_default().hashes.insert("a".repeat(64));
+    }
+    idx.sources.get_mut("eboss").unwrap().ambiguous = true;
+    idx.sources.get_mut("ephase").unwrap().substitute = true;
+    idx.external.entry("enamed".into()).or_default().insert((4, 71));
+    assert_eq!(idx.additional_movies().count(), 0);
+    let mut actor = active("enemy", 71, 1);
+    actor["frame"] = 2.into();
+    actor["frames"] = 14.into();
+    feed(&mut idx, actor);
+    assert_eq!(idx.additional_movies().collect::<Vec<_>>(), ["ecorn", "efrost2", "eundead"]);
+    idx.sources.get_mut("ecorn").unwrap().hashes.insert("b".repeat(64));
+    assert_eq!(idx.additional_movies().collect::<Vec<_>>(), ["efrost2", "eundead"]);
+}
+
+#[test]
 fn a_similar_scene_and_health_cannot_trigger_legacy_match() {
     let mut idx = Index::default();
     feed(

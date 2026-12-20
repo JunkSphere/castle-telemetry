@@ -30,6 +30,76 @@ mod text;
 mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
+
+    #[test]
+    #[ignore = "Set CT_PACK_DIR to resource_packs containing the vanilla playback pack"]
+    fn issues_007_009_level_inventory() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use std::collections::BTreeSet;
+        let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
+        crate::mod_pack::use_helper_installation(packs.parent().context("Invalid pack folder")?.into())?;
+        let mut pages = crate::playback_pages::Pages::installed();
+        let (_, _, index) = pages.indexes().into_iter()
+            .find(|(_, vanilla, _)| *vanilla).context("Missing Vanilla playback index")?;
+        let mut kinds = BTreeSet::new();
+        for (name, digest) in &index.movies {
+            if !name.starts_with("level") && name != "main" {
+                continue;
+            }
+            let (_, bytes) = pages.find(digest, 32 * 1024 * 1024)?;
+            let body = pak::decode(&bytes)?;
+            let mut names = BTreeSet::new();
+            if name != "main" {
+                let inventory = (|| -> anyhow::Result<()> {
+                    let movie = movie::Movie::parse(&body)?;
+                    let view = movie.view()?;
+                    let scene = movie.geometry(view, name)?;
+                    kinds.extend(scene.lines.iter().map(|line| line.kind));
+                    let world = movie.world(view)?;
+                    for p in world.items.iter().chain(world.clips.values().flatten().flatten()) {
+                        if !p.name.is_empty() && !p.name.starts_with("bsp") {
+                            names.insert(p.name.clone());
+                        }
+                    }
+                    for (id, frames) in &world.clips {
+                        let markers: BTreeSet<_> = frames.iter().flatten().filter(|p| {
+                            let s = p.name.to_ascii_lowercase();
+                            s.contains("zone") || s.contains("hit") || s.contains("damage")
+                        }).map(|p| p.name.as_str()).collect();
+                        if markers.is_empty() { continue; }
+                        let parents: BTreeSet<_> = world.items.iter()
+                            .chain(world.clips.values().flatten().flatten())
+                            .filter(|p| p.id == *id).map(|p| p.name.as_str()).collect();
+                        eprintln!("009 {name} clip {id} parents {parents:?} markers {markers:?}");
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = inventory {
+                    eprintln!("007/009 {name} skipped: {error}");
+                }
+            }
+            // Only report possible identifiers. These do not establish a
+            // call site, a collision gate, or an authored damage range.
+            let mut identifiers = BTreeSet::new();
+            for s in body.split(|b| !b.is_ascii_alphanumeric() && *b != b'_') {
+                if !(3..=64).contains(&s.len()) { continue; }
+                let s = std::str::from_utf8(s)?;
+                let lower = s.to_ascii_lowercase();
+                if ["industrial","saw","electric","zap","shock","tesla","piston","spike",
+                    "trap","crush","laser","hitbox","hit_test","hittest","damagezone",
+                    "hazard","steam","blade"].iter().any(|part| lower.contains(*part)) {
+                    identifiers.insert(s);
+                }
+            }
+            if !identifiers.is_empty() {
+                eprintln!("009 {name} candidates {identifiers:?} placements {names:?}");
+            }
+        }
+        eprintln!("007 observed BSP n_type values {kinds:?}");
+        assert!(!kinds.is_empty());
+        Ok(())
+    }
+
     #[test]
     #[ignore = "Run with CT_PAK_TEST pointing to local data containing test PAKs"]
     fn local_geometry() {

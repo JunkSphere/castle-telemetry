@@ -125,7 +125,7 @@ impl App {
             "recover" => self.start_recovery(),
             "auto" => self.start_artwork(),
             "extract" if self.info.is_some() => {
-                if let Some(dir) = rfd::FileDialog::new()
+                if let Some(dir) = crate::gui::dialogs::Operation::Extract.dialog(None)
                     .set_title(crate::gui::i18n::tr("Choose a destination for the original streams"))
                     .pick_folder()
                 {
@@ -142,7 +142,7 @@ impl App {
                         "split" => self.start_split(path),
                         "save-demo" if info.closed && !info.ticks.is_empty() && !info.demo() => {
                             let name = format!("{}.cctdemo", path.file_stem().unwrap_or_default().to_string_lossy());
-                            if let Some(mut out) = rfd::FileDialog::new()
+                            if let Some(mut out) = crate::gui::dialogs::Operation::Demo.dialog(None)
                                 .set_title(crate::gui::i18n::tr("Save a Demo recording"))
                                 .set_file_name(name)
                                 .add_filter(crate::gui::i18n::tr("Demo"), &[castle_telemetry_studio::demo::EXTENSION])
@@ -157,7 +157,7 @@ impl App {
                         "compress" if info.closed && !info.incomplete_container => {
                             // A part filename cannot tell us whether this is a Demo.
                             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                            if let Some(mut output) = rfd::FileDialog::new()
+                            if let Some(mut output) = crate::gui::dialogs::Operation::Compress.dialog(None)
                                 .set_title(i18n::tr("Save compressed copy…"))
                                 .set_file_name(format!("{stem}-compressed.{ext}"))
                                 .add_filter(i18n::tr("Telemetry"), &[ext])
@@ -180,7 +180,7 @@ impl App {
                                 "{}-compact.{ext}",
                                 path.file_stem().unwrap_or_default().to_string_lossy()
                             );
-                            if let Some(out) = rfd::FileDialog::new()
+                            if let Some(out) = crate::gui::dialogs::Operation::Compact.dialog(None)
                                 .set_title(crate::gui::i18n::tr("Save a compact recording"))
                                 .set_file_name(name)
                                 .add_filter(crate::gui::i18n::tr("Telemetry"), &[ext])
@@ -190,11 +190,11 @@ impl App {
                             }
                         }
                         "embed" => {
-                            if let Some(manifest) = rfd::FileDialog::new()
+                            if let Some(manifest) = crate::gui::dialogs::Operation::Manifest.dialog(None)
                                 .set_title(crate::gui::i18n::tr("Choose artwork manifests"))
                                 .add_filter(crate::gui::i18n::tr("Artwork manifest"), &["json"])
                                 .pick_files()
-                                && let Some(out) = rfd::FileDialog::new()
+                                && let Some(out) = crate::gui::dialogs::Operation::Bundle.dialog(None)
                                     .set_title(crate::gui::i18n::tr("Save recording with embedded artwork"))
                                     .set_file_name(format!("session-with-art.{ext}"))
                                     .add_filter(crate::gui::i18n::tr("Telemetry"), &[ext])
@@ -312,7 +312,7 @@ impl App {
                 ui.separator();
                 self.analysis_menu(ui);
                 self.mod_menu(ui);
-                overlays::menu(ui, &mut self.settings);
+                overlays::menu(ui, &mut self.settings, self.info.as_deref());
                 if !compact_menu {
                     ui.separator();
                     if ui.button(crate::gui::i18n::tr("Settings")).clicked() {
@@ -383,7 +383,7 @@ impl App {
             let build = ui.add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Build resource pack from data folder…")));
             if nav.activate(ui, &build, false) {
                 ui.close();
-                if let Some(folder) = rfd::FileDialog::new()
+                if let Some(folder) = crate::gui::dialogs::Operation::PackData.dialog(None)
                     .set_title(crate::gui::i18n::tr("Select the mod’s data folder"))
                     .pick_folder()
                 {

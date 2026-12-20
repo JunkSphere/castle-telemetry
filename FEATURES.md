@@ -148,6 +148,8 @@ Use the **Display** search field to find an option or attribute. New profiles st
 - **Attack hitboxes** (**H**) shows recorded checks. **Hitbox targets** (**Ctrl+H**) jumps between checks. Depth captions distinguish verified ground ranges from unknown ones. A check alone does not establish that damage occurred. For a Refracted geyser with an unknown target range, Studio draws only the known width.
 - **Hurtbox targets** marks a defender’s ground position at the check when captured. Older logs can show a uniquely matched tick sample in a different colour. Click the cross to inspect the check. Its size carries no collision information.
 - **Overlays** previews line patterns, colours and fills. Choose another style in the same menu to edit several guides in sequence.
+- In **Overlays → BSP lines**, select a numbered `n_type` to set its colour, opacity, width and line pattern. Studio lists the types found across the recording and any saved overrides. **Base** applies to types without an override. **Reset this style** on a numbered type restores its link to **Base**. Use **Display → Guides → BSP lines** to show the lines.
+- **Overlays → World hazards** controls fire, geysers and named trap zones. Enable **Attack hitboxes** to display them. **Hazard zone · tick sample** outlines the recorded position of a recognised collision marker on that frame. It requires matching level artwork and a complete placement sample. These outlines cannot establish when damage was applied. Only recorded attack checks appear in **Hitbox targets**.
 
 ## Actors and attributes
 
@@ -241,13 +243,13 @@ A recording can include player names, text and scripts. Review what you are send
 
 In any open dropdown, use **Up** and **Down** to browse. The list scrolls to keep the highlight visible. Press **Enter** to select the highlighted option or **Escape** to dismiss the list. Your selection in the list behind the dropdown stays in place.
 
-Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. This list stays open after you choose a preset so you can try several in a row. After editing, **Default** beside a colour restores it from that preset. **Reset colours** restores all eight colours. Click outside the list or press **Escape** to keep the last selection and close the list.
+Use **Default** beside a setting to restore just that value. Choose Dark, Light or a named palette in **Settings → Appearance → Presets**. This list stays open after you choose a preset so you can try several in a row. Changing a colour adds **(modified)** to the preset name. **Revert** beside a colour restores that colour from the selected preset. **Revert** beside the preset and **Reset colours** both restore all eight colours and clear the marker. Click outside the list or press **Escape** to keep the last selection and close the list.
 
-**Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio also updates its running Windows taskbar icon to match the theme. Windows may continue to show the original icon for a pinned shortcut.
+**Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio asks Windows to refresh the taskbar icon and the icons for registered .cctlog, .cctdemo and .cctpart files when you change the accent or panel colour. This leaves your default app choices unchanged.
 
 Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio settings changes, including colour and shortcut edits. The history lasts until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 
-- **Appearance** controls the theme, individual colours, UI scale, compact spacing, panel visibility and Art library width. A swatch’s **Default** uses the selected preset.
+- **Appearance** controls the theme, individual colours, UI scale, compact spacing, panel visibility and Art library width. A swatch’s **Revert** uses the selected preset.
 - **Show Studio in Windows Search** under **Settings → Shortcuts** adds a Start menu shortcut for your Windows account. The built-in updater points it to the new executable after installation.
 - **Shortcuts** lets you reassign controls and bind individual display options.
 - **Sharing** exports and imports Studio settings as a JSON profile. Profiles can include pinned fields, filters, overlays, colours and shortcuts. Recordings, artwork and the recorder INI stay separate.

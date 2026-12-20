@@ -6,12 +6,18 @@ use castle_telemetry_studio::{artwork::cache, update};
 use serde_json::json;
 use std::{fs, path::{Path, PathBuf}};
 
+#[cfg(any(windows, test))]
+mod uninstall;
+
 #[derive(clap::Args)]
 pub(crate) struct Options {
     #[arg(long, conflicts_with = "uninstall")]
     repair: bool,
     #[arg(long)]
     uninstall: bool,
+    /// Exact folder confirmed in the uninstaller. Absence always keeps recordings.
+    #[arg(long, requires = "uninstall", hide = true)]
+    delete_recordings: Option<PathBuf>,
     #[arg(long, requires_all = ["plugins", "recordings"], conflicts_with_all = ["repair", "uninstall"])]
     add_recorder: bool,
     #[arg(long)]
@@ -243,13 +249,15 @@ impl Options {
         use super::{settings_path, shortcut};
         let exe = std::env::current_exe()?;
         let marker = update::game_check_path().context("Missing local settings path")?;
-        if self.repair || self.uninstall {
-            maintain(&exe, &marker, self.uninstall)?;
-        }
         if self.uninstall {
-            return shortcut::uninstall(&exe).map_err(anyhow::Error::msg);
+            shortcut::uninstall(&exe).map_err(anyhow::Error::msg)?;
+            let settings = settings_path().context("Missing Studio settings path")?;
+            let profile = settings.parent().context("Missing settings folder")?;
+            return uninstall::remove(&exe, &marker, profile, self.cache.as_deref(),
+                self.delete_recordings.as_deref());
         }
         if self.repair {
+            maintain(&exe, &marker, false)?;
             shortcut::refresh(&exe).map_err(anyhow::Error::msg)?;
             return Ok(());
         }

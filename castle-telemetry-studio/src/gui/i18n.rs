@@ -79,7 +79,7 @@ pub(super) fn install_fonts(ctx: &egui::Context, choice: Option<&str>) {
         "zh-TW" => 2,
         _ => 1,
     };
-    let id = egui::Id::new("studio-font-region");
+    let id = egui::Id::unique("studio-font-region");
     if ctx.data(|data| data.get_temp::<usize>(id)) == Some(first) { return; }
     let fonts: [(&str, &[u8]); 3] = [
         ("Studio JP", include_bytes!("fonts/StudioJP.otf")),

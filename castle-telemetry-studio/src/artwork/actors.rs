@@ -174,6 +174,7 @@ pub(super) struct Index {
     active: BTreeMap<u32, Vec<Sample>>,
     humans: BTreeMap<Human, usize>,
     external: BTreeMap<String, BTreeSet<Life>>,
+    enemy_lengths: BTreeSet<u16>,
     unknown: BTreeSet<Life>,
     placed: BTreeMap<String, Instances>,
     aliases: BTreeMap<Life, super::aliases::Alias>,
@@ -414,6 +415,9 @@ impl Index {
         }
         if e.event == "entity" {
             let p = &e.properties;
+            if e.role == "enemy" && e.frame > 0 && e.frame <= e.frames {
+                self.enemy_lengths.insert(e.frames);
+            }
             if crate::session::is_effect(&e.role) {
                 self.accept_fx(Effect {
                     context: e.context,
@@ -803,6 +807,32 @@ impl Index {
             )
         })
     }
+    // A successful actor_source can describe a numbered replacement or an
+    // alternate PAK even if no appearance directly names it. Keep only
+    // observed, unambiguous sources. Playback must still match the entire
+    // display branch before it can select one of these extra dictionaries.
+    fn additional_movies(&self) -> impl Iterator<Item = &str> {
+        self.sources.iter().filter_map(move |(stem, src)| {
+            (!self.enemy_lengths.is_empty()
+                && stem.starts_with('e')
+                && !self.external.contains_key(stem)
+                && src.hashes.len() == 1 && !src.substitute
+                && !src.ambiguous && !src.alias_only)
+                .then_some(stem.as_str())
+        })
+    }
+
+    fn retain_candidate(&self, b: &mut Builder, stem: &str, movie: &Movie<'_>) -> Result<()> {
+        if !b.legacy_actor_movies
+            && u16::try_from(movie.count(0)).ok().is_some_and(|n| self.enemy_lengths.contains(&n))
+        {
+            let world = movie.world(super::movie::View { id: 0, frame: 0, map: false })?;
+            b.manifest.movies.insert(format!("@actor-candidate-{stem}"), world);
+            b.needs_actor_movies = true;
+            b.report.details.push(format!("{stem}.pak  available for exact enemy subtree matching"));
+        }
+        Ok(())
+    }
     pub fn add(
         &self,
         b: &mut Builder,
@@ -906,19 +936,25 @@ impl Index {
             } else {
                 self.items.iter().copied().collect()
             };
-            if keys.is_empty() {
+            let pickup = role == "animal" && !b.legacy_actor_movies
+                && (self.screens || self.visual_trees)
+                && self.sources.get(stem).is_some_and(|s| s.hashes.len() == 1);
+            if keys.is_empty() && !pickup {
                 continue;
             }
             progress(&format!("Preparing {stem}…"));
             let result = guard(|| {
                 let (bytes, info) = self.read(data, stem, automatic)?;
                 let movie = Movie::for_actors(&bytes)?;
-                let frame = movie.pose(pose).context("Missing root pose")?;
-                let body = movie
-                    .placed(0, frame, "body")
-                    .context("Missing body clip")?;
-                let selector = movie.placed(body, 0, named).context("No type selector")?;
-                if role == "animal" {
+                // 015. The notification can precede the active companion
+                // and does not require a usable "follow" standing pose.
+                let selection = || -> Result<(usize, u16)> {
+                    let frame = movie.pose(pose).context("Missing root pose")?;
+                    let body = movie.placed(0, frame, "body").context("Missing body clip")?;
+                    Ok((frame, movie.placed(body, 0, named).context("No type selector")?))
+                };
+                let selected = selection();
+                if role == "animal" && (pickup || selected.is_ok()) {
                     match movie.world(super::movie::View {
                         id: 0,
                         frame: 0,
@@ -926,12 +962,19 @@ impl Index {
                     }) {
                         Ok(w) => {
                             b.manifest.movies.insert("@animals".to_string(), w);
+                            b.needs_actor_movies |= keys.is_empty() || selected.is_err();
                         }
                         Err(err) => b
                             .report
                             .skipped
                             .push(format!("Animal placements unavailable ({err})")),
                     }
+                }
+                if keys.is_empty() {
+                    return Ok(());
+                }
+                let (frame, selector) = selected?;
+                if role == "animal" {
                     for &(index, total) in &self.orb_poses {
                         if let Ok(pic) = render::orb_shadow(&movie, frame, index, total) {
                             let mut shadow = b.character(pic, stem, false)?;
@@ -997,13 +1040,24 @@ impl Index {
                 b.report.skipped.push(format!("{stem}.pak  {e:#}"));
             }
         }
+        if !b.legacy_actor_movies {
+            for stem in self.additional_movies() {
+                if b.load.cancelled() { return; }
+                if let Err(e) = guard(|| {
+                    let (bytes, _) = self.read(data, stem, automatic)?;
+                    self.retain_candidate(b, stem, &Movie::for_actors(&bytes)?)
+                }) {
+                    b.report.skipped.push(format!("{stem}.pak  extra enemy dictionary  {e:#}"));
+                }
+            }
+        }
         for (stem, ids) in &self.external {
             if b.load.cancelled() { return; }
             progress(&format!("Preparing {stem}…"));
             let result = guard(|| {
                 let (bytes, info) = self.read(data, stem, automatic)?;
                 let movie = Movie::for_actors(&bytes)?;
-                let (image, label) = ["stand", "idle", "walk", "normal", "wait"]
+                let preview = ["stand", "idle", "walk", "normal", "wait"]
                     .into_iter()
                     .find_map(|label| {
                         let frame = movie.pose(label)?;
@@ -1015,9 +1069,14 @@ impl Index {
                         self.motion
                             .preview(&movie, ids)
                             .map(|img| (img, "observed frame"))
-                    })
-                    .context("No usable idle or observed pose")?;
-                let proto = b.character(image, stem, false)?;
+                    });
+                let Some((image, label)) = preview else {
+                    // 017. A scripted enemy may not have any renderable
+                    // static frame. Its captured parts can still be drawn.
+                    self.retain_candidate(b, stem, &movie)?;
+                    anyhow::bail!("No usable idle or observed pose");
+                };
+                let proto = b.external_character(image, stem)?;
                 // External actors use their own symbol namespace. Preserve the dictionary
                 // so recorded affine transforms can be applied to individual leaves.
                 if let Ok(w) = guard(|| {

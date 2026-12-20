@@ -57,6 +57,7 @@ pub(super) struct Playback {
     pause_pending: Option<usize>,
     pause_frame: Option<((u32, u64), usize, Detail)>,
     pause_for: Option<(u32, u64)>,
+    clock_origin: Option<(Instant, usize, u64)>,
 }
 
 #[derive(Default)]
@@ -64,6 +65,7 @@ struct Meter {
     dropped: u64,
     shown: u64,
     timing: diagnostics::Timing,
+    cadence: diagnostics::Cadence,
     // Context-local position, never an absolute tick or a UI redraw count.
     last: Option<(usize, bool)>,
 }
@@ -114,6 +116,30 @@ fn menu_at(
 }
 
 impl Playback {
+    // 010. Pausing Studio or changing speed while the game's menu is
+    // advancing used to rewind to the start of the entire frozen tick.
+    // Resume from the displayed pause sample, exactly once per clock start.
+    fn origin(&mut self, info: &Info, first: usize, started: Instant) -> u64 {
+        if let Some((at, index, qpc)) = self.clock_origin
+            && at == started && index == first
+        {
+            return qpc;
+        }
+        let game = &info.ticks[first];
+        let mut qpc = game.qpc;
+        if let Some((owner, index, detail)) = &self.pause_frame
+            && self.pause_for == Some(*owner)
+            && *owner == (game.context, game.tick)
+            && let Some(menu) = info.ticks.get(*index)
+            && (menu.context, menu.tick) == (detail.context, detail.tick)
+            && menu.context != game.context && menu.scene() == "pause"
+        {
+            qpc = qpc.max(menu.qpc);
+        }
+        self.clock_origin = Some((started, first, qpc));
+        qpc
+    }
+
     pub(super) fn pause_detail(&self, game: &Detail) -> Option<&Detail> {
         let (owner, _, menu) = self.pause_frame.as_ref()?;
         (*owner == (game.context, game.tick) && self.pause_for == Some(*owner)).then_some(menu)
@@ -129,6 +155,8 @@ impl Playback {
 
     pub(super) fn pause(&mut self) {
         self.meter.last = None;
+        self.meter.cadence.stop();
+        self.clock_origin = None;
         self.advanced_frame = None;
         self.ahead.clear();
     }
@@ -212,7 +240,7 @@ impl App {
             self.playing = false;
             return;
         };
-        let target = info.ticks[first].qpc as f64
+        let target = self.playback.origin(info, first, self.play_at) as f64
             + self.play_at.elapsed().as_secs_f64() * self.speed * info.frequency as f64;
         if !waiting {
             self.cursor = self.due_position(info, target, ctx.cumulative_frame_nr());
@@ -342,6 +370,16 @@ impl App {
         let before = meter.last;
         let count = meter.dropped;
         meter.observe(self.cursor, displayed, direction);
+        if direction != Some(false) || self.speed != 1. || self.tab != 0
+            || self.playback.pause_for.is_some() || self.audio.waiting()
+        {
+            meter.cadence.stop();
+        } else if let Some((shown, false)) = meter.last
+            && displayed == Some(shown)
+        {
+            let hud_list = self.world.open && self.world.hud_tab && !self.world.sound_tab;
+            meter.cadence.advance(info, &self.indices, shown, hud_list, Instant::now());
+        }
         if let (Some((previous, dir)), Some((shown, _)), Some(now)) = (before, meter.last, direction)
             && dir == now
         {
@@ -380,6 +418,7 @@ impl App {
         let left = ui.cursor().left();
         ui.label(text).on_hover_ui(|ui| {
             ui.label(format!("{} frames advanced on screen. Counts recorded ticks skipped during playback or held arrows. Manual seeks, repeat redraws and gaps in the recording are excluded.", m.shown));
+            m.cadence.explain(ui);
             if m.dropped > 0 { m.timing.explain(ui); }
         });
         let sample = ui.painter().layout_no_wrap(
@@ -396,6 +435,7 @@ impl App {
             m.dropped = 0;
             m.shown = 0;
             m.timing = Default::default();
+            m.cadence = Default::default();
         }
     }
 }
@@ -403,6 +443,36 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn issue_010_resuming_inside_a_pause_does_not_rewind_or_advance_twice() {
+        let tick = |context, tick, qpc, scene: &str| session::Tick {
+            context, tick, qpc,
+            snapshot: Some(Arc::new(session::Snapshot { scene: scene.into(), ..Default::default() })),
+            ..Default::default()
+        };
+        let info = Info {
+            ticks: vec![tick(4, 25, 833, "pause"), tick(4, 26, 866, "pause"),
+                tick(10, 14015, 0, "level15"), tick(10, 14016, 1636, "level15")],
+            frequency: 1000, ..Default::default()
+        };
+        let mut playback = Playback::default();
+        let at = Instant::now();
+        assert_eq!(playback.origin(&info, 2, at), 0);
+        playback.pause_for = Some((10, 14015));
+        let menu = |tick| Detail {
+            context: 4, tick, records: vec![], rng: vec![], state: None, state_phase: String::new(),
+        };
+        playback.pause_pending = Some(0);
+        playback.accept_pause(0, Some(menu(25)));
+        assert_eq!(playback.origin(&info, 2, at), 0);
+        let resumed = at + Duration::from_secs(1);
+        assert_eq!(playback.origin(&info, 2, resumed), 833);
+        playback.pause_pending = Some(1);
+        playback.accept_pause(1, Some(menu(26)));
+        assert_eq!(playback.origin(&info, 2, resumed), 833);
+        assert_eq!(playback.origin(&info, 3, resumed), 1636);
+    }
+
     #[test]
     fn only_recorded_pause_frames_overlap_the_frozen_gameplay_tick() {
         let tick = |context, tick, qpc, scene: &str| session::Tick {

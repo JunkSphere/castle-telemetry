@@ -6,6 +6,7 @@ mod schema;
 
 use super::{egui, i18n::tr, session::Info};
 use config::{DEFAULTS, Draft, NAME, Preset, TEMPLATE};
+use crate::gui::dialogs::Operation;
 use std::path::{Path, PathBuf};
 
 fn format_name(info: &Info) -> &'static str {
@@ -79,11 +80,15 @@ pub(super) struct Editor {
     note: String,
     problem: String,
     confirm: Option<Change>,
+    // Choosing a game without an INI only stages a new file.
+    pending_folder: Option<PathBuf>,
     proposed: Option<Preset>,
 }
 
 enum Change {
     Load(Option<PathBuf>),
+    OpenIni(PathBuf),
+    GameFolder(PathBuf, PathBuf),
     Close,
 }
 
@@ -140,27 +145,43 @@ impl Editor {
         self.problem.clear();
         self.note.clear();
         self.proposed = None;
-        match change {
+        let path = match &change {
             Change::Close => {
                 self.open = false;
+                self.pending_folder = None;
                 if let Some(d) = self.draft.as_mut() {
                     d.revert();
                 }
+                return;
             }
-            Change::Load(path) => match Draft::new(path.clone()) {
-                Ok(d) => {
-                    self.draft = Some(d);
-                    self.group = 0;
-                    self.search.clear();
-                    self.tab = Tab::Rules;
+            Change::Load(path) => path.clone(),
+            Change::OpenIni(path) | Change::GameFolder(_, path) => Some(path.clone()),
+        };
+        match Draft::new(path.clone()) {
+            Ok(d) => {
+                self.pending_folder = None;
+                match change {
+                    Change::OpenIni(path) if d.exists() => Operation::OpenIni.file(&path),
+                    Change::GameFolder(folder, _) => {
+                        if d.exists() {
+                            Operation::RecorderFolder.folder(&folder);
+                        } else {
+                            self.pending_folder = Some(folder);
+                        }
+                    }
+                    _ => {}
                 }
-                Err(e) => {
-                    self.problem = format!(
-                        "Could not open {}. {e:#}",
-                        path.unwrap_or_default().display()
-                    )
-                }
-            },
+                self.draft = Some(d);
+                self.group = 0;
+                self.search.clear();
+                self.tab = Tab::Rules;
+            }
+            Err(e) => {
+                self.problem = format!(
+                    "Could not open {}. {e:#}",
+                    path.unwrap_or_default().display()
+                )
+            }
         }
     }
 
@@ -231,14 +252,15 @@ impl Editor {
             if ui.button(tr("New INI")).on_hover_text(tr("Start a new file with the plugin defaults.")).clicked(){
                 self.request(Change::Load(None));
             }
+            let dir = self.draft.as_ref().and_then(|d| d.path.as_deref()?.parent()).map(Path::to_owned);
             if ui.button(tr("Open INI…")).clicked()
-                && let Some(path)=rfd::FileDialog::new().add_filter(tr("Recorder settings"),&["ini"]).pick_file(){
-                self.request(Change::Load(Some(path)));
+                && let Some(path)=Operation::OpenIni.dialog(dir.as_deref()).add_filter(tr("Recorder settings"),&["ini"]).pick_file(){
+                self.request(Change::OpenIni(path));
             }
             if ui.button(tr("Choose game folder…")).on_hover_text(tr("Open the installed INI, or prepare one beside the game plugins.")).clicked()
-                && let Some(p)=rfd::FileDialog::new().set_title(tr("Choose CastleCrashers or its plugins folder")).pick_folder(){
+                && let Some(p)=Operation::RecorderFolder.dialog(dir.as_deref().filter(|dir| game_ini(dir).is_some())).set_title(tr("Choose CastleCrashers or its plugins folder")).pick_folder(){
                 if let Some(path)=game_ini(&p) {
-                    self.request(Change::Load(Some(path)));
+                    self.request(Change::GameFolder(p, path));
                 }else if p.join("castle.exe").is_file(){
                     self.problem=tr(super::update_view::RECORDER_SETUP).into();
                 }else{self.problem=tr("Choose the CastleCrashers folder containing castle.exe and plugins, or its plugins folder.").into();}
@@ -260,14 +282,12 @@ impl Editor {
 
     fn save(&mut self, as_copy: bool) {
         let d = self.draft.as_mut().unwrap();
-        let path = if as_copy || d.path.is_none() {
-            let mut dialog = rfd::FileDialog::new()
+        let picked = as_copy || d.path.is_none();
+        let path = if picked {
+            let dialog = Operation::SaveIni.dialog(d.path.as_deref().and_then(Path::parent))
                 .set_title(tr("Save recorder settings"))
                 .add_filter(tr("Recorder settings"), &["ini"])
                 .set_file_name(NAME);
-            if let Some(dir) = d.path.as_deref().and_then(Path::parent) {
-                dialog = dialog.set_directory(dir);
-            }
             let Some(mut p) = dialog.save_file() else {
                 return;
             };
@@ -282,6 +302,14 @@ impl Editor {
         self.note.clear();
         match d.save(&path) {
             Ok(()) => {
+                if picked {
+                    Operation::SaveIni.file(&path);
+                }
+                if let Some(folder) = self.pending_folder.take()
+                    && game_ini(&folder).as_ref() == Some(&path)
+                {
+                    Operation::RecorderFolder.folder(&folder);
+                }
                 self.note = if path.parent().and_then(game_ini).as_ref() == Some(&path) {
                     "Saved. The recorder reads this INI next time the game starts.".into()
                 } else {
@@ -455,6 +483,31 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn issue_008_game_folder_waits_for_confirmation_and_successful_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().to_owned();
+        std::fs::create_dir(folder.join("plugins")).unwrap();
+        std::fs::write(folder.join("castle.exe"), []).unwrap();
+        let ini = game_ini(&folder).unwrap();
+        let mut editor = Editor::default();
+        editor.launch(None);
+        editor.draft.as_mut().unwrap().values.insert("enabled".into(), "0".into());
+        editor.request(Change::GameFolder(folder.clone(), ini.clone()));
+        assert!(editor.confirm.is_some() && editor.pending_folder.is_none());
+        let confirmed = editor.confirm.take().unwrap();
+        editor.apply(confirmed);
+        assert_eq!(editor.pending_folder.as_ref(), Some(&folder));
+        std::fs::write(&ini, b"changed elsewhere").unwrap();
+        editor.save(false);
+        assert!(!editor.problem.is_empty());
+        assert_eq!(editor.pending_folder.as_ref(), Some(&folder));
+        std::fs::remove_file(&ini).unwrap();
+        editor.save(false);
+        assert!(editor.problem.is_empty() && editor.pending_folder.is_none());
+        assert!(ini.is_file());
+    }
+
     #[test]
     fn open_folder_with_or_without_an_ini_never_creates_or_overwrites_it() {
         let temp = tempfile::tempdir().unwrap();

@@ -2,6 +2,7 @@ use castle_telemetry_studio::vanilla::Edition;
 // One input map for file actions, transport, panels, overlays and field pins.
 use super::*;
 use super::defaults as reset;
+use crate::gui::dialogs::Operation;
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
 
@@ -55,7 +56,7 @@ pub(super) struct Layout {
     pub grid: [u8; 3],
     pub plot: [u8; 3],
     pub inactive: [u8; 3],
-    // An edited palette keeps its original preset for every Default button.
+    // A modified palette keeps its original preset for every Revert button.
     // Dark and Light already have the light flag. Named presets use stable
     // names so that adding to or reordering the list won't move a reset.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,22 +242,28 @@ pub(super) fn commands(fields: &[Field]) -> Vec<(String, String)> {
     rows
 }
 enum PendingProfile {
-    Import(Box<Settings>),
+    Import(Box<Settings>, PathBuf),
     Defaults,
 }
 
 impl PendingProfile {
-    fn apply(self, current: &mut Settings) {
+    // 008. Keep the source with the preview until the user approves it.
+    // The caller records its directory only after saving the applied settings.
+    fn apply(self, current: &mut Settings) -> Option<PathBuf> {
         match self {
-            Self::Import(mut profile) => {
+            Self::Import(mut profile, source) => {
                 // These filters belong to the open recording and aren't
                 // exported. Keep the live choices made up to confirmation.
                 profile.hidden_types = std::mem::take(&mut current.hidden_types);
                 profile.hidden_placements = std::mem::take(&mut current.hidden_placements);
                 profile.hidden_label_types = std::mem::take(&mut current.hidden_label_types);
                 *current = *profile;
+                Some(source)
             }
-            Self::Defaults => *current = Settings::default(),
+            Self::Defaults => {
+                *current = Settings::default();
+                None
+            }
         }
     }
 }
@@ -519,7 +526,7 @@ impl App {
                 return;
             }
             let stem = info.path.file_stem().unwrap_or_default().to_string_lossy();
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = Operation::Vanilla.dialog(info.path.parent())
                 .set_title(crate::gui::i18n::tr("Save a new artwork recording"))
                 .set_file_name(format!(
                     "{stem}-{}.{}",
@@ -552,6 +559,7 @@ impl App {
         let mut open = true;
         let background_loading = self.background_loading();
         let mut save = false;
+        let mut imported_from = None;
         egui::Window::new(crate::gui::i18n::tr("Studio settings")).collapsible(false).id(egui::Id::unique("studio_preferences"))
           .open(&mut open).default_width(700.).default_height(570.).resizable(true).vscroll(false)
           .show(ctx,|ui|{
@@ -595,14 +603,27 @@ impl App {
                     ui.weak(crate::gui::i18n::tr("Recordings, artwork, input history and DLL configuration stay separate."));
                     ui.separator();
                     ui.horizontal_wrapped(|ui|{
-                        if ui.button(crate::gui::i18n::tr("Export settings…")).clicked() && let Some(p)=rfd::FileDialog::new().set_file_name("castle-settings.json").add_filter(crate::gui::i18n::tr("Studio profile"),&["json"]).save_file(){
-                            self.prefs.notice=match self.settings.encode_profile().and_then(|v|write_json(&p,&v)){Ok(())=>"Profile exported.".into(),Err(e)=>format!("Export failed · {e}")};
+                        if ui.button(crate::gui::i18n::tr("Export settings…")).clicked()
+                            && let Some(p) = Operation::ExportSettings.dialog(None)
+                                .set_file_name("castle-settings.json")
+                                .add_filter(crate::gui::i18n::tr("Studio profile"), &["json"]).save_file()
+                        {
+                            self.prefs.notice = match self.settings.encode_profile().and_then(|v| write_json(&p, &v)) {
+                                Ok(()) => {
+                                    Operation::ExportSettings.file(&p);
+                                    "Profile exported.".into()
+                                }
+                                Err(e) => format!("Export failed · {e}"),
+                            };
                         }
-                        if ui.button(crate::gui::i18n::tr("Import settings…")).clicked() && let Some(p)=rfd::FileDialog::new().add_filter(crate::gui::i18n::tr("Studio profile"),&["json"]).pick_file(){
+                        if ui.button(crate::gui::i18n::tr("Import settings…")).clicked()
+                            && let Some(p) = Operation::ImportSettings.dialog(None)
+                                .add_filter(crate::gui::i18n::tr("Studio profile"), &["json"]).pick_file()
+                        {
                             self.prefs.pending = None;
                             match Settings::import(&p) {
                                 Ok(s) => {
-                                    self.prefs.pending = Some(PendingProfile::Import(Box::new(s)));
+                                    self.prefs.pending = Some(PendingProfile::Import(Box::new(s), p));
                                     self.prefs.notice.clear();
                                 }
                                 Err(e) => self.prefs.notice = format!("Import failed · {e}"),
@@ -615,7 +636,7 @@ impl App {
                     });
                     if let Some(pending) = &self.prefs.pending {
                         let (question, action) = match pending {
-                            PendingProfile::Import(profile) => (
+                            PendingProfile::Import(profile, _) => (
                                 format!("Replace your current settings with {} shortcuts and {} pinned fields?",
                                     profile.ui.bindings.len(), profile.attributes.len()),
                                 "Apply profile",
@@ -628,7 +649,7 @@ impl App {
                         ui.group(|ui| { ui.label(question); });
                         ui.horizontal(|ui| {
                             if ui.button(action).clicked() && let Some(pending) = self.prefs.pending.take() {
-                                pending.apply(&mut self.settings);
+                                imported_from = pending.apply(&mut self.settings);
                                 self.restore_layout();
                                 self.prefs.notice = "Profile applied.".into();
                                 save = true;
@@ -658,7 +679,12 @@ impl App {
             self.sync_layout();
             self.prefs.listen = None;
             match self.settings.local_save() {
-                Ok(()) => self.prefs.open = false,
+                Ok(()) => {
+                    if let Some(path) = imported_from {
+                        Operation::ImportSettings.file(&path);
+                    }
+                    self.prefs.open = false;
+                }
                 Err(e) => self.prefs.notice = format!("Save failed · {e}"),
             }
         }
@@ -1258,7 +1284,7 @@ mod tests {
         assert!(Settings::decode_profile(b"{}").is_err());
     }
     #[test]
-    fn sharing_a_profile_keeps_the_open_recordings_private_filters() {
+    fn issue_008_profile_source_survives_apply_and_filters_stay_private() {
         let mut current = Settings::default();
         current.hidden_placements.insert((2, 17));
         current.hidden_types.insert("impact".into(), BTreeSet::from(["impact1".into()]));
@@ -1269,9 +1295,11 @@ mod tests {
         let imported = Settings::decode_profile(&other.encode_profile().unwrap()).unwrap();
         let mut expected = current.clone();
         expected.ui.zoom = other.ui.zoom;
-        PendingProfile::Import(Box::new(imported)).apply(&mut current);
+        let source = PathBuf::from("settings/imported.json");
+        let pending = PendingProfile::Import(Box::new(imported), source.clone());
+        assert_eq!(pending.apply(&mut current), Some(source));
         assert!(current == expected);
-        PendingProfile::Defaults.apply(&mut current);
+        assert_eq!(PendingProfile::Defaults.apply(&mut current), None);
         assert!(current == Settings::default());
     }
 
@@ -1765,10 +1793,11 @@ impl Layout {
                     ui.color_edit_button_srgb(&mut palette[i]);
                     ui.label(crate::gui::i18n::tr(name));
                     let [r, g, b] = base[i];
-                    if reset::button(
+                    if revert_colour(
                         ui,
                         palette[i] != base[i],
-                        format!("Restore {name} to {theme} #{r:02X}{g:02X}{b:02X}"),
+                        format!("{} · {} #{r:02X}{g:02X}{b:02X}",
+                            crate::gui::i18n::tr(name), crate::gui::i18n::tr(theme)),
                     ) {
                         palette[i] = base[i];
                     }
@@ -1782,7 +1811,7 @@ impl Layout {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(self.swatches() != base, egui::Button::new(crate::gui::i18n::tr("Reset colours")))
-                .on_hover_text(format!("Restore all eight colours to {theme}."))
+                .on_hover_text(crate::gui::i18n::tr(theme))
                 .clicked()
             {
                 self.edit_colours(base);
@@ -1794,10 +1823,8 @@ impl Layout {
                 self.randomise_colours(random_swatches());
                 ui.ctx().request_repaint();
             }
-            reset::checkbox(
-                ui, &mut self.intelligent_randomise,
-                reset::settings().ui.intelligent_randomise, crate::gui::i18n::tr("Intelligent randomise"),
-            ).on_hover_text(crate::gui::i18n::tr("Try light and dark palettes with contrasting text, buttons and timeline labels. Untick to randomise every colour freely."));
+            ui.checkbox(&mut self.intelligent_randomise, crate::gui::i18n::tr("Intelligent randomise"))
+                .on_hover_text(crate::gui::i18n::tr("Try light and dark palettes with contrasting text, buttons and timeline labels. Untick to randomise every colour freely."));
         });
     }
 
@@ -1805,7 +1832,7 @@ impl Layout {
         let (name, base) = self.preset_colours();
         let edited = self.swatches() != base;
         let visible = crate::gui::i18n::tr(name);
-        let title = if edited { format!("{visible} ({})", crate::gui::i18n::tr("edited")) } else { visible.to_owned() };
+        let title = if edited { format!("{visible} ({})", crate::gui::i18n::tr("modified")) } else { visible.to_owned() };
         let combo = egui::ComboBox::from_label(crate::gui::i18n::tr("Presets"))
             .selected_text(title)
             .width(230.)
@@ -1854,12 +1881,21 @@ impl Layout {
                     ui.ctx().request_repaint();
                 }
             });
-        if reset::button(ui, edited, format!("Restore all eight colours to {name}.")) {
+        if revert_colour(ui, edited, format!("{} · {visible}", crate::gui::i18n::tr("Reset colours"))) {
             self.edit_colours(base);
         }
         combo.response
     }
 }
+
+// 003. The target is the selected palette, not the global application default.
+fn revert_colour(ui: &mut egui::Ui, changed: bool, hint: String) -> bool {
+    ui.add_enabled(changed, egui::Button::new(crate::gui::i18n::tr("Revert")).small())
+        .on_hover_text(hint.clone())
+        .on_disabled_hover_text(hint)
+        .clicked()
+}
+
 #[test]
 fn sampled_presets_keep_both_text_and_accent_legible() {
     for (name, accent) in [("Afterglow", [255, 128, 121]), ("Hominid", [100, 254, 104])] {
@@ -1937,7 +1973,7 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
 }
 
 #[test]
-fn inline_panel_default_preserves_other_swatches_and_profile() {
+fn issue_003_inline_revert_preserves_other_swatches_and_profile() {
     for (name, width) in [("Dark", 640.), ("Light", 340.), ("Plum", 640.), ("Peach", 340.), ("Afterglow", 340.), ("Hominid", 640.)] {
         let mut settings = Settings::default();
         let u = &mut settings.ui;
@@ -1947,13 +1983,15 @@ fn inline_panel_default_preserves_other_swatches_and_profile() {
             u.base(name == "Light");
             u.use_custom();
         }
-        let original_panel = u.panel;
-        u.panel = [42, 36, 37];
-        u.canvas = [41, 54, 87];
+        let original = u.swatches();
+        let mut modified = original;
+        for swatch in &mut modified {
+            swatch[0] ^= 1;
+        }
+        u.edit_colours(modified);
         let mut expected = u.clone();
-        expected.panel = original_panel;
         let ctx = egui::Context::default();
-        let mut frame = |events| {
+        let frame = |u: &mut Layout, events| {
             let mut out = ctx.run_ui(egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 540.))),
                 events,
@@ -1962,25 +2000,66 @@ fn inline_panel_default_preserves_other_swatches_and_profile() {
             out.textures_delta.clear();
             out
         };
-        for _ in 0..3 {
-            let _ = frame(Vec::new());
+        for _ in 0..3 { let _ = frame(u, Vec::new()); }
+        for (i, swatch) in original.into_iter().enumerate() {
+            let out = frame(u, Vec::new());
+            let buttons = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Revert" => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(buttons.len(), 8);
+            let labels = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert!(!labels.contains(&"Default"));
+            for label in ["Reset colours", "Randomise colours", "Intelligent randomise"] {
+                assert!(labels.contains(&label));
+            }
+            let pos = buttons[i];
+            let button = |pressed| egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(u, vec![egui::Event::PointerMoved(pos), button(true)]);
+            let _ = frame(u, vec![button(false)]);
+            modified[i] = swatch;
+            expected.edit_colours(modified);
+            assert_eq!(*u, expected);
         }
-        let out = frame(Vec::new());
-        let buttons = out.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == "Default" => Some(t.visual_bounding_rect().center()),
-            _ => None,
-        }).collect::<Vec<_>>();
-        assert_eq!(buttons.len(), 9);
-        let pos = buttons[0];
-        let button = |pressed| egui::Event::PointerButton {
-            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
-        };
-        let _ = frame(vec![egui::Event::PointerMoved(pos), button(true)]);
-        let _ = frame(vec![button(false)]);
-        assert_eq!(*u, expected);
         let reopened = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
         assert_eq!(reopened.ui, expected);
     }
+}
+
+#[test]
+fn issue_003_preset_revert_removes_modified_marker_and_keeps_toggle() {
+    let mut u = Layout::default();
+    u.scheme(SCHEMES.iter().find(|s| s.0 == "Oak").unwrap());
+    u.intelligent_randomise = false;
+    let original = u.clone();
+    u.randomise_colours([[80, 42, 11]; 8]);
+    let ctx = egui::Context::default();
+    let mut frame = |events| {
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            ui.horizontal(|ui| u.schemes(ui));
+        });
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let _ = frame(vec![]);
+    let before = frame(vec![]);
+    assert!(before.iter().any(|(text, _)| text == "Oak (modified)"));
+    let pos = before.iter().find(|(text, _)| text == "Revert").unwrap().1;
+    for pressed in [true, false] {
+        let _ = frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    assert!(frame(vec![]).iter().any(|(text, _)| text == "Oak"));
+    assert_eq!(u, original);
 }
 
 #[test]
