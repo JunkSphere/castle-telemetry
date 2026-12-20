@@ -476,6 +476,10 @@ pub(crate) fn run(
         .as_deref()
         .context("Open a recording with artwork")?;
     fs::create_dir(dir)?;
+    if std::env::var("CT_PERF_AUDIT").as_deref() == Ok("1") {
+        drop(f);
+        return perf(file, dir, info, &indices);
+    }
     fs::write(
         dir.join("session.json"),
         serde_json::to_vec_pretty(&info.summary())?,
@@ -542,4 +546,132 @@ fn selected_death_flashes() {
         .map(|l| l.split('\t').nth(7).unwrap())
         .collect();
     assert_eq!(flash, ["4457", "4461", "4464"]);
+}
+
+
+// Testing builds only. CT_PERF_AUDIT=1 audit-render FILE --output DIR --ticks ...
+// A controlled CPU comparison, not a frame-drop counter. Force every sample
+// through the real Positions UI in sequence, without a clock, audio or GPU.
+fn perf(file: &Path, dir: &Path, info: Arc<Info>, indices: &[usize]) -> Result<()> {
+    use crate::gui::pages::Cache;
+    use std::time::Instant;
+
+    // Separate contexts, sessions, texture handles and warm caches. The game
+    // HUD stays enabled in both. Only the right-hand art library changes.
+    let lane = |hud: bool| -> Result<_> {
+        let ctx = egui::Context::default();
+        let mut app = App::with_settings(ctx.clone(), None, false, Settings::default());
+        app.info = Some(info.clone());
+        app.world.open = hud;
+        app.world.hud_tab = true;
+        app.world.sound_tab = false;
+        let reader = Session {
+            container: container::Container::open(file)?,
+            info: info.clone(),
+        };
+        Ok((ctx, app, reader, Cache::default()))
+    };
+    let mut lanes = [lane(false)?, lane(true)?];
+    let probe = egui::Context::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1360., 860.))),
+        ..Default::default()
+    };
+    // Compare painted player controls, including changing wheel values,
+    // against controls built from the completed viewport for this very tick.
+    fn controls(output: &egui::FullOutput) -> Vec<&str> {
+        output.shapes.iter().filter_map(|s| {
+            let egui::Shape::Text(t) = &s.shape else { return None };
+            let text = t.galley.text();
+            (text.starts_with('P') && (text.contains(" · Item wheel #")
+                || text.ends_with(" · Name tag"))).then_some(text)
+        }).collect()
+    }
+    let mut out = BufWriter::new(File::create_new(dir.join("perf.tsv"))?);
+    writeln!(out, "index\tcontext\ttick\tscene\tgap\tsource_us\thud\tdecode_us\tpages_us\tui_us\tmesh_us\ttotal_us\tpasses\tpanel\twheels\ttags\texpected_wheels\texpected_tags\trow_mismatch\tpause\tpause_list\tpause_fallback")?;
+    for (n, &idx) in indices.iter().enumerate() {
+        let t = &info.ticks[idx];
+        // Compare to the adjacent recorded sample, never the preceding
+        // requested tick, which can be a deliberate seek or repeated sample.
+        let previous = idx.checked_sub(1).map(|i| &info.ticks[i]).filter(|p| {
+            p.context == t.context && p.scene_id() == t.scene_id() && p.scene() == t.scene()
+        });
+        let gap = previous.and_then(|p| t.tick.checked_sub(p.tick)?.checked_sub(1))
+            .map(|v| v.to_string()).unwrap_or_default();
+        let us = previous.filter(|_| info.frequency > 0)
+            .and_then(|p| t.qpc.checked_sub(p.qpc))
+            .map(|v| (u128::from(v) * 1_000_000 / u128::from(info.frequency)).to_string())
+            .unwrap_or_default();
+        // Alternate order so neither lane always benefits from a hot file.
+        for hud in [n % 2, 1 - n % 2] {
+            let (ctx, app, reader, cache) = &mut lanes[hud];
+            if app.context != t.context || app.indices.is_empty() {
+                app.select_context(t.context);
+            }
+            app.cursor = app.indices.binary_search(&idx).ok().context("Missing context index")?;
+            app.requested = Some(idx);
+            let start = Instant::now();
+            let d = reader.detail(idx)?;
+            let decoded = Instant::now();
+            app.textures = cache.for_tick(ctx, reader, idx, &d)?;
+            app.detail = Some(d);
+            let loaded = Instant::now();
+            let mut passes = 0;
+            let mut output = ctx.run_ui(input(), |ui| {
+                passes += 1;
+                app.render(ui);
+            });
+            let painted = Instant::now();
+            // Inspect text before consuming the shapes. Do not include any
+            // audit or comparison work in the frame time.
+            let rows = controls(&output);
+            let wheels = rows.iter().filter(|s| s.contains("Item wheel")).count();
+            let tags = rows.len() - wheels;
+            let mut panel = false;
+            let mut pause_list = false;
+            let mut fallback = false;
+            for s in &output.shapes {
+                if let egui::Shape::Text(text) = &s.shape {
+                    let label = text.galley.text();
+                    panel |= label == "HUD";
+                    pause_list |= label.starts_with("Pause menu   ·");
+                    fallback |= label.starts_with("Pause menu · ")
+                        && label.contains("No matching screen artwork");
+                }
+            }
+            let mut expected_wheels = String::new();
+            let mut expected_tags = String::new();
+            let mut mismatch = String::new();
+            if hud == 1 && !app.world.pause_selected {
+                let expected = probe.run_ui(input(), |ui| {
+                    let at = (t.context, t.tick);
+                    app.world.wheels.controls(ui, at, &Default::default());
+                    app.world.name_tags.controls(ui, at, &Default::default());
+                });
+                let reference = controls(&expected);
+                let count = reference.iter().filter(|s| s.contains("Item wheel")).count();
+                expected_wheels = count.to_string();
+                expected_tags = (reference.len() - count).to_string();
+                mismatch = u8::from(rows != reference).to_string();
+            }
+            output.textures_delta.clear();
+            let mesh_start = Instant::now();
+            let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
+            let mesh = mesh_start.elapsed();
+            std::hint::black_box(&meshes);
+            writeln!(out, "{idx}\t{}\t{}\t{}\t{gap}\t{us}\t{hud}\t{}\t{}\t{}\t{}\t{}\t{passes}\t{}\t{wheels}\t{tags}\t{expected_wheels}\t{expected_tags}\t{mismatch}\t{}\t{}\t{}",
+                t.context, t.tick, clean(t.scene()), (decoded-start).as_micros(),
+                (loaded-decoded).as_micros(), (painted-loaded).as_micros(),
+                mesh.as_micros(), ((painted-start)+mesh).as_micros(),
+                u8::from(panel), u8::from(t.scene() == "pause"),
+                u8::from(pause_list), u8::from(fallback))?;
+        }
+        if n % 250 == 0 {
+            out.flush()?;
+            eprintln!("{} / {} paired samples", n + 1, indices.len());
+        }
+    }
+    out.flush()?;
+    fs::write(dir.join("complete.txt"), format!("{} paired samples\n", indices.len()))?;
+    Ok(())
 }
