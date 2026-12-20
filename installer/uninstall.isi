@@ -1,5 +1,5 @@
 ﻿{ 001. Both the Windows Apps entry and Setup's maintenance page invoke
-  this same uninstaller. A silent uninstall keeps recordings by default. }
+  this same uninstaller. Silent uninstalls always keep recordings. }
 function InstalledFolder(Key: String): String;
 begin
   if not RegQueryStringValue(HKCU, '{#InstallKey}', Key, Result) then
@@ -201,14 +201,17 @@ begin
     Info.ShowAccelChar := False;
     Info.SetBounds(ScaleX(16), ScaleY(14), Dialog.ClientWidth - ScaleX(32), ScaleY(122));
     Info.Caption := CustomMessage('KeepRecordings') + #13#10#13#10 + Directory;
+    Info.AdjustHeight;
     DeleteBox := TNewCheckBox.Create(Dialog);
     DeleteBox.Parent := Dialog;
-    DeleteBox.SetBounds(Info.Left, ScaleY(140), Info.Width, ScaleY(26));
+    DeleteBox.SetBounds(Info.Left, Info.Top + Info.Height + ScaleY(16), Info.Width, ScaleY(26));
     DeleteBox.Caption := CustomMessage('DeleteRecordings');
     DeleteBox.Checked := False;
     CancelButton := TNewButton.Create(Dialog);
     CancelButton.Parent := Dialog;
-    CancelButton.SetBounds(Dialog.ClientWidth - ScaleX(132), ScaleY(184), ScaleX(116), ScaleY(28));
+    CancelButton.SetBounds(Dialog.ClientWidth - ScaleX(132), DeleteBox.Top + DeleteBox.Height + ScaleY(16),
+      ScaleX(116), ScaleY(28));
+    Dialog.ClientHeight := CancelButton.Top + CancelButton.Height + ScaleY(16);
     CancelButton.Caption := SetupMessage(msgButtonCancel);
     CancelButton.Cancel := True;
     CancelButton.ModalResult := mrCancel;
@@ -274,12 +277,25 @@ begin
   if SafeUninstallPath(App + '\resource_packs') then RemoveDir(App + '\resource_packs');
 end;
 
+procedure FinishRecordingCleanup(Directory: String);
+var Parent: String;
+begin
+  if not SafeUninstallPath(Directory) or
+     (CompareText(ExtractFileName(Directory), 'telemetry-logs') <> 0) then Exit;
+  { Older workers removed the files but left an empty folder behind. }
+  RemoveDir(Directory);
+  Parent := ExtractFileDir(Directory);
+  if (CompareText(Parent, ExpandConstant('{userdocs}\Castle Telemetry')) = 0) and
+     SafeUninstallPath(Parent) then RemoveDir(Parent);
+end;
+
 procedure RetireOwnedLoader;
 var Dir: String; Entry: TFindRec;
 begin
   if (OwnedLoader = '') or not SafeUninstallPath(OwnedLoader) or not FileExists(OwnedLoader) then Exit;
   Dir := ExtractFileDir(OwnedLoader) + '\plugins';
   if not SafeUninstallPath(Dir) then Exit;
+  Log('plugin probe '+Dir);
   if DirExists(Dir) then begin
     if not FindFirst(Dir + '\*', Entry) then Exit;
     try
@@ -290,9 +306,10 @@ begin
       FindClose(Entry);
     end;
   end;
+  Log('hash probe '+ GetSHA256OfFile(OwnedLoader));
   if CompareText(GetSHA256OfFile(OwnedLoader),
       'd3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab') = 0 then
-    DeleteFile(OwnedLoader);
+    if DeleteFile(OwnedLoader) then Log('deleted probe') else Log('probe delete failed');
 end;
 
 { Maintenance normally delegates to the installed uninstaller. The first
@@ -348,10 +365,10 @@ begin
     if DeleteLogs then Command := Command + ' --delete-recordings "' + Logs + '"';
     if not Exec(ExpandConstant('{tmp}\{#Studio}'), Command, ExpandConstant('{tmp}'),
         SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      MsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK);
+      MsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK)
+    else if DeleteLogs then FinishRecordingCleanup(Logs);
   end;
-  if DeleteLogs and SafeUninstallPath(Logs) and
-     (CompareText(ExtractFileName(Logs), 'telemetry-logs') = 0) then RemoveDir(Logs);
+  if DeleteLogs and (OldVersion = '0.9.1') then FinishRecordingCleanup(Logs);
   if Legacy then FinishAppCleanup(OldDir);
   if SafeUninstallPath(OldDir) and DirExists(OldDir) then begin
     if CompareText(OldDir, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) = 0 then
@@ -363,9 +380,10 @@ begin
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
-var Directory, CachePath, ProgramPath, Args: String; Code: Integer;
+var Directory, CachePath, ProgramPath, Args: String; Code: Integer; DeleteLogs: Boolean;
 begin
   if Step = usPostUninstall then begin
+    Log('retire probe ' + OwnedLoader);
     RetireOwnedLoader;
     if RemovedApp <> '' then FinishAppCleanup(RemovedApp);
     Exit;
@@ -379,12 +397,14 @@ begin
   OwnedLoader := InstalledFolder('OwnedLoader');
   if (InstalledFolder('Game') = '') or
      (CompareText(OwnedLoader, InstalledFolder('Game') + '\dinput8.dll') <> 0) then OwnedLoader := '';
+  Log('start probe ' + OwnedLoader);
   Directory := InstalledFolder('Recordings');
   CachePath := InstalledFolder('OwnedCache');
   ProgramPath := ExpandConstant('{app}\{#Studio}');
   Args := 'configure-install --uninstall';
   if SafeUninstallPath(CachePath) then Args := Args + ' --cache "' + CachePath + '"';
-  if ConfirmRecordingRemoval(Directory) then
+  DeleteLogs := ConfirmRecordingRemoval(Directory);
+  if DeleteLogs then
     Args := Args + ' --delete-recordings "' + Directory + '"';
   { Check again after the dialog, before executing Studio or allowing Inno
     to process its file list. Never uninstall through a replaced junction. }
@@ -398,6 +418,7 @@ begin
       SuppressibleMsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK, IDOK);
       Abort;
     end;
+    if DeleteLogs then FinishRecordingCleanup(Directory);
   end else
     SuppressibleMsgBox(CustomMessage('CleanupFailed'), mbInformation, MB_OK, IDOK);
   RemoveStudioAssociations(ProgramPath);
