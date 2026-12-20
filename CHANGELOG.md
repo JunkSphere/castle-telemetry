@@ -10,6 +10,7 @@
 - 007, 009 — BSP lines can be styled by type. World hazards includes fire, geysers and recorded hazard zones.
 - 010, 023–025 — Preserve the recorded pause frame when resuming, compare source and playback timing at 1×, keep long translated labels inside the panels and update the HUD list during playback.
 - 011, 013–022 — Resolve enemy animation dictionaries separately from shared thumbnails. Check the level and actor data when choosing BossR artwork and match nested animal orb pickups. Demos remain a work in progress.
+- Keep the final scene visible while its recorded display tree is still present. Support older scenery shapes with an empty style reset at the end.
 
 ## 0.9.0
 
