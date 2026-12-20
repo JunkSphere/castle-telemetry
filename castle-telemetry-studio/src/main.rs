@@ -103,7 +103,7 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Save a playback Demo without modifying the original recording.
+    /// Save a playback Demo for Studio 0.9.2 or newer without modifying the original recording.
     SaveDemo {
         file: PathBuf,
         #[arg(short, long)]
@@ -119,7 +119,8 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         fields: Vec<String>,
     },
-    /// Save a lossless copy of a log or Demo for Studio 0.9.0 or newer.
+    /// Save a lossless copy of a Log or Demo, including RNG data and embedded artwork.
+    /// Opening the copy requires Studio 0.9.2 or newer.
     Compress {
         /// Recording or any part of a complete set.
         file: PathBuf,

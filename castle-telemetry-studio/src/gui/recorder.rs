@@ -54,7 +54,7 @@ impl Preset {
     fn description(self) -> &'static str {
         match self {
             Self::Log => tr("Record RNG, direct actor attributes and changes within each tick for analysis."),
-            Self::Demo => tr("Smaller recordings for playback. Keep combat and selected fields. Skip RNG and changes within each tick."),
+            Self::Demo => tr("Smaller recordings for playback. Keep combat and selected fields. Skip RNG and changes within each tick. New Demos require Studio 0.9.2 or newer."),
         }
     }
 }

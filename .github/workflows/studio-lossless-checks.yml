@@ -49,6 +49,14 @@ jobs:
           cli="$PWD/target/debug/castle-telemetry-studio"
           python3 ../build-dependencies/make_examples.py "$cli"
           cargo test --locked --lib --bins
+          if ! pkg-config --exists libzstd; then
+            sudo apt-get update -q
+            sudo apt-get install -y libzstd-dev
+          fi
+          python3 ../build-dependencies/measure_intra_tick.py --emit-demo --multi-page > "$RUNNER_TEMP/ctdemo.raw"
+          g++ -std=c++17 -O2 -DCT_SYSTEM_ZSTD ../castle-telemetry/tests/demo_codec.cpp ../castle-telemetry/src/log_sink.cpp -o "$RUNNER_TEMP/demo_codec" -lzstd
+          "$RUNNER_TEMP/demo_codec" "$RUNNER_TEMP/ctdemo"
+          CT_DEMO_FIXTURE="$RUNNER_TEMP/ctdemo" cargo test --locked --lib demo_writer_round_trip -- --ignored --nocapture
           for log in examples/synthetic-*.cctlog; do
             out="$RUNNER_TEMP/$(basename "$log")"
             "$cli" compress "$log" --output "$out"

@@ -263,7 +263,7 @@ impl App {
                 .clicked();
             demo = ui.add_enabled(!self.busy && info.closed,
                 egui::Button::new(crate::gui::i18n::tr("Save as Demo…")))
-                .on_hover_text(crate::gui::i18n::tr("Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged."))
+                .on_hover_text(crate::gui::i18n::tr("Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged. New Demos require Studio 0.9.2 or newer."))
                 .clicked();
             close = ui.button(crate::gui::i18n::tr("Close")).clicked();
         });

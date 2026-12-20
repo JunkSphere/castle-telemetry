@@ -125,11 +125,13 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 
 Click **Log** or **Demo** beside the viewer tabs to open **Session**. If an actor scan timed out, Studio shows the first affected context and tick. New installations allow 4 ms per scan (`snapshot_budget_us=4000`).
 
-**Export → Save compressed copy…** saves a complete Log or Demo under a new filename. This keeps all recorded data, including exact timings, RNG, combat events and any embedded artwork. You can open any part of a complete split set and save it as one compressed recording. An already compressed recording may stay the same size.
+**Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-Open compressed copies with **Studio 0.9.0 or newer**. Keep the original if you need its file hash or support for an older viewer. Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
+**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2 or 0.9.3. The same requirement applies to Demos recorded or exported by either version. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
 
-Demo exports use the new compression automatically. To keep capture overhead low, live recordings still use the existing format while you play.
+The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
+
+Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
 
 To convert any supported log, choose **Export → Save as Demo…**. For a clip, choose **Export selection**, set both ends and select **Save as Demo…**. Studio keeps the original log. **Conversion is one-way.** You cannot turn a Demo back into a Log.
 

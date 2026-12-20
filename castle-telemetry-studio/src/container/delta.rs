@@ -9,7 +9,7 @@ use std::io::Write;
 
 const KEYS: [&[u8]; 3] = [b",\"qpc\":", b",\"seq\":", b",\"tick\":"];
 
-fn put(dst: &mut Vec<u8>, mut n: u64) {
+pub(super) fn put(dst: &mut Vec<u8>, mut n: u64) {
     while n >= 128 {
         dst.push(n as u8 | 128);
         n >>= 7;
@@ -17,7 +17,7 @@ fn put(dst: &mut Vec<u8>, mut n: u64) {
     dst.push(n as u8);
 }
 
-fn get(src: &mut &[u8]) -> Result<u64> {
+pub(super) fn get(src: &mut &[u8]) -> Result<u64> {
     let mut value = 0;
     for shift in (0..=63).step_by(7) {
         let (&byte, rest) = src.split_first().context("Truncated metadata integer")?;
