@@ -61,7 +61,8 @@ bool LogSink::open(FILE* file,bool demo) {
         try {
             counters_.prepare();
             counters_ready_=true;
-        } catch(const std::bad_alloc&) {} // Keep the original Demo predictor.
+            artwork_.prepare(FrameLimit);
+        } catch(const std::bad_alloc&) {} // Keep whichever predictors are ready.
     }
     const unsigned char header[16]={'C','C','T','L','O','G','0','1',1,0,0,0,16,0,0,0};
     if(fwrite(header,1,sizeof(header),file_)!=sizeof(header))failed_=true;
@@ -87,7 +88,11 @@ bool LogSink::frame(unsigned stream) {
             }
         };
         if(demo::predict(raw,predicted_))consider(2);
-        if(counters_ready_&&counters_.encode(raw,predicted_))consider(3);
+        size_t body_offset=0;
+        if(counters_ready_&&counters_.encode(raw,predicted_,&body_offset)){
+            consider(3);
+            if(artwork_.encode(predicted_,body_offset))consider(4);
+        }
     }
     const void* data=codec?compressed_.data():raw.data();
     unsigned char h[32]{};put32(h,stream);put32(h+4,codec);put32(h+8,uint32_t(raw.size()));put32(h+12,uint32_t(n));

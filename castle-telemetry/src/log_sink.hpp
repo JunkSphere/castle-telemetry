@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <vector>
 #include "counter_codec.hpp"
+#include "art_codec.hpp"
 
 namespace ct {
 // CCTLOG01: independently compressed, bounded frames containing two lossless
@@ -13,6 +14,7 @@ class LogSink {
     void* compressor_=nullptr;
     std::vector<unsigned char> pending_[2],compressed_,predicted_,candidate_;
     CounterCodec counters_;
+    ArtCodec artwork_;
     uint64_t sequence_=0,written_=0;
     bool failed_=false,demo_=false,counters_ready_=false;
     bool frame(unsigned stream);

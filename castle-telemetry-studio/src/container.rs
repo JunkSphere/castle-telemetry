@@ -2,6 +2,7 @@
 pub mod compression;
 mod delta;
 mod predict;
+mod scene;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::VecDeque,
@@ -13,7 +14,7 @@ use std::{
 };
 pub const CHUNK: usize = 256 * 1024;
 pub const MAX_FRAME: usize = 1024 * 1024;
-// Codec 3 groups several pages. Never raise the limits for a single record,
+// Codecs 3 and 4 can group several pages. Never raise the limits for a single record,
 // an ordinary frame, an on-disk payload or a caller's logical range read.
 pub(crate) const COMPRESSED_BLOCK: usize = 8 * MAX_FRAME;
 pub trait ReadSeek: Read + Seek + Send {}
@@ -184,9 +185,9 @@ impl Container {
                 }
                 ensure!(
                     (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
-                        && (codec <= 1 || (matches!(codec, 2 | 3) && stream == 1))
+                        && (codec <= 1 || (matches!(codec, 2..=4) && stream == 1))
                         && raw > 0
-                        && raw <= (if codec == 3 { COMPRESSED_BLOCK } else { MAX_FRAME })
+                        && raw <= (if matches!(codec, 3 | 4) { COMPRESSED_BLOCK } else { MAX_FRAME })
                         && stored > 0
                         && stored <= MAX_FRAME + 65536,
                     "Invalid or oversized frame at byte {offset}"
@@ -686,7 +687,10 @@ impl Packet {
             packed
         } else {
             let bytes = zstd::bulk::decompress(&packed, f.raw).context("Invalid Zstandard frame")?;
-            if f.codec == 3 {
+            if f.codec == 4 {
+                scene::decode(&bytes, f.raw)
+                    .with_context(|| format!("Invalid Demo drawings at byte {}", f.offset))?
+            } else if f.codec == 3 {
                 delta::decode(&bytes, f.raw)
                     .with_context(|| format!("Invalid compressed recording at byte {}", f.offset))?
             } else if f.codec == 2 {
@@ -885,6 +889,7 @@ mod demo_tests {
         assert!(classic.clean && demo.clean);
         assert!(classic.frames.iter().all(|f| f.codec <= 1));
         assert!(demo.frames.iter().any(|f| f.codec == 2));
+        assert!(demo.frames.iter().any(|f| f.codec == 4));
         assert_eq!(classic.frames.len(), demo.frames.len());
         for (a, b) in classic.frames.iter().zip(&demo.frames) {
             assert_eq!((a.raw, a.crc), (b.raw, b.crc));
@@ -899,10 +904,11 @@ mod demo_tests {
             let raw = &gameplay[start..start + f.raw];
             let expected = match f.codec {
                 2 => predict::encode(raw).unwrap(),
-                3 => delta::encode(raw).unwrap(),
+                3 | 4 => delta::encode(raw).unwrap(),
                 _ => continue,
             };
             let recorder = zstd::bulk::decompress(&packet.packed, f.raw)?;
+            let recorder = if f.codec == 4 { scene::expand(&recorder, f.raw)? } else { recorder };
             assert!(expected == recorder, "Demo encoding mismatch in frame {id}");
         }
         let mut art = Writer::with_assets(Vec::new())?;
