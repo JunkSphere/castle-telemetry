@@ -39,64 +39,85 @@ mod tests {
         let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
         crate::mod_pack::use_helper_installation(packs.parent().context("Invalid pack folder")?.into())?;
         let mut pages = crate::playback_pages::Pages::installed();
-        let (_, _, index) = pages.indexes().into_iter()
-            .find(|(_, vanilla, _)| *vanilla).context("Missing Vanilla playback index")?;
-        let mut kinds = BTreeSet::new();
-        for (name, digest) in &index.movies {
-            if !name.starts_with("level") && name != "main" {
-                continue;
+        let mut indexes = pages.indexes();
+        indexes.sort_by_key(|(_, vanilla, _)| !*vanilla);
+        anyhow::ensure!(indexes.iter().any(|(_, vanilla, _)| *vanilla),
+            "Missing Vanilla playback index");
+        // Report only public pack fingerprints. Compare locally with a
+        // recording, including scene hashes if several builds share MAIN.
+        let mut inspected = BTreeSet::new();
+        for (edition, vanilla, index) in indexes {
+            for name in ["main", "level63", "level77", "level85", "level88", "ewarmach", "ebarboss"] {
+                if let Some(digest) = index.movies.get(name) {
+                    eprintln!("009 pack {edition} {name} {digest}");
+                }
             }
-            let (_, bytes) = pages.find(digest, 32 * 1024 * 1024)?;
-            let body = pak::decode(&bytes)?;
-            let mut names = BTreeSet::new();
-            if name != "main" {
-                let inventory = (|| -> anyhow::Result<()> {
-                    let movie = movie::Movie::parse(&body)?;
-                    let view = movie.view()?;
-                    let scene = movie.geometry(view, name)?;
-                    kinds.extend(scene.lines.iter().map(|line| line.kind));
-                    let world = movie.world(view)?;
-                    for p in world.items.iter().chain(world.clips.values().flatten().flatten()) {
-                        if !p.name.is_empty() && !p.name.starts_with("bsp") {
-                            names.insert(p.name.clone());
+            let mut kinds = BTreeSet::new();
+            for (name, digest) in &index.movies {
+                if !name.starts_with("level") && name != "main" {
+                    continue;
+                }
+                if !inspected.insert(digest.clone()) {
+                    continue;
+                }
+                let (_, bytes) = pages.find(digest, 32 * 1024 * 1024)?;
+                let body = match pak::decode(&bytes) {
+                    Ok(body) => body,
+                    Err(error) => {
+                        eprintln!("007/009 {edition} {name} skipped: {error}");
+                        continue;
+                    }
+                };
+                let mut names = BTreeSet::new();
+                if name != "main" {
+                    let inventory = (|| -> anyhow::Result<()> {
+                        let movie = movie::Movie::parse(&body)?;
+                        let view = movie.view()?;
+                        let scene = movie.geometry(view, name)?;
+                        kinds.extend(scene.lines.iter().map(|line| line.kind));
+                        let world = movie.world(view)?;
+                        for p in world.items.iter().chain(world.clips.values().flatten().flatten()) {
+                            if !p.name.is_empty() && !p.name.starts_with("bsp") {
+                                names.insert(p.name.clone());
+                            }
                         }
+                        for (id, frames) in &world.clips {
+                            let markers: BTreeSet<_> = frames.iter().flatten().filter(|p| {
+                                let s = p.name.to_ascii_lowercase();
+                                s.contains("zone") || s.contains("hit") || s.contains("damage")
+                            }).map(|p| p.name.as_str()).collect();
+                            if markers.is_empty() { continue; }
+                            let parents: BTreeSet<_> = world.items.iter()
+                                .chain(world.clips.values().flatten().flatten())
+                                .filter(|p| p.id == *id).map(|p| p.name.as_str()).collect();
+                            eprintln!("009 {edition} {name} clip {id} parents {parents:?} markers {markers:?}");
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = inventory {
+                        eprintln!("007/009 {edition} {name} skipped: {error}");
                     }
-                    for (id, frames) in &world.clips {
-                        let markers: BTreeSet<_> = frames.iter().flatten().filter(|p| {
-                            let s = p.name.to_ascii_lowercase();
-                            s.contains("zone") || s.contains("hit") || s.contains("damage")
-                        }).map(|p| p.name.as_str()).collect();
-                        if markers.is_empty() { continue; }
-                        let parents: BTreeSet<_> = world.items.iter()
-                            .chain(world.clips.values().flatten().flatten())
-                            .filter(|p| p.id == *id).map(|p| p.name.as_str()).collect();
-                        eprintln!("009 {name} clip {id} parents {parents:?} markers {markers:?}");
+                }
+                // Only report possible identifiers. These do not establish a
+                // call site, a collision gate, or an authored damage range.
+                let mut identifiers = BTreeSet::new();
+                for s in body.split(|b| !b.is_ascii_alphanumeric() && *b != b'_') {
+                    if !(3..=64).contains(&s.len()) { continue; }
+                    let s = std::str::from_utf8(s)?;
+                    let lower = s.to_ascii_lowercase();
+                    if ["industrial","saw","electric","zap","shock","tesla","piston","spike",
+                        "trap","crush","laser","hitbox","hit_test","hittest","damagezone",
+                        "hazard","steam","blade"].iter().any(|part| lower.contains(*part)) {
+                        identifiers.insert(s);
                     }
-                    Ok(())
-                })();
-                if let Err(error) = inventory {
-                    eprintln!("007/009 {name} skipped: {error}");
+                }
+                if !identifiers.is_empty() || name == "level77" {
+                    eprintln!("009 {edition} {name} candidates {identifiers:?} placements {names:?}");
                 }
             }
-            // Only report possible identifiers. These do not establish a
-            // call site, a collision gate, or an authored damage range.
-            let mut identifiers = BTreeSet::new();
-            for s in body.split(|b| !b.is_ascii_alphanumeric() && *b != b'_') {
-                if !(3..=64).contains(&s.len()) { continue; }
-                let s = std::str::from_utf8(s)?;
-                let lower = s.to_ascii_lowercase();
-                if ["industrial","saw","electric","zap","shock","tesla","piston","spike",
-                    "trap","crush","laser","hitbox","hit_test","hittest","damagezone",
-                    "hazard","steam","blade"].iter().any(|part| lower.contains(*part)) {
-                    identifiers.insert(s);
-                }
-            }
-            if !identifiers.is_empty() {
-                eprintln!("009 {name} candidates {identifiers:?} placements {names:?}");
-            }
+            eprintln!("007 {edition} observed BSP n_type values in inspected levels {kinds:?}");
+            if vanilla { assert!(!kinds.is_empty()); }
         }
-        eprintln!("007 observed BSP n_type values {kinds:?}");
-        assert!(!kinds.is_empty());
         Ok(())
     }
 

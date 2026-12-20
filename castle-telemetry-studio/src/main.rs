@@ -45,6 +45,12 @@ enum Command {
         output: PathBuf,
         #[arg(long, default_value_t = 2)]
         jobs: usize,
+        /// Audit only these tick numbers, in the given order (including repeated seeks).
+        #[arg(long, value_delimiter = ',')]
+        ticks: Vec<u64>,
+        /// Restrict the audit to a single simulation context.
+        #[arg(long)]
+        context: Option<u32>,
     },
     /// Embed level symbols, placement definitions and character artwork from matching local PAKs.
     AutoArt {
@@ -195,7 +201,8 @@ fn run() -> Result<()> {
         #[cfg(all(windows, feature = "gui"))]
         Some(Command::ConfigureInstall(options)) => options.run()?,
         #[cfg(feature = "gui")]
-        Some(Command::AuditRender { file, output, jobs }) => gui::audit(&file, &output, jobs)?,
+        Some(Command::AuditRender { file, output, jobs, ticks, context }) =>
+            gui::audit(&file, &output, jobs, context, &ticks)?,
         Some(Command::PackMod { data, name, output }) => {
             let folder = if let Some(dir) = output {
                 dir

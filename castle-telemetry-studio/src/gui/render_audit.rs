@@ -363,7 +363,7 @@ fn scan(
     dir: &Path,
     info: Arc<Info>,
     part: usize,
-    range: std::ops::Range<usize>,
+    indices: &[usize],
 ) -> Result<()> {
     let mut f = Session {
         container: container::Container::open(file)?,
@@ -388,7 +388,7 @@ fn scan(
     };
     let s = Settings::default();
     let mut a = Tally::default();
-    for (idx, i) in range.enumerate() {
+    for (idx, &i) in indices.iter().enumerate() {
         let t = &info.ticks[i];
         if idx % 2500 == 0 {
             eprintln!("Reader {part}, index {i}, {} tick {}", t.scene(), t.tick);
@@ -429,13 +429,36 @@ fn scan(
     ticks.flush()?;
     Ok(())
 }
-pub(crate) fn run(file: &Path, dir: &Path, jobs: usize) -> Result<()> {
+pub(crate) fn run(
+    file: &Path, dir: &Path, jobs: usize, context: Option<u32>, ticks: &[u64],
+) -> Result<()> {
     ensure!(
         jobs > 0 && !dir.exists(),
         "Choose a new audit directory and at least one reader"
     );
     let mut f = Session::open(file, |s| eprintln!("{s}"))?;
+    // Apply the same exact pack match as Studio. A headless audit must
+    // never approve a partial preview or write a cache next to the original.
+    if f.info.assets.is_none() {
+        let (catalog, report) = artwork::from_packs(&mut f.container, |s| eprintln!("{s}"))?;
+        eprintln!("{}", report.summary());
+        for line in &report.details { eprintln!("{line}"); }
+        crate::gui::attach_catalog(&mut f.info, catalog, &report);
+    }
     let info = f.info.clone();
+    let mut indices = Vec::new();
+    let matching = info.ticks.iter().enumerate().filter(|(_, t)| context.is_none_or(|c| c == t.context));
+    if ticks.is_empty() {
+        indices.extend(matching.map(|(i, _)| i));
+    } else {
+        let mut by_tick: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for (i, t) in matching { by_tick.entry(t.tick).or_default().push(i); }
+        for number in ticks {
+            let hits = by_tick.get(number).with_context(|| format!("No sample for requested tick {number}"))?;
+            indices.extend_from_slice(hits);
+        }
+    }
+    ensure!(!indices.is_empty(), "No matching samples");
     let cat = info
         .assets
         .as_deref()
@@ -465,11 +488,10 @@ pub(crate) fn run(file: &Path, dir: &Path, jobs: usize) -> Result<()> {
     }
     pictures.flush()?;
     drop(f);
-    let n = info.ticks.len().div_ceil(jobs).max(1);
+    let n = indices.len().div_ceil(jobs.min(64)).max(1);
     std::thread::scope(|scope| -> Result<()> {
         let mut workers = Vec::new();
-        for (part, start) in (0..info.ticks.len()).step_by(n).enumerate() {
-            let range = start..(start + n).min(info.ticks.len());
+        for (part, range) in indices.chunks(n).enumerate() {
             let state = info.clone();
             workers.push(
                 std::thread::Builder::new()
@@ -483,7 +505,7 @@ pub(crate) fn run(file: &Path, dir: &Path, jobs: usize) -> Result<()> {
     })?;
     fs::write(
         dir.join("complete.txt"),
-        format!("{} indexed ticks\n", info.ticks.len()),
+        format!("{} audited ticks\n", indices.len()),
     )?;
     Ok(())
 }
@@ -494,7 +516,7 @@ fn selected_death_flashes() {
     let path = std::path::PathBuf::from(std::env::var_os("CT_FLASH_SECTION").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("render");
-    run(&path, &out, 1).unwrap();
+    run(&path, &out, 1, None, &[]).unwrap();
     let ticks = std::fs::read_to_string(out.join("ticks-000.tsv")).unwrap();
     assert_eq!(ticks.lines().count(), 12);
     for row in ticks.lines().skip(1) {
