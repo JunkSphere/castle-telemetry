@@ -19,6 +19,8 @@ LicenseFile=..\LICENSE
 UninstallDisplayIcon={app}\{#Studio}
 DisableProgramGroupPage=yes
 DisableDirPage=no
+; NextButtonClick keeps the localized warning except for an empty legacy layout.
+DirExistsWarning=no
 DisableWelcomePage=no
 AlwaysShowDirOnReadyPage=yes
 ShowLanguageDialog=yes
@@ -114,6 +116,8 @@ Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Packs"; Valu
 Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Recordings"; ValueData: "{code:Folder|logs}"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "OwnedCache"; ValueData: "{code:Folder|cache}"; Check: CreatedCache; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Game"; ValueData: "{code:Folder|game}"; Check: HasRecorder; Flags: uninsdeletevalue
+; The loader preference alone does not establish that Setup supplied this file.
+Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "OwnedLoader"; ValueData: "{code:Folder|game}\dinput8.dll"; Check: CreatedLoader; Flags: uninsdeletevalue
 ; Use stable identifiers so that Windows can keep the user's choice across versions.
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "CastleTelemetryStudio"; ValueData: "Software\CastleTelemetryStudio\Capabilities"; Flags: uninsdeletevalue; Check: WithAssociations
 Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Product}"; Flags: uninsdeletekey; Check: WithAssociations
@@ -164,7 +168,7 @@ var
   Existing, Removing, Configured: Boolean;
   OldRecorder, OldLoader, OldDesktop, OldAssociations: Boolean;
   StagedGame: String;
-  NewApp, NewPacks, NewCache, NewPlugins, NewHelper, NewIni: Boolean;
+  NewApp, NewPacks, NewCache, NewPlugins, NewHelper, NewIni, NewLoader: Boolean;
   Retired, Originals, KnownComponents: TArrayOfString;
 
 { Keep command-line task names compatible with earlier unattended installs.
@@ -283,6 +287,11 @@ end;
 function CreatedHelper: Boolean;
 begin
   Result := WithRecorder and NewHelper;
+end;
+
+function CreatedLoader: Boolean;
+begin
+  Result := WithRecorder and NewLoader;
 end;
 
 function CreatedIni: Boolean;
@@ -539,10 +548,43 @@ begin
       (PageID = DataPage.ID) or (PageID = wpLicense)));
 end;
 
+procedure RemoveInstalledStudio; forward;
+function IsLocal(Path: String; MaxLength: Integer): Boolean; forward;
+
+{ 0.9.0 may already have been removed with its original uninstaller. Only
+  reuse the empty default tree. Never clear a directory during navigation. }
+function EmptyStudioFolder(Dir: String; AllowPacks: Boolean): Boolean;
+var Entry: TFindRec;
+begin
+  Result := False;
+  if not IsLocal(Dir, 210) or not FindFirst(Dir + '\*', Entry) then Exit;
+  try
+    repeat
+      if (Entry.Name <> '.') and (Entry.Name <> '..') then begin
+        if not AllowPacks or (CompareText(Entry.Name, 'resource_packs') <> 0) or
+           ((Entry.Attributes and $410) <> $10) then Exit;
+        if not EmptyStudioFolder(Dir + '\' + Entry.Name, False) then Exit;
+      end;
+    until not FindNext(Entry);
+    Result := True;
+  finally
+    FindClose(Entry);
+  end;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
-var Code: Integer;
+var App: String;
 begin
   Result := True;
+  if (CurPageID = wpSelectDir) and not Existing and not WizardSilent then begin
+    App := RemoveBackslashUnlessRoot(Trim(WizardForm.DirEdit.Text));
+    if DirExists(App) and
+       ((CompareText(App, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) <> 0)
+        or not EmptyStudioFolder(App, True)) then
+      Result := MsgBox(FmtMessage(SetupMessage(msgDirExists), [App]),
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    Exit;
+  end;
   if (CurPageID = GamePage.ID) and WithRecorder then begin
     { Only castle.exe has to exist. PrepareToInstall creates the subfolders. }
     Result := FileExists(Folder('game') + '\castle.exe');
@@ -552,10 +594,7 @@ begin
   end;
   if (CurPageID = Maintenance.ID) and Existing and RemoveChoice.Checked then begin
     Result := False;
-    if MsgBox(CustomMessage('ConfirmRemove'), mbConfirmation, MB_YESNO) = IDYES then begin
-      Removing := Exec(OldUninstaller, '', OldDir, SW_SHOW, ewNoWait, Code);
-      if Removing then WizardForm.Close else MsgBox(SysErrorMessage(Code), mbError, MB_OK);
-    end;
+    RemoveInstalledStudio;
   end;
 end;
 
@@ -680,8 +719,11 @@ begin
   Key := ExtractFileName(Path) + ' ';
   for I := 0 to GetArrayLength(Releases) - 1 do
     if CompareText(Copy(Releases[I],1,Length(Key)),Key) = 0 then begin
-      Result := CompareText(Releases[I], Key + GetSHA256OfFile(Path)) = 0;
-      Exit;
+      { A tested preview and a later release can share the same filename. }
+      if CompareText(Releases[I], Key + GetSHA256OfFile(Path)) = 0 then begin
+        Result := True;
+        Exit;
+      end;
     end;
 end;
 
@@ -755,6 +797,7 @@ begin
     NewPlugins := not DirExists(Game + '\plugins');
     NewHelper := not DirExists(Game + '\CastleTelemetry');
     NewIni := not FileExists(Game + '\plugins\castle-telemetry.ini');
+    NewLoader := WithLoader and not FileExists(Game + '\dinput8.dll');
     if not IsLocal(Game + '\plugins',205) or not IsLocal(Game + '\CastleTelemetry',212) or
        not IsLocal(Game + '\plugins\castle-telemetry.ini',240) or
        not CanWrite(Game + '\plugins') or not CanWrite(Game + '\CastleTelemetry') or

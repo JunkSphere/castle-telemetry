@@ -33,6 +33,7 @@ type
 #endif
 
 var
+  OwnedLoader, RemovedApp: String;
   HoldForm: TSetupForm;
   HoldButton: TNewButton;
   HoldBar: TNewProgressBar;
@@ -240,26 +241,144 @@ begin
       SafeUninstallPath(Game + '\CastleTelemetry');
 end;
 
-procedure RemoveOwnAssociation(Extension, ProgID: String);
+procedure RemoveOwnAssociation(Extension, ProgID, ProgramPath: String);
 var Key, Current, Command: String;
 begin
   Key := 'Software\Classes\' + Extension;
   if RegQueryStringValue(HKCU, Key, '', Current) and (Current = ProgID) and
     RegQueryStringValue(HKCU, 'Software\Classes\' + ProgID + '\shell\open\command', '', Command) and
-    (CompareText(Command, '"' + ExpandConstant('{app}\{#Studio}') + '" "%1"') = 0) then begin
+    (CompareText(Command, '"' + ProgramPath + '" "%1"') = 0) then begin
     RegDeleteValue(HKCU, Key, '');
     RegDeleteKeyIfEmpty(HKCU, Key);
   end;
 end;
 
+procedure RemoveStudioAssociations(ProgramPath: String);
+begin
+  RemoveOwnAssociation('.cctlog', 'CastleTelemetryStudio.Log', ProgramPath);
+  RemoveOwnAssociation('.cctdemo', 'CastleTelemetryStudio.Demo', ProgramPath);
+  RemoveOwnAssociation('.cctpart', 'CastleTelemetryStudio.Part', ProgramPath);
+end;
+
+{ The separate test viewer may have been copied beside 0.9.0. Only its
+  exact name and digest identify that build. Never delete arbitrary EXEs. }
+procedure FinishAppCleanup(App: String);
+var Preview: String;
+begin
+  Preview := App + '\castle-telemetry-studio-v0.9.1.exe';
+  if SafeUninstallPath(Preview) and FileExists(Preview) and
+     (CompareText(GetSHA256OfFile(Preview),
+       'dfd48fa955216b217e2be350de13d704e4344ab51a67a4804994fc5304e96dd1') = 0) then
+    DeleteFile(Preview);
+  { 0.9.0 deliberately retained this directory. RemoveDir never deletes files. }
+  if SafeUninstallPath(App + '\resource_packs') then RemoveDir(App + '\resource_packs');
+end;
+
+procedure RetireOwnedLoader;
+var Dir: String; Entry: TFindRec;
+begin
+  if (OwnedLoader = '') or not SafeUninstallPath(OwnedLoader) or not FileExists(OwnedLoader) then Exit;
+  Dir := ExtractFileDir(OwnedLoader) + '\plugins';
+  if not SafeUninstallPath(Dir) then Exit;
+  if DirExists(Dir) then begin
+    if not FindFirst(Dir + '\*', Entry) then Exit;
+    try
+      repeat
+        if (Entry.Name <> '.') and (Entry.Name <> '..') then Exit;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+  if CompareText(GetSHA256OfFile(OwnedLoader),
+      'd3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab') = 0 then
+    DeleteFile(OwnedLoader);
+end;
+
+{ Maintenance normally delegates to the installed uninstaller. The first
+  two versions need this wizard to collect the hold confirmation instead. }
+procedure RemoveInstalledStudio;
+var Args, Logs, Command, PreviousExe: String; Code, I: Integer;
+    Legacy, DeleteLogs: Boolean;
+begin
+  if WizardSilent then Exit;
+  if AppsRunning then begin
+    MsgBox(CustomMessage('CloseApps'), mbError, MB_OK);
+    Exit;
+  end;
+  if not SafeUninstallPath(OldUninstaller) or not FileExists(OldUninstaller) then begin
+    MsgBox(CustomMessage('BadFolder'), mbError, MB_OK);
+    Exit;
+  end;
+  Args := '';
+  Legacy := (OldVersion = '0.9.0') or (OldVersion = '0.9.1');
+  DeleteLogs := False;
+  Logs := Folder('logs');
+  if Legacy then begin
+    if SafeUninstallPath(Logs) and DirExists(Logs) then
+      DeleteLogs := ConfirmRecordingRemoval(Logs)
+    else if MsgBox(CustomMessage('ConfirmRemove'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
+    Args := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART';
+    if OldVersion = '0.9.0' then ExtractTemporaryFile('{#Studio}')
+    else if DeleteLogs then
+      Args := Args + ' /CTDeleteRecordings=1 /CTConfirmRecordingFolder="' + Logs + '"';
+  end;
+  if not SafeUninstallPath(OldUninstaller) or AppsRunning then Exit;
+  if not Exec(OldUninstaller, Args, ExpandConstant('{tmp}'), SW_SHOW, ewWaitUntilTerminated, Code) then begin
+    MsgBox(SysErrorMessage(Code), mbError, MB_OK);
+    Exit;
+  end;
+  if Code <> 0 then begin
+    if Legacy then MsgBox(CustomMessage('RemovalFailed'), mbError, MB_OK);
+    Exit;
+  end;
+  { The original uninstaller is retired by its temporary copy. }
+  for I := 1 to 100 do begin
+    if not FileExists(OldUninstaller) then Break;
+    Sleep(50);
+  end;
+  PreviousExe := OldDir + '\castle-telemetry-studio-v' + OldVersion + '.exe';
+  if FileExists(OldUninstaller) or FileExists(PreviousExe) then begin
+    MsgBox(CustomMessage('RemovalFailed'), mbError, MB_OK);
+    Exit;
+  end;
+  if OldVersion = '0.9.0' then begin
+    RemoveStudioAssociations(PreviousExe);
+    Command := 'configure-install --uninstall --removed-studio-090 "' + OldDir + '"';
+    if DeleteLogs then Command := Command + ' --delete-recordings "' + Logs + '"';
+    if not Exec(ExpandConstant('{tmp}\{#Studio}'), Command, ExpandConstant('{tmp}'),
+        SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      MsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK);
+  end;
+  if DeleteLogs and SafeUninstallPath(Logs) and
+     (CompareText(ExtractFileName(Logs), 'telemetry-logs') = 0) then RemoveDir(Logs);
+  if Legacy then FinishAppCleanup(OldDir);
+  if SafeUninstallPath(OldDir) and DirExists(OldDir) then begin
+    if CompareText(OldDir, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) = 0 then
+      RemoveDir(OldDir);
+    if DirExists(OldDir) then MsgBox(CustomMessage('Leftovers') + #13#10 + OldDir, mbInformation, MB_OK);
+  end;
+  Removing := True;
+  WizardForm.Close;
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var Directory, CachePath, ProgramPath, Args: String; Code: Integer;
 begin
+  if Step = usPostUninstall then begin
+    RetireOwnedLoader;
+    if RemovedApp <> '' then FinishAppCleanup(RemovedApp);
+    Exit;
+  end;
   if Step <> usUninstall then Exit;
   if AppsRunning then begin
     SuppressibleMsgBox(CustomMessage('CloseApps'), mbError, MB_OK, IDOK);
     Abort;
   end;
+  RemovedApp := ExpandConstant('{app}');
+  OwnedLoader := InstalledFolder('OwnedLoader');
+  if (InstalledFolder('Game') = '') or
+     (CompareText(OwnedLoader, InstalledFolder('Game') + '\dinput8.dll') <> 0) then OwnedLoader := '';
   Directory := InstalledFolder('Recordings');
   CachePath := InstalledFolder('OwnedCache');
   ProgramPath := ExpandConstant('{app}\{#Studio}');
@@ -281,7 +400,5 @@ begin
     end;
   end else
     SuppressibleMsgBox(CustomMessage('CleanupFailed'), mbInformation, MB_OK, IDOK);
-  RemoveOwnAssociation('.cctlog', 'CastleTelemetryStudio.Log');
-  RemoveOwnAssociation('.cctdemo', 'CastleTelemetryStudio.Demo');
-  RemoveOwnAssociation('.cctpart', 'CastleTelemetryStudio.Part');
+  RemoveStudioAssociations(ProgramPath);
 end;

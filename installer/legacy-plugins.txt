@@ -1,3 +1,5 @@
+castle-telemetry-v0.9.1.dll 8195830610f222444f50804b4a64924a23eac648efd70430daea4c19ada015f7
+castle-telemetry-art-v0.9.1.exe 19c064e35fd9218b6336b81a7de6cfbec02150fdbdbd86bfe48695c59394c037
 castle-telemetry-v0.8.1.dll 3712247ff2e8e6e6b7646973515b2e53398fb3fd332e519d18634e8434e3882a
 castle-telemetry-art-v0.8.1.exe aef21445bab778ccab4f7eb569abdac23da491ccddb05ecabc0a711192550836
 castle-telemetry-v0.8.0.dll 3ae25a585f84999f8601a0cb9cbcb0dc515f6c35cffa874f56b6be855539621d
