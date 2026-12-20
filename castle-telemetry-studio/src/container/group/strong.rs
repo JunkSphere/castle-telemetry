@@ -23,7 +23,17 @@ impl<'a> Section<'a> {
     }
 
     fn append(self, out: &mut Vec<u8>) -> Result<()> {
-        let packed = zstd::bulk::compress(&self.plain, 19)?;
+        let packed = {
+            // Limit the match tables to 80 MiB per worker even on a
+            // 192 MiB column. Small columns use Zstd's own smaller tables.
+            use zstd::zstd_safe::CParameter;
+            let mut encoder = zstd::bulk::Compressor::new(22)?;
+            if self.plain.len() > 2 * MAX_FRAME {
+                encoder.set_parameter(CParameter::HashLog(22))?;
+                encoder.set_parameter(CParameter::ChainLog(24))?;
+            }
+            encoder.compress(&self.plain)?
+        };
         if 4 + packed.len() >= self.original.len() {
             out.extend_from_slice(self.original);
         } else {

@@ -495,12 +495,8 @@ def restore_colours(data):
     return result
 
 
-def restore_motion(parts, limit, paired=False):
-    """Undo motion.rs's per-drawing sort before ordinary codec 4 decoding."""
-    count = len(parts[3]) // 2
-    if not count or len(parts[3]) % 2 or count > limit // 88:
-        raise ValueError("Invalid motion node count.")
-    literals, refs, masks, patches = (Column(parts[i]) for i in (4, 6, 7, 8))
+def motion_headers(parts, count, paired):
+    literals, refs = (Column(parts[i]) for i in (4, 6))
     owners, changes = [], []
     distance = literal_count = 0
     for index in range(count):
@@ -536,6 +532,16 @@ def restore_motion(parts, limit, paired=False):
         result.extend(struct.pack("<I", cookie))
     literals.finish()
 
+    return result, keys, changes
+
+
+def restore_motion(parts, limit, paired=False):
+    """Undo motion.rs's per-drawing sort before ordinary codec 4 decoding."""
+    count = len(parts[3]) // 2
+    if not count or len(parts[3]) % 2 or count > limit // 88:
+        raise ValueError("Invalid motion node count.")
+    result, keys, changes = motion_headers(parts, count, paired)
+    masks, patches = Column(parts[7]), Column(parts[8])
     # The stable sort preserves time order within a chain of references.
     size = len(result)
     entries = [None] * len(changes)
@@ -654,12 +660,12 @@ def restore_fields(data, limit):
     return result
 
 
-def entity_markers(data, pattern, start=0):
+def entity_markers(data, pattern, start=0, predicted=False):
     """Skip binary operands that may contain a marker or a newline."""
     while match := pattern.search(data, start):
         tag = data[match.start()]
         start = match.end()
-        if tag in (4, 5, 23, 24):
+        if tag in (4, 5) or (not predicted and tag in (23, 24)):
             _, start = varint(data, start, len(data))
             if tag >= 23:
                 _, start = varint(data, start, len(data))
@@ -667,34 +673,59 @@ def entity_markers(data, pattern, start=0):
             yield match.start(), tag
 
 
-def entity_values(source, size):
+def entity_values(source, size, predicted=False):
     tags = (6, 7, 8, 11, 12, 25, 26, 27, 28, 29, 30)
     keys = (b',"frame":', b',"inner_frame":', b',"body_frame":', b',"child_frame":',
             b',"display_depth":', b',"slot":', b',"uid":', b',"allocation_cookie":',
             b',"body_offset_x":', b',"body_offset_y":', b'\x15')
-    columns = [source.column() for _ in tags]
+    columns = [source.column() for _ in range(16 if predicted else len(tags))]
     codes = source.read(len(source))
-    markers = re.compile(rb"[\x04-\x08\x0b\x0c\x17-\x1e]")
+    markers = re.compile(rb"[\x04-\x08\x0a-\x0c\x17-\x1e]")
+    integers = [0] * 8
+    decimals = [[0] * 256 for _ in range(3)]
+    positions = [0] * 3
+    attributes = [0] * 512
+
+    def restore(history, slot, column):
+        history[slot] = (history[slot] + column.delta32()) & 0xffffffff
+        return history[slot]
+
     result = bytearray()
     start = 0
-    for pos, tag in entity_markers(codes, markers):
-        index = tags.index(tag)
-        column = columns[index]
-        if index < 8:
-            value = str(column.u32()).encode("ascii")
+    for pos, tag in entity_markers(codes, markers, predicted=predicted):
+        if tag == 10:
+            positions = [0] * 3
+            continue
+        if tag in (23, 24):
+            key = columns[14].u32()
+            raw = restore(attributes, key % 512, columns[15])
+            replacement = bytearray([tag])
+            append_varint(replacement, key)
+            append_varint(replacement, raw)
+        elif tag < 28:
+            index = tags.index(tag)
+            number = (restore(integers, index, columns[index]) if predicted
+                      else columns[index].u32())
+            replacement = keys[index] + str(number).encode("ascii")
         else:
             # Keep signed zero and every trailing fractional digit.
-            flags = column.byte()
+            kind = tag - 28
+            index = 8 + kind * (2 if predicted else 1)
+            flags = columns[index].byte()
             scale = flags & 127
             if scale > 9:
                 raise ValueError("Invalid entity precision.")
-            magnitude = int.from_bytes(column.read(4), "little")
+            if predicted:
+                magnitude = restore(decimals[kind], positions[kind], columns[index + 1])
+                positions[kind] = (positions[kind] + 1) % 256
+            else:
+                magnitude = int.from_bytes(columns[index].read(4), "little")
             value = str(magnitude).zfill(scale + 1).encode("ascii")
             if scale:
                 value = value[:-scale] + b"." + value[-scale:]
             if flags & 128:
                 value = b"-" + value
-        replacement = keys[index] + value
+            replacement = keys[8 + kind] + value
         if len(result) + pos - start + len(replacement) > size:
             raise ValueError("Expanded entity values exceed declared size.")
         result.extend(codes[start:pos])
@@ -710,6 +741,9 @@ def restore_entities(data, limit):
     """Merge the per-entity lines and unchanged gaps in their original order."""
     source = Column(data)
     size = source.number()
+    predicted = size == 0
+    if predicted:
+        size = source.number()
     if not len(data) < size <= min(limit, 8 * (ARCHIVE_LIMIT + 4)):
         raise ValueError("Invalid entity block size.")
     gaps, order, lengths, rest = (source.column() for _ in range(4))
@@ -723,7 +757,7 @@ def restore_entities(data, limit):
         sizes.append(n)
     if not sizes:
         raise ValueError("No entity lanes.")
-    rows = entity_values(source, total)
+    rows = entity_values(source, total, predicted)
     lanes = [Column(rows.read(n)) for n in sizes]
     previous = [None] * len(lanes)
     lines = re.compile(rb"[\x04\x05\x17\x18\n]")
@@ -807,7 +841,7 @@ def group_sections(data, count, codec, encoding):
     directory = Column(section(GROUP_FRAMES * GROUP_COLUMNS * 4 + header))
     chunks = directory.byte() if header else 0
     flags = directory.read(count) if header else bytes(count)
-    if chunks > 1 or any(flag > 31 or (flag & 8 and not flag & 4) for flag in flags):
+    if chunks > 1 or any(flag > 63 or (flag & 8 and not flag & 4) for flag in flags):
         raise ValueError("Unknown Demo group option.")
     rows = []
     totals = [0] * GROUP_COLUMNS
@@ -830,6 +864,59 @@ def group_sections(data, count, codec, encoding):
         raise ValueError("Trailing data in grouped payload.")
     texts = member_text(columns.pop(), rows, chunks)
     return rows, columns, texts
+
+
+def member_columns(columns, rows):
+    """Restore flag 32 within each aligned eight-member motion chunk."""
+    for first in range(0, len(rows), 8):
+        chunk = rows[first:first + 8]
+        if not any(flag & 32 for _, _, flag in chunk):
+            for sizes, _, _ in chunk:
+                yield [col.read(n) for col, n in zip(columns, sizes[:-1])]
+            continue
+        required = 32 | 8 | 4
+        if len(chunk) < 2 or any(flag & required != required for _, _, flag in chunk):
+            raise ValueError("Incomplete motion chunk.")
+        masks, patches = (Column(columns[j].read(sum(sizes[j] for sizes, _, _ in chunk)))
+                          for j in (7, 8))
+        members, lanes = [], []
+        for member, (sizes, _, _) in enumerate(chunk):
+            parts = [bytearray() if j in (7, 8) else col.read(sizes[j])
+                     for j, col in enumerate(columns)]
+            members.append(parts)
+            if len(parts[6]) > 3 * (ARCHIVE_LIMIT // 88):
+                raise ValueError("Excess motion chunk references.")
+            count = sum(byte < 128 for byte in parts[6])
+            if not 1 <= count <= ARCHIVE_LIMIT // 88:
+                raise ValueError("Invalid motion chunk node count.")
+            _, keys, changes = motion_headers(parts, count, False)
+            if not changes:
+                raise ValueError("Missing motion chunk changes.")
+            lengths = [0] * len(keys)
+            for owner in changes:
+                lengths[owner] += 1
+            for (symbol, cookie, ordinal), n in zip(keys, lengths):
+                if n:
+                    lanes.append((symbol, cookie, member, ordinal, n))
+
+        # Filtering the global order by member preserves its local sort.
+        lanes.sort()
+        for _, _, member, _, n in lanes:
+            bits, words = masks.pos, patches.pos
+            for _ in range(n):
+                mask = masks.number()
+                if mask >= 512:
+                    raise ValueError("Invalid motion chunk mask.")
+                for _ in range(mask.bit_count()):
+                    patches.u32()
+            members[member][7].extend(masks.data[bits:masks.pos])
+            members[member][8].extend(patches.data[words:patches.pos])
+        masks.finish()
+        patches.finish()
+        for parts, (sizes, _, _) in zip(members, chunk):
+            if len(parts[7]) != sizes[7] or len(parts[8]) != sizes[8]:
+                raise ValueError("Inconsistent motion chunk member sizes.")
+        yield from members
 
 
 def group_frames(source, codec, seq, first, raw, crc, group_codec):
@@ -855,8 +942,9 @@ def group_frames(source, codec, seq, first, raw, crc, group_codec):
 
     rows, columns, texts = group_sections(packed, count, codec, group_codec)
     del packed
-    for (raw, stored, crc), (sizes, fields, flags), text in zip(members, rows, texts, strict=True):
-        parts = [col.read(n) for col, n in zip(columns, sizes[:-1])]
+    parts_iter = member_columns(columns, rows)
+    for (raw, stored, crc), (_, fields, flags), text, parts in zip(
+            members, rows, texts, parts_iter, strict=True):
         parts[0] = restore_timing(parts[0], raw) if flags & 1 else restore_qpc(parts[0], raw)
         if flags & 2:
             parts[3] = restore_ancestry(parts[3], 2 * (raw // 88))
