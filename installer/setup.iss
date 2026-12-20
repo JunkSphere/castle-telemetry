@@ -152,13 +152,13 @@ Filename: "{code:DefaultAppsPage}"; Description: "{cm:ChooseDefaults}"; Flags: s
 [Code]
 var
   GamePage, DataPage: TInputDirWizardPage;
-  Maintenance: TInputOptionWizardPage;
+  Maintenance: TWizardPage;
   InstallPage, WindowsPage, StudioPage, RecorderPage, ModePage: TWizardPage;
   FullInstall, ViewerOnly, DemoChoice, LogChoice: TNewRadioButton;
   StartLink, DesktopLink, Associations, CheckStudio, Reopen, CachedArt: TNewCheckBox;
   Loader, CheckGame, CacheExit, UpdatePlugins: TNewCheckBox;
   ChoicesLoaded: Boolean;
-  AddRecorderIndex, RemoveIndex: Integer;
+  AddRecorderChoice, RemoveChoice: TNewRadioButton;
   AddLoader, LaunchBox, DefaultsBox: TNewCheckBox;
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
@@ -177,7 +177,8 @@ end;
 
 function AddingRecorder: Boolean;
 begin
-  Result := (AddRecorderIndex > 0) and (Maintenance.SelectedValueIndex = AddRecorderIndex);
+  Result := False;
+  if AddRecorderChoice <> nil then Result := AddRecorderChoice.Checked;
 end;
 
 function HasRecorder: Boolean;
@@ -353,10 +354,28 @@ begin
   Result.Parent := Page.Surface;
   Result.SetBounds(ScaleX(5), Y, Page.SurfaceWidth - ScaleX(10), ScaleY(21));
   Result.Caption := CustomMessage(Key);
-  Result.Font.Style := [fsBold];
+  if Help <> '' then Result.Font.Style := [fsBold];
   Result.Checked := Selected;
   Y := Result.Top + Result.Height;
-  HintText(Page, Y, 24, Help);
+  if Help <> '' then HintText(Page, Y, 24, Help)
+  else Y := Y + ScaleY(6);
+end;
+
+procedure CreateMaintenancePage;
+var Y: Integer; FirstAction: String; CanAdd, SelectAdd: Boolean;
+begin
+  { The list in CreateInputOptionPage clips the radio circles at some
+    display scales. Use native sibling buttons like the recording mode page. }
+  Maintenance := CreateCustomPage(wpWelcome, CustomMessage('Maintain'), CustomMessage('Existing'));
+  Y := ScaleY(4);
+  HintText(Maintenance, Y, 5, 'MaintainHelp');
+  if OldVersion = '{#AppVersion}' then FirstAction := 'Repair'
+  else FirstAction := 'Upgrade';
+  CanAdd := Existing and not OldRecorder and (ExpandConstant('{param:CTSkipPlugins|0}') <> '1');
+  SelectAdd := CanAdd and (ExpandConstant('{param:CTAddRecorder|0}') = '1');
+  OptionRadio(Maintenance, Y, FirstAction, '', not SelectAdd);
+  if CanAdd then AddRecorderChoice := OptionRadio(Maintenance, Y, 'AddRecorder', '', SelectAdd);
+  RemoveChoice := OptionRadio(Maintenance, Y, 'Remove', '', False);
 end;
 
 procedure CreateChoicePages;
@@ -423,23 +442,12 @@ begin
   OldUninstaller := OldDir + '\unins000.exe';
   Existing := (OldDir <> '') and FileExists(OldUninstaller);
   if Existing then WizardForm.DirEdit.Text := OldDir;
-  Maintenance := CreateInputOptionPage(wpWelcome, CustomMessage('Maintain'),
-    CustomMessage('Existing'), CustomMessage('MaintainHelp'), True, False);
-  if OldVersion = '{#AppVersion}' then Maintenance.Add(CustomMessage('Repair'))
-  else Maintenance.Add(CustomMessage('Upgrade'));
-  AddRecorderIndex := -1;
-  if Existing and not OldRecorder and
-     (ExpandConstant('{param:CTSkipPlugins|0}') <> '1') then
-    AddRecorderIndex := Maintenance.Add(CustomMessage('AddRecorder'));
-  RemoveIndex := Maintenance.Add(CustomMessage('Remove'));
-  if (AddRecorderIndex > 0) and (ExpandConstant('{param:CTAddRecorder|0}') = '1') then
-    Maintenance.SelectedValueIndex := AddRecorderIndex
-  else Maintenance.SelectedValueIndex := 0;
+  CreateMaintenancePage;
   CreateChoicePages;
   GamePage := CreateInputDirPage(RecorderPage.ID, CustomMessage('Game'),
     CustomMessage('GameWhere'), CustomMessage('GameInfo'), False, '');
   GamePage.Add(CustomMessage('GameFolder'));
-  if AddRecorderIndex > 0 then begin
+  if AddRecorderChoice <> nil then begin
     { Viewer-only installations have no saved game folder or loader choice. }
     GamePage.Values[0] := ExpandConstant('{param:CTGame|' + GameDefault + '}');
     Y := GamePage.Edits[0].Top + GamePage.Edits[0].Height + ScaleY(12);
@@ -542,7 +550,7 @@ begin
       SuppressibleMsgBox(CustomMessage('GameMissing'), mbError, MB_OK, IDOK);
     Exit;
   end;
-  if (CurPageID = Maintenance.ID) and Existing and (Maintenance.SelectedValueIndex = RemoveIndex) then begin
+  if (CurPageID = Maintenance.ID) and Existing and RemoveChoice.Checked then begin
     Result := False;
     if MsgBox(CustomMessage('ConfirmRemove'), mbConfirmation, MB_YESNO) = IDYES then begin
       Removing := Exec(OldUninstaller, '', OldDir, SW_SHOW, ewNoWait, Code);

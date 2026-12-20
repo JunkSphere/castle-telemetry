@@ -77,7 +77,7 @@ To test an upgrade of a mock plugin pair and restore a missing Troll Mod pack, a
 On Windows, install Inno Setup 6 with its language files and make `ISCC.exe` available on `PATH` or in the standard installation directory. Use Python 3.11 or later. For a cross-build, copy the full ZIP and matching index to the Windows machine and check out the same source revision. From the repository root, run the command with the version from Cargo.
 
 ```powershell
-python build-dependencies/build_installer.py 0.9.1 releases/0.9.1
+python build-dependencies/build_installer.py 0.9.2 releases/0.9.2
 ```
 
 The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned additional language files and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.
@@ -105,7 +105,7 @@ For a byte comparison, the release workflow feeds generated data through the act
 
 The pack test builds a Demo with embedded artwork and a second copy that uses verified pack references. It compares the original compressed recording frames and the full reconstructed artwork signature. Keep the matching resource packs installed when opening a linked copy.
 
-### Playback checks for 0.9.1
+### Playback checks for 0.9.2
 
 Run `castle-telemetry-studio audit-render recording.cctlog --output report --context 10 --jobs 1 --ticks 120,121,122,120` with a new output folder. The command also accepts Demos. Omit the tick list to inspect a full recording. Use one reader to check normal and repeated seeks in order. Compare the counts in `ticks-000.tsv` and the selected movie and actor branches in `details-000.tsv` against the source. A nonempty branch alone cannot confirm that a texture is correct.
 
