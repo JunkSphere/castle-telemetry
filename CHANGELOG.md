@@ -1,6 +1,11 @@
 # Castle Telemetry changelog
 
-[0.9.2](#092-unreleased) · [0.9.1](#091-unreleased) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.3](#093-unreleased) · [0.9.2](#092-unreleased) · [0.9.1](#091-unreleased) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.3 (unreleased)
+
+- **Lethal** pairs white text with burgundy panels, a near-black canvas and a red timeline.
+- **Dark** and **Light** stay at the top of the colour presets. The remaining choices appear in alphabetical order.
 
 ## 0.9.2 (unreleased)
 

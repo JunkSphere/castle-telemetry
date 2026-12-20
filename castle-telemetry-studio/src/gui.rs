@@ -3861,7 +3861,7 @@ mod tests {
     #[test]
     fn recording_status_opens_session_and_explains_the_result() {
         for (demo, badge, description) in [
-            (true, "Demo", "Demos are a work in progress in 0.9.2. Some visuals may be missing or look wrong."),
+            (true, "Demo", "Demos are a work in progress in 0.9.3. Some visuals may be missing or look wrong."),
             (false, "Log", "You can export a smaller Demo and keep the original log."),
         ] {
             let (ctx, mut app) = fixture();
@@ -4005,9 +4005,9 @@ mod tests {
         let dropdown=label_pos(&out,"Presets")-Vec2::new(72.,0.);
         click(&ctx,&mut app,dropdown);
         let out=draw(&mut app);
-        click(&ctx,&mut app,label_pos(&out,"Oak"));
+        click(&ctx,&mut app,label_pos(&out,"Abyss"));
         let out=draw(&mut app);
-        assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
+        assert_eq!(app.settings.ui.accent,[0x34,0xfa,0xcb]);
         click(&ctx,&mut app,label_pos(&out,"Shortcuts"));
         let out=draw(&mut app);
         let footer=label_pos(&out,"Recording settings (INI)…");
@@ -4032,7 +4032,7 @@ mod tests {
         let cross = Pos2::new(bounds().right() - 15., label_pos(&out, "Studio settings").y);
         click(&ctx, &mut app, cross);
         assert!(!app.prefs.open);
-        assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
+        assert_eq!(app.settings.ui.accent,[0x34,0xfa,0xcb]);
     }
     #[test]
     fn preset_arrows_reveal_offscreen_choices_and_enter_applies_only_the_highlight() {
@@ -4061,26 +4061,29 @@ mod tests {
         click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
         let out = draw(&mut app);
         assert!(visible(&out, "Light"));
-        assert!(!visible(&out, "Hominid"));
-        click(&ctx, &mut app, label_pos(&out, "Oak"));
+        let choices = preferences::preset_choices(None);
+        let (last, last_palette) = choices[choices.len() - 1];
+        let (previous, previous_palette) = choices[choices.len() - 2];
+        assert!(!visible(&out, last));
+        click(&ctx, &mut app, label_pos(&out, "Abyss"));
         let _ = draw(&mut app);
         let original = app.settings.ui.clone();
         press(&mut app, ArrowDown, 60);
         let out = draw(&mut app);
-        assert!(visible(&out, "Hominid"));
+        assert!(visible(&out, last));
         assert!(!visible(&out, "Light"));
         assert_eq!(app.settings.ui, original);
         press(&mut app, ArrowUp, 1);
         press(&mut app, Enter, 1);
-        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+        assert_eq!(app.settings.ui.accent, previous_palette[3]);
         press(&mut app, ArrowDown, 1);
         press(&mut app, Enter, 1);
-        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
+        assert_eq!(app.settings.ui.accent, last_palette[3]);
         press(&mut app, ArrowUp, 60);
         let out = draw(&mut app);
         assert!(visible(&out, "Light"));
         assert!(visible(&out, "Dark"));
-        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
+        assert_eq!(app.settings.ui.accent, last_palette[3]);
         frame(&ctx, &mut app, vec![Event::Key {
             key: Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
         }]);
@@ -4088,10 +4091,10 @@ mod tests {
         let out = draw(&mut app);
         click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
         let out = draw(&mut app);
-        assert!(visible(&out, "Afterglow"));
+        assert!(visible(&out, previous));
         press(&mut app, ArrowUp, 1);
         press(&mut app, Enter, 1);
-        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+        assert_eq!(app.settings.ui.accent, previous_palette[3]);
     }
 
     #[test]
