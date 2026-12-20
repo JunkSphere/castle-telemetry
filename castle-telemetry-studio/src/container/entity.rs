@@ -10,6 +10,7 @@ const MAX_LANES: usize = 65536;
 // Eight integer columns, three pairs of decimal flags and magnitudes,
 // then attribute IDs and attribute values. All histories restart per chunk.
 const PREDICTED_COLUMNS: usize = 16;
+const LOG_COLUMNS: usize = PREDICTED_COLUMNS + 2;
 const TAGS: [u8; 11] = [6, 7, 8, 11, 12, 25, 26, 27, 28, 29, 30];
 const KEYS: [&[u8]; 11] = [
     b",\"frame\":", b",\"inner_frame\":", b",\"body_frame\":", b",\"child_frame\":",
@@ -174,6 +175,56 @@ impl Values {
     }
 }
 
+// In a Log the decimal and the hexadecimal bits of a property often
+// encode the same single-precision value. Keep the literal if either
+// spelling is unusual, or if the printed precision lost even one bit.
+const PROPERTY: &[u8] = br#""status":"ok","type":16,"raw_bits":"0x"#;
+
+fn property(field: &[u8]) -> Option<(u32, u8, usize)> {
+    let body = field.strip_prefix(PROPERTY)?;
+    let bits = body.get(..8)?;
+    if !bits.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)) { return None; }
+    let raw = u32::from_str_radix(std::str::from_utf8(bits).ok()?, 16).ok()?;
+    let token = body[8..].strip_prefix(br#"","value":"#)?;
+    let (magnitude, flags, width) = number(token, 10)?;
+    if token.get(width) != Some(&b'}') { return None; }
+    let parsed = std::str::from_utf8(&token[..width]).ok()?.parse::<f32>().ok()?;
+    if !parsed.is_finite() || parsed.to_bits() != raw { return None; }
+    Some((magnitude, flags, field.len() - token.len() + width))
+}
+
+// At this stage 23 and 24 no longer have inline operands. The operands
+// of 4 and 5 still need to be skipped, even if a byte looks like a tag.
+fn logged_properties(codes: &[u8]) -> Option<[Vec<u8>; 3]> {
+    let (mut flags, mut magnitudes, mut output) = (Vec::new(), Vec::new(), Vec::new());
+    let mut previous = [0; 256];
+    let mut position = 0u8;
+    let mut src = codes;
+    let mut start = 0;
+    while let Some((&b, tail)) = src.split_first() {
+        let at = codes.len() - src.len();
+        src = tail;
+        match b {
+            4 | 5 => { get(&mut src).ok()?; }
+            b'\n' => position = 0,
+            31 => return None,
+            b'"' => {
+                let Some((value, sign, width)) = property(&codes[at..]) else { continue };
+                flags.push(sign);
+                difference(&mut magnitudes, &mut previous[usize::from(position)], value);
+                position = position.wrapping_add(1);
+                output.extend_from_slice(&codes[start..at]);
+                output.push(31);
+                start = at + width;
+                src = &codes[start..];
+            }
+            _ => {}
+        }
+    }
+    output.extend_from_slice(&codes[start..]);
+    Some([flags, magnitudes, output])
+}
+
 // Adjacent updates to one actor, drawing page, or function tend to have
 // identical fields. Grouping unrelated lines merely costs extra bytes.
 fn lane_key(row: &[u8]) -> Option<(u8, u32)> {
@@ -258,17 +309,31 @@ pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     // A zero decoded length is impossible in the original entity format.
     put(&mut out, 0);
+    let mut extra = None;
+    if let Some(packed) = super::writes::encode(&rest)
+        && let Some([flags, magnitudes, codes]) = logged_properties(&values.codes)
+    {
+        put(&mut out, 0);
+        rest = packed;
+        extra = Some([flags, magnitudes]);
+        values.codes = codes;
+    }
     put(&mut out, text.len() as u64);
     for col in [gaps, ranked, lengths, rest].into_iter().chain(values.columns) {
         append(&mut out, &col);
+    }
+    if let Some(columns) = extra {
+        for col in columns { append(&mut out, &col); }
     }
     out.extend_from_slice(&values.codes);
     (out.len() < text.len()).then_some(out)
 }
 
-fn restore_values(mut src: &[u8], size: usize, predicted: bool) -> Result<Vec<u8>> {
-    let mut columns: [&[u8]; PREDICTED_COLUMNS] = [&[]; PREDICTED_COLUMNS];
-    let count = if predicted { PREDICTED_COLUMNS } else { TAGS.len() };
+fn restore_values(mut src: &[u8], size: usize, predicted: bool, logged: bool) -> Result<Vec<u8>> {
+    let mut columns: [&[u8]; LOG_COLUMNS] = [&[]; LOG_COLUMNS];
+    let count = if logged { LOG_COLUMNS } else if predicted { PREDICTED_COLUMNS } else { TAGS.len() };
+    let mut properties = [0; 256];
+    let mut position = 0u8;
     for col in &mut columns[..count] { *col = column(&mut src)?; }
     let mut history = History::default();
     let mut pair = Vec::with_capacity(10);
@@ -281,6 +346,28 @@ fn restore_values(mut src: &[u8], size: usize, predicted: bool) -> Result<Vec<u8
         src = tail;
         if b == b'\n' {
             history.positions = [0; 3];
+            position = 0;
+            continue;
+        }
+        if logged && b == 31 {
+            let flags = take(&mut columns[16], 1)?[0];
+            let scale = flags & 127;
+            ensure!(scale <= 9, "Invalid property precision");
+            let value = restore(&mut columns[17], &mut properties[usize::from(position)])?;
+            position = position.wrapping_add(1);
+            let sign = if flags & 128 != 0 { "-" } else { "" };
+            let token = if scale == 0 {
+                format!("{sign}{value}")
+            } else {
+                let base = 10u32.pow(scale.into());
+                format!("{sign}{}.{:0width$}", value / base, value % base, width = scale as usize)
+            };
+            let v = token.parse::<f32>()?;
+            ensure!(v.is_finite(), "Invalid property value");
+            dst.write_all(&codes[start..at])?;
+            dst.write_all(PROPERTY)?;
+            write!(dst, r#"{:08x}","value":{token}"#, v.to_bits())?;
+            start = codes.len() - src.len();
             continue;
         }
         if predicted && matches!(b, 23 | 24) {
@@ -338,7 +425,9 @@ pub(super) fn decode(mut input: &[u8], limit: usize) -> Result<Vec<u8>> {
     let packed = input.len();
     let first = get(&mut input)?;
     let predicted = first == 0;
-    let len = usize::try_from(if predicted { get(&mut input)? } else { first })?;
+    let second = if predicted { get(&mut input)? } else { first };
+    let logged = second == 0;
+    let len = usize::try_from(if logged { get(&mut input)? } else { second })?;
     ensure!(packed < len && len <= limit.min(LIMIT), "Invalid entity block size");
     let mut gaps = column(&mut input)?;
     let mut order = column(&mut input)?;
@@ -354,7 +443,12 @@ pub(super) fn decode(mut input: &[u8], limit: usize) -> Result<Vec<u8>> {
         size += n;
     }
     ensure!(size != 0, "Missing entity lanes");
-    let data = restore_values(input, size, predicted)?;
+    let expanded;
+    if logged {
+        expanded = super::writes::decode(rest, len - size)?;
+        rest = &expanded;
+    }
+    let data = restore_values(input, size, predicted, logged)?;
     let mut lanes: Vec<_> = ranges.into_iter().map(|r| (&data[r], None)).collect();
     let mut output = vec![0; len];
     let mut dst = output.as_mut_slice();
@@ -427,6 +521,32 @@ mod tests {
         let mut incompatible = Vec::new();
         block(&mut incompatible, b"{\"event\":\"entity\",\"uid\":1,\x19}\n");
         assert!(encode(&incompatible).is_none());
+    }
+
+    #[test]
+    fn log_columns_keep_signed_zero_mismatches_and_literal_tags() {
+        let mut rows = Vec::new();
+        for i in 0..80 {
+            writeln!(rows, r#"{{"event":"attribute_writes","values":[[{i},75000000,9,"move",[16,1073741824],[16,1065353216]]]}}"#).unwrap();
+            writeln!(rows, r#"{{"event":"entity","uid":7,"frame":{i},"x":{{"status":"ok","type":16,"raw_bits":"0x80000000","value":-0.000}},"y":{{"status":"ok","type":16,"raw_bits":"0x3f800001","value":1}}}}"#).unwrap();
+        }
+        let mut data = Vec::new();
+        block(&mut data, &rows);
+        let packed = encode(&data).unwrap();
+        assert_eq!(&packed[..2], &[0, 0]);
+        assert!(packed.contains(&31));
+        assert_eq!(decode(&packed, data.len()).unwrap(), data);
+        assert!(logged_properties(&[31]).is_none());
+        assert_eq!(logged_properties(&[4, 31]).unwrap()[2], [4, 31]);
+        let mut input = &packed[2..];
+        get(&mut input).unwrap();
+        for _ in 0..20 { column(&mut input).unwrap(); }
+        let flags = column(&mut input).unwrap();
+        assert_eq!(flags, &[131u8; 80]);
+        let at = packed.len() - input.len() - flags.len();
+        let mut bad = packed;
+        bad[at] = 10;
+        assert!(decode(&bad, data.len()).is_err());
     }
 
     #[test]
