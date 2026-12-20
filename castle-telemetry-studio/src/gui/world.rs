@@ -9,6 +9,8 @@ pub(crate) mod audit;
 mod library;
 #[path = "ownership.rs"]
 mod ownership;
+#[path = "world_hazards.rs"]
+mod world_hazards;
 #[path = "screens.rs"]
 mod screens;
 #[path = "item_wheel.rs"]
@@ -204,6 +206,8 @@ pub(super) struct Browser {
     pause: MovieLibrary,
     pause_selected: bool,
     screen_sample: Option<((u32, u64), Option<Arc<Tree>>)>,
+    // A paused game keeps drawing its frozen HUD underneath the menu.
+    pause_screen_sample: Option<((u32, u64), Option<Arc<Tree>>)>,
     sky: MovieLibrary,
     library: library::Library,
     sample: Option<Arc<Sample>>,
@@ -291,18 +295,30 @@ impl Layer {
 #[derive(Default)]
 struct Overlays {
     blocked: BTreeSet<u16>,
-    drawn: Vec<(artwork::GuideKind, Layer)>,
-    lines: BTreeSet<String>,
+    drawn: Vec<(artwork::GuideKind, Option<i32>, Layer)>,
+    lines: BTreeSet<usize>,
     points: BTreeSet<String>,
 }
 impl Overlays {
-    fn build(ctx: &egui::Context, w: &World, blocked: &BTreeSet<u16>) -> Self {
+    fn build(ctx: &egui::Context, w: &World, lines: &[assets::Line], blocked: &BTreeSet<u16>) -> Self {
         let mut cache = BTreeMap::new();
+        // Geometry and authored guide sprites both use frame-2 traversal
+        // order and paths. A repeated instance name need not mean the same
+        // n_type. Match each occurrence once, not by a shared texture ID.
+        let mut by_path = BTreeMap::<&str, Vec<usize>>::new();
+        for (index, line) in lines.iter().enumerate().rev() {
+            by_path.entry(line.label.as_str()).or_default().push(index);
+        }
         let mut result = Self {
             blocked: blocked.clone(),
             ..Self::default()
         };
         for guide in w.guides() {
+            let line = if guide.kind == artwork::GuideKind::Bsp {
+                by_path.get_mut(guide.label.as_str()).and_then(Vec::pop)
+            } else {
+                None
+            };
             let key = guide.key();
             let tile = cache.entry(key).or_insert_with(|| {
                 let pic = w.guide_art(&guide, blocked).ok()?;
@@ -321,7 +337,9 @@ impl Overlays {
             if tile.is_some() || blocked.contains(&guide.id) || !blocked.is_empty() {
                 match guide.kind {
                     artwork::GuideKind::Bsp => {
-                        result.lines.insert(guide.label);
+                        if let Some(index) = line {
+                            result.lines.insert(index);
+                        }
                     }
                     artwork::GuideKind::Waypoint => {
                         result.points.insert(guide.label);
@@ -332,6 +350,7 @@ impl Overlays {
             if let Some(tile) = tile {
                 result.drawn.push((
                     guide.kind,
+                    line.map(|index| lines[index].kind),
                     Layer {
                         rgb: Color32::WHITE,
                         pick: None,
@@ -412,12 +431,13 @@ impl Browser {
                 .as_ref()
                 .is_none_or(|o| o.blocked != self.blocked)
         {
-            self.overlays = Some(Overlays::build(p.ctx(), w, &self.blocked));
+            self.overlays = Some(Overlays::build(p.ctx(), w, &scene.lines, &self.blocked));
         }
         if let Some(overlays) = &self.overlays {
-            for (k, l) in &overlays.drawn {
+            for (k, kind, l) in &overlays.drawn {
                 let enabled = match k {
-                    artwork::GuideKind::Bsp => s.geometry && !s.styles.custom[0],
+                    artwork::GuideKind::Bsp => s.geometry &&
+                        kind.is_none_or(|kind| s.styles.bsp_style(kind).is_none()),
                     artwork::GuideKind::Waypoint => s.waypoints && !s.styles.custom[1],
                     artwork::GuideKind::Other => s.frame2_other,
                 };
@@ -428,16 +448,16 @@ impl Browser {
         }
         // Line-only imports and old logs without the Castle bitmap table.
         if s.geometry {
-            for l in &scene.lines {
-                if s.styles.custom[0] {
+            for (index, l) in scene.lines.iter().enumerate() {
+                if let Some(style) = s.styles.bsp_style(l.kind) {
                     let [a, b] = [l.a, l.b].map(|[x, y]| transform(x, y));
-                    s.styles.items[overlays::BSP].segment(p, a, b);
+                    style.segment(p, a, b);
                     continue;
                 }
                 if self
                     .overlays
                     .as_ref()
-                    .is_some_and(|o| o.lines.contains(&l.label))
+                    .is_some_and(|o| o.lines.contains(&index))
                 {
                     continue;
                 }
@@ -479,8 +499,8 @@ impl Browser {
         self.overlays
             .iter()
             .flat_map(|o| o.drawn.iter())
-            .filter(|(k, _)| *k == kind)
-            .map(|(_, l)| l.tile.image.id())
+            .filter(|(k, _, _)| *k == kind)
+            .map(|(_, _, l)| l.tile.image.id())
             .collect()
     }
 }

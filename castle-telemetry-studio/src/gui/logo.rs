@@ -1,6 +1,9 @@
 //! Theme the two inks of the same helmet that Explorer displays.
 use super::*;
 
+#[cfg(any(windows, test))]
+mod associations;
+
 const HOME: &[u8; 112 * 112 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/studio-home.mask"));
 const WINDOW: &[u8; 64 * 64 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/studio.mask"));
 
@@ -30,10 +33,10 @@ pub(super) fn startup_icon(settings: &Settings) -> egui::IconData {
     window_icon(preferences::rgb(settings.ui.accent), preferences::rgb(settings.ui.panel))
 }
 
-// Windows can use the taskbar group's resource even when the window's two
-// HICONs are correct. Store a single PNG-backed ICO beside the local settings.
+// 006/012. Explorer caches by resource name and index. Give each distinct
+// PNG-backed ICO a stable name instead of replacing bytes under a stale key.
 #[cfg(any(windows, test))]
-fn save_icon(path: &std::path::Path, icon: &egui::IconData) -> anyhow::Result<bool> {
+fn encode_icon(icon: &egui::IconData) -> anyhow::Result<Vec<u8>> {
     use image::{ImageEncoder, codecs::png::PngEncoder};
     // ICONDIR + one ICONDIRENTRY, followed by the 64px image at byte 22.
     let mut bytes = vec![0, 0, 1, 0, 1, 0, 64, 64, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0];
@@ -42,19 +45,79 @@ fn save_icon(path: &std::path::Path, icon: &egui::IconData) -> anyhow::Result<bo
     )?;
     let length = (bytes.len() - 22) as u32;
     bytes[14..18].copy_from_slice(&length.to_le_bytes());
+    Ok(bytes)
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn icon_name(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(bytes);
+    let [a, b, c, d, e, f] = [hash[0], hash[1], hash[2], hash[3], hash[4], hash[5]];
+    format!("studio-{a:02x}{b:02x}{c:02x}{d:02x}{e:02x}{f:02x}.ico")
+}
+
+#[cfg(any(windows, test))]
+fn save_icon(dir: &std::path::Path, icon: &egui::IconData) -> anyhow::Result<(PathBuf, bool)> {
+    let bytes = encode_icon(icon)?;
+    std::fs::create_dir_all(dir)?;
+    let folder = dir.symlink_metadata()?;
+    anyhow::ensure!(folder.is_dir(), "Invalid Studio icon directory");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        anyhow::ensure!(folder.file_attributes() & 0x400 == 0, "Redirected Studio icon directory");
+    }
+    let path = dir.join(icon_name(&bytes));
     if let Ok(meta) = path.symlink_metadata() {
         anyhow::ensure!(meta.is_file(), "Invalid Studio icon file");
-        if meta.len() == bytes.len() as u64 && std::fs::read(path)? == bytes {
-            return Ok(false);
+        if meta.len() == bytes.len() as u64 && std::fs::read(&path)? == bytes {
+            return Ok((path, false));
         }
     }
-    preferences::write_json(path, &bytes)?;
-    Ok(true)
+    preferences::write_json(&path, &bytes)?;
+    Ok((path, true))
+}
+
+// Avoid collecting a new permanent file for every stop in the colour picker.
+// Keep recent resources around for asynchronous shell reads. Never follow a
+// link or remove an unrelated file, even one with a plausible-looking name.
+#[cfg(any(windows, test))]
+fn prune_icons(current: &std::path::Path) {
+    let Some(dir) = current.parent() else { return };
+    let Ok(files) = std::fs::read_dir(dir) else { return };
+    let mut older = Vec::new();
+    for entry in files.flatten() {
+        let path = entry.path();
+        if path == current || !associations::managed_name(&path) { continue; }
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        if !meta.is_file() || meta.len() > 64 * 1024 { continue; }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { continue; }
+        }
+        if let Ok(time) = meta.modified() { older.push((time, path)); }
+    }
+    older.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in older.into_iter().skip(63) {
+        if let Ok(bytes) = std::fs::read(&path)
+            && path.file_name() == Some(std::ffi::OsStr::new(&icon_name(&bytes)))
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 #[cfg(windows)]
+static CURRENT_ICON: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
 pub(super) fn icon_path() -> Option<PathBuf> {
-    settings_path().map(|p| p.with_file_name("studio-taskbar.ico"))
+    if let Some(path) = CURRENT_ICON.lock().ok()?.as_ref() {
+        return Some(path.clone());
+    }
+    let bytes = encode_icon(&startup_icon(&Settings::load())).ok()?;
+    Some(settings_path()?.with_file_name("studio-icons").join(icon_name(&bytes)))
 }
 
 #[cfg(windows)]
@@ -73,10 +136,16 @@ fn shell_icon(window: &winit::window::Window, icon: Option<&egui::IconData>) {
         unsafe { ct_studio_taskbar(hwnd, std::ptr::null(), 0) };
         return;
     };
-    let Some(path) = icon_path() else { return };
-    let Ok(changed) = save_icon(&path, icon) else { return };
+    let Some(dir) = settings_path().map(|p| p.with_file_name("studio-icons")) else { return };
+    let Ok((path, created)) = save_icon(&dir, icon) else { return };
+    let previous = CURRENT_ICON.lock().ok().and_then(|mut p| p.replace(path.clone()));
+    let changed = created || previous.is_some_and(|p| p != path);
+    let associations_changed = associations::refresh(&path);
     let resource: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    unsafe { ct_studio_taskbar(hwnd, resource.as_ptr(), i32::from(changed)) };
+    // The bridge sends a separate SHCNE_ASSOCCHANGED only after a real write.
+    let flags = i32::from(changed) | (i32::from(associations_changed) << 1);
+    unsafe { ct_studio_taskbar(hwnd, resource.as_ptr(), flags) };
+    if created { prune_icons(&path); }
 }
 
 pub(super) struct StudioIcon {
@@ -181,9 +250,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saved_palette_supplies_first_window_and_shell_icon() -> anyhow::Result<()> {
+    fn issue_006_012_saved_palette_supplies_distinct_reusable_shell_resources() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("studio-taskbar.ico");
+        let mut paths = Vec::new();
         let mut settings = Settings::default();
         settings.ui.custom = true;
         settings.ui.panel = [241, 230, 231];
@@ -191,8 +260,11 @@ mod tests {
             settings.ui.accent = accent;
             let icon = startup_icon(&settings);
             assert_eq!(icon.rgba, tint(WINDOW, preferences::rgb(accent), preferences::rgb(settings.ui.panel)));
-            assert!(save_icon(&path, &icon)?);
-            assert!(!save_icon(&path, &icon)?);
+            let (path, changed) = save_icon(dir.path(), &icon)?;
+            assert!(changed);
+            assert_eq!(save_icon(dir.path(), &icon)?, (path.clone(), false));
+            assert!(associations::managed_name(&path));
+            paths.push(path.clone());
             let bytes = std::fs::read(&path)?;
             assert_eq!(&bytes[..8], &[0, 0, 1, 0, 1, 0, 64, 64]);
             let length = u32::from_le_bytes(bytes[14..18].try_into()?) as usize;
@@ -202,6 +274,27 @@ mod tests {
             assert_eq!(png.dimensions(), (64, 64));
             assert_eq!(png.as_raw(), &icon.rgba);
         }
+        assert_ne!(paths[0], paths[1]);
+        settings.ui.accent = [84, 12, 52];
+        assert_eq!(save_icon(dir.path(), &startup_icon(&settings))?, (paths[0].clone(), false));
+        settings.ui.panel[1] ^= 1;
+        assert_ne!(save_icon(dir.path(), &startup_icon(&settings))?.0, paths[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn issue_006_icon_cleanup_keeps_the_active_resource_and_unrelated_files() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let keep = dir.path().join("studio-012345abcdef.ico");
+        std::fs::write(&keep, b"unrelated")?;
+        let current = save_icon(dir.path(), &startup_icon(&Settings::default()))?.0;
+        for n in 0..70u8 {
+            let icon = window_icon(Color32::from_rgb(n, 117, 34), Color32::BLACK);
+            save_icon(dir.path(), &icon)?;
+        }
+        prune_icons(&current);
+        assert!(current.is_file() && keep.is_file());
+        assert!(std::fs::read_dir(dir.path())?.count() <= 65);
         Ok(())
     }
 

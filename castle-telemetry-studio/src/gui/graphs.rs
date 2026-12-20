@@ -1,5 +1,6 @@
 //! Charts and user-defined analyses share one worker and one numeric language.
 use super::*;
+use crate::gui::dialogs::Operation;
 use anyhow::{Context, Result, ensure};
 use castle_telemetry_studio::analysis::script::{self, Mode, Program};
 use std::fmt::Write;
@@ -775,18 +776,21 @@ impl Panel {
         }
     }
     fn save(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = Operation::SaveAnalysis.dialog(None)
             .set_file_name("analysis.ctcalc")
             .save_file()
         {
-            self.notice = match std::fs::write(path, &self.src) {
-                Ok(_) => "Saved analysis".into(),
+            self.notice = match std::fs::write(&path, &self.src) {
+                Ok(()) => {
+                    Operation::SaveAnalysis.file(&path);
+                    "Saved analysis".into()
+                }
                 Err(e) => e.to_string(),
             }
         }
     }
     fn load(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = Operation::OpenAnalysis.dialog(None)
             .add_filter(crate::gui::i18n::tr("Analysis"), &["ctcalc", "txt"])
             .pick_file()
         {
@@ -794,7 +798,10 @@ impl Panel {
                 let raw = assets::read_limited(&path, 65536)?;
                 Ok(String::from_utf8(raw)?)
             })() {
-                Ok(txt) => self.load_draft(txt),
+                Ok(txt) => {
+                    self.load_draft(txt);
+                    Operation::OpenAnalysis.file(&path);
+                }
                 Err(e) => self.notice = e.to_string(),
             }
         }

@@ -36,7 +36,10 @@ mod cache_location;
 mod random_view;
 mod recorder;
 mod recording_folder;
+mod dialogs;
 mod documents;
+#[cfg(windows)]
+mod external;
 mod defaults;
 mod settings_undo;
 mod log_browser;
@@ -469,7 +472,7 @@ impl Settings {
     }
 }
 enum Work {
-    Open(PathBuf, bool),
+    Open(PathBuf, bool, log_browser::Source),
     Seek(usize),
     Ahead(playback::Batch),
     PauseFrame(usize),
@@ -493,7 +496,7 @@ enum Work {
         saved: &'static str,
     },
     Compact(PathBuf, PathBuf),
-    Convert(PathBuf, PathBuf),
+    Convert(PathBuf, PathBuf, log_browser::Source),
     Extract(PathBuf),
     PackArt(PathBuf, Option<artwork::PackPreview>),
     CheckArt(PathBuf, PathBuf),
@@ -567,8 +570,9 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                 }
                 let cancellable = work.cancellable();
                 let result = (|| -> anyhow::Result<Reply> {
+                    use dialogs::Operation;
                     Ok(match work {
-                        Work::Open(path, use_cache) => {
+                        Work::Open(path, use_cache, source) => {
                             let mut progress = |s: &str| {
                                 let _ = otx.send(Reply::Progress(s.to_owned()));
                                 ctx.request_repaint();
@@ -610,6 +614,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             // An inactive reader must never replace the current tab's font.
                             let font = game_font::prepare(&ctx, &mut next);
                             if !load.finish() { return Ok(Reply::Cancelled(ctx.clone())); }
+                            source.remember(&path);
                             let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone());
                             cache = pages::Cache::default();
                             session = Some(next);
@@ -661,6 +666,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     let _ = otx.send(Reply::Progress(s.into()));
                                     ctx.request_repaint();
                                 })?;
+                            Operation::Selection.file(&out);
                             Reply::Done(format!(
                                 "Saved ticks {first}–{last} · {:.2} MB · {}",
                                 bytes as f64 / 1_000_000.,
@@ -680,15 +686,27 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
+                            Operation::RecoveryInput.file(&path);
+                            Operation::RecoveryOutput.file(&out);
                             Reply::Opened(info, None)
                         }
-                        Work::PackMod(dir,label)=>Reply::Done(castle_telemetry_studio::mod_pack::build(&dir,&label,&castle_telemetry_studio::mod_pack::folder()?,|s|{let _=otx.send(Reply::Progress(s.into()));ctx.request_repaint();})?),
-                        Work::Vanilla(path, out, restore) => Reply::Done(
-                            castle_telemetry_studio::vanilla::copy(&path, &out, restore, |msg| {
+                        Work::PackMod(dir, label) => {
+                            let message = castle_telemetry_studio::mod_pack::build(
+                                &dir, &label, &castle_telemetry_studio::mod_pack::folder()?, |s| {
+                                    let _ = otx.send(Reply::Progress(s.into()));
+                                    ctx.request_repaint();
+                                })?;
+                            Operation::PackData.folder(&dir);
+                            Reply::Done(message)
+                        }
+                        Work::Vanilla(path, out, restore) => {
+                            let message = castle_telemetry_studio::vanilla::copy(&path, &out, restore, |msg| {
                                 let _ = otx.send(Reply::Progress(msg.into()));
                                 ctx.request_repaint();
-                            })?,
-                        ),
+                            })?;
+                            Operation::Vanilla.file(&out);
+                            Reply::Done(message)
+                        }
                         Work::Demo(out, range) => {
                             let reader = session.as_mut().ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
                             let progress = |s: &str| {
@@ -702,6 +720,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             } else {
                                 castle_telemetry_studio::demo::copy(&reader.info.path, &out, &[], progress)?
                             };
+                            (if range.is_some() { Operation::SelectionDemo } else { Operation::Demo }).file(&out);
                             Reply::Done(report.message(&out))
                         }
                         Work::Compress { input, output, progress, saved } => {
@@ -715,6 +734,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     ctx.request_repaint();
                                 },
                             )?;
+                            Operation::Compress.file(&output);
                             Reply::Done(format!(
                                 "{saved} · {:.2} MB → {:.2} MB · {}",
                                 report.before as f64 / 1_000_000.,
@@ -735,17 +755,19 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
+                            Operation::Compact.file(&out);
                             Reply::Opened(info, None)
                         }
                         Work::Split(path, out, limit) => {
                             let paths = parts::split(&path, &out, limit)?;
+                            Operation::Split.file(&out);
                             Reply::Done(format!(
                                 "Saved {} parts to {}. All parts are required to open the session.",
                                 paths.len(),
                                 out.display()
                             ))
                         }
-                        Work::Convert(path, out) => {
+                        Work::Convert(path, out, source) => {
                             let rng = path.with_extension("rng");
                             container::convert_for_load(
                                 &path,
@@ -759,6 +781,8 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             })?;
                             let font = game_font::prepare(&ctx, &mut next);
                             if !load.finish() { return Ok(Reply::Cancelled(ctx.clone())); }
+                            Operation::Convert.file(&out);
+                            source.remember(&path);
                             let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone());
                             cache = pages::Cache::default();
                             session = Some(next);
@@ -776,6 +800,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             if s.container.lengths[2] > 0 {
                                 s.container.extract(2, &dir.join("session.assets"))?;
                             }
+                            Operation::Extract.file(&dir);
                             Reply::Done(format!("Lossless streams exported to {}", dir.display()))
                         }
                         Work::PackArt(path, preview) => {
@@ -826,6 +851,8 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
+                            Operation::ArtData.folder(&data);
+                            Operation::ArtOutput.file(&out);
                             Reply::Opened(info, Some(Box::new(report)))
                         }
                         Work::Bundle(path, manifest, out) => {
@@ -838,6 +865,8 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             let info = game_font::on_open(&ctx, &mut next);
                             cache = pages::Cache::default();
                             session = Some(next);
+                            if let Some(first) = manifest.first() { Operation::Manifest.file(first); }
+                            Operation::Bundle.file(&out);
                             Reply::Opened(info, None)
                         }
                     })
@@ -1074,7 +1103,7 @@ impl App {
         };
         app.restore_layout();
         if let Some(path) = path {
-            app.open_mode(path, false);
+            app.open_mode(path, false, log_browser::Source::External);
         }
         app
     }
@@ -1103,7 +1132,7 @@ impl App {
             self.status = "Could not start loading. Please try again.".into();
         }
     }
-    fn open_mode(&mut self, path: PathBuf, original: bool) {
+    fn open_mode(&mut self, path: PathBuf, original: bool, source: log_browser::Source) {
         self.skip_artwork_prompt = original;
         self.documents.loading = Some(path.clone());
         self.artwork_notice = None;
@@ -1119,7 +1148,7 @@ impl App {
             .and_then(|s| s.to_str())
             .is_some_and(|s| s.eq_ignore_ascii_case("jsonl"))
         {
-            if let Some(out) = rfd::FileDialog::new()
+            if let Some(out) = dialogs::Operation::Convert.dialog(None)
                 .set_title(crate::gui::i18n::tr("Convert legacy capture to a new compressed file"))
                 .set_file_name(
                     path.with_extension("cctlog")
@@ -1130,12 +1159,12 @@ impl App {
                 .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog"])
                 .save_file()
             {
-                self.work(Work::Convert(path, out));
+                self.work(Work::Convert(path, out, source));
             } else {
                 self.documents.loading = None;
             }
         } else {
-            self.work(Work::Open(path, !original && self.opening.artwork));
+            self.work(Work::Open(path, !original && self.opening.artwork, source));
         }
     }
     fn select_context(&mut self, c: u32) {
@@ -2519,6 +2548,9 @@ impl App {
         let hit_check = if !clean && self.settings.hitboxes
             && let Some(info) = self.info.as_deref()
         {
+            if let Some(scene) = scene {
+                self.world.draw_hazards(&painter, &transform, scene, detail, info, &self.settings.styles);
+            }
             hitboxes::draw(
                 &painter,
                 &transform,
@@ -3053,8 +3085,17 @@ impl App {
             .resizable(true)
             .show(ui, |ui| self.checklist(ui));
         }
-        if self.info.is_some(){self.art_panel(ui);self.live_panel(ui);}
+        let art_panel = if self.info.is_some() {
+            let panel = self.art_panel(ui);
+            self.live_panel(ui);
+            panel
+        } else {
+            None
+        };
         egui::CentralPanel::default().show(ui, |ui| self.inspector(ui));
+        if let Some(mut panel) = art_panel {
+            self.art_contents(&mut panel);
+        }
         self.analysis_window(ui);
         self.graph_window(ui.ctx());
         self.target_panel(ui.ctx());
@@ -3069,8 +3110,8 @@ impl App {
         self.sync_playback_mute();
         self.file_guide(ui.ctx());
         self.artwork_prompt(ui.ctx());
-        if let Some((path,original)) = self.log_browser.show(ui.ctx()) {
-            self.open_tab_mode(ui.ctx(), path, original);
+        if let Some((path, original, source)) = self.log_browser.show(ui.ctx()) {
+            self.open_tab_mode(ui.ctx(), path, original, source);
         }
         self.split_dialog(ui.ctx());
         self.pack_editor(ui.ctx());
@@ -3124,6 +3165,8 @@ impl App {
 }
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        external::dispatch(self, ui.ctx());
         self.render(ui);
         #[cfg(windows)]
         self.home_icon.apply_taskbar(ui.ctx(), _frame);
@@ -3147,6 +3190,11 @@ pub fn run(
     #[cfg(windows)] direct3d: bool,
 ) -> anyhow::Result<()> {
     let no_reopen = no_reopen || update_game_plugins.is_some();
+    #[cfg(windows)]
+    if update_game_plugins.is_none() && external::forwarded(path.as_deref()) {
+        external::close();
+        return Ok(());
+    }
     let path = path.or_else(|| (!no_reopen).then(recording_folder::resume).flatten());
     // Explorer can select the taskbar icon before Studio paints its first frame.
     let settings = Settings::load();
@@ -3171,6 +3219,8 @@ pub fn run(
         Box::new(move |cc| {
             #[cfg(windows)]
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(windows)]
+            external::attach(&cc.egui_ctx);
             let mut app = App::with_settings(cc.egui_ctx.clone(), path, true, settings);
             #[cfg(windows)]
             if update_game_plugins.is_none() {
@@ -3180,6 +3230,8 @@ pub fn run(
             Ok(Box::new(app))
         }),
     );
+    #[cfg(windows)]
+    external::close();
     #[cfg(windows)]
     if let Err(error) = &result
         && !started.load(std::sync::atomic::Ordering::Relaxed)

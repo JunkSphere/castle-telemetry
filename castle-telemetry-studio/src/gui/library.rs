@@ -3,10 +3,10 @@
 use super::*;
 
 impl App {
-    pub(in super::super) fn art_panel(&mut self, ui: &mut egui::Ui) {
+    pub(in super::super) fn art_panel(&mut self, ui: &mut egui::Ui) -> Option<egui::Ui> {
         if self.tab != 0 || !self.world.open {
             self.world.active_library().command.clear();
-            return;
+            return None;
         }
         let max = (ui.available_width() - 270.).clamp(176., 760.);
         let panel = if self.settings.ui.swap {
@@ -30,7 +30,7 @@ impl App {
         } else {
             panel.default_size(width).size_range(176. ..=max)
         };
-        let response = panel
+        let panel = panel
             .resizable(true)
             .show(ui, |parent| {
                 // PanelState remembers the outer size after the drag ends.
@@ -40,102 +40,9 @@ impl App {
                 parent.expand_to_include_rect(area);
                 let mut content = parent.new_child(egui::UiBuilder::new().max_rect(area));
                 content.shrink_clip_rect(area);
-                let ui = &mut content;
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.world.sound_tab,false,crate::gui::i18n::tr("Art"));
-                    ui.selectable_value(&mut self.world.sound_tab,true,crate::gui::i18n::tr("Sounds"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(crate::gui::i18n::tr("Close")).clicked() {self.world.open=false;}
-                    });
-                });
-                if self.world.sound_tab {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(42., 100.);
-                    // Consume the same customisable shortcuts as the Art list.
-                    // Never carry a sound-list navigation event into Art.
-                    let command = std::mem::take(&mut self.world.library.command);
-                    self.sound_library(ui, &command);
-                    return;
-                }
-                let Some((info, d))=self.info.as_deref().zip(self.detail.as_ref()) else {
-                    ui.weak(crate::gui::i18n::tr("Open an artwork recording and select a tick."));
-                    return;
-                };
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.world.hud_tab, false, crate::gui::i18n::tr("Level"))
-                        .on_hover_text(crate::gui::i18n::tr("Select level artwork and sky. Double-click to pick the frontmost artwork in either tab."));
-                    ui.selectable_value(&mut self.world.hud_tab, true, "HUD")
-                        .on_hover_text(crate::gui::i18n::tr("Select the game HUD, screen filters, pointing hand and pause menu. Double-click to pick across tabs."));
-                });
-                if self.world.hud_tab {
-                    let Some(movies) = info.assets.as_deref().map(|b| &b.manifest.movies) else {
-                        ui.weak(crate::gui::i18n::tr("No screen artwork available."));
-                        return;
-                    };
-                    let pause_detail = self.playback.pause_detail(d).unwrap_or(d);
-                    let pause_only = d.records.iter().any(|r| r["event"] == "tick_end" && r["scene"] == "pause");
-                    if !movies.contains_key("pause") {
-                        self.world.pause_selected = false;
-                    } else if pause_only {
-                        self.world.pause_selected = true;
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(&mut self.world.pause_selected, false, crate::gui::i18n::tr("Screen"));
-                            ui.selectable_value(&mut self.world.pause_selected, true, crate::gui::i18n::tr("Pause menu"))
-                                .on_hover_text(crate::gui::i18n::tr("Browse pause menu symbols. Placements require a recorded in-game pause."));
-                        });
-                    }
-                    let selected = if self.world.pause_selected {
-                        self.world.pause_sample(movies, pause_detail)
-                    } else {
-                        self.world.hud_sample(movies, d)
-                    };
-                    if !self.world.pause_selected {
-                        self.world.screen_controls(ui, (d.context, d.tick));
-                    }
-                    let Some((w, sample)) = selected else {
-                        ui.weak(crate::gui::i18n::tr("No matching screen artwork at this tick."));
-                        return;
-                    };
-                    if self.world.pause_selected && sample.tree.nodes.is_empty() {
-                        ui.weak(crate::gui::i18n::tr("No pause menu placements recorded at this tick. Browse Symbols to preview the artwork."));
-                    }
-                    if !self.settings.hud {
-                        ui.weak(crate::gui::i18n::tr("HUD is off in Display."));
-                    }
-                    self.world.objects(ui, w, &sample);
-                    return;
-                }
-                let scene_name=self.world.resolve_scene(info, d);
-                let Some((scene, w)) = info.assets.as_ref()
-                    .and_then(|b| b.manifest.scenes.iter().find(|s| s.name==scene_name))
-                    .and_then(|s| s.world.as_ref().map(|w|(s,w))) else {
-                    ui.label(crate::gui::i18n::tr("This scene has no embedded symbol library."));
-                    ui.weak(crate::gui::i18n::tr("Choose File → Auto artwork to load artwork from installed packs. Older recordings can lack placement samples."));
-                    return;
-                };
-                let sample=self.world.prepare(scene,w,d,info);
-                if !self.settings.artwork {
-                    ui.weak(crate::gui::i18n::tr("Level artwork is off in Display."));
-                }
-                if let Some((sky, sky_sample)) = info.assets.as_deref()
-                    .and_then(|b| self.world.sky_sample(&b.manifest.movies, w, &sample))
-                {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.world.sky_selected, false, crate::gui::i18n::tr("Scene"));
-                        ui.selectable_value(&mut self.world.sky_selected, true, crate::gui::i18n::tr("Sky"));
-                    });
-                    if self.world.sky_selected {
-                        if !self.settings.sky {
-                            ui.weak(crate::gui::i18n::tr("Sky is off in Display."));
-                        }
-                        self.world.objects(ui, sky, &sky_sample);
-                        return;
-                    }
-                } else {
-                    self.world.sky_selected = false;
-                }
-                self.world.objects(ui,w,&sample);
-            }).response;
+                content
+            });
+        let response = panel.response;
         let edge = if self.settings.ui.swap { response.rect.right() } else { response.rect.left() };
         if !changed && ui.ctx().drag_stopped_id().is_some()
             && ui.input(|i| i.pointer.latest_pos().is_some_and(|p| (p.x - edge).abs() < 8.))
@@ -144,6 +51,105 @@ impl App {
             self.settings.ui.art_width = response.rect.width().clamp(176., 760.);
             self.settings.save();
         }
+        Some(panel.inner)
+    }
+
+    // 025: The viewport collects the current tick's item wheels and name
+    // tags. Lay out the reserved panel after that collection, never using
+    // the previous tick's values or dropping rows on every other repaint.
+    pub(in super::super) fn art_contents(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.world.sound_tab,false,crate::gui::i18n::tr("Art"));
+            ui.selectable_value(&mut self.world.sound_tab,true,crate::gui::i18n::tr("Sounds"));
+            if ui.small_button(crate::gui::i18n::tr("Close")).clicked() {self.world.open=false;}
+        });
+        if self.world.sound_tab {
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(42., 100.);
+            // Consume the same customisable shortcuts as the Art list.
+            // Never carry a sound-list navigation event into Art.
+            let command = std::mem::take(&mut self.world.library.command);
+            self.sound_library(ui, &command);
+            return;
+        }
+        let Some((info, d))=self.info.as_deref().zip(self.detail.as_ref()) else {
+            ui.weak(crate::gui::i18n::tr("Open an artwork recording and select a tick."));
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.world.hud_tab, false, crate::gui::i18n::tr("Level"))
+                .on_hover_text(crate::gui::i18n::tr("Select level artwork and sky. Double-click to pick the frontmost artwork in either tab."));
+            ui.selectable_value(&mut self.world.hud_tab, true, "HUD")
+                .on_hover_text(crate::gui::i18n::tr("Select the game HUD, screen filters, pointing hand and pause menu. Double-click to pick across tabs."));
+        });
+        if self.world.hud_tab {
+            let Some(movies) = info.assets.as_deref().map(|b| &b.manifest.movies) else {
+                ui.weak(crate::gui::i18n::tr("No screen artwork available."));
+                return;
+            };
+            let pause_detail = self.playback.pause_detail(d).unwrap_or(d);
+            let pause_only = d.records.iter().any(|r| r["event"] == "tick_end" && r["scene"] == "pause");
+            if !movies.contains_key("pause") {
+                self.world.pause_selected = false;
+            } else if pause_only {
+                self.world.pause_selected = true;
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.world.pause_selected, false, crate::gui::i18n::tr("Screen"));
+                    ui.selectable_value(&mut self.world.pause_selected, true, crate::gui::i18n::tr("Pause menu"))
+                        .on_hover_text(crate::gui::i18n::tr("Browse pause menu symbols. Placements require a recorded in-game pause."));
+                });
+            }
+            let selected = if self.world.pause_selected {
+                self.world.pause_sample(movies, pause_detail)
+            } else {
+                self.world.hud_sample(movies, d)
+            };
+            if !self.world.pause_selected {
+                self.world.screen_controls(ui, (d.context, d.tick));
+            }
+            let Some((w, sample)) = selected else {
+                ui.weak(crate::gui::i18n::tr("No matching screen artwork at this tick."));
+                return;
+            };
+            if self.world.pause_selected && sample.tree.nodes.is_empty() {
+                ui.weak(crate::gui::i18n::tr("No pause menu placements recorded at this tick. Browse Symbols to preview the artwork."));
+            }
+            if !self.settings.hud {
+                ui.weak(crate::gui::i18n::tr("HUD is off in Display."));
+            }
+            self.world.objects(ui, w, &sample);
+            return;
+        }
+        let scene_name=self.world.resolve_scene(info, d);
+        let Some((scene, w)) = info.assets.as_ref()
+            .and_then(|b| b.manifest.scenes.iter().find(|s| s.name==scene_name))
+            .and_then(|s| s.world.as_ref().map(|w|(s,w))) else {
+            ui.label(crate::gui::i18n::tr("This scene has no embedded symbol library."));
+            ui.weak(crate::gui::i18n::tr("Choose File → Auto artwork to load artwork from installed packs. Older recordings can lack placement samples."));
+            return;
+        };
+        let sample=self.world.prepare(scene,w,d,info);
+        if !self.settings.artwork {
+            ui.weak(crate::gui::i18n::tr("Level artwork is off in Display."));
+        }
+        if let Some((sky, sky_sample)) = info.assets.as_deref()
+            .and_then(|b| self.world.sky_sample(&b.manifest.movies, w, &sample))
+        {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.world.sky_selected, false, crate::gui::i18n::tr("Scene"));
+                ui.selectable_value(&mut self.world.sky_selected, true, crate::gui::i18n::tr("Sky"));
+            });
+            if self.world.sky_selected {
+                if !self.settings.sky {
+                    ui.weak(crate::gui::i18n::tr("Sky is off in Display."));
+                }
+                self.world.objects(ui, sky, &sky_sample);
+                return;
+            }
+        } else {
+            self.world.sky_selected = false;
+        }
+        self.world.objects(ui,w,&sample);
     }
 }
 
@@ -513,7 +519,7 @@ impl Browser {
     ) -> Option<(&'a World, Arc<Sample>)> {
         let at = (d.context, d.tick);
         if let Some(tree) = self.screen_tree(d)
-            && let Some((base, movie)) = screens::pause_stage(movies, &tree)
+            && let Some((base, movie)) = screens::pause_stage(movies, &tree, screens::recorded_pause(d))
         {
             return Some((movie.2, self.pause.prepare(movie, &tree, base, at)));
         }
@@ -722,11 +728,12 @@ impl Browser {
             } else {
                 "Search sprites and shapes"
             };
+            let search_width = crate::gui::inspect::search_width(ui);
             reset_scroll |= ui
                 .add(
                     egui::TextEdit::singleline(&mut lib.query)
-                        .hint_text(text)
-                        .desired_width((ui.available_width() - 52.).max(70.)),
+                        .hint_text(crate::gui::i18n::tr(text))
+                        .desired_width(search_width),
                 )
                 .changed();
             if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
@@ -1117,6 +1124,94 @@ impl Browser {
 mod tests {
     use super::*;
     #[test]
+    fn issue_024_translated_tabs_do_not_resize_either_panel() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.world.open = true;
+        app.world.sound_tab = false;
+        app.settings.ui.art_width = 195.;
+        for swapped in [false, true] {
+            app.settings.ui.swap = swapped;
+            for language in ["en-GB", "ru", "ru", "de", "fr", "en-GB"] {
+                crate::gui::i18n::activate(Some(language));
+                let out = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 780.))),
+                    ..Default::default()
+                }, |ui| {
+                    let initial = ui.available_width();
+                    let checklist = if swapped {
+                        egui::Panel::right("display-reverse")
+                    } else {
+                        egui::Panel::left("display")
+                    };
+                    checklist.default_size(220.).min_size(205.).resizable(true)
+                        .show(ui, |ui| app.checklist(ui));
+                    assert!((initial - ui.available_width() - 220.).abs() < 1., "{language}");
+                    let mut art = app.art_panel(ui).unwrap();
+                    app.art_contents(&mut art);
+                    assert!((initial - ui.available_width() - 415.).abs() < 1., "{language}");
+                });
+                for key in ["Display", "Inspect", "Raw fields", "Art", "Close"] {
+                    let label = crate::gui::i18n::tr(key);
+                    assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                        egui::Shape::Text(t) if t.galley.text() == label
+                            && s.clip_rect.contains(t.visual_bounding_rect().center()))),
+                        "{language} {key}");
+                }
+            }
+        }
+        crate::gui::i18n::activate(None);
+    }
+
+    #[test]
+    fn issue_025_hud_rows_stay_visible_and_current_on_advances_and_repaints() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.world.open = true;
+        app.world.hud_tab = true;
+        app.world.sound_tab = false;
+        app.info = Some(Arc::new(Info {
+            assets: Some(Arc::new(assets::Catalog::new(assets::Manifest::default()))),
+            ..Default::default()
+        }));
+        let mut previous = None;
+        for tick in [1, 1, 2, 2, 3, 4, 4, 3] {
+            app.detail = Some(Detail {
+                context: 1, tick, records: vec![], rng: vec![],
+                state: None, state_phase: String::new(),
+            });
+            let out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 780.))),
+                ..Default::default()
+            }, |ui| {
+                let mut art = app.art_panel(ui).unwrap();
+                // Match the viewport's per-frame collection. Keep the key
+                // stable while the player's current frame changes.
+                let tree = Tree {
+                    nodes: vec![Node {
+                        parent: None, symbol: 434, depth: 1, level: 0, key: 3, life: 3,
+                        frame: tick as u16, total: 4, clip: true, own_visible: true,
+                        visible: true, matrix: [1., 0., 0., 1., 0., 0.], game: false,
+                        live_colour: None, colour_sampled: false, order: 0,
+                    }],
+                    ..Default::default()
+                };
+                app.world.wheels.begin(app.detail.as_ref().unwrap());
+                app.world.wheels.register(1, &tree, 0, 0);
+                app.art_contents(&mut art);
+            });
+            let label = format!("P1 · Item wheel #434 · {tick}/4");
+            let y = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+                _ => None,
+            }).expect("the current wheel row must be visible");
+            if let Some(old) = previous.replace(y) {
+                assert_eq!(old, y);
+            }
+        }
+    }
+
+    #[test]
     fn library_width_default_overrides_each_sides_remembered_width() {
         let ctx = egui::Context::default();
         let mut app = App::from_context(ctx.clone(), None);
@@ -1131,7 +1226,8 @@ mod tests {
                         ..Default::default()
                     }, |ui| {
                         let before = ui.available_width();
-                        app.art_panel(ui);
+                        let mut panel = app.art_panel(ui).unwrap();
+                        app.art_contents(&mut panel);
                         let used = before - ui.available_width();
                         assert!((used - width).abs() < 1., "Panel used {used} instead of {width}");
                     });

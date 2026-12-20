@@ -3,6 +3,7 @@
 #define Studio "castle-telemetry-studio-v" + AppVersion + ".exe"
 #define Helper "castle-telemetry-art-v" + AppVersion + ".exe"
 #define Plugin "castle-telemetry-v" + AppVersion + ".dll"
+#define InstallKey "Software\CastleTelemetryStudio\Setup"
 [Setup]
 AppId={{7D904902-E2E8-43F3-A2B9-F7FFEA056B58}
 AppName={#Product}
@@ -85,24 +86,35 @@ Name: "recorder\cache"; Description: "{cm:CacheExit}"; Flags: unchecked dontinhe
 Name: "recorder\updates"; Description: "{cm:UpdatePlugins}"
 
 [Dirs]
-Name: "{code:Folder|logs}"; Flags: uninsneveruninstall
-Name: "{code:Folder|cache}"; Flags: uninsneveruninstall
-Name: "{code:Folder|packs}"; Flags: uninsneveruninstall
+; 001. CanWrite creates folders before Inno starts tracking them. Record
+; only the directories we created. Inno removes these only when empty.
+Name: "{app}"; Flags: uninsalwaysuninstall; Check: CreatedApp
+Name: "{code:Folder|packs}"; Flags: uninsalwaysuninstall; Check: CreatedPacks
+Name: "{code:Folder|game}\plugins"; Flags: uninsalwaysuninstall; Check: CreatedPlugins
+Name: "{code:Folder|game}\CastleTelemetry"; Flags: uninsalwaysuninstall; Check: CreatedHelper
 
 [Files]
 Source: "{#PayloadDir}\{#Studio}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\resource_packs\*.cctpack"; DestDir: "{code:Folder|packs}"; Flags: ignoreversion
 Source: "{#PayloadDir}\plugins\{#Plugin}"; DestDir: "{code:Folder|game}\plugins"; Check: WithRecorder; Flags: ignoreversion
 Source: "{#PayloadDir}\plugins\{#Helper}"; DestDir: "{code:Folder|game}\CastleTelemetry"; Check: WithRecorder; Flags: ignoreversion
-Source: "{#PayloadDir}\castle-telemetry.ini"; DestDir: "{code:Folder|game}\plugins"; Check: FreshIni; Flags: ignoreversion uninsneveruninstall
+Source: "{#PayloadDir}\castle-telemetry.ini"; DestDir: "{code:Folder|game}\plugins"; Check: CreatedIni; Flags: ignoreversion
+Source: "{#PayloadDir}\castle-telemetry.ini"; DestDir: "{code:Folder|game}\plugins"; Check: ResetExistingIni; Flags: ignoreversion uninsneveruninstall
 Source: "{#PayloadDir}\cc-plugins\dinput8.dll"; DestDir: "{code:Folder|game}"; Check: WithLoader; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "{#PayloadDir}\cc-plugins\README.txt"; DestDir: "{app}\cc-plugins"; Flags: ignoreversion
 Source: "{#PayloadDir}\legacy-plugins.txt"; Flags: dontcopy
 Source: "{#PayloadDir}\NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: ApplyChoices
 
 [Registry]
+; 001. Persist Setup's own choices independently of recent-file browsing
+; and player-editable settings. Read these before the uninstall log runs.
+Root: HKCU; Subkey: "Software\CastleTelemetryStudio"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Studio"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Packs"; ValueData: "{code:Folder|packs}"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Recordings"; ValueData: "{code:Folder|logs}"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "OwnedCache"; ValueData: "{code:Folder|cache}"; Check: CreatedCache; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Game"; ValueData: "{code:Folder|game}"; Check: HasRecorder; Flags: uninsdeletevalue
 ; Use stable identifiers so that Windows can keep the user's choice across versions.
-Root: HKCU; Subkey: "Software\CastleTelemetryStudio"; Flags: uninsdeletekeyifempty; Check: WithAssociations
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "CastleTelemetryStudio"; ValueData: "Software\CastleTelemetryStudio\Capabilities"; Flags: uninsdeletevalue; Check: WithAssociations
 Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Product}"; Flags: uninsdeletekey; Check: WithAssociations
 Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{cm:FileTypes}"; Check: WithAssociations
@@ -137,9 +149,6 @@ Filename: "{app}\{#Studio}"; Description: "{cm:LaunchProgram,{#Product}}"; Flags
 
 Filename: "{code:DefaultAppsPage}"; Description: "{cm:ChooseDefaults}"; Flags: shellexec postinstall skipifsilent unchecked nowait; Check: OfferDefaultApps
 
-[UninstallRun]
-Filename: "{app}\{#Studio}"; Parameters: "configure-install --uninstall"; Flags: waituntilterminated skipifdoesntexist runhidden; RunOnceId: "StudioShortcut"
-
 [Code]
 var
   GamePage, DataPage: TInputDirWizardPage;
@@ -153,6 +162,7 @@ var
   AddLoader, LaunchBox, DefaultsBox: TNewCheckBox;
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
+  NewApp, NewPacks, NewCache, NewPlugins, NewHelper, NewIni: Boolean;
   Retired, Originals: TArrayOfString;
 
 { Keep command-line task names compatible with earlier unattended installs.
@@ -228,9 +238,8 @@ begin
     Result := Result + '?registeredAppUser=CastleTelemetryStudio';
 end;
 
-{ Uninstall removes only our ProgIDs and registrations. Windows ignores
-  an extension's fallback once its ProgID no longer exists. Never delete
-  a shared default that could have been reassigned by another program. }
+{ Uninstall removes only a fallback still targeting this copy of Studio.
+  Leave other applications' choices and protected UserChoice keys alone. }
 
 function Folder(Which: String): String;
 begin
@@ -243,10 +252,39 @@ begin
     Result := AddBackslash(Result) + 'artwork-cache';
 end;
 
-function FreshIni: Boolean;
+function ResetExistingIni: Boolean;
 begin
-  Result := ChoosingRecorder or (WithRecorder and
-    not FileExists(Folder('game') + '\plugins\castle-telemetry.ini'));
+  Result := ChoosingRecorder and not NewIni;
+end;
+
+function CreatedApp: Boolean;
+begin
+  Result := NewApp;
+end;
+
+function CreatedPacks: Boolean;
+begin
+  Result := NewPacks;
+end;
+
+function CreatedCache: Boolean;
+begin
+  Result := NewCache;
+end;
+
+function CreatedPlugins: Boolean;
+begin
+  Result := WithRecorder and NewPlugins;
+end;
+
+function CreatedHelper: Boolean;
+begin
+  Result := WithRecorder and NewHelper;
+end;
+
+function CreatedIni: Boolean;
+begin
+  Result := WithRecorder and NewIni;
 end;
 
 function LangCode: String;
@@ -687,11 +725,19 @@ begin
     Result := CustomMessage('SameFolder');
     Exit;
   end;
+  NewApp := not DirExists(App) or
+    (CompareText(App, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) = 0);
+  NewPacks := not DirExists(Packs) or
+    (CompareText(Packs, App + '\resource_packs') = 0);
+  NewCache := not DirExists(Cache);
   if WithRecorder then begin
     if not IsLocal(Game,187) or not FileExists(Game + '\castle.exe') then begin
       Result := CustomMessage('GameMissing');
       Exit;
     end;
+    NewPlugins := not DirExists(Game + '\plugins');
+    NewHelper := not DirExists(Game + '\CastleTelemetry');
+    NewIni := not FileExists(Game + '\plugins\castle-telemetry.ini');
     if not IsLocal(Game + '\plugins',205) or not IsLocal(Game + '\CastleTelemetry',212) or
        not IsLocal(Game + '\plugins\castle-telemetry.ini',240) or
        not CanWrite(Game + '\plugins') or not CanWrite(Game + '\CastleTelemetry') or
@@ -767,3 +813,5 @@ procedure DeinitializeSetup;
 begin
   if not Configured then RestorePrevious;
 end;
+
+#include "uninstall.isi"

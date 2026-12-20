@@ -1,6 +1,7 @@
 //! Destructive actions are local to the Recordings tab. A press can only
 //! complete on the same visible button, with no intervening release or exit.
 use super::{artwork, egui, recording_folder};
+use crate::gui::dialogs::Operation;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -83,6 +84,7 @@ pub(super) struct Cleanup {
     cache: Hold,
     logs: Hold,
     review: Option<Review>,
+    picked: bool,
     closed: bool,
     frame: Option<u64>,
     notice: Option<Result<String, String>>,
@@ -101,13 +103,14 @@ impl Cleanup {
         }
     }
 
-    fn choose(&mut self) {
+    fn choose(&mut self, initial: Option<&Path>) {
         self.reset();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = Operation::Cleanup.dialog(initial)
             .set_title(crate::gui::i18n::tr("Select the telemetry-logs folder"))
             .pick_folder()
         {
             self.review_folder(path);
+            self.picked = self.review.is_some();
         } else {
             self.notice = Some(Ok("Cancelled. No files were removed.".into()));
         }
@@ -143,11 +146,11 @@ impl Cleanup {
                 if let Some(path) = hint(plugins, current) {
                     self.review_folder(path);
                 } else {
-                    self.choose();
+                    self.choose(None);
                 }
             }
             if ui.add_enabled(!busy, egui::Button::new(crate::gui::i18n::tr("Choose telemetry-logs…"))).clicked() {
-                self.choose();
+                self.choose(hint(plugins, current).as_deref());
             }
         });
         if let Some(review) = &self.review {
@@ -164,6 +167,10 @@ impl Cleanup {
             if self.logs.button(ui, enabled, "Permanently clear telemetry logs") {
                 let mut removed = Counts::default();
                 let result = review.clear(&mut removed);
+                // 008. Automatic reviews should not replace the picker history.
+                if self.picked && result.is_ok() {
+                    Operation::Cleanup.folder(&review.path);
+                }
                 self.reset();
                 self.notice = Some(match result {
                     Ok(()) => Ok(format!("Deleted {}.", removed.describe())),

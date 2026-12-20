@@ -1,10 +1,12 @@
 name: Windows recorder setup checks
 on:
   push:
-    branches: [development/0.9.0]
+    branches: [development/0.9.0, development/0.9.1]
     paths:
       - installer/**
       - build-dependencies/build_installer.py
+      - castle-telemetry-studio/windows/**
+      - castle-telemetry-studio/src/gui/setup/**
       - castle-telemetry-studio/src/gui/setup.rs
       - castle-telemetry-studio/src/gui/update_view.rs
       - castle-telemetry/castle-telemetry.ini
@@ -92,3 +94,14 @@ jobs:
           subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
                           f'/O{work}', root / 'installer/setup.iss'], check=True)
           b.smoke_test(version, work / b.SETUP, payload, verify_choices=True)
+
+      - name: Exercise Explorer handoff and native taskbar notifications
+        if: github.ref == 'refs/heads/development/0.9.1'
+        shell: cmd
+        working-directory: castle-telemetry-studio/windows
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /EHsc open_test.cpp open.cpp /Fe:open-test.exe /link user32.lib || exit /b 1
+          open-test.exe || exit /b 1
+          cl /nologo /std:c++17 /EHsc shell_test.cpp shortcut.cpp /Fe:shell-test.exe /link user32.lib gdi32.lib ole32.lib oleaut32.lib shell32.lib uuid.lib propsys.lib || exit /b 1
+          shell-test.exe || exit /b 1

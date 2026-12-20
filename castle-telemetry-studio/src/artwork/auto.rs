@@ -81,6 +81,10 @@ pub(super) struct Builder {
     // Only an exact installed-pack rebuild may replace embedded artwork.
     pub(super) installed_recipe: Option<Playback>,
     pub(super) needs_stage_scan: bool,
+    // A pack recipe compares the complete regenerated manifest. Revisions
+    // 1 and 2 used one dictionary per thumbnail and a narrower movie set.
+    pub(super) legacy_actor_movies: bool,
+    pub(super) needs_actor_movies: bool,
     // Source mapping is independent of identical thumbnail pixels.
     pub(super) movies: BTreeMap<(u32, u64), (String, u16)>,
     pub(super) dynamic: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -190,6 +194,28 @@ impl Builder {
             size: [w * scale, h * scale],
             pivot,
         })
+    }
+    // 017, 020, 021. Two movies can have identical idle pixels but different
+    // symbol tables and animation frames. Share only the PNG's byte range.
+    pub(super) fn external_character(&mut self, image: render::Image, stem: &str) -> Result<Sprite> {
+        let mut sprite = self.character(image, stem, false)?;
+        if self.legacy_actor_movies {
+            return Ok(sprite);
+        }
+        let mut entry = self.manifest.images.iter().find(|i| i.id == sprite.image)
+            .context("Missing external character thumbnail")?.clone();
+        let key = format!("actor-{stem}-{}", &entry.sha256[..16]);
+        if key != sprite.image {
+            if let Some(existing) = self.manifest.images.iter().find(|i| i.id == key) {
+                ensure!(existing.sha256 == entry.sha256, "Character ID conflict");
+            } else {
+                entry.id = key.clone();
+                self.manifest.images.push(entry);
+            }
+            sprite.image = key;
+            self.needs_actor_movies = true;
+        }
+        Ok(sprite)
     }
     pub fn sheet(&mut self, id: String, png: Vec<u8>) -> Result<()> {
         ensure!(
@@ -450,7 +476,11 @@ pub(super) fn prepare(
         }
     }
     c.load.check()?;
-    let mut builder = Builder { load: c.load.clone(), ..Default::default() };
+    let mut builder = Builder {
+        load: c.load.clone(),
+        legacy_actor_movies: matches!(&inputs, Inputs::Packed { revision: 1 | 2, .. }),
+        ..Default::default()
+    };
     let mut differing: &[String] = &[];
     let inputs = if let Inputs::Installed(approved) = &inputs {
         progress("Checking installed packs against recorded SHA-256 hashes…");
@@ -855,6 +885,30 @@ fn finish_inner(input: &Path, first_open: bool, mut progress: impl FnMut(&str)) 
 mod regeneration_tests {
     use super::*;
     use crate::animation::{Animation, Pose, Tile, popup_key, tile_key};
+
+    #[test]
+    fn issues_017_020_021_identical_idle_pixels_do_not_merge_movie_dictionaries() -> Result<()> {
+        let thumbnail = || render::Image {
+            png: vec![1, 2, 3],
+            rect: [0., 0., 2., 2.],
+            size: [2, 2],
+            warnings: vec![],
+        };
+        let mut b = Builder::default();
+        let a = b.external_character(thumbnail(), "ebarboss2")?;
+        let z = b.external_character(thumbnail(), "ewarmach2")?;
+        assert_ne!(a.source_id(), z.source_id());
+        assert_eq!(z.image, b.external_character(thumbnail(), "ewarmach2")?.image);
+        assert!(b.needs_actor_movies);
+        assert_eq!(b.manifest.images.len(), 2);
+        assert_eq!(b.manifest.images[0].offset, b.manifest.images[1].offset);
+        let mut legacy = Builder { legacy_actor_movies: true, ..Default::default() };
+        let a = legacy.external_character(thumbnail(), "ebarboss2")?;
+        let z = legacy.external_character(thumbnail(), "ewarmach2")?;
+        assert_eq!(a.source_id(), z.source_id());
+        assert!(!legacy.needs_actor_movies);
+        Ok(())
+    }
 
     #[test]
     fn artwork_copy_keeps_the_recording_type() -> Result<()> {

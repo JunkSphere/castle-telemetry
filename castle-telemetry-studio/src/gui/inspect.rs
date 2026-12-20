@@ -5,6 +5,18 @@ use eframe::egui::{self, Color32, FontId, Rect, RichText, Vec2};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+// Size the edit field around the translated button, including its padding
+// and the edit frame. A fixed English allowance can push Clear off the edge.
+pub(super) fn search_width(ui: &egui::Ui) -> f32 {
+    let clear = ui.painter().layout_no_wrap(
+        super::i18n::tr("Clear").into(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    (ui.available_width() - clear.size().x - ui.spacing().item_spacing.x
+        - 2. * ui.spacing().button_padding.x - 12.).max(32.)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Sidebar {
     Display,
@@ -406,8 +418,15 @@ impl App {
         };
     }
 
-    pub(super) fn checklist(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+    pub(super) fn checklist(&mut self, parent: &mut egui::Ui) {
+        // 024: Only a drag may change PanelState. Do not feed the natural
+        // width of translated tabs or long properties back into the panel.
+        let area = parent.available_rect_before_wrap();
+        parent.expand_to_include_rect(area);
+        let mut content = parent.new_child(egui::UiBuilder::new().max_rect(area));
+        content.shrink_clip_rect(area);
+        let ui = &mut content;
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.sidebar, Sidebar::Display, crate::gui::i18n::tr("Display"));
             ui.selectable_value(&mut self.sidebar, Sidebar::Inspect, crate::gui::i18n::tr("Inspect"));
             ui.selectable_value(&mut self.sidebar, Sidebar::Raw, crate::gui::i18n::tr("Raw fields"));
@@ -421,7 +440,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.attribute_search)
                             .hint_text(crate::gui::i18n::tr("Search fields and options"))
-                            .desired_width((ui.available_width() - 70.).max(60.)),
+                            .desired_width(search_width(ui)),
                     );
                     if ui.small_button(crate::gui::i18n::tr("Clear")).clicked() {
                         self.attribute_search.clear();

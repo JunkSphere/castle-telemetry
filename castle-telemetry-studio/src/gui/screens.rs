@@ -10,9 +10,15 @@ pub(in crate::gui) struct Screen {
     pub(super) layers: Vec<Layer>,
     size: [f64; 2],
     gameplay: bool,
+    missing_pause_art: bool,
     hud_text_bottom: f64,
     missing_tally: bool,
     pub(super) captions: Vec<Caption>,
+}
+
+pub(super) fn recorded_pause(d: &Detail) -> bool {
+    d.records.iter().rev().find(|r| r["event"] == "tick_end")
+        .is_some_and(|r| r["scene"] == "pause")
 }
 
 // MAIN can contain the whole active level, including its EditText leaves.
@@ -47,6 +53,62 @@ fn stage_score(tree: &Tree, base: usize, stage: &[artwork::Placement]) -> usize 
         }
     }
     score
+}
+
+// 011, 013–022. A loaded movie can retain the outer placeholder ID and
+// even the same root length through a phase change. For an unbound library
+// require the complete authored subtree at the *recorded* playheads, down
+// to a drawable leaf. A shared body symbol or an empty frame is insufficient.
+fn exact_branch(w: &World, tree: &Tree, base: usize) -> bool {
+    let Some(root) = tree.nodes.get(base) else { return false };
+    if !root.clip || !root.visible || root.frame == 0 || root.total as usize != w.stage.len() {
+        return false;
+    }
+    let Some(stage) = w.stage.get(usize::from(root.frame - 1)) else {
+        return false;
+    };
+    let mut expected = stage.len();
+    let mut seen = 0;
+    let mut drawable = false;
+    for n in tree.nodes[base + 1..].iter().take_while(|n| n.level > root.level) {
+        let Some(parent) = n.parent.filter(|&i| i >= base) else { return false };
+        let page = if parent == base {
+            stage
+        } else {
+            let p = &tree.nodes[parent];
+            let Some(page) = w.clips.get(&p.symbol)
+                .and_then(|c| c.get(usize::from(p.frame.checked_sub(1)?))) else { return false };
+            page
+        };
+        let Ok(depth) = u16::try_from(n.depth.saturating_add(16384)) else { return false };
+        if page.binary_search_by_key(&depth, |p| p.depth).ok().map(|j| page[j].id) != Some(n.symbol) {
+            return false;
+        }
+        if n.clip {
+            let Some(frames) = w.clips.get(&n.symbol) else { return false };
+            if frames.len() != usize::from(n.total) || n.frame == 0 || n.frame > n.total {
+                return false;
+            }
+            expected += frames[usize::from(n.frame - 1)].len();
+        } else if w.shapes.contains_key(&n.symbol) {
+            drawable |= n.visible;
+        } else if !w.captions.contains_key(&n.symbol) {
+            return false;
+        }
+        seen += 1;
+    }
+    drawable && seen >= 2 && seen == expected
+}
+
+fn unique_actor_movie<'a>(
+    movies: &'a BTreeMap<String, World>,
+    tree: &Tree,
+    base: usize,
+) -> Option<&'a str> {
+    let mut candidates = movies.iter()
+        .filter(|(name, w)| name.starts_with("@actor-") && exact_branch(w, tree, base));
+    let (name, _) = candidates.next()?;
+    candidates.next().is_none().then_some(name.as_str())
 }
 
 // A dismounted animal or a detached character part can have its own
@@ -180,7 +242,13 @@ pub(super) fn dictionary<'a>(
 pub(super) fn pause_stage<'a>(
     movies: &'a BTreeMap<String, World>,
     tree: &Tree,
+    recorded: bool,
 ) -> Option<(usize, (usize, &'a str, &'a World))> {
+    if recorded {
+        return tree.nodes.first()?.visible
+            .then(|| dictionary(movies, tree, 0, false, Some("pause")))
+            .flatten().map(|movie| (0, movie));
+    }
     let total = movies.get("pause")?.stage.len();
     let mut stages = tree.nodes.iter().enumerate().filter_map(|(base, n)| {
         if !n.clip || !n.visible || usize::from(n.total) != total {
@@ -286,10 +354,10 @@ pub(super) fn movie_tree(source: &Tree, base: usize) -> Tree {
 impl Browser {
     pub(super) fn screen_tree(&mut self, d: &Detail) -> Option<Arc<Tree>> {
         let at = (d.context, d.tick);
-        if let Some((last, tree)) = &self.screen_sample
-            && *last == at
-        {
-            return tree.clone();
+        for (last, tree) in [&self.screen_sample, &self.pause_screen_sample].into_iter().flatten() {
+            if *last == at {
+                return tree.clone();
+            }
         }
         let tree = Tree::read_stream(&d.records, "screen_tree").ok().flatten().map(|mut tree| {
             // Screen preorder interleaves text and fades, independent of actor depth.
@@ -298,7 +366,14 @@ impl Browser {
             }
             Arc::new(tree)
         });
-        self.screen_sample = Some((at, tree.clone()));
+        // 010/023. Updating a menu frame must not evict the frozen game
+        // tree, or the HUD and the menu both get decoded on every repaint.
+        let cache = if recorded_pause(d) {
+            &mut self.pause_screen_sample
+        } else {
+            &mut self.screen_sample
+        };
+        *cache = Some((at, tree.clone()));
         tree
     }
 
@@ -320,6 +395,13 @@ impl Browser {
             return false;
         }
         let Some((slot, stem, w)) = dictionary(movies, source, base, sky, movie).or_else(|| {
+            // 015. A pickup can load an animal under a text panel or FX
+            // without a separate active orb entity. Keep its own matrix.
+            if depth > 0 && movie.is_none() && !sky && settings.animals
+                && movies.get("@animals").is_some_and(|w| exact_branch(w, source, base))
+            {
+                return dictionary(movies, source, base, false, Some("@animals"));
+            }
             let MovieText::Screen { scenes, .. } = text.as_deref()? else {
                 return None;
             };
@@ -548,36 +630,24 @@ impl Browser {
                     .any(|v| v["event"] == "entity" && v["role"] == "player"),
             ..Default::default()
         };
-        if !s.hud && (screen.gameplay || !s.menus) {
+        let recorded = recorded_pause(d);
+        if !s.hud && (recorded || screen.gameplay || !s.menus) {
             return screen;
         }
-        let Some(bundle) = bundle.filter(|c| !c.manifest.movies.is_empty()) else {
+        let bundle = bundle.filter(|c| !c.manifest.movies.is_empty());
+        if !recorded && bundle.is_none() {
             return screen;
-        };
+        }
         let Some(tree) = self.screen_tree(d) else {
             return screen;
         };
-        let movies = &bundle.manifest.movies;
-        let root_movie = dictionary(movies, &tree, 0, false, None);
+        // 010. A separate PAUSE VM already identifies its movie. Require
+        // its complete stage match even when another HUD has the same IDs.
+        let source = recorded.then_some("pause");
+        let root_movie = bundle.and_then(|c| dictionary(&c.manifest.movies, &tree, 0, false, source));
         let pause = matches!(root_movie, Some((_, "pause", _)));
-        if !(if screen.gameplay || pause { s.hud } else { s.menus }) {
+        if !(if screen.gameplay || pause || recorded { s.hud } else { s.menus }) {
             return screen;
-        }
-        if !pause && d.records.iter().any(|v| v["event"] == "tick_end" && v["scene"] == "pause") {
-            // Never substitute a different movie when this recording's
-            // pause stage cannot be verified against the available pack.
-            return screen;
-        }
-        let mut lines = captions(
-            &d.records,
-            &tree,
-            "screen_tree",
-            Some(&bundle.manifest.field_strings),
-        );
-        if screen.gameplay
-            && let Some((_, "main", w)) = root_movie
-        {
-            (screen.hud_text_bottom, screen.missing_tally) = hud::populate(&tree, w, &mut lines);
         }
         let get = |key| {
             d.records
@@ -587,7 +657,7 @@ impl Browser {
                 .filter(|&n| n > 0.)
         };
         let dimensions = get("GAME_WIDTH").zip(get("GAME_HEIGHT"));
-        if pause {
+        if pause || recorded {
             // The separate pause context may not publish the game's camera.
             // Its oversized backdrop extends beyond the logical 848×480
             // stage. Keep the caller's world-space camera when compositing.
@@ -607,6 +677,27 @@ impl Browser {
             }
         } else if let Some([l, r, t, b]) = bounds {
             screen.size = [r - l, b - t]
+        }
+        if recorded && !pause {
+            // No matching artwork. Only show measured, visible fields.
+            // Hidden templates and script strings are not menu selections.
+            screen.missing_pause_art = true;
+            screen.captions = captions(&d.records, &tree, "screen_tree", None)
+                .into_values().filter(|line| line.direct && !line.text.is_empty()).collect();
+            return screen;
+        }
+        let Some(bundle) = bundle else { return screen };
+        let movies = &bundle.manifest.movies;
+        let mut lines = captions(
+            &d.records,
+            &tree,
+            "screen_tree",
+            Some(&bundle.manifest.field_strings),
+        );
+        if screen.gameplay
+            && let Some((_, "main", w)) = root_movie
+        {
+            (screen.hud_text_bottom, screen.missing_tally) = hud::populate(&tree, w, &mut lines);
         }
         // If the level was already sampled, keep it exclusively in world space.
         let scenes = if d.records.iter().any(|v| v["event"] == "display_tree") {
@@ -628,7 +719,7 @@ impl Browser {
                 &mut screen.layers,
                 0,
                 false,
-                None,
+                source,
                 Some(&mut text),
             );
         } else {
@@ -747,6 +838,18 @@ impl Screen {
         s: &Settings,
         obstacles: &mut Vec<Rect>,
     ) {
+        if self.missing_pause_art && !s.gameplay_only && s.hud {
+            let label = format!("{} · {}\n{}", crate::gui::i18n::tr("Pause menu"), d.tick,
+                crate::gui::i18n::tr("No matching screen artwork at this tick."));
+            let width = (p.clip_rect().width() - 32.).clamp(60., 400.);
+            let galley = p.layout(label, FontId::proportional(13.), Color32::WHITE, width);
+            let area = Align2::CENTER_TOP.anchor_size(
+                p.clip_rect().center_top() + Vec2::new(0., 12.), galley.size());
+            let panel = area.expand(6.);
+            p.rect_filled(panel, 4., Color32::from_rgba_unmultiplied(9, 20, 30, 230));
+            p.galley(area.min, galley, Color32::WHITE);
+            obstacles.push(panel);
+        }
         let Some([l, r, t, b]) = self.bounds else {
             return;
         };
@@ -933,11 +1036,20 @@ impl Browser {
                 continue;
             }
             let movies = &cat.manifest.movies;
-            let movie = if let Some(rule) = cat
+            let bound = cat
                 .sprite_with_record(v["role"].as_str().unwrap_or_default(), "", v, v)
                 .filter(|r| r.properties.contains_key("@uid"))
-            {
-                format!("@{}", rule.source_id())
+                .map(|rule| format!("@{}", rule.source_id()));
+            let movie = if let Some(name) = bound.as_deref() {
+                // Prefer the identity's own exact dictionary. If a different
+                // phase has been loaded into this same object, use that only
+                // on an unambiguous full match. Older partial trees still go
+                // through the original dictionary checks below.
+                if movies.get(name).is_some_and(|w| exact_branch(w, tree, i)) {
+                    name
+                } else {
+                    unique_actor_movie(movies, tree, i).unwrap_or(name)
+                }
             } else {
                 // A verified native subtree has its own recorded selectors,
                 // transforms, visibility and playheads. Use a player library
@@ -948,13 +1060,19 @@ impl Browser {
                         .is_some_and(|w| w.stage.len() == n.total as usize)
                         && dictionary(movies, tree, i, false, Some(k)).is_some()
                 });
-                let Some(one) = matches.next() else { continue };
+                let one = matches.next();
                 if matches.next().is_some() {
                     continue;
                 }
-                one.to_owned()
+                if let Some(one) = one {
+                    one
+                } else if v["role"] == "enemy" && let Some(name) = unique_actor_movie(movies, tree, i) {
+                    name
+                } else {
+                    continue;
+                }
             };
-            if !movies.contains_key(&movie) {
+            if !movies.contains_key(movie) {
                 continue;
             }
             let mut layers = Vec::new();
@@ -979,7 +1097,7 @@ impl Browser {
                 &mut layers,
                 0,
                 false,
-                Some(&movie),
+                Some(movie),
                 text.as_mut(),
             );
             // A verified branch can contain just transparent zones during a
@@ -1514,6 +1632,126 @@ mod capture_tests {
     }
 
     #[test]
+    fn issues_011_014_016_017_019_unbound_enemy_requires_unique_recorded_art() {
+        let (w, mut tree) = staged_enemy(20);
+        let mut movies = BTreeMap::from([("@actor-candidate-ecorn".into(), w.clone())]);
+        assert_eq!(unique_actor_movie(&movies, &tree, 1), Some("@actor-candidate-ecorn"));
+        tree.nodes[2].total = 1;
+        assert!(unique_actor_movie(&movies, &tree, 1).is_none());
+        tree.nodes[2].total = 2;
+        tree.nodes[3].visible = false;
+        assert!(unique_actor_movie(&movies, &tree, 1).is_none());
+        tree.nodes[3].visible = true;
+        movies.insert("@actor-candidate-other".into(), w);
+        assert!(unique_actor_movie(&movies, &tree, 1).is_none());
+        movies.remove("@actor-candidate-other");
+        tree.nodes.pop();
+        assert!(unique_actor_movie(&movies, &tree, 1).is_none());
+    }
+
+    // A stand-in display tree with one nested body selector. The root and
+    // body IDs are shared by all variants. Only the current leaf differs.
+    fn staged_enemy(symbol: u16) -> (World, Tree) {
+        let place = |id: u16| -> artwork::Placement {
+            serde_json::from_value(serde_json::json!({
+                "id":id, "depth":1, "name":"", "mask":0,
+                "transform":[1,0,0,1,0,0],
+                "tint":{"multiplier":[1,1,1,1],"offset":[0,0,0,0]}
+            })).unwrap()
+        };
+        let mut w = World::default();
+        w.stage = vec![vec![], vec![place(7)]];
+        w.clips.insert(7, vec![vec![place(symbol)], vec![place(symbol + 1)]]);
+        for id in [symbol, symbol + 1] {
+            w.shapes.insert(id, serde_json::from_value(serde_json::json!({
+                "tag": 2, "bounds": [0., 0., 400., 200.],
+                "data": "r0100000000001015400001e064384c8e09c3873800"
+            })).unwrap());
+        }
+        let mut tree = Tree::default();
+        tree.nodes = vec![
+            Node { game: true, clip: true, ..sample_node() },
+            Node { parent: Some(0), level: 1, clip: true, frame: 2, total: 2,
+                life: 111, depth: 60, ..sample_node() },
+            Node { parent: Some(1), level: 2, clip: true, frame: 1, total: 2,
+                symbol: 7, depth: -16383, ..sample_node() },
+            Node { parent: Some(2), level: 3, symbol, order: 60,
+                depth: -16383, ..sample_node() },
+        ];
+        (w, tree)
+    }
+
+    #[test]
+    fn issues_013_018_020_021_022_recorded_variant_and_animation_follow_seeking() {
+        let (normal, mut tree) = staged_enemy(20);
+        let (stone, _) = staged_enemy(30);
+        let mut manifest = assets::Manifest::default();
+        manifest.movies.insert("@actor-normal".into(), normal);
+        manifest.movies.insert("@actor-stone".into(), stone);
+        manifest.sprites.push(assets::Sprite {
+            animation: None, role: "enemy".into(), scene: String::new(),
+            properties: BTreeMap::from([("@context".into(), 1.into()), ("@uid".into(), 5.into())]),
+            image: "actor-normal".into(), size: [10., 10.], pivot: [0.5, 1.],
+        });
+        let cat = assets::Catalog::new(manifest);
+        let mut d = Detail {
+            context: 1, tick: 0, rng: vec![], state: None, state_phase: String::new(),
+            records: vec![serde_json::json!({
+                "event":"entity","context":1,"role":"enemy","allocation_cookie":111,
+                "display_depth":60,"uid":5,"frame":2,"frames":2
+            })],
+        };
+        let ctx = egui::Context::default();
+        let mut browser = Browser::default();
+        let mut textures = BTreeMap::new();
+        for (tick, leaf) in [(1, 20u16), (2, 21), (3, 30), (4, 31), (1, 20), (4, 31), (3, 30)] {
+            d.tick = tick;
+            tree.nodes[2].frame = 1 + leaf % 2;
+            tree.nodes[3].symbol = leaf;
+            let mut rendered = Rendered::default();
+            browser.draw_external(&ctx, &d, &cat, &tree, &Settings::default(), &mut rendered);
+            let layers = rendered.actor(&d.records[0]).unwrap();
+            assert_eq!(layers.len(), 1);
+            let texture = layers[0].tile.image.id();
+            if let Some(prior) = textures.insert(leaf, texture) {
+                assert_eq!(texture, prior);
+            }
+        }
+        assert_eq!(textures.len(), 4);
+        assert_ne!(textures[&20], textures[&30]);
+    }
+
+    #[test]
+    fn issue_015_pickup_under_a_text_panel_uses_the_recorded_animal_placement() {
+        let (animal, mut tree) = staged_enemy(20);
+        tree.nodes[0].game = false;
+        tree.nodes[0].frame = 1;
+        tree.nodes[0].total = 1;
+        tree.nodes[1].depth = -16383;
+        let mut panel = World::default();
+        let mut placeholder = animal.stage[1][0].clone();
+        placeholder.id = tree.nodes[1].symbol;
+        panel.stage.push(vec![placeholder]);
+        let movies = BTreeMap::from([("main".into(), panel), ("@animals".into(), animal)]);
+        let mut layers = Vec::new();
+        let mut settings = Settings::default();
+        settings.animals = true;
+        let mut browser = Browser::default();
+        let ctx = egui::Context::default();
+        assert!(browser.movie_layers(
+            &ctx, &tree, 0, &movies, &settings, &mut layers, 0, false, Some("main"), None,
+        ));
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].matrix, tree.nodes[3].matrix);
+        layers.clear();
+        settings.animals = false;
+        browser.movie_layers(
+            &ctx, &tree, 0, &movies, &settings, &mut layers, 0, false, Some("main"), None,
+        );
+        assert!(layers.is_empty());
+    }
+
+    #[test]
     fn mount_uses_its_own_recorded_pose_and_requires_one_exact_stage() {
         let placement = |id: u16, depth: u16| -> artwork::Placement {
             serde_json::from_value(serde_json::json!({
@@ -1657,19 +1895,19 @@ mod capture_tests {
             );
             layers.iter().map(|layer| layer.pick.unwrap()).collect::<Vec<_>>()
         };
-        assert_eq!(pause_stage(&movies, &tree).unwrap().0, 2);
+        assert_eq!(pause_stage(&movies, &tree, false).unwrap().0, 2);
         assert_eq!(render(&mut browser, &tree), [1, 3, 5, 6]);
         browser.pause.hidden.insert(4);
         assert_eq!(render(&mut browser, &tree), [1, 3, 6]);
         browser.pause.blocked.insert(54);
         assert_eq!(render(&mut browser, &tree), [1, 6]);
         let mut root = movie_tree(&tree, 2);
-        assert_eq!(pause_stage(&movies, &root).unwrap().0, 0);
+        assert_eq!(pause_stage(&movies, &root, true).unwrap().0, 0);
         tree.nodes[2].visible = false;
-        assert!(pause_stage(&movies, &tree).is_none());
+        assert!(pause_stage(&movies, &tree, false).is_none());
         tree.nodes[2].visible = true;
         tree.nodes[4].depth += 1;
-        assert!(pause_stage(&movies, &tree).is_none());
+        assert!(pause_stage(&movies, &tree, false).is_none());
 
         // A separately recorded pause stage has its own screen indices
         // and may have no camera fields. It fits over the frozen game.
@@ -1678,6 +1916,12 @@ mod capture_tests {
         }
         let mut manifest = assets::Manifest::default();
         manifest.movies = movies;
+        // 010. A shared stage signature stays ambiguous in a generic
+        // loader, but tick_end identifies a separately recorded pause.
+        let duplicate = manifest.movies["pause"].clone();
+        manifest.movies.insert("main".into(), duplicate);
+        assert!(dictionary(&manifest.movies, &root, 0, false, None).is_none());
+        assert_eq!(pause_stage(&manifest.movies, &root, true).unwrap().1.1, "pause");
         let cat = assets::Catalog::new(manifest);
         let d = Detail {
             context: 4, tick: 1, records: vec![serde_json::json!({
@@ -1700,6 +1944,67 @@ mod capture_tests {
         settings.hud = false;
         settings.menus = true;
         assert!(browser.screen(&ctx, &d, Some(&cat), &settings, camera, false).layers.is_empty());
+    }
+
+    #[test]
+    fn issue_010_pause_without_a_matching_pack_keeps_only_visible_native_text() {
+        // The stage slots and timeline lengths match the recorded menu.
+        // Use synthetic text and a hidden dynamic child for the regression.
+        let mut bytes = vec![];
+        for (parent, symbol, depth, frame, total, flags) in [
+            (0u16, 0u16, 0i32, 2u16, 4u16, 15u16),
+            (1, 20, -16383, 0, 0, 2),
+            (1, 556, -16382, 25, 264, 3),
+            (1, 276, 2003, 17, 29, 1),
+            (4, 22, -16383, 0, 0, 2),
+            (1, 23, 3001, 0, 0, 2),
+            (1, 24, 3002, 0, 0, 2),
+        ] {
+            bytes.extend(parent.to_le_bytes());
+            bytes.extend(symbol.to_le_bytes());
+            bytes.extend(depth.to_le_bytes());
+            for v in [frame, total, 0, flags] { bytes.extend(v.to_le_bytes()); }
+            for v in [100f32, 100., 0., 0., 0., 0.] { bytes.extend(v.to_le_bytes()); }
+            bytes.extend(0u32.to_le_bytes());
+        }
+        let menu = Detail {
+            context: 4, tick: 25, rng: vec![], state: None, state_phase: String::new(),
+            records: vec![
+                serde_json::json!({"event":"screen_tree", "first":0, "flags":5,
+                    "nodes":container::hex(&bytes)}),
+                serde_json::json!({"event":"display_text","tree":"screen_tree","node":4,"native_text":"hidden"}),
+                serde_json::json!({"event":"display_text","tree":"screen_tree","node":5,"native_text":"visible"}),
+                serde_json::json!({"event":"display_text","tree":"screen_tree","node":6,
+                    "text":{"status":"ok","string_status":1,"value":"template"}}),
+                serde_json::json!({"event":"tick_end","scene":"pause"}),
+            ],
+        };
+        let ctx = egui::Context::default();
+        let camera = Some([80., 928., -630., -150.]);
+        let mut browser = Browser::default();
+        let mut settings = Settings { hud: true, menus: false, ..Settings::default() };
+        let screen = browser.screen(&ctx, &menu, None, &settings, camera, false);
+        assert!(screen.missing_pause_art && screen.layers.is_empty());
+        assert_eq!(screen.bounds, camera);
+        assert_eq!(screen.size, [848., 480.]);
+        assert_eq!(screen.captions.len(), 1);
+        assert_eq!(screen.captions[0].text, "visible");
+        settings.hud = false;
+        settings.menus = true;
+        let disabled = browser.screen(&ctx, &menu, None, &settings, camera, false);
+        assert!(!disabled.missing_pause_art && disabled.captions.is_empty());
+
+        // 023. Each independent clock keeps one decoded tree, even when
+        // the library and viewport alternate reads within a single repaint.
+        let mut game = menu.clone();
+        game.context = 10;
+        game.tick = 14015;
+        game.records.last_mut().unwrap()["scene"] = "level15".into();
+        let hud = browser.screen_tree(&game).unwrap();
+        let previous = browser.screen_tree(&menu).unwrap();
+        let next = Detail { tick: 26, ..menu };
+        assert!(!Arc::ptr_eq(&previous, &browser.screen_tree(&next).unwrap()));
+        assert!(Arc::ptr_eq(&hud, &browser.screen_tree(&game).unwrap()));
     }
 
     #[test]

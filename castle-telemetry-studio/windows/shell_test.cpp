@@ -13,9 +13,22 @@
 
 extern "C" void ct_studio_taskbar(HWND, const wchar_t*, int);
 
+// 006. Count notifications after the group has its new resource. The
+// window, icon handles and files all belong to this process for the test.
+static WNDPROC original_proc = nullptr;
+static int icon_messages = 0;
+LRESULT CALLBACK observe(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_SETICON && w == ICON_BIG) ++icon_messages;
+    return CallWindowProcW(original_proc, hwnd, message, w, l);
+}
+
 struct TempIcon {
     std::wstring path;
-    ~TempIcon() { if (!path.empty()) DeleteFileW(path.c_str()); }
+    HICON handle = nullptr;
+    ~TempIcon() {
+        if (handle) DestroyIcon(handle);
+        if (!path.empty()) DeleteFileW(path.c_str());
+    }
 
     bool create(BYTE red) {
         wchar_t dir[MAX_PATH] = {}, file[MAX_PATH] = {};
@@ -42,10 +55,8 @@ struct TempIcon {
         BOOL ok = WriteFile(f, data, sizeof data, &written, nullptr);
         CloseHandle(f);
         if (!ok || written != sizeof data) return false;
-        HICON icon = static_cast<HICON>(LoadImageW(nullptr, path.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE));
-        if (!icon) return false;
-        DestroyIcon(icon);
-        return true;
+        handle = static_cast<HICON>(LoadImageW(nullptr, path.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE));
+        return handle != nullptr;
     }
 };
 
@@ -68,14 +79,23 @@ bool exercise(HWND window, IPropertyStore* store) {
     if (!n || n >= MAX_PATH || !a.create(120) || !b.create(230)) return false;
     const std::wstring command = std::wstring(L"\"") + exe + L"\"";
     bool ok = true;
-    for (const auto* icon : {&a, &b}) {
+    original_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window, GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(observe)));
+    if (!original_proc) return false;
+    for (const auto* icon : {&a, &b, &a}) {
+        SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon->handle));
+        icon_messages = 0;
         ct_studio_taskbar(window, icon->path.c_str(), 1);
+        ok &= icon_messages > 0;
+        ok &= SendMessageW(window, WM_GETICON, ICON_BIG, 0) == reinterpret_cast<LRESULT>(icon->handle);
         ok &= check(store, PKEY_AppUserModel_ID, L"CastleCrashersCommunity.CastleTelemetryStudio");
         ok &= check(store, PKEY_AppUserModel_RelaunchCommand, command.c_str());
         ok &= check(store, PKEY_AppUserModel_RelaunchDisplayNameResource, L"Castle Telemetry Studio");
         ok &= check(store, PKEY_AppUserModel_RelaunchIconResource, (icon->path + L",0").c_str());
     }
     ct_studio_taskbar(window, nullptr, 0);
+    SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(original_proc));
+    SendMessageW(window, WM_SETICON, ICON_BIG, 0);
     ok &= check(store, PKEY_AppUserModel_ID, nullptr);
     ok &= check(store, PKEY_AppUserModel_RelaunchCommand, nullptr);
     ok &= check(store, PKEY_AppUserModel_RelaunchDisplayNameResource, nullptr);

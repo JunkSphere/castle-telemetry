@@ -2,6 +2,7 @@
 //! Pack artwork can be cached locally without changing the recording.
 //! Only recovery and a confirmed folder build create a new recording.
 use super::*;
+use crate::gui::dialogs::Operation;
 use std::path::Path;
 
 const STEAM_DATA: &str = r"C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\data";
@@ -289,14 +290,10 @@ impl Guide {
         }
     }
     fn select_input(&mut self, plugins: Option<&Path>) {
-        let mut picker = rfd::FileDialog::new()
+        let initial = recording_folder::initial(plugins, true);
+        let picker = Operation::RecoveryInput.dialog(initial.as_deref().or_else(|| self.input.parent()))
             .set_title(crate::gui::i18n::tr("Choose the interrupted .cctlog / .cctdemo from telemetry-logs"))
             .add_filter(crate::gui::i18n::tr("Telemetry"), &["cctlog", "cctdemo"]);
-        if let Some(folder) = recording_folder::initial(plugins, true)
-            .or_else(|| self.input.parent().map(Path::to_owned))
-        {
-            picker = picker.set_directory(folder);
-        }
         if let Some(file) = picker.pick_file() {
             self.output = suggested(&file, "-recovered");
             self.input = file;
@@ -304,22 +301,17 @@ impl Guide {
         }
     }
     fn select_data(&mut self) {
-        let mut picker = rfd::FileDialog::new()
+        let picker = Operation::ArtData.dialog(self.data.as_deref())
             .set_title(crate::gui::i18n::tr("Select CastleCrashers → data containing the matching PAKs"));
-        if let Some(folder) = &self.data {
-            picker = picker.set_directory(folder);
-        }
         if let Some(folder) = picker.pick_folder() {
             self.choose_folder(folder);
         }
     }
     fn select_output(&mut self) {
-        let mut picker = rfd::FileDialog::new()
+        let operation = if self.step == Step::Recover { Operation::RecoveryOutput } else { Operation::ArtOutput };
+        let mut picker = operation.dialog(self.output.parent())
             .set_title(crate::gui::i18n::tr("Save a new recording without replacing the original"))
             .add_filter(crate::gui::i18n::tr("Telemetry"), &[castle_telemetry_studio::demo::extension(&self.input)]);
-        if let Some(folder) = self.output.parent() {
-            picker = picker.set_directory(folder);
-        }
         if let Some(name) = self.output.file_name() {
             picker = picker.set_file_name(name.to_string_lossy());
         }

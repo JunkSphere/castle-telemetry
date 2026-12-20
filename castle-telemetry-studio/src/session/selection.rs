@@ -53,6 +53,7 @@ fn events(
         obj.remove("compact_copy");
     }
     header["selection"] = json!({"version":1,"context":ctx,"first":ticks[0].tick,"last":ticks.last().unwrap().tick,
+    "first_qpc":ticks[0].qpc,"last_qpc":ticks.last().unwrap().qpc,
     "ticks":ticks.len(),"source_closed":info.closed,"source_rng_clean":info.rng_clean,
     "attribute_baselines":"at_first_sample","metadata":"carried_on_first_use","rng_checkpoint":"indexed_state_at_cut"});
     let equipment = info.analysis.equipment.baseline(ctx, ticks[0].tick);

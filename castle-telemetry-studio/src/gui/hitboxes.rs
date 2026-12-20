@@ -2,7 +2,7 @@
 //! about whether an attack hit. No extrapolation to adjacent ticks.
 use super::*;
 use castle_telemetry_studio::reference::Baseline;
-use overlays::{EXPLOSION, FIRE, MAGIC, MELEE, PROJECTILE};
+use overlays::{EXPLOSION, MAGIC, MELEE, PROJECTILE, WORLD_HAZARD};
 
 fn scalar(c: &Value) -> Option<f64> {
     (c["status"] == "ok")
@@ -356,10 +356,10 @@ fn areas(
                 "Fire"
             };
             match depth_radius(call, distances) {
-                Some(r) if r > 0. => vec![ground(FIRE, label, wide / 2., r)],
+                Some(r) if r > 0. => vec![ground(WORLD_HAZARD, label, wide / 2., r)],
                 Some(_) => vec![],
                 None => vec![ground(
-                    FIRE,
+                    WORLD_HAZARD,
                     if label == "Geyser" {
                         "Geyser · width only"
                     } else {
@@ -551,7 +551,7 @@ pub(super) fn draw(
             let caption = if a.label.is_empty() {
                 String::new()
             } else {
-                let name = eligibility::label(call, a.label, vanilla);
+                let name = eligibility::label(call, i18n::tr(a.label), vanilla);
                 format!("{name} · {}", depth_caption(call, distances))
             };
             style.quad(p, quad, &caption);
@@ -663,8 +663,13 @@ mod tests {
         };
         assert!(fire(&c, Distances::Unverified).is_none());
         let partial = fire(&c, Distances::TargetRadius).unwrap()[0];
+        assert_eq!(partial.kind, WORLD_HAZARD, "009 geyser must use the hazard style");
         assert_eq!(partial.label, "Geyser · width only");
         assert_eq!(partial.rect, [31., 51., 12., 12.]);
+        c["hazard"]["geyser"]["value"] = false.into();
+        let flame = fire(&c, Distances::Fixed).unwrap()[0];
+        assert_eq!((flame.kind, flame.label), (WORLD_HAZARD, "Fire"), "009 retain fire");
+        c["hazard"]["geyser"]["value"] = true.into();
         c["hit_state"] = json!({"target":{"geyser_z":14}});
         assert_eq!(
             fire(&c, Distances::TargetRadius).unwrap()[0].rect,

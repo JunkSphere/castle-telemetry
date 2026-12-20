@@ -569,6 +569,13 @@ DWORD WINAPI worker(void*) {
         return 0;
     }
     std::wstring logpath;
+    // 005: Pair the UTC clock with the monotonic counter in the file,
+    // so copies and renames do not lose the wall-time reference.
+    FILETIME started{};
+    GetSystemTimeAsFileTime(&started);
+    const uint64_t start_qpc=qpc();
+    const uint64_t start_utc_ms=((uint64_t(started.dwHighDateTime)<<32)|started.dwLowDateTime)
+        /10000ull-11644473600000ull;
     FILE* disk=new_recording(outdir,config.demo,logpath);
     if(!disk){OutputDebugStringW(L"CastleTelemetry: cannot create a new log\n");return 3;}
     // Only the writer formats/compresses data. Hooks retain their bounded rings.
@@ -583,6 +590,7 @@ DWORD WINAPI worker(void*) {
     header+="],\"display_tree_v1\":"+std::string(config.scenery?"true":"false")+",\"placement_budget_us\":"+num(config.placement_budget_us)+",\"auto_artwork\":false,\"trace_all\":"+std::string(config.trace_all?"true":"false")+",\"max_enemies\":"+num(config.max_enemies)+",\"call_budget\":"+num(config.call_budget)+",\"snapshot_budget_us\":"+num(config.snapshot_budget_us);
     // Only enabled recordings reach this point. Report the settings in use
     // after parsing, clamping and any paranoid-mode overrides.
+    header+=",\"start_utc_ms\":"+num(start_utc_ms)+",\"start_qpc\":"+num(start_qpc);
     header+=",\"enabled\":true,\"max_players\":"+num(config.max_players)+",\"name_batch\":"+num(config.name_batch);
     header+=",\"diagnostic_properties\":"+std::string(config.diagnostic_properties?"true":"false");
     header+=",\"sounds\":"+std::string(config.sounds?"true":"false");

@@ -58,7 +58,7 @@ fn signature(manifest: &Manifest) -> Result<String> {
 impl Playback {
     pub(super) fn from_index(index: crate::playback_pages::MovieIndex) -> Self {
         Self {
-            revision: 2, automatic: true, movies: index.movies, font: index.font,
+            revision: 3, automatic: true, movies: index.movies, font: index.font,
             labels: index.labels, labels_inline: BTreeMap::new(), attached: BTreeMap::new(), result: String::new(),
         }
     }
@@ -72,7 +72,7 @@ impl Playback {
             self.attached.get(digest).is_some_and(|len| *len as usize == bytes.len())
                 && hex(&Sha256::digest(bytes)) == *digest
         }), "Missing or corrupt supplemental artwork");
-        ensure!(matches!(self.revision, 1 | 2) && (1..=1024).contains(&self.movies.len()),
+        ensure!((1..=3).contains(&self.revision) && (1..=1024).contains(&self.movies.len()),
             "Unsupported playback resource list");
         ensure!(self.labels_inline.len() <= 1214 && (self.labels.is_none() || self.labels_inline.is_empty()),
             "Invalid playback text table");
@@ -120,7 +120,7 @@ impl Playback {
     ) -> Result<(Self, Linked, assets::Blobs)> {
         let hash = |bytes: Vec<u8>| hex(&Sha256::digest(bytes));
         let mut playback = Self {
-            revision: if builder.needs_stage_scan { 2 } else { 1 },
+            revision: if builder.needs_actor_movies { 3 } else if builder.needs_stage_scan { 2 } else { 1 },
             automatic,
             movies: data.inputs()?,
             font: builder.manifest.screen_font.as_ref().map(serde_json::to_vec).transpose()?.map(hash),
@@ -335,7 +335,11 @@ mod tests {
         builder.needs_stage_scan = true;
         let (mut expanded, _, _) = Playback::match_pages(&builder, &library, &BTreeMap::new(), true, &mut pages)?;
         assert!(matches!(expanded.inputs(&mut pages)?.0, Inputs::Packed { revision: 2, .. }));
-        expanded.revision = 3;
+        builder.needs_actor_movies = true;
+        let (current, _, _) = Playback::match_pages(&builder, &library, &BTreeMap::new(), true, &mut pages)?;
+        assert!(matches!(current.inputs(&mut pages)?.0, Inputs::Packed { revision: 3, .. }));
+        builder.needs_actor_movies = false;
+        expanded.revision = 4;
         assert!(expanded.inputs(&mut pages).is_err());
         builder.needs_stage_scan = false;
         let unique = b"extra mod movie".to_vec();

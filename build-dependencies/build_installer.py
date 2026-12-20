@@ -252,7 +252,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
         raise ValueError("Repair changed a shared or player-owned file")
     subprocess.run([app / "unins000.exe", *quiet], check=True, timeout=300)
     check_associations(False)
-    if any(p.exists() for p in managed):
+    if any(p.exists() for p in managed) or (plugins / "castle-telemetry.ini").exists():
         raise ValueError("Uninstall left managed application files")
     if any(p.read_bytes() != b"Keep this file" for p in keep):
         raise ValueError("Uninstall changed a shared or player-owned file")
@@ -321,6 +321,98 @@ def smoke_test(version, exe, payload, verify_choices=False):
         raise ValueError("The loader opt-out must still install the recorder")
     subprocess.run([opt_out / "unins000.exe", *quiet], check=True, timeout=300)
     print("Verified recorder installation with the loader explicitly disabled")
+
+    if small_package:
+        issue_001_uninstall(exe, folder, quiet, studio)
+
+
+def issue_001_uninstall(exe, folder, quiet, studio):
+    """001. Exercise retention, selective deletion and same-directory reinstall."""
+    import time
+    import winreg
+
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.name != "nt":
+        raise RuntimeError("001 needs a disposable GitHub-hosted Windows runner")
+    root = folder / "001 uninstall"
+    app = root / "Studio"
+    game = root / "Game"
+    logs = game / "telemetry-logs"
+    cache = root / "Player cache" / "artwork-cache"
+    local = Path(os.environ["LOCALAPPDATA"]) / "CastleTelemetryStudio"
+    profile = Path(os.environ["APPDATA"]) / "CastleCrashersCommunity" / "CastleTelemetryStudio" / "config"
+    game.mkdir(parents=True)
+    (game / "castle.exe").write_bytes(b"Mock game")
+    (game / "dinput8.dll").write_bytes(b"Other loader")
+    install = [exe, *quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={game}",
+               f"/CTCache={cache}", f"/CTRecordings={logs}"]
+    captures = {
+        logs / "run.cctlog": b"CCTLOG01\x01\0\0\0\x10\0\0\0",
+        logs / "match.CCTDEMO": b"CCTLOG02\x02\0\0\0\x10\0\0\0",
+        logs / "part.cctpart": b"CCTPART1\x01\0\0\0\x80\0\0\0",
+    }
+    keep = [logs / "personal.jsonl", logs / "notes.txt", logs / "not-a-recording.cctdemo",
+            logs / "nested" / "unrelated.cctlog", cache.parent / "other.txt"]
+    generated = cache / ("studio-art-" + "a" * 64 + ".ctcache")
+
+    def installed():
+        subprocess.run(install, check=True, timeout=600)
+        assert (app / studio).is_file() and (app / "resource_packs").is_dir()
+        assert (game / "plugins" / "castle-telemetry.ini").is_file()
+        assert (profile / "settings.json").is_file()
+        preferred = json.loads((profile / "recording-folders.json").read_bytes())["preferred"]
+        assert Path(preferred) == logs, "001: reinstall must use the preserved recordings"
+        assert cache.is_dir()
+        generated.write_bytes(b"disposable art")
+        (profile / "dialog-history.json").write_bytes(b"{}")
+        (profile / "studio-icons").mkdir(exist_ok=True)
+        generated_icon = "studio-" + hashlib.sha256(b"icon").hexdigest()[:12] + ".ico"
+        (profile / "studio-icons" / generated_icon).write_bytes(b"icon")
+
+    def removed(*args):
+        subprocess.run([app / "unins000.exe", *quiet, *args], check=True, timeout=300)
+        # Inno's second process retires the original uninstaller after it exits.
+        until = time.monotonic() + 20
+        while app.exists() and time.monotonic() < until:
+            time.sleep(.2)
+        assert not app.exists(), "001: empty install directory would trigger the reinstall warning"
+        assert not generated.exists() and not cache.exists()
+        assert not (game / "CastleTelemetry").exists() and not (game / "plugins").exists()
+        assert (game / "dinput8.dll").read_bytes() == b"Other loader"
+        assert not local.exists() and not profile.exists(), "001: per-user data was left behind"
+        assert all(p.read_bytes() == b"Keep" for p in keep)
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\CastleTelemetryStudio\Setup"):
+                raise AssertionError("001: stale Setup registration")
+        except FileNotFoundError:
+            pass
+
+    installed()
+    for path, header in captures.items():
+        path.write_bytes(header)
+    for path in keep:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"Keep")
+    removed()
+    assert all(p.read_bytes() == header for p, header in captures.items())
+    installed()
+    assert all(p.read_bytes() == header for p, header in captures.items())
+    removed("/CTDeleteRecordings=1", f"/CTConfirmRecordingFolder={logs}")
+    assert not any(p.exists() for p in captures)
+    installed()
+    assert not any(p.exists() for p in captures)
+    original = next(iter(captures))
+    original.write_bytes(captures[original])
+    removed("/CTDeleteRecordings=1", f"/CTConfirmRecordingFolder={root}")
+    assert original.read_bytes() == captures[original], "001: wrong confirmation path"
+    installed()
+    # Replace a parent with a junction after setup. Even an exact textual
+    # confirmation cannot authorise following it to delete another directory.
+    moved = root / "Original logs"
+    logs.rename(moved)
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", logs, moved], check=True)
+    removed("/CTDeleteRecordings=1", f"/CTConfirmRecordingFolder={logs}")
+    assert (moved / original.name).read_bytes() == captures[original]
+    print("001: retained, deleted with confirmation, reinstalled, rejected mismatched and redirected paths")
 
 
 def build(version, assets, test=False):

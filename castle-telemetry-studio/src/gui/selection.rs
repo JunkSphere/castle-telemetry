@@ -281,7 +281,7 @@ impl App {
             let ext = if demo { castle_telemetry_studio::demo::EXTENSION } else { info.recording_extension() };
             let name = format!("{prefix}-c{}-{first}-{last}.{ext}", self.context);
             let title = if demo { "Save a Demo recording" } else { "Save selection as a new recording" };
-            if let Some(mut path) = rfd::FileDialog::new()
+            if let Some(mut path) = (if demo { crate::gui::dialogs::Operation::SelectionDemo } else { crate::gui::dialogs::Operation::Selection }).dialog(None)
                 .set_title(crate::gui::i18n::tr(title))
                 .set_file_name(name)
                 .add_filter(crate::gui::i18n::tr("Telemetry"), &[ext])
