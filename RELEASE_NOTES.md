@@ -14,6 +14,8 @@ Choose **Log** (`.cctlog`) for deeper analysis. Logs take more space and keep ra
 
 Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
+Uninstall keeps your recordings by default. Check the displayed folder and hold the delete button for two seconds to remove recognised recordings and the empty `telemetry-logs` folder.
+
 <!-- version-history -->
 
 ## Features

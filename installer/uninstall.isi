@@ -1,5 +1,5 @@
 ﻿{ 001. Both the Windows Apps entry and Setup's maintenance page invoke
-  this same uninstaller. A silent uninstall keeps recordings by default. }
+  this same uninstaller. Silent uninstalls always keep recordings. }
 function InstalledFolder(Key: String): String;
 begin
   if not RegQueryStringValue(HKCU, '{#InstallKey}', Key, Result) then
@@ -18,6 +18,159 @@ begin
   Result := (Kind = 2) or (Kind = 3) or (Kind = 6);
 end;
 
+const
+  HoldDuration = 2000;
+  HoldTimer = $4354;
+  HoldMouse = 1;
+  HoldSpace = 32;
+
+{ Inno Setup 6 is a 32-bit process even on 64-bit Windows. }
+type
+#if VER >= EncodeVer(7,0,0)
+  THoldPtr = NativeInt;
+#else
+  THoldPtr = LongInt;
+#endif
+
+var
+  OwnedLoader, RemovedApp: String;
+  HoldForm: TSetupForm;
+  HoldButton: TNewButton;
+  HoldBar: TNewProgressBar;
+  HoldStart, HoldLast: Int64;
+  HoldInput: Integer;
+  HoldComplete: Boolean;
+
+function InstallHoldHandler(Wnd: HWND; Proc, ID, Data: THoldPtr): Boolean;
+  external 'SetWindowSubclass@comctl32.dll stdcall';
+function RemoveHoldHandler(Wnd: HWND; Proc, ID: THoldPtr): Boolean;
+  external 'RemoveWindowSubclass@comctl32.dll stdcall';
+function DefaultHoldHandler(Wnd: HWND; Msg: Cardinal; W, L: THoldPtr): THoldPtr;
+  external 'DefSubclassProc@comctl32.dll stdcall';
+function StartHoldTimer(Wnd: HWND; ID: THoldPtr; Millis: Cardinal; Proc: THoldPtr): THoldPtr;
+  external 'SetTimer@user32.dll stdcall';
+function StopHoldTimer(Wnd: HWND; ID: THoldPtr): Boolean;
+  external 'KillTimer@user32.dll stdcall';
+function HoldTicks: Int64;
+  external 'GetTickCount64@kernel32.dll stdcall';
+function HoldKeyState(Key: Integer): SmallInt;
+  external 'GetAsyncKeyState@user32.dll stdcall';
+function HoldMetric(Index: Integer): Integer;
+  external 'GetSystemMetrics@user32.dll stdcall';
+
+procedure ResetHold(Wnd: HWND);
+begin
+  if HoldInput = 0 then Exit;
+  HoldInput := 0;
+  StopHoldTimer(Wnd, HoldTimer);
+  HoldBar.Position := 0;
+end;
+
+{ Match Studio's two-second gesture. A timer only advances a fresh press.
+  Handle releases and exits directly so even a quick interruption between
+  timer messages requires a new press. A normal click never accepts. }
+function HoldButtonProc(Wnd: HWND; Msg: Cardinal; W, L, ID, Data: THoldPtr): THoldPtr;
+var Tick: Int64; Key: Integer;
+begin
+  if (Msg = $0113) and (W = HoldTimer) then begin  { WM_TIMER }
+    Result := 0;
+    if HoldInput = 0 then Exit;
+    Tick := HoldTicks;
+    Key := HoldInput;
+    if (Key = HoldMouse) and (HoldMetric(23) <> 0) then Key := 2;
+    if not HoldForm.Active or not HoldButton.Focused or
+       (HoldKeyState(Key) >= 0) or (Tick - HoldLast > 500) or
+       ((SendMessage(Wnd, $00F2, 0, 0) and 4) = 0) then begin  { BM_GETSTATE / BST_PUSHED }
+      ResetHold(Wnd);
+      Exit;
+    end;
+    HoldLast := Tick;
+    if Tick - HoldStart >= HoldDuration then begin
+      ResetHold(Wnd);
+      HoldComplete := True;
+      HoldForm.Close;
+    end else HoldBar.Position := Tick - HoldStart;
+    Exit;
+  end;
+  case Msg of
+    $0008, $001F, $0215, $0202, $0101:  { focus, cancel, capture, mouse up, key up }
+      ResetHold(Wnd);
+    $0200:  { WM_MOUSEMOVE, negative client coordinates also fail this check }
+      if (HoldInput = HoldMouse) and
+        (((L and $FFFF) >= HoldButton.ClientWidth) or
+         (((L shr 16) and $FFFF) >= HoldButton.ClientHeight)) then ResetHold(Wnd);
+    $0201, $0100:  { WM_LBUTTONDOWN or WM_KEYDOWN, ignore Space autorepeat }
+      if (Msg = $0201) or ((W = HoldSpace) and ((L and $40000000) = 0)) then begin
+        ResetHold(Wnd);
+        if StartHoldTimer(Wnd, HoldTimer, 25, 0) <> 0 then begin
+          HoldStart := HoldTicks;
+          HoldLast := HoldStart;
+          if Msg = $0201 then HoldInput := HoldMouse else HoldInput := HoldSpace;
+        end;
+      end;
+  end;
+  Result := DefaultHoldHandler(Wnd, Msg, W, L);
+end;
+
+procedure RequireRecordingHold(Directory: String);
+var Info: TNewStaticText; CancelButton: TNewButton; Handler: THoldPtr; Wnd: HWND;
+begin
+  HoldComplete := False;
+  HoldInput := 0;
+#if VER >= EncodeVer(6,6,0)
+  HoldForm := CreateCustomForm(550, 270, True, True);
+#else
+  HoldForm := CreateCustomForm;
+  HoldForm.ClientWidth := ScaleX(550);
+  HoldForm.ClientHeight := ScaleY(270);
+#endif
+  try
+    HoldForm.Caption := CustomMessage('Remove');
+    Info := TNewStaticText.Create(HoldForm);
+    Info.Parent := HoldForm;
+    Info.AutoSize := False;
+    Info.WordWrap := True;
+    Info.ShowAccelChar := False;
+    Info.SetBounds(ScaleX(16), ScaleY(14), HoldForm.ClientWidth - ScaleX(32), ScaleY(180));
+    Info.Caption := CustomMessage('ConfirmRecordings') + #13#10#13#10 +
+      Directory + #13#10#13#10 + CustomMessage('HoldHelp');
+    Info.AdjustHeight;
+    HoldBar := TNewProgressBar.Create(HoldForm);
+    HoldBar.Parent := HoldForm;
+    HoldBar.SetBounds(Info.Left, Info.Top + Info.Height + ScaleY(16), Info.Width, ScaleY(12));
+    HoldBar.Max := HoldDuration;
+    CancelButton := TNewButton.Create(HoldForm);
+    CancelButton.Parent := HoldForm;
+    CancelButton.SetBounds(HoldForm.ClientWidth - ScaleX(132),
+      HoldBar.Top + HoldBar.Height + ScaleY(12), ScaleX(116), ScaleY(28));
+    CancelButton.Caption := SetupMessage(msgButtonCancel);
+    CancelButton.Cancel := True;
+    CancelButton.ModalResult := mrCancel;
+    HoldButton := TNewButton.Create(HoldForm);
+    HoldButton.Parent := HoldForm;
+    HoldButton.SetBounds(Info.Left, CancelButton.Top, CancelButton.Left - Info.Left - ScaleX(12),
+      CancelButton.Height);
+    HoldButton.Caption := CustomMessage('HoldDelete');
+    HoldForm.ClientHeight := HoldButton.Top + HoldButton.Height + ScaleY(16);
+    HoldForm.ActiveControl := HoldButton;
+    Wnd := HoldButton.Handle;
+    Handler := CreateCallback(@HoldButtonProc);
+    if not InstallHoldHandler(Wnd, Handler, 1, 0) then begin
+      MsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK);
+      Abort;
+    end;
+    try
+      HoldForm.ShowModal;
+    finally
+      ResetHold(Wnd);
+      RemoveHoldHandler(Wnd, Handler, 1);
+    end;
+  finally
+    HoldForm.Free;
+  end;
+  if not HoldComplete then Abort;
+end;
+
 function ConfirmRecordingRemoval(Directory: String): Boolean;
 var
   Dialog: TSetupForm;
@@ -28,13 +181,10 @@ var
 begin
   Result := False;
   if not SafeUninstallPath(Directory) or not DirExists(Directory) then Exit;
-  if UninstallSilent then begin
-    { Unattended callers must supply two independent acknowledgements.
-      Neither a switch alone nor a path from a different installation works. }
-    Result := (ExpandConstant('{param:CTDeleteRecordings|0}') = '1') and
-      (ExpandConstant('{param:CTConfirmRecordingFolder|}') = Directory);
-    Exit;
-  end;
+  { No command-line flag or silent invocation may authorise deletion. }
+  if IsUninstaller then begin
+    if UninstallSilent then Exit;
+  end else if WizardSilent then Exit;
 #if VER >= EncodeVer(6,6,0)
   Dialog := CreateCustomForm(510, 230, True, True);
 #else
@@ -51,14 +201,17 @@ begin
     Info.ShowAccelChar := False;
     Info.SetBounds(ScaleX(16), ScaleY(14), Dialog.ClientWidth - ScaleX(32), ScaleY(122));
     Info.Caption := CustomMessage('KeepRecordings') + #13#10#13#10 + Directory;
+    Info.AdjustHeight;
     DeleteBox := TNewCheckBox.Create(Dialog);
     DeleteBox.Parent := Dialog;
-    DeleteBox.SetBounds(Info.Left, ScaleY(140), Info.Width, ScaleY(26));
+    DeleteBox.SetBounds(Info.Left, Info.Top + Info.Height + ScaleY(16), Info.Width, ScaleY(26));
     DeleteBox.Caption := CustomMessage('DeleteRecordings');
     DeleteBox.Checked := False;
     CancelButton := TNewButton.Create(Dialog);
     CancelButton.Parent := Dialog;
-    CancelButton.SetBounds(Dialog.ClientWidth - ScaleX(132), ScaleY(184), ScaleX(116), ScaleY(28));
+    CancelButton.SetBounds(Dialog.ClientWidth - ScaleX(132), DeleteBox.Top + DeleteBox.Height + ScaleY(16),
+      ScaleX(116), ScaleY(28));
+    Dialog.ClientHeight := CancelButton.Top + CancelButton.Height + ScaleY(16);
     CancelButton.Caption := SetupMessage(msgButtonCancel);
     CancelButton.Cancel := True;
     CancelButton.ModalResult := mrCancel;
@@ -74,9 +227,7 @@ begin
     Dialog.Free;
   end;
   if Outcome <> mrOk then Abort;
-  if Result then
-    Result := MsgBox(CustomMessage('ConfirmRecordings') + #13#10#13#10 + Directory,
-      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if Result then RequireRecordingHold(Directory);
 end;
 
 function UninstallPathsSafe: Boolean;
@@ -93,32 +244,163 @@ begin
       SafeUninstallPath(Game + '\CastleTelemetry');
 end;
 
-procedure RemoveOwnAssociation(Extension, ProgID: String);
+procedure RemoveOwnAssociation(Extension, ProgID, ProgramPath: String);
 var Key, Current, Command: String;
 begin
   Key := 'Software\Classes\' + Extension;
   if RegQueryStringValue(HKCU, Key, '', Current) and (Current = ProgID) and
     RegQueryStringValue(HKCU, 'Software\Classes\' + ProgID + '\shell\open\command', '', Command) and
-    (CompareText(Command, '"' + ExpandConstant('{app}\{#Studio}') + '" "%1"') = 0) then begin
+    (CompareText(Command, '"' + ProgramPath + '" "%1"') = 0) then begin
     RegDeleteValue(HKCU, Key, '');
     RegDeleteKeyIfEmpty(HKCU, Key);
   end;
 end;
 
-procedure CurUninstallStepChanged(Step: TUninstallStep);
-var Directory, CachePath, ProgramPath, Args: String; Code: Integer;
+procedure RemoveStudioAssociations(ProgramPath: String);
 begin
+  RemoveOwnAssociation('.cctlog', 'CastleTelemetryStudio.Log', ProgramPath);
+  RemoveOwnAssociation('.cctdemo', 'CastleTelemetryStudio.Demo', ProgramPath);
+  RemoveOwnAssociation('.cctpart', 'CastleTelemetryStudio.Part', ProgramPath);
+end;
+
+{ The separate test viewer may have been copied beside 0.9.0. Only its
+  exact name and digest identify that build. Never delete arbitrary EXEs. }
+procedure FinishAppCleanup(App: String);
+var Preview: String;
+begin
+  Preview := App + '\castle-telemetry-studio-v0.9.1.exe';
+  if SafeUninstallPath(Preview) and FileExists(Preview) and
+     (CompareText(GetSHA256OfFile(Preview),
+       'dfd48fa955216b217e2be350de13d704e4344ab51a67a4804994fc5304e96dd1') = 0) then
+    DeleteFile(Preview);
+  { 0.9.0 deliberately retained this directory. RemoveDir never deletes files. }
+  if SafeUninstallPath(App + '\resource_packs') then RemoveDir(App + '\resource_packs');
+end;
+
+procedure FinishRecordingCleanup(Directory: String);
+var Parent: String;
+begin
+  if not SafeUninstallPath(Directory) or
+     (CompareText(ExtractFileName(Directory), 'telemetry-logs') <> 0) then Exit;
+  { Older workers removed the files but left an empty folder behind. }
+  RemoveDir(Directory);
+  Parent := ExtractFileDir(Directory);
+  if (CompareText(Parent, ExpandConstant('{userdocs}\Castle Telemetry')) = 0) and
+     SafeUninstallPath(Parent) then RemoveDir(Parent);
+end;
+
+procedure RetireOwnedLoader;
+var Dir: String; Entry: TFindRec;
+begin
+  if (OwnedLoader = '') or not SafeUninstallPath(OwnedLoader) or not FileExists(OwnedLoader) then Exit;
+  Dir := ExtractFileDir(OwnedLoader) + '\plugins';
+  if not SafeUninstallPath(Dir) then Exit;
+  if DirExists(Dir) then begin
+    if not FindFirst(Dir + '\*', Entry) then Exit;
+    try
+      repeat
+        if (Entry.Name <> '.') and (Entry.Name <> '..') then Exit;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+  if CompareText(GetSHA256OfFile(OwnedLoader),
+      'd3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab') = 0 then
+    DeleteFile(OwnedLoader);
+end;
+
+{ Maintenance normally delegates to the installed uninstaller. The first
+  two versions need this wizard to collect the hold confirmation instead. }
+procedure RemoveInstalledStudio;
+var Args, Logs, Command, PreviousExe: String; Code, I: Integer;
+    Legacy, DeleteLogs: Boolean;
+begin
+  if WizardSilent then Exit;
+  if AppsRunning then begin
+    MsgBox(CustomMessage('CloseApps'), mbError, MB_OK);
+    Exit;
+  end;
+  if not SafeUninstallPath(OldUninstaller) or not FileExists(OldUninstaller) then begin
+    MsgBox(CustomMessage('BadFolder'), mbError, MB_OK);
+    Exit;
+  end;
+  Args := '';
+  Legacy := (OldVersion = '0.9.0') or (OldVersion = '0.9.1');
+  DeleteLogs := False;
+  Logs := Folder('logs');
+  if Legacy then begin
+    if SafeUninstallPath(Logs) and DirExists(Logs) then
+      DeleteLogs := ConfirmRecordingRemoval(Logs)
+    else if MsgBox(CustomMessage('ConfirmRemove'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
+    Args := '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART';
+    if OldVersion = '0.9.0' then ExtractTemporaryFile('{#Studio}')
+    else if DeleteLogs then
+      Args := Args + ' /CTDeleteRecordings=1 /CTConfirmRecordingFolder="' + Logs + '"';
+  end;
+  if not SafeUninstallPath(OldUninstaller) or AppsRunning then Exit;
+  if not Exec(OldUninstaller, Args, ExpandConstant('{tmp}'), SW_SHOW, ewWaitUntilTerminated, Code) then begin
+    MsgBox(SysErrorMessage(Code), mbError, MB_OK);
+    Exit;
+  end;
+  if Code <> 0 then begin
+    if Legacy then MsgBox(CustomMessage('RemovalFailed'), mbError, MB_OK);
+    Exit;
+  end;
+  { The original uninstaller is retired by its temporary copy. }
+  for I := 1 to 100 do begin
+    if not FileExists(OldUninstaller) then Break;
+    Sleep(50);
+  end;
+  PreviousExe := OldDir + '\castle-telemetry-studio-v' + OldVersion + '.exe';
+  if FileExists(OldUninstaller) or FileExists(PreviousExe) then begin
+    MsgBox(CustomMessage('RemovalFailed'), mbError, MB_OK);
+    Exit;
+  end;
+  if OldVersion = '0.9.0' then begin
+    RemoveStudioAssociations(PreviousExe);
+    Command := 'configure-install --uninstall --removed-studio-090 "' + OldDir + '"';
+    if DeleteLogs then Command := Command + ' --delete-recordings "' + Logs + '"';
+    if not Exec(ExpandConstant('{tmp}\{#Studio}'), Command, ExpandConstant('{tmp}'),
+        SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      MsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK)
+    else if DeleteLogs then FinishRecordingCleanup(Logs);
+  end;
+  if DeleteLogs and (OldVersion = '0.9.1') then FinishRecordingCleanup(Logs);
+  if Legacy then FinishAppCleanup(OldDir);
+  if SafeUninstallPath(OldDir) and DirExists(OldDir) then begin
+    if CompareText(OldDir, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) = 0 then
+      RemoveDir(OldDir);
+    if DirExists(OldDir) then MsgBox(CustomMessage('Leftovers') + #13#10 + OldDir, mbInformation, MB_OK);
+  end;
+  Removing := True;
+  WizardForm.Close;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var Directory, CachePath, ProgramPath, Args: String; Code: Integer; DeleteLogs: Boolean;
+begin
+  if Step = usPostUninstall then begin
+    RetireOwnedLoader;
+    if RemovedApp <> '' then FinishAppCleanup(RemovedApp);
+    Exit;
+  end;
   if Step <> usUninstall then Exit;
   if AppsRunning then begin
     SuppressibleMsgBox(CustomMessage('CloseApps'), mbError, MB_OK, IDOK);
     Abort;
   end;
+  RemovedApp := ExpandConstant('{app}');
+  OwnedLoader := InstalledFolder('OwnedLoader');
+  if (InstalledFolder('Game') = '') or
+     (CompareText(OwnedLoader, InstalledFolder('Game') + '\dinput8.dll') <> 0) then OwnedLoader := '';
   Directory := InstalledFolder('Recordings');
   CachePath := InstalledFolder('OwnedCache');
   ProgramPath := ExpandConstant('{app}\{#Studio}');
   Args := 'configure-install --uninstall';
   if SafeUninstallPath(CachePath) then Args := Args + ' --cache "' + CachePath + '"';
-  if ConfirmRecordingRemoval(Directory) then
+  DeleteLogs := ConfirmRecordingRemoval(Directory);
+  if DeleteLogs then
     Args := Args + ' --delete-recordings "' + Directory + '"';
   { Check again after the dialog, before executing Studio or allowing Inno
     to process its file list. Never uninstall through a replaced junction. }
@@ -132,9 +414,8 @@ begin
       SuppressibleMsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK, IDOK);
       Abort;
     end;
+    if DeleteLogs then FinishRecordingCleanup(Directory);
   end else
     SuppressibleMsgBox(CustomMessage('CleanupFailed'), mbInformation, MB_OK, IDOK);
-  RemoveOwnAssociation('.cctlog', 'CastleTelemetryStudio.Log');
-  RemoveOwnAssociation('.cctdemo', 'CastleTelemetryStudio.Demo');
-  RemoveOwnAssociation('.cctpart', 'CastleTelemetryStudio.Part');
+  RemoveStudioAssociations(ProgramPath);
 end;
