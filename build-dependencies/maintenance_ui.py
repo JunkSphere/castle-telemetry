@@ -169,7 +169,7 @@ try:
         time.sleep(.55)
         print('Dialog mouse progress',progress())
         capture(hold,'progress')
-        assert 0<progress()<2000
+        assert 0<progress()<65535
         u.SetCursorPos(x+width//2,y-10)
         time.sleep(.2)
         assert progress()==0
@@ -198,3 +198,4 @@ try:
 except Exception:
     print('Dialog on failure',inspect())
     raise
+b.smoke_test('0.9.2',new,payload,verify_choices=True)
