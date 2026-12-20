@@ -1,0 +1,86 @@
+name: Publish the tested 0.9.0 installer
+on:
+  push:
+    branches: [release/publish-0.9.0]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/publish-0.9.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TARGET: 122265d553741e11c54383634657ba85acbcdd09
+      RELEASE_RUN: '50663845270'
+    steps:
+      - name: Require the tested release job and an unchanged main branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$RELEASE_RUN" | jq -e --arg sha "$TARGET" '
+            .head_sha == $sha and .head_branch == "main" and .event == "push" and
+            .path == ".github/workflows/windows-release.yml" and .conclusion == "success"'
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v0.8.2"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-build
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          path: assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-setup
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          path: assets
+      - name: Match the draft to the tested installer, ZIP, index and release notes
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          sha256sum -c SETUP_SHA256
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases?per_page=100" > releases.json
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          path = pathlib.Path
+          tag = "v0.9.0"
+          [release] = [x for x in json.loads(path("releases.json").read_text()) if x["tag_name"] == tag]
+          assert release["draft"] and not release["prerelease"]
+          assert release["target_commitish"] == os.environ["TARGET"]
+          assert release["name"] == "Castle Telemetry 0.9.0"
+          notes = path("RELEASE_NOTES.md").read_text().strip()
+          assert release["body"].replace("\r\n", "\n").strip() == notes
+          assert "/releases/download/v0.9.0/castle-telemetry-setup.exe" in notes
+          assert "work in progress in 0.9.0" in notes
+          files = {a["name"]:a for a in release["assets"]}
+          setup = "castle-telemetry-setup.exe"
+          archive = "castle-telemetry-windows.zip"
+          index = "castle-telemetry-installed.json"
+          assert len(release["assets"]) == 3 and set(files) == {setup, archive, index}
+          assert files[setup]["digest"] == "sha256:906bb2ed44eeaecc95b760942fbaf7199414bd1ba0221fd611c212fc67c85b0a"
+          for name, asset in files.items():
+              with open(name, "rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              assert asset["state"] == "uploaded" and asset["size"] == path(name).stat().st_size > 0
+              assert asset["digest"] == "sha256:" + digest
+              print(name, digest)
+          manifest = json.loads(path(index).read_text())
+          assert manifest["version"] == "0.9.0" and manifest["schema"] == 1
+          assert manifest["zip_size"] == files[archive]["size"]
+          assert "sha256:" + manifest["zip_sha256"] == files[archive]["digest"]
+          path("draft-id").write_text(str(int(release["id"])))
+          PY
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          gh api --method PATCH "$repo/releases/$(cat draft-id)" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v0.9.0"
+          test "$(gh api "$repo/commits/v0.9.0" --jq .sha)" = "$TARGET"
