@@ -4068,7 +4068,7 @@ mod tests {
         click(&ctx, &mut app, label_pos(&out, "Abyss"));
         let _ = draw(&mut app);
         let original = app.settings.ui.clone();
-        press(&mut app, ArrowDown, 60);
+        press(&mut app, ArrowDown, choices.len());
         let out = draw(&mut app);
         assert!(visible(&out, last));
         assert!(!visible(&out, "Light"));
@@ -4079,7 +4079,7 @@ mod tests {
         press(&mut app, ArrowDown, 1);
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, last_palette[3]);
-        press(&mut app, ArrowUp, 60);
+        press(&mut app, ArrowUp, choices.len());
         let out = draw(&mut app);
         assert!(visible(&out, "Light"));
         assert!(visible(&out, "Dark"));
@@ -4095,6 +4095,15 @@ mod tests {
         press(&mut app, ArrowUp, 1);
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, previous_palette[3]);
+
+        let knight = choices.iter().position(|c| c.0 == "Green Knight").unwrap();
+        press(&mut app, ArrowUp, choices.len());
+        press(&mut app, ArrowDown, knight);
+        let out = draw(&mut app);
+        assert!(visible(&out, "Green Knight"));
+        click(&ctx, &mut app, label_pos(&out, "Green Knight"));
+        assert_eq!(app.settings.ui.panel, [0x67, 0xcb, 0x67]);
+        assert_eq!(app.settings.ui.text, [0; 3]);
     }
 
     #[test]
@@ -4203,7 +4212,7 @@ mod tests {
                 key: egui::Key::ArrowUp, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE,
             };
             let mut keys = vec![up(true, false)];
-            keys.extend(vec![up(true, true); 40]);
+            keys.extend(vec![up(true, true); preferences::preset_choices(None).len()]);
             keys.push(up(false, false));
             frame(&ctx, &mut app, keys);
             for _ in 0..20 { frame(&ctx, &mut app, vec![]); }
