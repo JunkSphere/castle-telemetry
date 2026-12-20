@@ -16,7 +16,7 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
-## Testing 0.9.1
+## What changed in 0.9.1
 
 Open another recording from Explorer to keep the current session in a separate tab. Studio now displays session times in UTC. File dialogs remember the last successful location for each operation.
 
