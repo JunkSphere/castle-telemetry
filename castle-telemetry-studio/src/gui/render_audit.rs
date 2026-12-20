@@ -643,11 +643,12 @@ fn perf(file: &Path, dir: &Path, info: Arc<Info>, indices: &[usize]) -> Result<(
             let mut expected_tags = String::new();
             let mut mismatch = String::new();
             if hud == 1 && !app.world.pause_selected {
-                let expected = probe.run_ui(input(), |ui| {
+                let mut expected = probe.run_ui(input(), |ui| {
                     let at = (t.context, t.tick);
                     app.world.wheels.controls(ui, at, &Default::default());
                     app.world.name_tags.controls(ui, at, &Default::default());
                 });
+                expected.textures_delta.clear();
                 let reference = controls(&expected);
                 let count = reference.iter().filter(|s| s.contains("Item wheel")).count();
                 expected_wheels = count.to_string();
