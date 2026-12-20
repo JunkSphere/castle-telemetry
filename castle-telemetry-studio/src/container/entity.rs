@@ -3,10 +3,13 @@
 //! uses the exact original gaps, line order, and verbatim non-entity bytes.
 use super::{COMPRESSED_BLOCK, delta::{get, put}};
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashMap, io::Write};
+use std::{cmp::Reverse, collections::HashMap, io::Write};
 
 const LIMIT: usize = 8 * (COMPRESSED_BLOCK + 4);
 const MAX_LANES: usize = 65536;
+// Eight integer columns, three pairs of decimal flags and magnitudes,
+// then attribute IDs and attribute values. All histories restart per chunk.
+const PREDICTED_COLUMNS: usize = 16;
 const TAGS: [u8; 11] = [6, 7, 8, 11, 12, 25, 26, 27, 28, 29, 30];
 const KEYS: [&[u8]; 11] = [
     b",\"frame\":", b",\"inner_frame\":", b",\"body_frame\":", b",\"child_frame\":",
@@ -55,7 +58,7 @@ fn digits(src: &[u8]) -> Option<(u32, usize)> {
 
 // Preserve sign and decimal places independently, even for -0.000.
 // Larger, noncanonical and exponential values simply remain in the text.
-fn number(src: &[u8], id: usize, dst: &mut Vec<u8>) -> Option<usize> {
+fn number(src: &[u8], id: usize) -> Option<(u32, u8, usize)> {
     let signed = id >= 8 && src.first() == Some(&b'-');
     let value = &src[usize::from(signed)..];
     let (mut magnitude, mut n) = digits(value)?;
@@ -71,23 +74,65 @@ fn number(src: &[u8], id: usize, dst: &mut Vec<u8>) -> Option<usize> {
     if !matches!(value.get(n).copied(), Some(b',' | b'}' | 1..=5 | 14..=20)) {
         return None;
     }
-    if id < 8 {
-        put(dst, magnitude.into());
-    } else {
-        dst.push(scale | if signed { 128 } else { 0 });
-        dst.extend_from_slice(&magnitude.to_le_bytes());
+    Some((magnitude, scale | if signed { 128 } else { 0 }, n + usize::from(signed)))
+}
+
+// Integer subtraction wraps before ZigZag encoding, including for raw
+// attribute bits. No floating-point arithmetic is needed to invert it.
+fn difference(dst: &mut Vec<u8>, previous: &mut u32, value: u32) {
+    let d = value.wrapping_sub(*previous);
+    put(dst, u64::from((d << 1) ^ 0u32.wrapping_sub(d >> 31)));
+    *previous = value;
+}
+
+fn restore(src: &mut &[u8], previous: &mut u32) -> Result<u32> {
+    let code = u32::try_from(get(src)?)?;
+    *previous = previous.wrapping_add((code >> 1) ^ 0u32.wrapping_sub(code & 1));
+    Ok(*previous)
+}
+
+struct History {
+    integers: [u32; 8],
+    decimals: [[u32; 256]; 3],
+    positions: [u8; 3],
+    attributes: [u32; 512],
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            integers: [0; 8],
+            decimals: [[0; 256]; 3],
+            positions: [0; 3],
+            attributes: [0; 512],
+        }
     }
-    Some(n + usize::from(signed))
+}
+
+impl History {
+    // Predict the nth decimal from the same position in an earlier line.
+    // Wrapping positions and shared attribute slots bound the history size.
+    fn decimal(&mut self, kind: usize) -> &mut u32 {
+        let index = self.positions[kind];
+        self.positions[kind] = index.wrapping_add(1);
+        &mut self.decimals[kind][usize::from(index)]
+    }
+
+    fn attribute(&mut self, id: u32) -> &mut u32 {
+        &mut self.attributes[id as usize % 512]
+    }
 }
 
 #[derive(Default)]
 struct Values {
-    columns: [Vec<u8>; TAGS.len()],
+    history: History,
+    columns: [Vec<u8>; PREDICTED_COLUMNS],
     codes: Vec<u8>,
 }
 
 impl Values {
     fn add(&mut self, row: &[u8]) -> Option<()> {
+        self.history.positions = [0; 3];
         let mut src = row;
         let mut start = 0;
         while let Some((&b, tail)) = src.split_first() {
@@ -95,14 +140,30 @@ impl Values {
             let field = src;
             src = tail;
             match b {
-                4 | 5 | 23 | 24 => { skip(b, &mut src).ok()?; continue; }
+                4 | 5 => { get(&mut src).ok()?; continue; }
+                23 | 24 => {
+                    let id = u32::try_from(get(&mut src).ok()?).ok()?;
+                    let raw = u32::try_from(get(&mut src).ok()?).ok()?;
+                    put(&mut self.columns[14], u64::from(id));
+                    difference(&mut self.columns[15], self.history.attribute(id), raw);
+                    self.codes.extend_from_slice(&row[start..=at]);
+                    start = row.len() - src.len();
+                    continue;
+                }
                 6..=8 | 11 | 12 | 25..=30 => return None,
                 b',' | 21 => {}
                 _ => continue,
             }
             let Some(id) = KEYS.iter().position(|key| field.starts_with(key)) else { continue };
             let data = &field[KEYS[id].len()..];
-            let Some(width) = number(data, id, &mut self.columns[id]) else { continue };
+            let Some((value, flags, width)) = number(data, id) else { continue };
+            if id < 8 {
+                difference(&mut self.columns[id], &mut self.history.integers[id], value);
+            } else {
+                let i = 8 + 2 * (id - 8);
+                self.columns[i].push(flags);
+                difference(&mut self.columns[i + 1], self.history.decimal(id - 8), value);
+            }
             self.codes.extend_from_slice(&row[start..at]);
             self.codes.push(TAGS[id]);
             src = &data[width..];
@@ -124,6 +185,15 @@ fn lane_key(row: &[u8]) -> Option<(u8, u32)> {
         b"screen_tree" => (3, b",\"first\":"),
         b"camera_state" => return Some((4, 0)),
         b"call_enter" => (5, b",\"name_id\":"),
+        b"call_exit" => (6, b",\"name_id\":"),
+        b"display_text" => (7, b",\"node\":"),
+        b"attack_tree" => (8, b",\"first\":"),
+        b"input_state" => return Some((9, 0)),
+        b"key_queries" => return Some((10, 0)),
+        b"player_name" => return Some((11, 0)),
+        b"tick_begin" => return Some((12, 0)),
+        b"tick_end" => return Some((13, 0)),
+        b"sound" => return Some((14, 0)),
         _ => return None,
     };
     let pos = memchr::memmem::rfind(row, key)?;
@@ -134,7 +204,7 @@ fn lane_key(row: &[u8]) -> Option<(u8, u32)> {
 pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
     if text.is_empty() || text.len() > LIMIT { return None; }
     let mut ids = HashMap::new();
-    let mut lanes: Vec<Vec<&[u8]>> = Vec::new();
+    let mut lanes: Vec<(usize, u8, Vec<&[u8]>)> = Vec::new();
     let (mut gaps, mut order, mut rest) = (Vec::new(), Vec::new(), Vec::new());
     let mut input = text;
     let mut last = 0;
@@ -152,9 +222,9 @@ pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
             let id = *ids.entry(key).or_insert(lanes.len());
             if id == lanes.len() {
                 if lanes.len() == MAX_LANES { return None; }
-                lanes.push(Vec::new());
+                lanes.push((id, key.0, Vec::new()));
             }
-            let lane = &mut lanes[id];
+            let lane = &mut lanes[id].2;
             let same = lane.last().copied() == Some(row);
             if !same { lane.push(row); }
             put(&mut gaps, (at - last) as u64);
@@ -167,7 +237,11 @@ pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
     rest.extend_from_slice(&text[last..]);
     let mut values = Values::default();
     let mut lengths = Vec::new();
-    for lane in lanes {
+    // Place similar lines together. Only the encoder needs to sort them.
+    lanes.sort_unstable_by_key(|(id, kind, rows)| (*kind, Reverse(rows.len()), *id));
+    let mut ranks = vec![0; lanes.len()];
+    for (rank, (id, _, lane)) in lanes.into_iter().enumerate() {
+        ranks[id] = rank;
         let mut size = 0;
         for row in lane {
             values.add(row)?;
@@ -175,18 +249,29 @@ pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
         }
         put(&mut lengths, size as u64);
     }
+    let mut commands = order.as_slice();
+    let mut ranked = Vec::with_capacity(order.len());
+    while !commands.is_empty() {
+        let c = get(&mut commands).ok()?;
+        put(&mut ranked, 2 * ranks[(c >> 1) as usize] as u64 + (c & 1));
+    }
     let mut out = Vec::new();
+    // A zero decoded length is impossible in the original entity format.
+    put(&mut out, 0);
     put(&mut out, text.len() as u64);
-    for col in [gaps, order, lengths, rest].into_iter().chain(values.columns) {
+    for col in [gaps, ranked, lengths, rest].into_iter().chain(values.columns) {
         append(&mut out, &col);
     }
     out.extend_from_slice(&values.codes);
     (out.len() < text.len()).then_some(out)
 }
 
-fn restore_values(mut src: &[u8], size: usize) -> Result<Vec<u8>> {
-    let mut columns: [&[u8]; TAGS.len()] = [&[]; TAGS.len()];
-    for col in &mut columns { *col = column(&mut src)?; }
+fn restore_values(mut src: &[u8], size: usize, predicted: bool) -> Result<Vec<u8>> {
+    let mut columns: [&[u8]; PREDICTED_COLUMNS] = [&[]; PREDICTED_COLUMNS];
+    let count = if predicted { PREDICTED_COLUMNS } else { TAGS.len() };
+    for col in &mut columns[..count] { *col = column(&mut src)?; }
+    let mut history = History::default();
+    let mut pair = Vec::with_capacity(10);
     let mut out = vec![0; size];
     let mut dst = out.as_mut_slice();
     let codes = src;
@@ -194,6 +279,21 @@ fn restore_values(mut src: &[u8], size: usize) -> Result<Vec<u8>> {
     while let Some((&b, tail)) = src.split_first() {
         let at = codes.len() - src.len();
         src = tail;
+        if b == b'\n' {
+            history.positions = [0; 3];
+            continue;
+        }
+        if predicted && matches!(b, 23 | 24) {
+            let id = u32::try_from(get(&mut columns[14])?)?;
+            let raw = restore(&mut columns[15], history.attribute(id))?;
+            dst.write_all(&codes[start..=at])?;
+            pair.clear();
+            put(&mut pair, u64::from(id));
+            put(&mut pair, u64::from(raw));
+            dst.write_all(&pair)?;
+            start = codes.len() - src.len();
+            continue;
+        }
         if matches!(b, 4 | 5 | 23 | 24) {
             skip(b, &mut src)?;
             continue;
@@ -202,16 +302,24 @@ fn restore_values(mut src: &[u8], size: usize) -> Result<Vec<u8>> {
         let id = TAGS.iter().position(|&tag| tag == b).context("Unknown entity tag")?;
         dst.write_all(&codes[start..at])?;
         dst.write_all(KEYS[id])?;
-        let col = &mut columns[id];
         if id < 8 {
-            let value = u32::try_from(get(col)?)?;
+            let value = if predicted {
+                restore(&mut columns[id], &mut history.integers[id])?
+            } else {
+                u32::try_from(get(&mut columns[id])?)?
+            };
             write!(dst, "{value}")?;
         } else {
-            let flags = take(col, 1)?[0];
+            let i = if predicted { 8 + 2 * (id - 8) } else { id };
+            let flags = take(&mut columns[i], 1)?[0];
             let scale = flags & 127;
             ensure!(scale <= 9, "Invalid entity precision");
             if flags & 128 != 0 { dst.write_all(b"-")?; }
-            let value = u32::from_le_bytes(take(col, 4)?.try_into()?);
+            let value = if predicted {
+                restore(&mut columns[i + 1], history.decimal(id - 8))?
+            } else {
+                u32::from_le_bytes(take(&mut columns[i], 4)?.try_into()?)
+            };
             if scale == 0 {
                 write!(dst, "{value}")?;
             } else {
@@ -228,7 +336,9 @@ fn restore_values(mut src: &[u8], size: usize) -> Result<Vec<u8>> {
 
 pub(super) fn decode(mut input: &[u8], limit: usize) -> Result<Vec<u8>> {
     let packed = input.len();
-    let len = usize::try_from(get(&mut input)?)?;
+    let first = get(&mut input)?;
+    let predicted = first == 0;
+    let len = usize::try_from(if predicted { get(&mut input)? } else { first })?;
     ensure!(packed < len && len <= limit.min(LIMIT), "Invalid entity block size");
     let mut gaps = column(&mut input)?;
     let mut order = column(&mut input)?;
@@ -244,7 +354,7 @@ pub(super) fn decode(mut input: &[u8], limit: usize) -> Result<Vec<u8>> {
         size += n;
     }
     ensure!(size != 0, "Missing entity lanes");
-    let data = restore_values(input, size)?;
+    let data = restore_values(input, size, predicted)?;
     let mut lanes: Vec<_> = ranges.into_iter().map(|r| (&data[r], None)).collect();
     let mut output = vec![0; len];
     let mut dst = output.as_mut_slice();
@@ -307,6 +417,7 @@ mod tests {
     fn exact_order_duplicates_and_opaque_lengths() {
         let data = example();
         let packed = encode(&data).unwrap();
+        assert_eq!(packed[0], 0);
         assert_eq!(decode(&packed, data.len()).unwrap(), data);
         assert!(decode(&packed, data.len() - 1).is_err());
         assert!(encode(b"").is_none());
@@ -319,6 +430,55 @@ mod tests {
     }
 
     #[test]
+    fn legacy_columns_remain_readable() {
+        // Pre-predictor chunks stored the ID directly, interleaved the
+        // decimal flags and little-endian magnitude, and kept attribute
+        // operands inline (including 10, which is not a line ending here).
+        let row = b"{\"event\":\"entity\",\"uid\":3,\"v\":{\x15-0.10},\"a\":\x17\x0a\x1e}\n";
+        let codes = b"{\"event\":\"entity\"\x1a,\"v\":{\x1e},\"a\":\x17\x0a\x1e}\n";
+        let expected = row.repeat(3);
+        let mut packed = Vec::new();
+        put(&mut packed, expected.len() as u64);
+        append(&mut packed, &[0, 0, 0]);
+        append(&mut packed, &[0, 1, 1]);
+        append(&mut packed, &[row.len() as u8]);
+        append(&mut packed, &[]);
+        for i in 0..11 {
+            append(&mut packed, match i {
+                6 => &[3],
+                10 => &[130, 10, 0, 0, 0],
+                _ => &[],
+            });
+        }
+        packed.extend_from_slice(codes);
+        assert_eq!(decode(&packed, expected.len()).unwrap(), expected);
+    }
+
+    #[test]
+    fn wrapped_positions_and_shared_attribute_slots_are_lossless() {
+        let mut body = Vec::new();
+        for n in [u32::MAX, 0, 1, 0x8000_0000] {
+            write!(&mut body, "{{\"event\":\"entity\",\"uid\":1,\"frame\":{n},\"attrs\":[").unwrap();
+            for (marker, id) in [(23, 1), (24, 513), (23, 1)] {
+                body.push(marker);
+                put(&mut body, id);
+                put(&mut body, u64::from(n ^ id as u32));
+            }
+            body.extend_from_slice(b"],\"x\":[");
+            for i in 0..260 {
+                write!(&mut body, "{{\x15{}}},", n.wrapping_add(i)).unwrap();
+            }
+            body.extend_from_slice(b"{\x15-0.000000001}]}\n");
+        }
+        let mut data = Vec::new();
+        block(&mut data, &body);
+        let packed = encode(&data).unwrap();
+        assert_eq!(decode(&packed, data.len()).unwrap(), data);
+        let mut oversized = b"\xff\xff\xff\xff\x10".as_slice();
+        assert!(restore(&mut oversized, &mut 0).is_err());
+    }
+
+    #[test]
     fn corrupt_lanes_and_columns_are_rejected() {
         let data = example();
         let packed = encode(&data).unwrap();
@@ -326,14 +486,15 @@ mod tests {
             assert!(decode(&packed[..n], data.len()).is_err());
         }
         let mut src = packed.as_slice();
+        assert_eq!(get(&mut src).unwrap(), 0);
         get(&mut src).unwrap();
-        for i in 0..15 {
+        for i in 0..4 + PREDICTED_COLUMNS {
             let part = column(&mut src).unwrap();
-            if !matches!(i, 0 | 1 | 2 | 12 | 13 | 14) { continue; }
+            if !matches!(i, 0 | 1 | 2 | 12 | 14 | 16 | 18 | 19) { continue; }
             assert!(!part.is_empty());
             let at = packed.len() - src.len() - part.len();
             let mut bad = packed.clone();
-            if i == 0 {
+            if matches!(i, 0 | 18 | 19) {
                 bad[at..at + 2].copy_from_slice(&[128, 0]);
             } else {
                 bad[at] = match i { 1 => 1, 2 => 0, _ => 10 };

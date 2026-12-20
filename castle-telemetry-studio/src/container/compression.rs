@@ -234,10 +234,8 @@ pub fn copy_with_level(
         source.source.seek(SeekFrom::Start(0))?;
         let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
         ensure!(copied == before, "Recording changed while copying");
-        if source.frames.iter().any(|f| f.codec == 5) {
-            source.group = None;
-            super::group::optimise(&mut file, dir, &mut progress)?;
-        }
+        source.group = None;
+        super::group::optimise(&mut file, dir, &mut progress)?;
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };

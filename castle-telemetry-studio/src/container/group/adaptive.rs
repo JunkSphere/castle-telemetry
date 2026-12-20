@@ -1,6 +1,6 @@
 //! Choose independently between the original and predicted columns for
 //! each group. A candidate must round-trip and win on actual stored bytes.
-use super::{Batch, COLUMNS, COMPRESSED_BLOCK, LIMIT, Row, clock, section, take};
+use super::{Batch, COLUMNS, COMPRESSED_BLOCK, LIMIT, Row, chains, clock, section, take};
 use crate::container::{ancestry, delta::{get, put}, entity, motion, timing};
 use anyhow::{Context, Result, ensure};
 use std::ops::Range;
@@ -117,6 +117,36 @@ fn directory(rows: &[Row], flags: &[u8], chunks: bool) -> Result<(u32, Vec<u8>)>
     Ok((if adaptive { 6 } else { 5 }, compress(&data, false)?))
 }
 
+// Try each aligned motion chunk independently. A chunk must win both
+// locally and as part of the final packed group including its directory.
+fn order_drawings(
+    rows: &[Row], flags: &[u8], drawings: &mut [Vec<u8>], refs: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    let [literals, masks, patches] = drawings else { return Ok(None) };
+    let mut modes = flags.to_vec();
+    for (chunk, tags) in rows.chunks(chains::CHUNK).zip(modes.chunks_mut(chains::CHUNK)) {
+        if chunk.len() < 2 || tags.iter().any(|&f| f & (DRAW | PAIRED) != (DRAW | PAIRED))
+            || chunk.iter().any(|r| r.parts[6].is_empty() || r.parts[7].is_empty())
+        {
+            continue;
+        }
+        let m = &mut masks[chains::span(chunk, 7)];
+        let p = &mut patches[chains::span(chunk, 8)];
+        let [bits, data] = chains::reorder(chunk, literals, refs, m, p, false)?;
+        if bits.as_slice() == &*m && data.as_slice() == &*p { continue; }
+        let size = |bits: &[u8], data: &[u8]| -> Result<usize> {
+            Ok(compress(bits, false)?.len() + compress(data, true)?.len())
+        };
+        if size(&bits, &data)? >= size(m, p)? { continue; }
+        let check = chains::reorder(chunk, literals, refs, &bits, &data, true)?;
+        ensure!(check[0].as_slice() == &*m && check[1].as_slice() == &*p, "Motion chunk round trip failed");
+        m.copy_from_slice(&bits);
+        p.copy_from_slice(&data);
+        for tag in tags { *tag |= chains::FLAG; }
+    }
+    Ok((modes.as_slice() != flags).then_some(modes))
+}
+
 impl Batch {
     fn alternative(&self, member: usize, flag: u8) -> Result<Option<Vec<Vec<u8>>>> {
         let part = |i: usize| &self.columns[i][self.rows[member].parts[i].clone()];
@@ -173,6 +203,7 @@ impl Batch {
         let mut flags = vec![0u8; count];
         let (_, original_dir) = directory(&self.rows, &flags, false)?;
         let mut size = self.size;
+        let mut drawings = None;
 
         // Measure complete alternatives on the actual recording. The decoder
         // may also encounter a literal fallback anywhere in a selected group.
@@ -211,6 +242,7 @@ impl Batch {
             }
             if trial.iter().map(Vec::len).sum::<usize>() < ids.iter().map(|&j| packed[j].len()).sum::<usize>() {
                 for (&j, col) in ids.iter().zip(trial) { packed[j] = col; }
+                if flag == DRAW { drawings = Some(columns); }
                 selected = rows;
                 flags = modes;
                 size = total;
@@ -225,6 +257,20 @@ impl Batch {
             }
         }
         let (mut codec, mut dir) = directory(&selected, &flags, chunks)?;
+        if let Some(mut columns) = drawings
+            && let Some(modes) = order_drawings(&selected, &flags, &mut columns, &self.columns[6])?
+        {
+            let (_, directory) = directory(&selected, &modes, chunks)?;
+            let masks = compress(&columns[1], false)?;
+            let patches = compress(&columns[2], true)?;
+            if directory.len() + masks.len() + patches.len()
+                < dir.len() + packed[7].len() + packed[8].len()
+            {
+                dir = directory;
+                packed[7] = masks;
+                packed[8] = patches;
+            }
+        }
         if codec == 6 && dir.len() + packed.iter().map(Vec::len).sum::<usize>() >= original_dir.len() + baseline {
             codec = 5;
             dir = original_dir;
