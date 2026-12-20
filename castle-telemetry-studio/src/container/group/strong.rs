@@ -1,8 +1,10 @@
-//! Optional final pass on a verified staging file. Change only the Zstd
-//! encoding of individual columns, never the group layout or predictors.
+//! Optional final pass on a verified staging file. Reuse drawing references,
+//! compress event clocks and transpose text only inside one seekable group.
+use super::{artopt, density, refs};
+use crate::container::qpc;
 use super::{COLUMNS, DIRECTORY, LIMIT, MAX_FRAME, MEMBERS, section};
 use crate::container::u32le;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -22,7 +24,7 @@ impl<'a> Section<'a> {
         Ok(Self { original: &before[..before.len() - src.len()], plain })
     }
 
-    fn append(self, out: &mut Vec<u8>) -> Result<()> {
+    fn append(&self, out: &mut Vec<u8>) -> Result<()> {
         let packed = {
             // Limit the match tables to 80 MiB per worker even on a
             // 192 MiB column. Small columns use Zstd's own smaller tables.
@@ -48,7 +50,23 @@ impl<'a> Section<'a> {
     }
 }
 
+// Alternatives compete against the stored bytes, including the prefix.
+// The ordinary pass remains available for mixed and older groups.
+fn choose(section: Section<'_>, alternative: Option<(Vec<u8>, u8)>) -> Result<(Vec<u8>, u8)> {
+    let mut out = Vec::new();
+    if let Some((plain, flag)) = alternative {
+        let candidate = Section { original: section.original, plain };
+        candidate.append(&mut out)?;
+        if out.len() < section.original.len() { return Ok((out, flag)); }
+        out.clear();
+    }
+    section.append(&mut out)?;
+    Ok((out, 0))
+}
+
 fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec<u8>> {
+    let art = artopt::repack(data, codec, count)?;
+    let data = art.as_deref().unwrap_or(data);
     let mut src = data;
     let mut remaining = LIMIT;
     let directory = DIRECTORY + if codec == 6 { count + 1 } else { 0 };
@@ -63,24 +81,64 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
 
     // Usually the text takes about as long as the other columns combined.
     // Process only one group at a time, with at most one extra Zstd worker.
-    let mut out = Vec::with_capacity(data.len());
-    if parallel && text.plain.len() >= MAX_FRAME {
-        thread::scope(|scope| -> Result<()> {
-            let job = thread::Builder::new().spawn_scoped(scope, move || -> Result<Vec<u8>> {
-                let mut tail = Vec::new();
-                text.append(&mut tail)?;
-                Ok(tail)
-            })?;
-            for part in columns { part.append(&mut out)?; }
+    let mut dir = columns.remove(0);
+    let times = columns.remove(0);
+    let modes = if codec == 6 { dir.plain.first().copied().context("Empty group directory")? } else { 0 };
+    let (rows, lengths, limit) = if codec == 6 {
+        density::layout(&dir.plain, count)?
+    } else { (Vec::new(), Vec::new(), 0) };
+    let text_job = move || -> Result<(Vec<u8>, u8)> {
+        let alternative = if modes & 5 == 1 { density::text(&text.plain, count, limit)? } else { None };
+        choose(text, alternative)
+    };
+    let column_job = move || -> Result<(Vec<u8>, u8)> {
+        let mut alternative = None;
+        if modes & 2 == 0 && !rows.is_empty()
+            && let Some(coded) = qpc::encode(&times.plain, &rows)
+            && coded.len() < times.plain.len()
+        {
+            ensure!(qpc::decode(&coded, &rows)? == times.plain, "Clock group did not round-trip");
+            alternative = Some((coded, 2));
+        }
+        let (mut output, mut mode) = choose(times, alternative)?;
+        for (index, part) in columns.into_iter().enumerate() {
+            // The directory and clock have already been removed.
+            if index + 1 == 6 && modes & 8 == 0 && !lengths.is_empty()
+                && let Some(packed) = refs::encode(&part.plain, &lengths)
+            {
+                ensure!(refs::decode(&packed, &lengths)? == part.plain,
+                    "Drawing references did not round-trip");
+                let (chosen, bit) = choose(part, Some((packed, 8)))?;
+                mode |= bit;
+                output.extend_from_slice(&chosen);
+            } else {
+                part.append(&mut output)?;
+            }
+        }
+        Ok((output, mode))
+    };
+    let ((body, modes_used), (tail, transposed)) = if parallel && limit >= MAX_FRAME {
+        thread::scope(|scope| -> Result<_> {
+            let job = thread::Builder::new().spawn_scoped(scope, text_job)?;
+            let body = column_job();
             let tail = job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))??;
-            out.extend_from_slice(&tail);
-            Ok(())
-        })?;
+            Ok((body?, tail))
+        })?
+    } else { (column_job()?, text_job()?) };
+    let mut out = Vec::with_capacity(data.len());
+    if modes_used | transposed != 0 {
+        dir.plain[0] |= modes_used | transposed;
+        // The original directory no longer describes these columns.
+        let packed = zstd::bulk::compress(&dir.plain, 22)?;
+        ensure!(zstd::bulk::decompress(&packed, dir.plain.len())? == dir.plain, "Invalid new directory");
+        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&packed);
     } else {
-        for part in columns { part.append(&mut out)?; }
-        text.append(&mut out)?;
+        dir.append(&mut out)?;
     }
-    Ok(out)
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&tail);
+    if out.len() < data.len() { Ok(out) } else { Ok(data.to_vec()) }
 }
 
 fn read_group(
