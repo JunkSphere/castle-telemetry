@@ -861,10 +861,18 @@ pub(super) fn raster(
     renderer.flush();
     let mut target = Pixmap::new(w, h);
     renderer.render(&mut target, &mut Resources::new());
-    ensure!(
-        target.data().iter().any(|p| p.a > 0),
-        "Rendered frame is empty"
-    );
+    if !target.data().iter().any(|p| p.a > 0) {
+        // A valid stencil can hide the whole leaf even when its bounding
+        // rectangle overlaps. A failed decode still needs a fallback.
+        if crop && painted && plan.warnings.is_empty() {
+            return Ok(Raster {
+                pixels: Pixmap::new(2, 2),
+                rect: [-0.5, -1., 0.5, 0.],
+                warnings: vec![],
+            });
+        }
+        anyhow::bail!("Rendered frame is empty");
+    }
     let rect = [
         origin.0,
         origin.1,
