@@ -8,6 +8,8 @@ use std::ops::Range;
 pub(super) const CLOCK: u8 = 1;
 pub(super) const PARENT: u8 = 2;
 pub(super) const DRAW: u8 = 4;
+pub(super) const PAIRED: u8 = 8;
+pub(super) const COLOUR: u8 = 16;
 const CHUNK: usize = 8;
 
 // Each packet's numeric fields stay local. Entity history spans at most
@@ -133,10 +135,28 @@ impl Batch {
             DRAW => {
                 let Some(alt) = motion::encode(part(3), part(4), part(6), part(7), part(8))
                     else { return Ok(None) };
-                let check = motion::decode(part(3), &alt[0], part(6), &alt[1], &alt[2], COMPRESSED_BLOCK)?;
+                let check = motion::decode(part(3), &alt[0], part(6), &alt[1], &alt[2], COMPRESSED_BLOCK, true)?;
                 ensure!(check[0] == part(4) && check[1] == part(7) && check[2] == part(8),
                     "Motion predictor mismatch");
                 Some(Vec::from(alt))
+            }
+            COLOUR => {
+                let mut rows = part(5);
+                if rows.is_empty() { return Ok(None); }
+                let mut indices = Vec::new();
+                let mut values = Vec::new();
+                while let Some((&index, tail)) = rows.split_first() {
+                    rows = tail;
+                    indices.push(index);
+                    if index < 128 {
+                        let Some((entry, next)) = rows.split_at_checked(16) else { return Ok(None) };
+                        values.extend_from_slice(entry);
+                        rows = next;
+                    }
+                }
+                indices.append(&mut values);
+                ensure!(colours(&indices)? == part(5), "Colour transform mismatch");
+                Some(vec![indices])
             }
             _ => None,
         })
@@ -156,7 +176,7 @@ impl Batch {
 
         // Measure complete alternatives on the actual recording. The decoder
         // may also encounter a literal fallback anywhere in a selected group.
-        for (flag, ids) in [(CLOCK, &[0usize][..]), (PARENT, &[3][..]), (DRAW, &[4, 7, 8][..])] {
+        for (flag, ids) in [(CLOCK, &[0usize][..]), (PARENT, &[3][..]), (DRAW, &[4, 7, 8][..]), (COLOUR, &[5][..])] {
             let mut columns = vec![Vec::new(); ids.len()];
             let mut rows = selected.clone();
             let mut modes = flags.clone();
@@ -171,7 +191,7 @@ impl Batch {
                         alt = None;
                     } else {
                         total = total - old + new;
-                        modes[i] |= flag;
+                        modes[i] |= if flag == DRAW { DRAW | PAIRED } else { flag };
                     }
                 }
                 for (k, &j) in ids.iter().enumerate() {
@@ -218,4 +238,38 @@ impl Batch {
         }
         Ok((dir.len() >= count).then_some((codec, dir)))
     }
+}
+
+// The original colour format stores a one-byte node index followed by
+// eight channels, except when the high bit marks an unavailable sample.
+// The total byte count therefore identifies the split without a header.
+pub(super) fn colours(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut end = 0;
+    let mut used = 0;
+    while used < bytes.len() {
+        used += if bytes[end] < 128 { 17 } else { 1 };
+        end += 1;
+    }
+    ensure!(used == bytes.len(), "Short colour values");
+    let (indices, mut values) = bytes.split_at(end);
+    let mut out = Vec::with_capacity(used);
+    for &i in indices {
+        out.push(i);
+        if i < 128 { out.extend_from_slice(take(&mut values, 16)?); }
+    }
+    Ok(out)
+}
+
+#[test]
+fn unavailable_colour_does_not_consume_channels() {
+    let mut input = vec![1u8, 130, 3];
+    input.extend([7; 16]);
+    input.extend([9; 16]);
+    let mut expected = vec![1];
+    expected.extend([7; 16]);
+    expected.extend([130, 3]);
+    expected.extend([9; 16]);
+    assert_eq!(colours(&input).unwrap(), expected);
+    assert!(colours(&input[1..12]).is_err());
+    assert!(colours(&[0]).is_err());
 }

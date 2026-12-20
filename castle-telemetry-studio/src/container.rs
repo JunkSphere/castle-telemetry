@@ -20,7 +20,7 @@ use std::{
 };
 pub const CHUNK: usize = 256 * 1024;
 pub const MAX_FRAME: usize = 1024 * 1024;
-// Codecs 3 through 5 can group several pages. Never raise the limits for a single record,
+// Codecs 3 through 6 can group several pages. Never raise the limits for a single record,
 // an ordinary frame, an on-disk payload or a caller's logical range read.
 pub(crate) const COMPRESSED_BLOCK: usize = 8 * MAX_FRAME;
 pub trait ReadSeek: Read + Seek + Send {}
@@ -79,6 +79,8 @@ pub struct Container {
     pub lengths: [u64; 3],
     cache: VecDeque<(usize, Arc<Vec<u8>>)>,
     group: Option<group::Cache>,
+    metadata: VecDeque<(u64, Vec<u8>)>,
+    metadata_bytes: usize,
     cache_bytes: usize,
     cache_limit: usize,
     pub warnings: Vec<String>,
@@ -152,6 +154,8 @@ impl Container {
             lengths: [0; 3],
             cache: VecDeque::new(),
             group: None,
+            metadata: VecDeque::new(),
+            metadata_bytes: 0,
             cache_bytes: 0,
             cache_limit: 8 * MAX_FRAME,
             warnings: vec![],
@@ -299,6 +303,26 @@ impl Container {
         self.cache.push_back((id, data.clone()));
         Ok(data)
     }
+    // Actor appearance, equipment and player names can be many minutes
+    // older than the tick on screen. Keep just the requested rows so that
+    // following a character does not repeatedly unpack a distant group.
+    pub(crate) fn metadata(&mut self, offset: u64, len: usize) -> Result<&[u8]> {
+        self.load.check()?;
+        if let Some(i) = self.metadata.iter().position(|(pos, row)| *pos == offset && row.len() == len) {
+            let entry = self.metadata.remove(i).context("Missing cached metadata")?;
+            self.metadata.push_front(entry);
+        } else {
+            let bytes = self.read_stream(0, offset, len)?;
+            while self.metadata.len() >= 256 || self.metadata_bytes + bytes.len() > 4 * MAX_FRAME {
+                let Some((_, old)) = self.metadata.pop_back() else { break };
+                self.metadata_bytes -= old.len();
+            }
+            self.metadata_bytes += bytes.len();
+            self.metadata.push_front((offset, bytes));
+        }
+        Ok(&self.metadata[0].1)
+    }
+
     pub fn read_stream(&mut self, stream: usize, offset: u64, len: usize) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         self.append_stream(stream, offset, len, &mut out)?;
@@ -945,4 +969,25 @@ mod demo_tests {
         assert_eq!(bundled.read_stream(2, 0, 3)?, b"art");
         Ok(())
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn historical_metadata_does_not_evict_the_current_frame_on_reuse() -> Result<()> {
+    let mut writer = Writer::new(Vec::new())?;
+    writer.frame(1, &vec![b'a'; 512])?;
+    writer.frame(1, b"now")?;
+    let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+    c.cache_limit = 512;
+    assert_eq!(c.metadata(5, 3)?, b"aaa");
+    assert_eq!(c.read_stream(0, 512, 3)?, b"now");
+    assert_eq!(c.metadata(5, 3)?, b"aaa");
+    assert_eq!(c.cache.front().unwrap().0, 1);
+    assert_eq!(c.metadata(5, 2)?, b"aa");
+    assert!(c.metadata(515, 1).is_err());
+    for i in 0..400 { assert_eq!(c.metadata(i, 1)?, b"a"); }
+    assert_eq!(c.metadata.len(), 256);
+    assert_eq!(c.metadata_bytes, 256);
+    Ok(())
 }

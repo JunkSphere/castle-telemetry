@@ -715,8 +715,7 @@ impl Session {
                         records
                             .try_reserve(1)
                             .context("Insufficient memory for entity metadata")?;
-                        records.push(serde_json::from_slice(&self.container.read_stream(
-                            0,
+                        records.push(serde_json::from_slice(self.container.metadata(
                             loc.offset,
                             loc.length as usize,
                         )?)?);

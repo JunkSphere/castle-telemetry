@@ -42,12 +42,12 @@ fn archive(bytes: &[u8]) -> Result<Vec<u8>> {
 
 // Return only independently decodable frames that pass an exact round trip.
 // The source may split an integer or a UTF-8 sequence at either edge.
-fn pack(raw: &[u8], demo: bool) -> Result<Option<(u32, Vec<u8>)>> {
+fn pack(raw: &[u8]) -> Result<Option<(u32, Vec<u8>)>> {
     let Some(columns) = delta::encode(raw) else { return Ok(None) };
     let (mut codec, mut stored) = (3, archive(&columns)?);
     // Compare actual stored sizes. Keep the clock-only codec on a tie or
-    // when the Demo contains no tree pages worth transforming.
-    if demo && let Some(pages) = scene::encode(&columns) {
+    // when a recording contains no tree pages worth transforming.
+    if let Some(pages) = scene::encode(&columns) {
         let candidate = archive(&pages)?;
         if candidate.len() < stored.len() {
             codec = 4;
@@ -71,7 +71,7 @@ impl<W: Write> Writer<W> {
     pub(crate) fn compressed_frame(&mut self, raw: &[u8]) -> Result<()> {
         ensure!(!raw.is_empty() && raw.len() <= COMPRESSED_BLOCK, "Invalid gameplay block");
         // Save as Demo has already projected these rows onto the Demo schema.
-        if let Some((codec, stored)) = pack(raw, true)? {
+        if let Some((codec, stored)) = pack(raw)? {
             self.emit(1, codec, raw, &stored)
         } else {
             // High-entropy data or no metadata. Keep the original frame bounds.
@@ -95,7 +95,7 @@ enum Group {
     Original(Vec<Packet>, Vec<u8>),
 }
 
-fn compress(packets: Vec<Packet>, stream: usize, demo: bool) -> Result<Group> {
+fn compress(packets: Vec<Packet>, stream: usize) -> Result<Group> {
     // An older Studio may already have grouped the input. Revisit even a
     // single block, keeping its original payload on a tie or expansion.
     let mut raw = Vec::with_capacity(packets.iter().map(|p| p.frame.raw).sum());
@@ -105,7 +105,7 @@ fn compress(packets: Vec<Packet>, stream: usize, demo: bool) -> Result<Group> {
         raw.extend_from_slice(&p.clone().decode()?);
     }
     if stream == 0 {
-        if let Some((codec, stored)) = pack(&raw, demo)? && 32 + stored.len() < original {
+        if let Some((codec, stored)) = pack(&raw)? && 32 + stored.len() < original {
             return Ok(Group::Encoded(codec, raw, stored));
         }
     } else {
@@ -143,7 +143,7 @@ fn next_group(source: &mut Container, stream: usize, index: &mut usize) -> Resul
 }
 
 fn transcode(
-    source: &mut Container, writer: &mut Writer<impl Write>, demo: bool, mut progress: impl FnMut(&str),
+    source: &mut Container, writer: &mut Writer<impl Write>, mut progress: impl FnMut(&str),
 ) -> Result<()> {
     // Order is significant within a logical stream only. Bounded batches avoid
     // loading a long recording into RAM and keep output order deterministic.
@@ -169,7 +169,7 @@ fn transcode(
                     let packets = next_group(source, stream, &mut cursor)?;
                     if packets.is_empty() { break; }
                     jobs.push(thread::Builder::new()
-                        .spawn_scoped(scope, move || compress(packets, stream, demo))?);
+                        .spawn_scoped(scope, move || compress(packets, stream))?);
                 }
                 let id = stream as u32 + 1;
                 for job in jobs {
@@ -228,18 +228,16 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
         source.source.seek(SeekFrom::Start(0))?;
         let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
         ensure!(copied == before, "Recording changed while copying");
-        if demo && source.frames.iter().any(|f| f.codec == 5) {
+        if source.frames.iter().any(|f| f.codec == 5) {
             source.group = None;
-            super::group::optimise(&mut file, dir)?;
+            super::group::optimise(&mut file, dir, &mut progress)?;
         }
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
-        transcode(&mut source, &mut writer, demo, progress)?;
+        transcode(&mut source, &mut writer, &mut progress)?;
         writer.finish()?.flush()?;
-        if demo {
-            super::group::optimise(&mut file, dir)?;
-        }
+        super::group::optimise(&mut file, dir, &mut progress)?;
     }
     file.as_file().sync_all()?;
     let after = file.as_file().metadata()?.len();
@@ -357,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_compression_is_selected_by_header_or_demo_export() -> Result<()> {
+    fn scene_compression_keeps_a_log_complete_and_exportable() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("renamed.cctdemo");
         let log = dir.path().join("compressed.cctlog");
@@ -371,7 +369,7 @@ mod tests {
         fs::write(&src, w.finish()?)?;
         copy(&src, &log, |_| {})?;
         let mut c = Container::open(&log)?;
-        assert!(c.frames.iter().all(|f| f.codec < 4));
+        assert!(c.frames.iter().any(|f| f.codec >= 4));
         for (i, chunk) in raw.chunks(MAX_FRAME).enumerate() {
             assert_eq!(c.read_stream(0, (i * MAX_FRAME) as u64, chunk.len())?, chunk);
         }
@@ -426,13 +424,52 @@ mod tests {
     }
 
     #[test]
+    fn grouped_log_preserves_diagnostics_rng_and_artwork() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("capture.cctlog");
+        let dst = dir.path().join("archived.cctlog");
+        let again = dir.path().join("archived-again.cctlog");
+        let raw = tree_recording(false, 200)?;
+        let mut input = Vec::new();
+        let mut writer = Writer::with_assets(Vec::new())?;
+        let (header, body) = raw.split_at(raw.iter().position(|&b| b == b'\n').unwrap()+1);
+        input.extend_from_slice(header);
+        let body = body.strip_suffix(b"{\"event\":\"stopped\"}\n").unwrap();
+        let mut rng = Vec::new();
+        for i in 0..80 {
+            input.extend_from_slice(body);
+            writeln!(input, "{{\"event\":\"vm_set\",\"seq\":{i},\"value\":-0.01230000000000001}}")?;
+            rng.extend_from_slice(&[0xff, i as u8, 0, 0xfe]);
+        }
+        input.extend_from_slice(b"{\"event\":\"stopped\"}\n");
+        assert!(input.len() > COMPRESSED_BLOCK * 2);
+        for page in input.chunks(MAX_FRAME) {
+            writer.frame(1, page)?;
+        }
+        writer.frame(2, &rng)?;
+        writer.frame(3, b"embedded artwork")?;
+        fs::write(&src, writer.finish()?)?;
+        copy(&src, &dst, |_| {})?;
+        let mut c = Container::open(&dst)?;
+        assert!(c.frames.iter().any(|frame| frame.codec >= 5));
+        for (i, part) in input.chunks(MAX_FRAME).enumerate().rev() {
+            assert_eq!(c.read_stream(0, (i * MAX_FRAME) as u64, part.len())?, part);
+        }
+        assert_eq!(c.read_stream(1, 0, rng.len())?, rng);
+        assert_eq!(c.read_stream(2, 0, 16)?, b"embedded artwork");
+        copy(&dst, &again, |_| {})?;
+        assert_eq!(fs::read(&dst)?, fs::read(&again)?);
+        Ok(())
+    }
+
+    #[test]
     fn grouped_demo_copy_keeps_the_layout_and_validates_late_artwork() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("again.cctdemo");
         let raw = tree_recording(true, 150)?;
         let header = raw.iter().position(|&b| b == b'\n').unwrap() + 1;
         let rows = raw[header..].strip_suffix(b"{\"event\":\"stopped\"}\n").unwrap();
-        let (codec, packed) = pack(rows, true)?.unwrap();
+        let (codec, packed) = pack(rows)?.unwrap();
         assert_eq!(codec, 4);
         let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
         let mut w = Writer::with_assets(file.as_file_mut())?;
@@ -445,7 +482,7 @@ mod tests {
         w.frame(1, &raw[header + rows.len()..])?;
         w.frame(3, b"embedded artwork")?;
         w.finish()?.flush()?;
-        crate::container::group::optimise(&mut file, dir.path())?;
+        crate::container::group::optimise(&mut file, dir.path(), |_| {})?;
         let mut c = Container::open(file.path())?;
         assert!(c.frames.iter().filter(|f| f.codec >= 5).count() >= 2);
         let boundary = (header + 64 * rows.len()) as u64;
