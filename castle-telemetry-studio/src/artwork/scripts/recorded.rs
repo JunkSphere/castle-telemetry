@@ -304,6 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn session_export_matches_the_open_recording_and_preview() -> Result<()> {
+        let mut collector = Collector::default();
+        let mut manifest = assets::Manifest::default();
+        let original = doc(1, &actions());
+        for row in rows("main", &original) { collector.push(&row); }
+        manifest.scripts.insert("main".into(), doc(2, &actions()));
+        manifest.scripts.insert("map".into(), doc(3, &actions()));
+        manifest.script_gaps.push("The recorded main.pak differs. Its scripts are unavailable in this preview.".into());
+        let recorded = collector.finish();
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("SWF-code");
+        assert_eq!(scripts::export_archives(&recorded, Some(&manifest), &path)?, 2);
+        assert!(scripts::export_archives(&recorded, Some(&manifest), &path).is_err());
+        let index: Value = serde_json::from_slice(&fs::read(path.join("index.json"))?)?;
+        assert_eq!(index["movies"][0]["movie"], "main");
+        assert_eq!(index["movies"][0]["pak_sha256"], original.pak_sha256);
+        assert_eq!(index["movies"][1]["movie"], "map");
+        assert_eq!(index["gaps"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn malformed_optional_archives_are_isolated() {
         let valid = doc(1, &actions());
         let row = rows("main", &valid).next().unwrap();

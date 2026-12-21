@@ -232,7 +232,9 @@ The 0.9.7 recorder uses the matching helper to read MAIN and each loaded scene f
 
 For an older Log or a missing archive, try **File → Auto artwork** on the full Log with the exact PAKs used when recording. A hash alone cannot restore missing bytecode. If the code is only in an artwork copy, use that file as the input below.
 
-To save the embedded bytecode, run this command from the installed Studio folder. Choose a new output folder.
+In 0.9.7, select **Export SWF code…** and choose a destination. Studio creates a new `SWF-code` folder there, adding a number if that name is taken. The export includes the recorded and artwork archives shown in this panel. Check mod permissions before sharing.
+
+To export directly from a file, run this command from the installed Studio folder. Choose a new output folder.
 
 ```powershell
 .\castle-telemetry-studio.exe export-code "run.cctlog" --output "run-code"
