@@ -47,14 +47,11 @@ struct Link {
     }
 };
 
-// Accept only an absolute, versioned Studio executable. Preserve the directory
-// when refreshing after an update, even if other installs exist on this PC.
-bool studio(const wchar_t* path, wchar_t* folder) {
+// Installed copies keep their path on update. Portable and legacy copies
+// must still supply the complete versioned name.
+bool studio_name(const wchar_t* p) {
+    if (!_wcsicmp(p, L"castle-telemetry-studio.exe")) return true;
     constexpr wchar_t Prefix[] = L"castle-telemetry-studio-v";
-    if (!path || !*path || path[1] != L':' || path[2] != L'\\' ||
-        wcslen(path) >= MAX_PATH || wcschr(path, L'/')) return false;
-    const wchar_t* slash = wcsrchr(path, L'\\');
-    const wchar_t* p = slash + 1;
     if (_wcsnicmp(p, Prefix, ARRAYSIZE(Prefix) - 1)) return false;
     p += ARRAYSIZE(Prefix) - 1;
     for (int i = 0; i < 3; ++i) {
@@ -63,7 +60,15 @@ bool studio(const wchar_t* path, wchar_t* folder) {
         if (p == start || (p - start > 1 && *start == L'0')) return false;
         if (i < 2 && *p++ != L'.') return false;
     }
-    if (_wcsicmp(p, L".exe")) return false;
+    return !_wcsicmp(p, L".exe");
+}
+
+// Preserve the directory when refreshing, even if other installs exist.
+bool studio(const wchar_t* path, wchar_t* folder) {
+    if (!path || !*path || path[1] != L':' || path[2] != L'\\' ||
+        wcslen(path) >= MAX_PATH || wcschr(path, L'/')) return false;
+    const wchar_t* slash = wcsrchr(path, L'\\');
+    if (!studio_name(slash + 1)) return false;
     size_t length = slash - path;
     if (length == 2) ++length; // Keep the slash in a drive root.
     wmemcpy(folder, path, length);

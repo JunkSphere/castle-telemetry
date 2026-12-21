@@ -1,13 +1,17 @@
 ﻿; ISCC /DAppVersion=... /DPayloadDir=... installer\setup.iss
 #define Product "Castle Telemetry Studio"
-#define Studio "castle-telemetry-studio-v" + AppVersion + ".exe"
-#define Helper "castle-telemetry-art-v" + AppVersion + ".exe"
-#define Plugin "castle-telemetry-v" + AppVersion + ".dll"
+; Keep versioned sources in the published ZIP. After the 0.9.4 migration the
+; updater replaces installed files without invalidating shortcuts or Inno's log.
+#define Studio "castle-telemetry-studio.exe"
+#define Helper "castle-telemetry-art.exe"
+#define Plugin "castle-telemetry.dll"
 #define InstallKey "Software\CastleTelemetryStudio\Setup"
 [Setup]
 AppId={{7D904902-E2E8-43F3-A2B9-F7FFEA056B58}
 AppName={#Product}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+VersionInfoTextVersion={#AppVersion}
 AppPublisher=Castle Crashers Community
 AppPublisherURL=https://github.com/JunkSphere/castle-telemetry
 AppSupportURL=https://github.com/JunkSphere/castle-telemetry/issues
@@ -17,6 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 LicenseFile=..\LICENSE
 SetupIconFile={#PayloadDir}\studio.ico
+UninstallDisplayName={#Product}
 UninstallDisplayIcon={app}\{#Studio}
 DisableProgramGroupPage=yes
 DisableDirPage=no
@@ -97,10 +102,10 @@ Name: "{code:Folder|game}\plugins"; Flags: uninsalwaysuninstall; Check: CreatedP
 Name: "{code:Folder|game}\CastleTelemetry"; Flags: uninsalwaysuninstall; Check: CreatedHelper
 
 [Files]
-Source: "{#PayloadDir}\{#Studio}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\castle-telemetry-studio-v{#AppVersion}.exe"; DestDir: "{app}"; DestName: "{#Studio}"; Flags: ignoreversion
 Source: "{#PayloadDir}\resource_packs\*.cctpack"; DestDir: "{code:Folder|packs}"; Flags: ignoreversion
-Source: "{#PayloadDir}\plugins\{#Plugin}"; DestDir: "{code:Folder|game}\plugins"; Check: WithRecorder; Flags: ignoreversion
-Source: "{#PayloadDir}\plugins\{#Helper}"; DestDir: "{code:Folder|game}\CastleTelemetry"; Check: WithRecorder; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\castle-telemetry-v{#AppVersion}.dll"; DestDir: "{code:Folder|game}\plugins"; DestName: "{#Plugin}"; Check: WithRecorder; Flags: ignoreversion
+Source: "{#PayloadDir}\plugins\castle-telemetry-art-v{#AppVersion}.exe"; DestDir: "{code:Folder|game}\CastleTelemetry"; DestName: "{#Helper}"; Check: WithRecorder; Flags: ignoreversion
 Source: "{#PayloadDir}\castle-telemetry.ini"; DestDir: "{code:Folder|game}\plugins"; Check: CreatedIni; Flags: ignoreversion
 Source: "{#PayloadDir}\castle-telemetry.ini"; DestDir: "{code:Folder|game}\plugins"; Check: ResetExistingIni; Flags: ignoreversion uninsneveruninstall
 Source: "{#PayloadDir}\cc-plugins\dinput8.dll"; DestDir: "{code:Folder|game}"; Check: WithLoader; Flags: onlyifdoesntexist uninsneveruninstall
@@ -168,6 +173,7 @@ var
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
   OldRecorder, OldLoader, OldDesktop, OldAssociations: Boolean;
+  StableStudio, StableRecorder: Boolean;
   StagedGame: String;
   NewApp, NewPacks, NewCache, NewPlugins, NewHelper, NewIni, NewLoader: Boolean;
   Retired, Originals, KnownComponents: TArrayOfString;
@@ -441,6 +447,10 @@ end;
 procedure InitializeWizard;
 var Y: Integer; Mode: String;
 begin
+#if Copy(AppVersion, 1, 2) != "0."
+  WizardForm.Caption := FmtMessage(SetupMessage(msgSetupWindowTitle),
+    ['{#Product} v{#AppVersion}']);
+#endif
   { Inno Setup recreates the uninstall key before RegisterPreviousData.
     Remember these choices while the previous registration is still intact. }
   OldRecorder := GetPreviousData('Game', '') <> '';
@@ -451,6 +461,8 @@ begin
   OldVersion := GetPreviousData('Version', '');
   OldUninstaller := OldDir + '\unins000.exe';
   Existing := (OldDir <> '') and FileExists(OldUninstaller);
+  StableStudio := Existing and (GetPreviousData('StableStudio', '') = '1');
+  StableRecorder := Existing and OldRecorder and (GetPreviousData('StableRecorder', '') = '1');
   if Existing then WizardForm.DirEdit.Text := OldDir;
   CreateMaintenancePage;
   CreateChoicePages;
@@ -650,6 +662,8 @@ procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   SetPreviousData(PreviousDataKey, 'Studio', ExpandConstant('{app}'));
   SetPreviousData(PreviousDataKey, 'Version', '{#AppVersion}');
+  SetPreviousData(PreviousDataKey, 'StableStudio', '1');
+  if WithRecorder or StableRecorder then SetPreviousData(PreviousDataKey, 'StableRecorder', '1');
   SetPreviousData(PreviousDataKey, 'Packs', Folder('packs'));
   SetPreviousData(PreviousDataKey, 'Recordings', Folder('logs'));
   SetPreviousData(PreviousDataKey, 'Cache', Folder('cache'));
@@ -708,6 +722,7 @@ begin
     Services := Locator.ConnectServer('.', 'root\CIMV2');
     Processes := Services.ExecQuery('SELECT Name FROM Win32_Process WHERE ' +
       'Name LIKE ''castle-telemetry-studio-v%.exe'' OR Name LIKE ''castle-telemetry-art-v%.exe''' +
+      ' OR Name = ''{#Studio}'' OR Name = ''{#Helper}''' +
       ' OR Name = ''castle.exe''');
     Result := Processes.Count > 0;
   except
@@ -768,6 +783,23 @@ begin
   end;
 end;
 
+{ An earlier Setup does not own any of the new paths. After in-app updates
+  the file's version may be newer than Setup's saved installation version. }
+function CheckBinary(Path: String; Owned: Boolean): String;
+var Found, Candidate: Int64;
+begin
+  Result := '';
+  if not IsLocal(Path, 255) or DirExists(Path) then
+    Result := CustomMessage('BadFolder') + #13#10 + Path
+  else if FileExists(Path) then begin
+    if not Owned then
+      Result := SetupMessage(msgFileExists2) + #13#10 + Path
+    else if GetPackedVersion(Path, Found) and StrToVersion('{#AppVersion}', Candidate)
+      and (ComparePackedVersion(Found, Candidate) > 0) then
+      Result := SetupMessage(msgExistingFileNewer2) + #13#10 + Path;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var App, Packs, Logs, Cache, Game: String;
 begin
@@ -788,6 +820,9 @@ begin
     Result := CustomMessage('SameFolder');
     Exit;
   end;
+  Result := CheckBinary(App + '\{#Studio}', StableStudio);
+  if Result <> '' then Exit;
+  Result := CustomMessage('BadFolder');
   NewApp := not DirExists(App) or
     (CompareText(App, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) = 0);
   NewPacks := not DirExists(Packs) or
@@ -798,6 +833,11 @@ begin
       Result := CustomMessage('GameMissing');
       Exit;
     end;
+    Result := CheckBinary(Game + '\plugins\{#Plugin}', StableRecorder);
+    if Result <> '' then Exit;
+    Result := CheckBinary(Game + '\CastleTelemetry\{#Helper}', StableRecorder);
+    if Result <> '' then Exit;
+    Result := CustomMessage('BadFolder');
     NewPlugins := not DirExists(Game + '\plugins');
     NewHelper := not DirExists(Game + '\CastleTelemetry');
     NewIni := not FileExists(Game + '\plugins\castle-telemetry.ini');

@@ -4159,9 +4159,9 @@ mod tests {
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, previous_palette[3]);
 
-        for (name, panel) in [
-            ("Green Knight", [0x97, 0xe4, 0x91]),
-            ("Open Faced Gray Knight", [0xd9, 0xdb, 0xe2]),
+        for (name, panel, text) in [
+            ("Green Knight", [0x19, 0x67, 0x3b], [0xf6, 0xff, 0xf7]),
+            ("Open Faced Gray Knight", [0xd9, 0xdb, 0xe2], [0; 3]),
         ] {
             let index = choices.iter().position(|c| c.0 == name).unwrap();
             press(&mut app, ArrowUp, choices.len());
@@ -4170,7 +4170,7 @@ mod tests {
             assert!(visible(&out, name), "{name}");
             click(&ctx, &mut app, label_pos(&out, name));
             assert_eq!(app.settings.ui.panel, panel);
-            assert_eq!(app.settings.ui.text, [0; 3]);
+            assert_eq!(app.settings.ui.text, text);
         }
     }
 
