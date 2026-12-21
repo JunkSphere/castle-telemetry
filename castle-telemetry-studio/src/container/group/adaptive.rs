@@ -3,7 +3,7 @@
 use super::{Batch, COLUMNS, COMPRESSED_BLOCK, LIMIT, Row, chains, clock, section, take};
 use crate::container::{ancestry, delta::{get, put}, entity, motion, timing};
 use anyhow::{Context, Result, ensure};
-use std::ops::Range;
+use std::{ops::Range, thread};
 
 pub(super) const CLOCK: u8 = 1;
 pub(super) const PARENT: u8 = 2;
@@ -119,8 +119,11 @@ fn validate_the_whole_text_chunk_before_caching_a_member() -> Result<()> {
 
 fn text_chunks(bytes: &[u8], rows: &[Row]) -> Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
+    let mut plain = Vec::new();
     for chunk in rows.chunks(CHUNK) {
-        let mut plain = Vec::new();
+        // A member's length takes at most four ULEB bytes.
+        plain.clear();
+        plain.reserve_exact(chunk.iter().map(|row| row.parts[9].len() + 4).sum());
         for row in chunk {
             let text = &bytes[row.parts[9].clone()];
             put(&mut plain, text.len() as u64);
@@ -132,8 +135,8 @@ fn text_chunks(bytes: &[u8], rows: &[Row]) -> Result<Option<Vec<u8>>> {
         }
         let item = coded.as_deref().unwrap_or(&plain);
         put(&mut out, (item.len() as u64 * 2) | u64::from(coded.is_some()));
+        if out.len() + item.len() > bytes.len() { return Ok(None); }
         out.extend_from_slice(item);
-        if out.len() > bytes.len() { return Ok(None); }
     }
     Ok(Some(out))
 }
@@ -149,8 +152,12 @@ fn compress(column: &[u8], short: bool) -> Result<Vec<u8>> {
         encoder.set_parameter(setting)?;
     }
     let packed = encoder.compress(column)?;
-    let mut out = (packed.len() as u32).to_le_bytes().to_vec();
+    drop(encoder);
+    let mut out = Vec::with_capacity(4 + packed.len());
+    out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
     out.extend_from_slice(&packed);
+    // Release Zstandard's worst-case output buffer before verification.
+    drop(packed);
     ensure!(section(&mut out.as_slice(), column.len())? == column, "Demo column round trip failed");
     Ok(out)
 }
@@ -247,6 +254,30 @@ impl Batch {
     }
 
     pub(super) fn pack(self, budget: usize) -> Result<Option<(u32, Vec<u8>)>> {
+        // Entity prediction and its round trip only read the original rows.
+        // Overlap them with the baseline and drawing trials, at most one
+        // worker per group. Keep very large text workspaces sequential.
+        let parallel = (super::MAX_FRAME..=CHUNK * COMPRESSED_BLOCK).contains(&self.columns[9].len())
+            && thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        self.pack_with(budget, parallel)
+    }
+
+    fn pack_with(&self, budget: usize, parallel: bool) -> Result<Option<(u32, Vec<u8>)>> {
+        let text = || -> Result<Option<Vec<u8>>> {
+            text_chunks(&self.columns[9], &self.rows)?.map(|data| compress(&data, false)).transpose()
+        };
+        if !parallel { return self.pack_columns(budget, text); }
+        thread::scope(|scope| {
+            let Ok(job) = thread::Builder::new().spawn_scoped(scope, text) else {
+                return self.pack_columns(budget, text);
+            };
+            self.pack_columns(budget, || job.join().map_err(|_| anyhow::anyhow!("Text compression worker stopped"))?)
+        })
+    }
+
+    fn pack_columns(
+        &self, budget: usize, text: impl FnOnce() -> Result<Option<Vec<u8>>>,
+    ) -> Result<Option<(u32, Vec<u8>)>> {
         let count = self.rows.len();
         let mut packed = Vec::with_capacity(COLUMNS);
         for (i, col) in self.columns.iter().enumerate() {
@@ -258,11 +289,20 @@ impl Batch {
         let (_, original_dir) = directory(&self.rows, &flags, false)?;
         let mut size = self.size;
         let mut drawings = None;
+        // The final adaptive directory may erase a column's savings. Retain
+        // only replaced, already verified sections when codec 5 could win.
+        let keep_original = original_dir.len() + baseline + 2 * count < budget;
+        let mut replaced = Vec::new();
+        let mut replace = |packed: &mut [Vec<u8>], id: usize, bytes: Vec<u8>| {
+            let old = std::mem::replace(&mut packed[id], bytes);
+            if keep_original { replaced.push((id, old)); }
+        };
 
         // Measure complete alternatives on the actual recording. The decoder
         // may also encounter a literal fallback anywhere in a selected group.
         for (flag, ids) in [(CLOCK, &[0usize][..]), (PARENT, &[3][..]), (DRAW, &[4, 7, 8][..]), (COLOUR, &[5][..])] {
-            let mut columns = vec![Vec::new(); ids.len()];
+            let mut columns: Vec<_> = ids.iter()
+                .map(|&j| Vec::with_capacity(self.columns[j].len())).collect();
             let mut rows = selected.clone();
             let mut modes = flags.clone();
             let mut total = size;
@@ -295,20 +335,17 @@ impl Batch {
                 trial.push(compress(column, matches!(j, 0 | 8))?);
             }
             if trial.iter().map(Vec::len).sum::<usize>() < ids.iter().map(|&j| packed[j].len()).sum::<usize>() {
-                for (&j, col) in ids.iter().zip(trial) { packed[j] = col; }
+                for (&j, col) in ids.iter().zip(trial) { replace(&mut packed, j, col); }
                 if flag == DRAW { drawings = Some(columns); }
                 selected = rows;
                 flags = modes;
                 size = total;
             }
         }
-        let mut chunks = false;
-        if let Some(data) = text_chunks(&self.columns[9], &self.rows)? {
-            let trial = compress(&data, false)?;
-            if trial.len() < packed[9].len() {
-                packed[9] = trial;
-                chunks = true;
-            }
+        let trial = text()?.filter(|bytes| bytes.len() < packed[9].len());
+        let chunks = trial.is_some();
+        if let Some(trial) = trial {
+            replace(&mut packed, 9, trial);
         }
         let (mut codec, mut dir) = directory(&selected, &flags, chunks)?;
         if let Some(mut columns) = drawings
@@ -325,19 +362,52 @@ impl Batch {
                 packed[8] = patches;
             }
         }
-        if codec == 6 && dir.len() + packed.iter().map(Vec::len).sum::<usize>() >= original_dir.len() + baseline {
+        let mut payload = packed.iter().map(Vec::len).sum::<usize>();
+        if codec == 6 && dir.len() + payload >= original_dir.len() + baseline {
+            if !keep_original { return Ok(None); }
             codec = 5;
             dir = original_dir;
-            for (i, col) in self.columns.iter().enumerate() {
-                packed[i] = compress(col, matches!(i, 0 | 8))?;
-            }
+            for (id, bytes) in replaced { packed[id] = bytes; }
+            payload = baseline;
         }
+        if dir.len() + payload + 2 * count >= budget { return Ok(None); }
+        dir.reserve_exact(payload);
         for column in packed {
-            if dir.len() + column.len() + 2 * count >= budget { return Ok(None); }
             dir.extend_from_slice(&column);
         }
         Ok((dir.len() >= count).then_some((codec, dir)))
     }
+}
+
+#[test]
+fn parallel_text_trial_preserves_group_bytes_budget_and_random_access() -> Result<()> {
+    use std::io::Write;
+    let mut batch = Batch::default();
+    let mut members = Vec::new();
+    for i in 0..CHUNK + 1 {
+        let mut raw = vec![64];
+        raw.extend([2; 64]);
+        raw.extend([0; 8]);
+        for n in 0..128 {
+            writeln!(raw, r#"{{"event":"entity","uid":{},"frame":{},"call_id":{}}}"#,
+                n % 8, n % 17, i * 128 + n)?;
+        }
+        assert!(batch.add(&raw)?);
+        members.push(raw);
+    }
+    assert!(text_chunks(&batch.columns[9], &batch.rows)?.is_some());
+    let (codec, bytes) = batch.pack_with(usize::MAX, false)?.unwrap();
+    let budget = bytes.len() + 2 * members.len();
+    assert!(batch.pack_with(budget, true)?.is_none());
+    let (mode, packed) = batch.pack_with(budget + 1, true)?.unwrap();
+    assert_eq!(mode, codec);
+    assert_eq!(packed, bytes);
+    let load = crate::container::LoadControl::default();
+    let mut cache = super::Cache::parse(&packed, 0, members.len(), &load, mode)?;
+    for (i, raw) in members.iter().enumerate().rev() {
+        assert_eq!(cache.restore(i, raw.len())?, raw.as_slice());
+    }
+    Ok(())
 }
 
 // The original colour format stores a one-byte node index followed by

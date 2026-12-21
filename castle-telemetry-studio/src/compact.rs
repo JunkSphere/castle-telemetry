@@ -246,6 +246,28 @@ fn events(
     dest.flush()?;
     Ok(skipped)
 }
+
+// Reassemble the logical artwork stream before compression. Keep the original
+// output sizes for Compact copy and Demo, regardless of source frame boundaries.
+pub(crate) fn repack_artwork(
+    c: &mut Container,
+    w: &mut Writer<impl Write>,
+    chunk: usize,
+) -> Result<()> {
+    ensure!((1..=MAX_FRAME).contains(&chunk), "Invalid artwork frame size");
+    let mut buf = Vec::new();
+    let mut pos = 0;
+    while pos < c.lengths[2] {
+        c.load.check()?;
+        let n = (c.lengths[2] - pos).min(chunk as u64) as usize;
+        buf.clear();
+        c.append_stream(2, pos, n, &mut buf)?;
+        w.frame(3, &buf)?;
+        pos += n as u64;
+    }
+    Ok(())
+}
+
 pub struct Report {
     pub skipped: u64,
     pub rng_markers: u64,
@@ -319,10 +341,7 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
         let skipped = events(&mut c, &map, &mut w, rng_markers)?;
         if c.lengths[2] > 0 {
             progress("Copying embedded artwork…");
-            for i in 0..c.stream_frames(2).len() {
-                let id = c.stream_frames(2)[i];
-                w.preserve(3, c.packet(id)?)?;
-            }
+            repack_artwork(&mut c, &mut w, MAX_FRAME)?;
         }
         (skipped, rng_markers)
     };
@@ -346,7 +365,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn compact_log_preserves_interleaved_artwork_and_checks_its_crc() -> Result<()> {
+    fn compact_log_repacks_interleaved_artwork_and_checks_its_crc() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let input = dir.path().join("original.cctlog");
         let output = dir.path().join("compact.cctlog");
@@ -354,14 +373,24 @@ mod tests {
         writer.frame(1, b"{\"event\":\"session\",\"schema\":1}\n")?;
         writer.frame(3, b"art")?;
         writer.frame(1, b"{\"event\":\"stopped\"}\n")?;
-        writer.frame_at_level(3, &[77; 4096], 6)?;
+        let image = vec![77; MAX_FRAME];
+        writer.frame_at_level(3, &image, 6)?;
         let mut original = writer.finish()?;
         fs::write(&input, &original)?;
         copy(&input, &output, |_| {})?;
         let mut saved = Container::open(&output)?;
-        assert_eq!(saved.stream_frames(2).len(), 2);
-        assert_eq!(saved.read_stream(2, 0, 3)?, b"art");
-        assert_eq!(saved.read_stream(2, 3, 4096)?, vec![77; 4096]);
+        // The original Compact writer used level 1 on successive 1 MiB
+        // ranges. A short input frame must merge into the following frame.
+        let mut expected = Writer::with_assets(Vec::new())?;
+        let rows = saved.read_stream(0, 0, saved.lengths[0] as usize)?;
+        expected.frame_at_level(1, &rows, 6)?;
+        let mut artwork = b"art".to_vec();
+        artwork.extend_from_slice(&image);
+        for chunk in artwork.chunks(1024 * 1024) {
+            expected.frame_at_level(3, chunk, 1)?;
+        }
+        assert!(fs::read(&output)? == expected.finish()?);
+        assert_eq!(saved.read_stream(2, 3, MAX_FRAME)?, image);
 
         let source = Container::open(&input)?;
         let id = *source.stream_frames(2).last().unwrap();

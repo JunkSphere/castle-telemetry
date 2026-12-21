@@ -4,7 +4,7 @@
 use crate::{
     artwork::Playback,
     assets,
-    container::{Container, MAX_FRAME, Writer},
+    container::{CHUNK, Container, MAX_FRAME, Writer},
 };
 use anyhow::{Result, ensure};
 use std::io::Write;
@@ -33,12 +33,7 @@ pub(super) fn copy(
         .ok()
         .flatten()
         .is_some_and(|art| !art.linked.packs.is_empty());
-    // Artwork frames are independent. Check each one and reuse its stored
-    // bytes, even when gameplay and RNG frames were interleaved with them.
-    for i in 0..c.stream_frames(2).len() {
-        let id = c.stream_frames(2)[i];
-        w.preserve(3, c.packet(id)?)?;
-    }
+    crate::compact::repack_artwork(c, w, CHUNK)?;
     Ok(linked)
 }
 
@@ -67,7 +62,7 @@ fn write_recipe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::container::{CHUNK, hex, u32le};
+    use crate::container::{hex, u32le};
     use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
@@ -110,27 +105,26 @@ mod tests {
         raw.frame_at_level(3, &image[..MAX_FRAME], 6)?;
         raw.frame(2, b"interleaved RNG")?;
         raw.frame(3, &image[MAX_FRAME..])?;
-        let original = raw.finish()?.into_inner();
-        let mut input = source(original.clone())?;
+        let mut input = source(raw.finish()?.into_inner())?;
         let mut w = Writer::with_assets(Vec::new())?;
-        w.frame(1, b"{\"event\":\"session\",\"demo\":true}\n")?;
+        let header = b"{\"event\":\"session\",\"demo\":true}\n";
+        w.frame(1, header)?;
         assert!(!copy(&mut input, &mut w, &mut |_| {})?);
         let converted = w.finish()?;
-        let mut out = source(converted.clone())?;
-        // Preserve boundaries, codecs, CRCs and exact payloads. Only the
-        // sequence field changes when the interleaved RNG frame disappears.
-        assert_eq!(out.lengths[1], 0);
-        assert_eq!(out.stream_frames(2).len(), input.stream_frames(2).len());
-        for (&a, &b) in input.stream_frames(2).iter().zip(out.stream_frames(2)) {
-            let src = input.frames[a].offset as usize - 32;
-            let dst = out.frames[b].offset as usize - 32;
-            let len = 32 + u32le(&original, src + 12) as usize;
-            assert_eq!(&original[src..src + 16], &converted[dst..dst + 16]);
-            assert_eq!(&original[src + 24..src + len], &converted[dst + 24..dst + len]);
+        // Demo has always packed the complete logical artwork stream in
+        // 256 KiB frames at level 1, including the manifest and final tail.
+        let n = input.lengths[2] as usize;
+        let artwork = assets::read_asset(&mut input, 0, n)?;
+        let mut expected = Writer::with_assets(Vec::new())?;
+        expected.frame(1, header)?;
+        for chunk in artwork.chunks(256 * 1024) {
+            expected.frame_at_level(3, chunk, 1)?;
         }
+        assert!(converted == expected.finish()?);
+        let mut out = source(converted)?;
+        assert_eq!(out.lengths[1], 0);
         assert_eq!(out.lengths[2], input.lengths[2]);
-        let n = out.lengths[2] as usize;
-        assert_eq!(assets::read_asset(&mut out, 0, n)?, assets::read_asset(&mut input, 0, n)?);
+        assert_eq!(assets::read_asset(&mut out, 0, n)?, artwork);
         let catalog = assets::catalog(&mut out)?.unwrap();
         assert_eq!(catalog.load(&mut out, &digest)?, image);
         Ok(())

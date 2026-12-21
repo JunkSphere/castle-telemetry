@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.7 features
+# Castle Telemetry 0.9.8 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,12 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## What changed in 0.9.8
+
+**Export selection** saves clips faster. For a Log, Studio copies unchanged records and uses multiple CPU cores to compress large selections. For a Demo or Reduced Demo without embedded artwork, Studio skips the temporary Log and checks the finished Demo before saving it.
+
+**Save compressed copy…** keeps the same lossless compression settings. A compressed Log retains the exact event timings, actor data, RNG draws and embedded artwork.
 
 ## What changed in 0.9.7
 
@@ -230,13 +236,13 @@ Use **Inspect details** on the timeline to pause and read the capture flags. A m
 
 Open a Log and select **Session** (under **More views** in narrow windows). Below **Contexts**, expand **SWF code**. **Recording** shows the original frame of each identified gameplay block. **Artwork** marks archives supplied by artwork. Expand a movie to compare its hashes. **AS calls** shows which functions Studio observed on a particular tick.
 
-The 0.9.7 recorder and matching helper save one complete DoAction block from the main timeline of each version of MAIN and each loaded scene, including modified PAKs. MAIN usually declares `f_SetMainfp` on frame 2. Levels usually declare `f_Main` on frame 1, though some mods use frame 2. The helper follows those declarations across frames and skips nested sprites.
+Since 0.9.7, the recorder and matching helper save one complete DoAction block from the main timeline of each version of MAIN and each loaded scene, including modified PAKs. MAIN usually declares `f_SetMainfp` on frame 2. Levels usually declare `f_Main` on frame 1, though some mods use frame 2. The helper follows those declarations across frames and skips nested sprites.
 
 A gap labelled `gameplay_block_not_found` means the helper couldn’t identify a single gameplay block. Missing files, a missing helper, timeouts and size limits can also leave gaps. Recorded code takes priority over preview artwork.
 
 For an older Log or a missing archive, try **File → Auto artwork** on the full Log with the exact PAKs used when recording. A hash alone cannot restore missing bytecode. If the code is only in an artwork copy, use that file as the input below.
 
-In 0.9.7, select **Export SWF code…** and choose a destination. Studio creates a new `SWF-code` folder there, adding a number if that name is taken. The export includes the recorded and artwork archives shown in this panel. Check mod permissions before sharing.
+Select **Export SWF code…** and choose a destination. Studio creates a new `SWF-code` folder there, adding a number if that name is taken. The export includes the recorded and artwork archives shown in this panel. Check mod permissions before sharing.
 
 To export directly from a file, run this command from the installed Studio folder. Choose a new output folder.
 
@@ -334,7 +340,7 @@ With both game plugins on version 0.7.9 or later, the helper can offer to close 
 
 If you installed Studio alone, run Setup for your current version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update Studio and its official packs while keeping your current game plugins and saved game path.
 
-In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.7. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
+In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.8. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
 
 In Studio 0.9.4 and later, choose **Download and install** for [in-app updates](START_HERE.md#windows-updates). Both installed and portable copies verify the changed files from the release ZIP. If partial downloads are unavailable, Studio checks the entire ZIP. You can keep backups for manual recovery and check again to restore missing official packs. Leave **Update game plugins** ticked for script capture and automatic helper shutdown.
 
