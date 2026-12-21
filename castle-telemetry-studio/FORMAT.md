@@ -253,8 +253,10 @@ The DLL buffers up to 1,048,576 bytes separately for each stream and compresses 
 | 5 | Grouped gameplay columns | 8 MiB |
 | 6 | Adaptive grouped gameplay columns | 8 MiB |
 | 7 | RNG columns followed by Zstandard | 1 MiB |
+| 8 | Dense Log gameplay window | 8 MiB |
+| 9 | Dense RNG window | 1 MiB |
 
-Each nonterminal frame stores at least one byte (three for codecs 5 and 6) and at most 1 MiB plus 65,536 bytes. Decoded payloads must be nonempty. For codec 0 the lengths must match.
+Each nonterminal frame stores at least one byte (three for codecs 5 and 6, five for codecs 8 and 9) and at most 1 MiB plus 65,536 bytes. Decoded payloads must be nonempty. For codec 0 the lengths must match.
 
 Reconstruct a logical stream by concatenating the decompressed payloads with its stream number, in physical frame order. Frames may split JSON lines, the RNG header, or RNG records. A parser must not assume record-aligned frames. Frames from the two streams may interleave between groups or independent frames. Physical interleaving is a buffering detail, not execution order.
 
@@ -262,7 +264,7 @@ The terminator is a frame with stream 0, next sequence number, and every other h
 
 ### Lossless compression and reader compatibility
 
-Read the session header to distinguish a Log from a Demo. Both formats can use gameplay codecs 3–6 when saved with **Save compressed copy**. Only gameplay (stream 1) accepts codecs 2–6. Only RNG (stream 2) accepts codec 7. All streams accept codecs 0 and 1. The live Log writer still uses only codecs 0 and 1, so Logs recorded during play keep their previous compatibility.
+Read the session header to distinguish a Log from a Demo. Both formats can use gameplay codecs 3–6 when saved with **Save compressed copy**. Only gameplay (stream 1) accepts codecs 2–6 and 8. Only RNG (stream 2) accepts codecs 7 and 9. All streams accept codecs 0 and 1. The live Log writer still uses only codecs 0 and 1, so Logs recorded during play keep their previous compatibility.
 
 Use Studio 0.9.2 or newer to open Logs or Demos compressed with 0.9.2 through 0.9.8. The same requirement applies to Demos recorded or exported by those versions. Pack-linked artwork revision 4 adds inactive Frost King teleport poses and requires Studio 0.9.5 or newer. Revisions 1–3 reproduce the earlier artwork for verification. Use Studio 0.9.7 or newer for recorded gameplay scripts and linked artwork built with the gameplay script scope. Earlier compressed copies remain readable. Codecs 4–6 require Studio 0.9.2 or newer.
 
@@ -302,6 +304,18 @@ The **Reduced Demo** preset enables `demo=1` and `compact_timing=1`. Live captur
 The session header sets `demo_conversion.derived` to `true` and lists the affected event types in `demo_conversion.event_timing_omitted`. Only the top-level `qpc` on `visual_tree`, `screen_tree`, `display_tree`, `display_text`, `attack_tree`, `camera_state`, `player_name`, `call_enter` and `call_exit` is eligible. A clock can be omitted only after another nonzero clock was kept for that context and tick. Readers must treat missing timestamps as unknown. Call durations, tick clocks and input, sound and actor timestamps are preserved. Re-export preserves the disclosure. A regular Demo export cannot reconstruct timestamps omitted by the source.
 
 `--max-compression` on either `compress` or `save-demo` tries stronger Zstandard compression on individual sections of codecs 5 and 6. For codec 6 it can also compress timestamps, attribute writes, drawing depths, colours and repeated text columns with the additional modes below. This pass preserves the input to compression byte for byte, including all retained timestamps.
+
+#### Codecs 8 and 9 — maximum compression for Logs
+
+The compression preview can write these codecs when you use **Save with maximum compression…** on a Log. They require a compatible reader. Studio 0.9.8 and earlier cannot read them. Keep the original if a recipient needs an older version. Applying ordinary compression to an already dense Log retains the newer format.
+
+Each consecutive frame starts with a little-endian 16-bit zero-based fragment index and a little-endian 16-bit fragment count. Every fragment has a nonempty body. Require the same codec, count and consecutive indices throughout. Concatenate the bodies, up to 64 MiB, and require version byte 1. The remaining integers use shortest-form unsigned LEB128. A field starts with twice its stored length plus a flag. A zero flag means literal bytes. A one flag indicates one XZ stream, shorter than the decoded field, with a decoder memory limit of 32 MiB. Reject overrun, underrun and trailing data.
+
+**Gameplay** uses 1–32 groups of 2–64 members. Read the group count. For each group read the member count, predictor mask and 43 pairs of lengths, each giving the original and transformed byte counts. The sum of member counts must equal the fragment count. Limit each group's original and transformed totals to 192 MiB each. Limit the entire window to 256 MiB of transformed fields. Read 43 fields, each containing the corresponding transformed bytes in group order.
+
+The first ten fields are the codec 6 directory and columns preceding text. Field 10 holds the rotated Log text header. Fields 11–42 hold its 32 length-prefixed columns. A set mask bit selects a reversible predictor for that field. Bits 4, 5, 6 and 8 compact drawing depths, matrices, colours and masks. Bits 12, 23 and 42 encode lane ranks and repeated rows. Bit 22 covers both attribute writes and snapshots (fields 22 and 39). Bits 37 and 41 reorder integer differences by decimal format. Reject other bits. The predictors reset at group boundaries. See `src/container/group/dense/filters.rs` and its sibling modules for field layouts. After reversal, join fields 10–42, decode as ordinary codec 6 sections and verify each requested frame against its original size and CRC.
+
+**RNG** uses 2–128 frames. Read the transformed length (at most 192 MiB) and one field. Frame lengths determine the prefix and record counts as in codec 7. Store all prefixes, then one kind byte per record. For each present kind in ascending order and each of its 31 value columns, a high-bit-first bitmap marks nonzero residuals. Unused bitmap bits must be zero. Nonzero words follow in little-endian order except for the clock column, which stores ZigZag integers by successive seven-bit planes with a continuation bit. Reassemble the codec 7 columns per frame, decode them and verify their size and CRC.
 
 #### Codec 5 — grouped gameplay columns
 

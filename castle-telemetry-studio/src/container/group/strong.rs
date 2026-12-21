@@ -209,7 +209,7 @@ pub(super) fn copy(src: &mut (impl Read + Seek), dst: &mut impl Write, start: u6
 
 // Scheduling hint only. The regular section reader still validates every
 // frame and checks its decoded length before the data is used.
-fn expanded(mut src: &[u8]) -> Option<usize> {
+pub(super) fn expanded(mut src: &[u8]) -> Option<usize> {
     let mut total = 0usize;
     for _ in 0..=COLUMNS {
         let n = u32::from_le_bytes(super::take(&mut src, 4).ok()?.try_into().ok()?) as usize;

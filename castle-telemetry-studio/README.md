@@ -78,6 +78,12 @@ Setup selects **Log** by default. You can change the preset in **File → Record
 
 For a smaller playback copy, open a finished Log and choose **Export → Save as Demo…** or **Save as Reduced Demo…**. Both choices also work on a tick range under **Export selection**. Keep the original Log for analysis. To preserve all recorded data, use **Save compressed copy…**.
 
+In the compression preview, open a finished Log and choose **Export → Save with maximum compression…**. Studio writes a new `.cctlog` that opens directly in the preview. Gameplay, timestamps, RNG, recorded scripts and embedded artwork are preserved. Maximum compression can take several minutes and use more memory when opening or seeking. Studio 0.9.8 and earlier cannot open the new Log codecs. Keep the original for anyone using an older reader.
+
+```powershell
+.\castle-telemetry-studio-compression-preview.exe compress "selection.cctlog" --max-compression -o "selection-small.cctlog"
+```
+
 When the playback packs supply all the artwork, send the original `.cctlog` to anyone with matching packs. The local artwork cache stays on your computer. If Studio used extra game files, share the copy it created after you checked the PAK hashes. See [loading artwork](../START_HERE.md#loading-artwork) for the available choices.
 
 Open a complete Log or Demo and choose **Export → Split for sharing…**. Type or paste the maximum MB per part, such as `20` or `25.5`. Studio shows the number of parts before you choose a folder. Each part includes its header within the limit. The default is **20 MB**. Studio remembers the limit and saves the parts in a new `telemetry-parts-…` folder. The command-line `--limit` still takes bytes.
