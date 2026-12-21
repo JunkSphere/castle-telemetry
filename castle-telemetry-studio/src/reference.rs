@@ -242,16 +242,30 @@ impl Choices {
         }
         (x, levels)
     }
+    // Single-block captures omit sprite actions. Keep static equipment hints
+    // from the built-in tables only for the exact, unambiguous recorded PAK.
+    // These are analysis hints only and never enter a recording or code export.
+    fn supplement_level(&self, scene: &str, hash: &str, writes: &mut Vec<rules::level::Write>) {
+        if self.seen.get(scene).is_some_and(|files| files.len() == 1 && files.contains(hash))
+            && let Some(known) = rules::level::BUNDLED.get(hash)
+        {
+            writes.extend(known.iter().filter(|w| w.symbol != 0).cloned());
+        }
+    }
     pub fn inspect(info: &Info) -> Self {
         let (mut x, levels) = Self::sources(&info.metadata);
         let scripts = info.recorded_scripts.combined(info.assets.as_ref().map(|a| &a.manifest));
         for (&scene, &doc) in &scripts {
             let k = scene.to_ascii_lowercase();
             if !k.contains('@') && is_level(&k)
-                && let Ok(writes) = rules::level::from_archive(doc)
-                && !writes.is_empty()
+                && let Ok(mut writes) = rules::level::from_archive(doc)
             {
-                x.embedded_writes.insert(k, writes);
+                if doc.scope.as_deref() == Some("Gameplay DoAction") {
+                    x.supplement_level(&k, &doc.pak_sha256, &mut writes);
+                }
+                if !writes.is_empty() {
+                    x.embedded_writes.insert(k, writes);
+                }
             }
         }
         let linked = info.assets.as_deref().map(|a| &a.linked.packs);
@@ -453,6 +467,24 @@ mod tests {
         }
         c.score(&levels);
         c
+    }
+    #[test]
+    fn nested_equipment_hints_require_an_exact_recorded_movie() {
+        let original = "cf4b07f9d514615ce2ac30da5befadf80e66057109822786761ca46a372988ee";
+        let changed = "0".repeat(64);
+        let mut writes = Vec::new();
+        let mut choices = sample(&[("level20", original)]);
+        choices.supplement_level("level20", &changed, &mut writes);
+        assert!(writes.is_empty());
+        choices.supplement_level("level20", original, &mut writes);
+        assert!(writes.iter().any(|w| w.symbol == 374 && w.frame == 2 && w.field == "weapon_magic_chance"));
+        writes.clear();
+        choices.seen.get_mut("level20").unwrap().insert(changed.clone());
+        choices.supplement_level("level20", original, &mut writes);
+        assert!(writes.is_empty());
+        let modified = sample(&[("level20", &changed)]);
+        modified.supplement_level("level20", &changed, &mut writes);
+        assert!(writes.is_empty());
     }
     #[test]
     fn automatic_geometry_requires_unambiguous_main_and_respects_recorded_only() {
