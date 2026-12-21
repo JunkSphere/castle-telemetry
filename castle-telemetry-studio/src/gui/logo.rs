@@ -378,13 +378,14 @@ mod tests {
             &pixels[i..i + 4]
         };
         assert_eq!(at(0, 0)[3], 0);
-        assert_eq!(at(32, 8), accent.to_array()); // centre of the V
-        assert_eq!(at(26, 8), panel.to_array());
-        assert_eq!(at(13, 37), accent.to_array());
-        assert_eq!(at(13, 45), panel.to_array()); // crossbar
-        assert_eq!(at(23, 55), accent.to_array());
-        assert_eq!(at(32, 56), panel.to_array());
-        assert_eq!(at(32, 62), accent.to_array()); // connected chin
-        assert_eq!(at(17, 62)[3], 0);
+        // Sample the solid interiors of both inks, clear of the tapered edges.
+        assert_eq!(at(32, 10), accent.to_array()); // centre of the V
+        assert_eq!(at(27, 12), panel.to_array());
+        assert_eq!(at(14, 30), accent.to_array());
+        assert_eq!(at(15, 41), panel.to_array()); // crossbar
+        assert_eq!(at(20, 49), accent.to_array());
+        assert_eq!(at(32, 51), panel.to_array());
+        assert_eq!(at(32, 56), accent.to_array()); // connected chin
+        assert_eq!(at(17, 56)[3], 0);
     }
 }
