@@ -8,7 +8,7 @@ Download the matching artifact from a successful **Studio desktop previews** run
 
 ### Linux x86-64
 
-The reference system is Ubuntu 24.04 with an X11 or Wayland desktop, an OpenGL driver and a desktop file picker. Check the archive, extract it and open the bundled example.
+The reference system is Ubuntu 24.04 with an X11 or Wayland desktop, an OpenGL driver and a desktop file picker. For X11, make sure the XKB keyboard library is installed (on Ubuntu, `sudo apt install libxkbcommon-x11-0`). Check the archive, extract it and open the bundled example.
 
 ```sh
 sha256sum -c *-linux-x86_64.tar.gz.sha256
@@ -53,3 +53,9 @@ python3 ../build-dependencies/check_desktop.py "$bin" "$sample"
 ```
 
 The workflow also checks architecture, permissions and file contents after packaging. It runs the playback and export checks using the unpacked executable. A passing workflow covers the specified runners. It cannot certify every graphics driver, desktop file picker or downloaded application's first launch under macOS Gatekeeper.
+
+## Sharing across operating systems
+
+Logs use the same format on Windows, Linux and macOS. No conversion is needed when changing platforms. Keep all parts together. A recording that references external artwork needs the matching packs on the receiving machine too.
+
+The desktop workflow exchanges test recordings among the published Windows version and all three native preview targets. Each reader checks the original gameplay and RNG bytes, subtick writes, embedded images, both compression levels, Demo timing and exact reassembly of the split Log.
