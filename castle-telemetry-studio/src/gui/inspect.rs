@@ -72,11 +72,7 @@ impl Settings {
         }
         let v = actor.record;
         let int = |k: &str| v[k].as_u64().unwrap_or_default();
-        if actor.frost_king() && super::session::frost_teleport(
-            v["display_visible"].as_bool(),
-            [int("frame"), int("frames")],
-            [int("child_frame"), int("child_frames")],
-        ) {
+        if actor.frost_teleport() {
             return true;
         }
         matches!(actor.role(), "player" | "enemy" | "ally")
@@ -1143,6 +1139,9 @@ mod tests {
         for step in [74, 123, 130, 1, 123, 74] {
             d.records[0]["child_frame"] = step.into();
             assert!(visible(&settings, &d, &boss));
+            let mut legacy = actors(&d)[0];
+            legacy.sprite = Some(&boss);
+            assert!(legacy.missing_teleport_pose());
         }
         settings.bosses = false;
         assert!(!visible(&settings, &d, &boss));

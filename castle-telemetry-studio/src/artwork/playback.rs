@@ -269,7 +269,7 @@ impl Playback {
     /// complete result, including scripts, geometry and every image digest.
     pub(crate) fn compact_demo(
         c: &mut Container,
-        progress: impl FnMut(&str),
+        mut progress: impl FnMut(&str),
     ) -> Result<(Manifest, Vec<Vec<u8>>)> {
         let (mut source, start) = assets::read_manifest(c)?;
         let (recipe, remaining) = if let Some(mut recipe) = source.playback.take() {
@@ -283,13 +283,19 @@ impl Playback {
             let original = assets::unpack_catalog(c, source, start)?;
             let expected = signature(&original.manifest)?;
             drop(original);
-            let rebuilt = auto::prepare(c, Inputs::Installed(None), true, false, progress)?;
-            let mut recipe = rebuilt.installed_recipe.context("No verified playback recipe")?;
-            if rebuilt.needs_frost_poses {
-                recipe.revision = 4;
-            }
+            let mut rebuilt = auto::prepare(c, Inputs::Installed(None), true, false, &mut progress)?;
+            let mut recipe = rebuilt.installed_recipe.take().context("No verified playback recipe")?;
             recipe.result = expected;
-            recipe.verify_result(&rebuilt.manifest)?;
+            match recipe.verify_result(&rebuilt.manifest) {
+                Ok(()) if rebuilt.needs_frost_poses => recipe.revision = 4,
+                Err(_) if rebuilt.needs_frost_poses => {
+                    // A pre-0.9.5 embedded Demo may omit the inactive poses.
+                    // Only link it if revision 3 reproduces its entire catalog.
+                    drop(rebuilt);
+                    recipe.rebuild(c, &BTreeMap::new(), progress)?;
+                }
+                result => result?,
+            }
             (recipe, Vec::new())
         };
         let manifest = Manifest { version: 1, playback: Some(recipe), ..Default::default() };

@@ -2328,7 +2328,9 @@ impl App {
             let branch = rendered.actor(v);
             // Never use the uncoloured atlas for scripted dust without a
             // matching measured display branch. The row stays inspectable.
-            if (v["fx_label"] == "dust_custom" || actor.needs_live_bar()) && branch.is_none() {
+            if branch.is_none() && (v["fx_label"] == "dust_custom" || actor.needs_live_bar()
+                || actor.missing_teleport_pose())
+            {
                 continue;
             }
             if castle_telemetry_studio::animation::is_popup(v) {

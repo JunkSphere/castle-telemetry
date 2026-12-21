@@ -279,6 +279,7 @@ fn frame(
         if !s.render_actor(actor)
             || v["display_visible"] == false
             || r.display_position(v).is_none()
+            || (r.actor(v).is_none() && actor.missing_teleport_pose())
         {
             a.note("filtered", role, "", uid, 1);
             continue;
