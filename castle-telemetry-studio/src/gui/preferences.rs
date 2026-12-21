@@ -1580,6 +1580,7 @@ const fn knight(name: &'static str, panel: u32, accent: u32, tag: u32, aura: u32
 // the original swatches exactly so one hand-edited colour keeps the whole set.
 const PREVIOUS_CHARACTER_PRESETS: &[Scheme] = &[
     Scheme("King", false, [0x421965, 0x5b238e, 0xffffff, 0xffcc00, 0x150b1e, 0x46235c, 0xfe682b, 0x702db3]),
+    Scheme("King", false, [0x632b95, 0x411b66, 0xf8f6f4, 0xffda4a, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
     Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xe5aa9e, 0x100e0d, 0x48343d, 0xa34a44, 0xd4d4a0]),
     Scheme("Thief", false, [0x21150f, 0x462e20, 0xfff2df, 0xd9a34a, 0x0d0906, 0x38271c, 0xc5a252, 0x916747]),
     Scheme("Snakey", true, [0x98c355, 0xe0f7af, 0x101a08, 0x1d3b13, 0x0d1608, 0x34411d, 0xa2ed54, 0x969431]),
@@ -1679,7 +1680,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Blue Knight", false, [0x20589f, 0x163f73, 0xf7fcff, 0xbce9ff, 0x101620, 0x2c3b50, 0x397ac7, 0xc3efff]),
     knight("Gray Knight", 0xc2c4c8, 0x30323c, 0x9d9d9d, 0xfdfdfd),
     Scheme("Green Knight", false, [0x19673b, 0x12492c, 0xf6fff7, 0xcff8a4, 0x101a16, 0x304239, 0x347e48, 0xd2f498]),
-    knight("Open Faced Gray Knight", 0xd9dbe2, 0x793510, 0x9c9c9c, 0xeb9d73),
+    knight("Open Face Gray Knight", 0xd9dbe2, 0x793510, 0x9c9c9c, 0xeb9d73),
     Scheme("Orange Knight", false, [0xa5440e, 0x7d350c, 0xfffbf3, 0xffe7ac, 0x1b1510, 0x44362a, 0xc65d18, 0xffe094]),
     Scheme("Pink Knight", true, [0xe6aec5, 0xf9e2e8, 0x371d2a, 0x762645, 0x1b1319, 0x45323d, 0xac406b, 0xf5cdd7]),
     Scheme("Red Knight", false, [0xa52a39, 0x7b1e30, 0xfff9f8, 0xffcedb, 0x1c1216, 0x442e34, 0xc53a44, 0xeed7fc]),
@@ -1697,7 +1698,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Hatty", false, [0x232323, 0x404040, 0xfefefe, 0xf4c165, 0x0d0d0e, 0x363638, 0x910611, 0x86bcce]),
     Scheme("Iceskimo", true, [0xa1e6fc, 0xe6f4fd, 0x082236, 0x005577, 0x0c2430, 0x204758, 0x32cafb, 0x2c8eb6]),
     Scheme("Industrialist", false, [0x12132f, 0x292b4e, 0xe6e6ff, 0x6ec5fa, 0x00002b, 0x292b4e, 0x999acc, 0x3e3148]),
-    Scheme("King", false, [0x632b95, 0x411b66, 0xf8f6f4, 0xffda4a, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
+    Scheme("King", true, [0xffda54, 0xfff5d5, 0x2f153e, 0x58228d, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
     Scheme("Necromancer", false, [0x171517, 0x322b30, 0xfff3f5, 0xe89398, 0x090709, 0x432135, 0xa84050, 0x54203f]),
     Scheme("Ninja", false, [0x1d2542, 0x303e67, 0xffffff, 0xbacbf8, 0x080b14, 0x253152, 0x506299, 0x252b51]),
     Scheme("Peasant", true, [0xffcd9a, 0xfae5c6, 0x241909, 0x773b17, 0x1f180c, 0x483b23, 0x856a3f, 0xbf944e]),
@@ -1962,6 +1963,12 @@ impl Layout {
     }
 
     fn normalize_colours(&mut self) {
+        // Profiles use the displayed name as the key for Revert.
+        for name in [&mut self.colour_preset, &mut self.saved_preset] {
+            if name.as_deref() == Some("Open Faced Gray Knight") {
+                *name = Some("Open Face Gray Knight".into());
+            }
+        }
         if self.custom {
             if let Some(name) = self.colour_preset.as_deref()
                 && PREVIOUS_CHARACTER_PRESETS.iter().any(|s| s.0 == name && s.1 == self.light)
@@ -2386,6 +2393,7 @@ fn character_presets_update_without_overwriting_hand_edited_colours() {
             assert!(contrast(updated.plot, updated.inactive) >= 2., "{}", old.0);
         }
         if old.0 == "King" {
+            assert_eq!(updated.panel, colours(0xffda54));
             assert_eq!(updated.plot, colours(0xfe682b));
             assert_eq!((channels(shell), channels(visor)), (colours(0xffce18), colours(0x512080)));
         }
@@ -2402,6 +2410,28 @@ fn character_presets_update_without_overwriting_hand_edited_colours() {
         assert_eq!(name, old.0);
         edited.edit_colours(reset);
         assert_eq!(edited, updated);
+    }
+}
+
+#[test]
+fn open_face_rename_keeps_active_and_saved_edits_linked_to_the_preset() {
+    let preset = SCHEMES.iter().find(|s| s.0 == "Open Face Gray Knight").unwrap();
+    for saved in [false, true] {
+        let mut settings = Settings::default();
+        settings.ui.scheme(preset);
+        settings.ui.colour_preset = Some("Open Faced Gray Knight".into());
+        settings.ui.grid = [1, 2, 3];
+        let edited = settings.ui.swatches();
+        if saved {
+            settings.ui.base(false);
+        }
+        let mut ui = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap().ui;
+        if saved {
+            assert_eq!(ui.saved_preset.as_deref(), Some(preset.0));
+            ui.use_custom();
+        }
+        assert_eq!(ui.swatches(), edited);
+        assert_eq!(ui.preset_colours(), (preset.0, preset.2.map(colours)));
     }
 }
 
