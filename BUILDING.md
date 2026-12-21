@@ -56,6 +56,16 @@ Run `python build-dependencies/localize_studio.py` after adding keys for static 
 
 Setup uses [installer/messages.isi](installer/messages.isi) for custom messages and Inno Setup language files for standard wizard pages. Keep the language codes in [setup.iss](installer/setup.iss), Studio’s setup command and its language picker in sync.
 
+## Building the playback packs locally
+
+Use Python 3.11 or newer with `zstandard==0.25.0`. Use a clean Vanilla data folder or ZIP and the supported Vanilla executable. The builder verifies the executable and reads its English text table once for all mods. It never runs the executable. Mods that change the executable are outside the supported scope.
+
+```sh
+python build-dependencies/build_playback.py --vanilla data.zip --exe castle.exe --mod refracted Refracted 1.2.4 refracted.zip --out resource_packs
+```
+
+Repeat `--mod KEY NAME VERSION SOURCE` for more mods. Each mod reuses identical Vanilla pages. The resulting files contain game resources. Keep them local and out of the source repository.
+
 ## Prepare a release
 
 The packager checks the supplied cc-plugins loader against its pinned SHA-256. The ZIP includes the loader and instructions under `cc-plugins`. The archive digest covers both files. Setup can install `dinput8.dll` beside `castle.exe` only when missing. Keep the versioned Studio, recorder and helper names in the ZIP and its index. From 0.9.4, Setup maps those entries to `castle-telemetry-studio.exe` in the application folder, `plugins\castle-telemetry.dll` and `CastleTelemetry\castle-telemetry-art.exe` in the game folder. The ZIP keeps both game components under `plugins`.
