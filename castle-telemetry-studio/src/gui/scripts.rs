@@ -1,0 +1,75 @@
+//! Session summaries use only the archive index, never decoding or running a movie.
+use super::{Info, egui, i18n::tr};
+
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+fn movie_name(key: &str, pak: &str) -> String {
+    // Multiple recorded revisions of a movie use keys qualified by the PAK hash.
+    // Keep their rows distinct and show the complete digest when expanded.
+    let (stem, suffix) = match key.rsplit_once('@') {
+        Some((stem, hash)) if hash == pak && hash.len() == 64 && hash.is_ascii() => {
+            (stem, format!(" @{}", &hash[..12]))
+        }
+        _ => (key, String::new()),
+    };
+    let name = if stem.eq_ignore_ascii_case("main") { "MAIN" } else { stem };
+    format!("{name}{suffix}")
+}
+
+fn source(frame2: Option<usize>) -> String {
+    match frame2 {
+        Some(n) => format!("{} · Frame 2 · {}", tr("Recording"), count(n, "DoAction block")),
+        None => tr("Artwork").to_owned(),
+    }
+}
+
+pub(super) fn show(ui: &mut egui::Ui, info: &Info) {
+    let manifest = info.assets.as_deref().map(|c| &c.manifest);
+    let scripts = info.recorded_scripts.combined(manifest);
+    let issues = info.recorded_scripts.issues(manifest);
+    if scripts.is_empty() && issues.is_empty() {
+        ui.label(tr("No script archive embedded. Use Auto artwork on the full recording with the matching data folder."));
+        return;
+    }
+    let heading = format!("SWF code · {} · {}", count(scripts.len(), "movie"), count(issues.len(), "gap"));
+    ui.collapsing(heading, |ui| {
+        if !scripts.is_empty() {
+            ui.weak(tr("Standard logs include matching MAIN and scene DoAction blocks. Use export-code to save the unexecuted bytecode and index. Check mod permissions before sharing."));
+        }
+        let mut movies: Vec<_> = scripts.into_iter().collect();
+        movies.sort_by_key(|(key, _)| !key.eq_ignore_ascii_case("main") && !key.starts_with("main@"));
+        for (key, archive) in movies {
+            let caption = format!("{} · {} · {} · {}",
+                movie_name(key, &archive.pak_sha256),
+                source(info.recorded_scripts.frame2_count(key)),
+                count(archive.tags as usize, "tag"), count(archive.bytes, "byte"));
+            egui::CollapsingHeader::new(caption).id_salt(("swf-code", key)).show(ui, |ui| {
+                ui.label(format!("{} · {}", archive.scope.as_deref().unwrap_or("all action tags"), archive.evidence));
+                for (kind, hash) in [("PAK", &archive.pak_sha256), ("SWF", &archive.swf_sha256),
+                                     ("Actions", &archive.action_sha256)] {
+                    ui.add(egui::Label::new(egui::RichText::new(format!("{kind} SHA-256  {hash}"))
+                        .monospace()).selectable(true).wrap());
+                }
+            });
+        }
+        for gap in issues {
+            ui.colored_label(ui.visuals().warn_fg_color, gap);
+        }
+    });
+}
+
+#[test]
+fn archive_labels_distinguish_recording_revisions_and_unknown_counts() {
+    let hash = "0123456789abcdef".repeat(4);
+    assert_eq!(movie_name("main", &hash), "MAIN");
+    assert_eq!(movie_name(&format!("main@{hash}"), &hash), "MAIN @0123456789ab");
+    assert_eq!(movie_name("level53", &hash), "level53");
+    assert_eq!(movie_name("mod@west", &hash), "mod@west");
+    assert_eq!(source(Some(1)), "Recording · Frame 2 · 1 DoAction block");
+    assert_eq!(source(Some(0)), "Recording · Frame 2 · 0 DoAction blocks");
+    assert_eq!(source(None), "Artwork");
+    assert_eq!(count(1, "gap"), "1 gap");
+    assert_eq!(count(2, "movie"), "2 movies");
+}

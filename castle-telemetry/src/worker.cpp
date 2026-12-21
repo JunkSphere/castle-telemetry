@@ -2,6 +2,8 @@
 #include <map>
 #include "sound.hpp"
 #include "artwork.hpp"
+#include "json_quote.hpp"
+#include <optional>
 #include "attribute_writer.hpp"
 #include "profile.hpp"
 #include "rng.hpp"
@@ -113,15 +115,6 @@ void read_config(const wchar_t* ini) {
         config.max_enemies=MaxEnemies;config.max_players=MaxPlayers;
         config.call_budget=UINT32_MAX;config.name_batch=4096;
     }
-}
-static std::string quoted(const char* s) {
-    // Game strings are byte strings. Escaping non-ASCII preserves bytes and always yields valid JSON.
-    std::string r="\"";char b[8];
-    for(const unsigned char* p=(const unsigned char*)s;*p;++p) {
-        if(*p=='"'||*p=='\\'){r+='\\';r+=char(*p);}
-        else if(*p<32||*p>=127){snprintf(b,sizeof(b),"\\u%04x",*p);r+=b;}
-        else r+=char(*p);
-    }return r+'"';
 }
 static std::string num(uint64_t n){return std::to_string(n);}
 static std::string addr(uint32_t n){char b[16];snprintf(b,sizeof(b),"\"0x%08x\"",n);return b;}
@@ -343,14 +336,15 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
         // the level path. No script text is used as a filesystem path.
         static std::set<std::string> checked;
         auto record=[&](const std::string& key) {
-            if(!checked.insert(key).second)return true;
-            auto hash=artwork.observe(key.c_str(),"",hash_file);
+            // A new runtime can load a different MAIN in the same session.
+            if(!checked.insert(key).second && (config.demo||e.kind!=Kind::Context))return true;
+            auto hash=artwork.observe(key.c_str(),"",hash_file,key=="main");
             if(hash.empty())return true;
             return line(f,"{\"event\":\"actor_source\",\"pak\":"+quoted(key.c_str())+
                 (hash.size()==64?",\"sha256\":" : ",\"status\":")+quoted(hash.c_str())+"}\n");
         };
-        // Even a menu-only recording can be matched against MAIN. The checked
-        // set also covers later contexts and the first appearance below.
+        // Even a menu-only recording can be matched against MAIN. The first
+        // appearance below is a fallback when a context event was missed.
         if(pause_screen)return record("pause");
         if(e.kind==Kind::Context)return record("main");
         if(e.kind==Kind::Entity)return record(e.flags&AnimalBit?"animals":"fx");
@@ -372,7 +366,7 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
         }
     }
     if(e.kind==Kind::SceneState && e.scene_status==SceneStatus::Loaded){
-        const auto evidence=artwork.observe(e.name,e.values[0].text,hash_file);
+        const auto evidence=artwork.observe(e.name,e.values[0].text,hash_file,true);
         if(!evidence.empty()){
             std::string row="{\"event\":\"art_source\",\"scene\":"+quoted(e.name)+
                  (evidence.size()==64?",\"sha256\":" : ",\"status\":")+quoted(evidence.c_str())+"}\n";
@@ -587,7 +581,12 @@ DWORD WINAPI worker(void*) {
     static char disk_buffer[1<<20];setvbuf(disk,disk_buffer,_IOFBF,sizeof(disk_buffer));
     LogSink sink;if(!sink.open(disk,config.demo)){OutputDebugStringW(L"CastleTelemetry: cannot initialize compressed log\n");return 3;}
     LogSink* f=&sink;StartupSink startup(f);
-    Artwork artwork(exe_path.substr(0,exe_slash+1));
+    std::optional<ScriptCapture> scripts;
+    if(!config.demo&&!config.diagnostic_only){
+        try { scripts.emplace(module); }
+        catch(const std::bad_alloc&) {} // Recording takes priority over script capture.
+    }
+    Artwork artwork(exe_path.substr(0,exe_slash+1),scripts?&*scripts:nullptr);
     std::string header="{\"event\":\"session\",\"schema\":1,\"build\":\"analysis-1\",\"role_evidence\":"+(std::string(config.role_evidence?"true":"false"))+",\"combat\":"+(config.combat?"true":"false")+",\"scenery\":"+(config.scenery?"true":"false")+",\"shutdown_mode\":\"normal_process_exit\",\"exit_wait_ms\":"+num(kExitWaitMs)+",\"entry_mode\":"+quoted(startup_origin)+",\"diagnostic_only\":"+(config.diagnostic_only?"true":"false")+",\"tick_basis\":\"native_root_advance_in_node_update\",\"scene_detection\":\"script_path_loader_and_function\",\"rng_enabled\":"+(config.rng_enabled?"true":"false")+",\"rng_format\":\"CCTRNG01\",\"container\":\"CCTLOG01\",\"compression\":\"zstd-2\",\"rng_stream\":2,\"qpc_frequency\":"+num(qpc_frequency)+",\"pid\":"+num(GetCurrentProcessId())+",\"expected_exe_sha256\":"+quoted(kExeHash)+",\"properties\":[";
     for(unsigned i=0;i<config.prop_count;++i){if(i)header+=',';header+=quoted(config.props[i]);}
     header+="],\"trace_functions\":[";
@@ -605,6 +604,7 @@ DWORD WINAPI worker(void*) {
     header+=",\"demo\":"+std::string(config.demo?"true":"false");
     demo::Timing timing(config.demo,config.compact_timing,config.paranoid);
     timing.describe(header);
+    if(scripts)header+=",\"script_capture\":true";
     header+=",\"resistances\":"+std::string(config.attributes.resistances?"true":"false");
     header+=",\"enemy_parts\":"+std::string(config.motion&&config.enemy_parts?"true":"false");
     header+=",\"unnamed_frames\":"+std::string(config.motion&&config.unnamed_frames?"true":"false");
@@ -677,6 +677,10 @@ DWORD WINAPI worker(void*) {
         }
         unsigned rng_batch=rng_drain();Event e;unsigned batch=0;
         while(batch++<1024&&queue->pop(e))if(!record(e))break;
+        if(scripts&&scripts->pending()){
+            std::string row;
+            if(scripts->poll(row)&&!line(f,row))break;
+        }
         auto now=qpc();
         if(now-last_flush>=qpc_frequency*config.flush_ms/1000){if(!f->flush())++file_errors;rng_flush();last_flush=now;}
         if(now-last_stats>=qpc_frequency){line(f,stats(++sequence,"stats"));last_stats=now;}
@@ -690,6 +694,17 @@ DWORD WINAPI worker(void*) {
     Event e;while(queue->pop(e))record(e);
     const bool drained=!active_hooks.load();
     rng_finish(drained);
+    // Give queued captures a single short grace period for the whole queue,
+    // then cancel unfinished jobs and mark any remaining gaps.
+    if(scripts&&scripts->pending()&&!file_errors.load()&&!space.stopped&&disk_ok(f->written())){
+        const auto end=GetTickCount64()+250;
+        std::string row;
+        while(scripts->pending()){
+            if(scripts->poll(row,GetTickCount64()>=end)){
+                if(!line(f,row))break;
+            }else Sleep(1);
+        }
+    }
     const bool space_ok=disk_ok(f->written());
     const bool clean_exit=normal_exit_seen.load(std::memory_order_acquire)&&normal_exit_code.load()==0;
     line(f,stats(++sequence,drained?"stopped":"stopped_callbacks_pending",space.stopped));

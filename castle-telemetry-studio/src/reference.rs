@@ -244,23 +244,18 @@ impl Choices {
     }
     pub fn inspect(info: &Info) -> Self {
         let (mut x, levels) = Self::sources(&info.metadata);
-        if let Some(art) = info.assets.as_deref() {
-            for (scene, doc) in &art.manifest.scripts {
-                let k = scene.to_ascii_lowercase();
-                if is_level(&k)
-                    && let Ok(writes) = rules::level::from_archive(doc)
-                    && !writes.is_empty()
-                {
-                    x.embedded_writes.insert(k, writes);
-                }
+        let scripts = info.recorded_scripts.combined(info.assets.as_ref().map(|a| &a.manifest));
+        for (&scene, &doc) in &scripts {
+            let k = scene.to_ascii_lowercase();
+            if !k.contains('@') && is_level(&k)
+                && let Ok(writes) = rules::level::from_archive(doc)
+                && !writes.is_empty()
+            {
+                x.embedded_writes.insert(k, writes);
             }
         }
         let linked = info.assets.as_deref().map(|a| &a.linked.packs);
-        if let Some(doc) = info
-            .assets
-            .as_ref()
-            .and_then(|a| a.manifest.scripts.get("main"))
-        {
+        if let Some(&doc) = scripts.get("main") {
             x.embedded = rules::from_archive(doc)
                 .ok()
                 .filter(|r| !r.functions.is_empty() || !r.weapons.is_empty());

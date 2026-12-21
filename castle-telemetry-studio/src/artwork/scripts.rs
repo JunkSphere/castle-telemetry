@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, path::Path};
 
+mod recorded;
+pub use recorded::{Collector, Recorded, rows};
+
+const MAX_BYTES: usize = 4 * pak::LIMIT;
+const MAX_TAGS: u32 = 262_144;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Archive {
@@ -31,7 +37,7 @@ pub struct Archive {
 pub(super) fn actions(swf: &[u8]) -> Result<(u32, Vec<u8>)> {
     extract(swf, true)
 }
-fn extract(swf: &[u8], full: bool) -> Result<(u32, Vec<u8>)> {
+pub(super) fn extract(swf: &[u8], full: bool) -> Result<(u32, Vec<u8>)> {
     ensure!(
         swf.starts_with(b"FWS") && swf.len() >= 8,
         "Expected an uncompressed SWF"
@@ -56,6 +62,7 @@ fn extract(swf: &[u8], full: bool) -> Result<(u32, Vec<u8>)> {
                 let mut sprite = Reader::new(bytes);
                 let child = sprite.word()?;
                 sprite.word()?;
+                ensure!(stack.len() < 1024, "Excessive sprite nesting");
                 stack.push((sprite, child, 1, 0));
             }
             7 | 12 | 34 | 59 | 72 | 82 | 26 | 70 | 94 => {
@@ -66,6 +73,8 @@ fn extract(swf: &[u8], full: bool) -> Result<(u32, Vec<u8>)> {
                 {
                     continue;
                 }
+                ensure!(count < MAX_TAGS && out.len() + 16 + bytes.len() <= MAX_BYTES,
+                    "Oversized script archive");
                 out.extend_from_slice(&id.to_le_bytes());
                 out.extend_from_slice(&frame.to_le_bytes());
                 out.extend_from_slice(&ordinal.to_le_bytes());
@@ -148,22 +157,46 @@ pub(super) fn collect(
         }
     }
 }
+fn unhex(text: &str) -> Result<Vec<u8>> {
+    ensure!(text.is_ascii() && text.len().is_multiple_of(2), "Invalid script hex");
+    text.as_bytes().as_chunks::<2>().0.iter()
+        .map(|v| Ok(u8::from_str_radix(std::str::from_utf8(v)?, 16)?))
+        .collect()
+}
+
+struct Tag<'a> {
+    sprite: u16,
+    frame: u32,
+    ordinal: u32,
+    kind: u16,
+    offset: usize,
+    bytes: &'a [u8],
+}
+
+// Decode the archive envelope only. Action payloads remain opaque.
+fn visit_tags(data: &[u8], mut visit: impl FnMut(Tag<'_>) -> Result<()>) -> Result<u32> {
+    let mut reader = Reader::new(data);
+    ensure!(reader.take(8)? == b"CTACT001", "Invalid script header");
+    reader.byte()?;
+    let mut count = 0;
+    while reader.remaining() > 0 {
+        let sprite = reader.word()?;
+        let frame = u32::from_le_bytes(reader.take(4)?.try_into()?);
+        let ordinal = u32::from_le_bytes(reader.take(4)?.try_into()?);
+        let kind = reader.word()?;
+        let len = u32::from_le_bytes(reader.take(4)?.try_into()?) as usize;
+        let offset = data.len() - reader.remaining();
+        ensure!(count < MAX_TAGS && frame != 0 && ordinal != 0, "Invalid script tag");
+        visit(Tag { sprite, frame, ordinal, kind, offset, bytes: reader.take(len)? })?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 impl Archive {
     pub(super) fn decode(&self) -> Result<Vec<u8>> {
-        ensure!(
-            self.bytes <= pak::LIMIT.saturating_mul(4)
-                && self.packed.is_ascii()
-                && self.packed.len().is_multiple_of(2),
-            "Invalid script envelope"
-        );
-        let bytes = self
-            .packed
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16))
-            .collect::<Result<Vec<_>, _>>()?;
+        ensure!(self.bytes <= MAX_BYTES, "Invalid script envelope");
+        let bytes = unhex(&self.packed)?;
         let data = zstd::bulk::decompress(&bytes, self.bytes)?;
         ensure!(
             data.starts_with(b"CTACT001")
@@ -176,45 +209,67 @@ impl Archive {
 }
 /// Output names are numeric. A recording cannot control the destination path.
 pub fn export(input: &Path, dir: &Path) -> Result<usize> {
-    let mut c = Container::open(input)?;
-    let cat = assets::catalog(&mut c)?
-        .context("No embedded assets. Process the original recording with Auto artwork.")?;
-    let m = &cat.manifest;
-    ensure!(
-        !m.scripts.is_empty(),
-        "No SWF code archive in this recording"
-    );
     ensure!(!dir.exists(), "Choose a new output folder");
+    let mut c = Container::open(input)?;
+    let mut capture = Collector::default();
+    c.visit_lines(|_, line| {
+        // The recorder puts event first. Skip large unrelated rows without
+        // allocating Values, but accept arbitrary key order in converted files.
+        if let Some(tail) = line.strip_prefix(b"{\"event\":\"")
+            && let Some(end) = memchr::memchr(b'"', tail)
+            && !tail[..end].contains(&b'\\')
+            && !matches!(&tail[..end], b"art_source" | b"actor_source" | b"script_archive" | b"script_gap")
+        {
+            return Ok(());
+        }
+        capture.push(&serde_json::from_slice(line)?);
+        Ok(())
+    })?;
+    let mut recorded = capture.finish();
+    let cat = match assets::catalog(&mut c) {
+        Ok(cat) => cat,
+        Err(e) if !recorded.scripts.is_empty() => {
+            recorded.gaps.push(format!("Could not read additional artwork scripts. {e}"));
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let manifest = cat.as_ref().map(|cat| &cat.manifest);
+    let scripts = recorded.combined(manifest);
+    ensure!(!scripts.is_empty(), "No SWF code archive in this recording. Try Auto artwork with the original game files.");
     let parent = dir
         .parent()
         .filter(|x| !x.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let temp = tempfile::tempdir_in(parent)?;
     let mut index = Vec::new();
-    for (i, (name, archive)) in m.scripts.iter().enumerate() {
+    let mut files = 0usize;
+    for (i, (name, archive)) in scripts.into_iter().enumerate() {
         let file = format!("{i:04}.ctactions");
         let data = archive.decode()?;
         let mut f = std::fs::File::create(temp.path().join(&file))?;
         f.write_all(&data)?;
         f.sync_all()?;
         let mut blocks = Vec::new();
-        let mut reader = Reader::new(&data[8..]);
-        reader.byte()?;
-        while reader.remaining() > 0 {
-            let sprite = reader.word()?;
-            let frame = u32::from_le_bytes(reader.take(4)?.try_into()?);
-            let ordinal = u32::from_le_bytes(reader.take(4)?.try_into()?);
-            let kind = reader.word()?;
-            let len = u32::from_le_bytes(reader.take(4)?.try_into()?) as usize;
-            let offset = data.len() - reader.remaining();
-            let bytes = reader.take(len)?;
+        let mut frame2 = Vec::new();
+        visit_tags(&data, |Tag { sprite, frame, ordinal, kind, offset, bytes }| {
             if matches!(kind, 12 | 59) {
-                blocks.push(
-                    serde_json::json!({"sprite":sprite,"frame":frame,"ordinal":ordinal,"tag":kind,
-                    "offset":offset,"bytes":len,"sha256":hex(&Sha256::digest(bytes))}),
-                );
+                let mut block = serde_json::json!({"sprite":sprite,"frame":frame,"ordinal":ordinal,
+                    "tag":kind,"offset":offset,"bytes":bytes.len(),"sha256":hex(&Sha256::digest(bytes))});
+                if kind == 12 && frame == 2 {
+                    // Ordinals are local to a timeline. Include a sequential
+                    // index too, so even repeated sprite IDs cannot overwrite.
+                    ensure!(files < 16_384, "Too many frame 2 files");
+                    files += 1;
+                    let file = format!("{i:04}-frame2-{sprite}-{ordinal}-{files}.bin");
+                    std::fs::write(temp.path().join(&file), bytes)?;
+                    block["file"] = file.clone().into();
+                    frame2.push(file);
+                }
+                blocks.push(block);
             }
-        }
+            Ok(())
+        })?;
         let largest = blocks
             .iter()
             .filter(|v| v["tag"] == 12)
@@ -227,13 +282,13 @@ pub fn export(input: &Path, dir: &Path) -> Result<usize> {
                 Ok::<_, std::io::Error>(path)
             })
             .transpose()?;
-        index.push(serde_json::json!({"movie":name,"blocks":blocks,"largest_doaction":largest,"scope":archive.scope,"file":file,"pak_sha256":archive.pak_sha256,"movie_sha256":archive.swf_sha256,
+        index.push(serde_json::json!({"movie":name,"blocks":blocks,"frame2_doactions":frame2,"largest_doaction":largest,"scope":archive.scope,"file":file,"pak_sha256":archive.pak_sha256,"movie_sha256":archive.swf_sha256,
             "actions_sha256":archive.action_sha256,"tags":archive.tags,"bytes":data.len(),"evidence":archive.evidence}));
     }
     std::fs::write(
         temp.path().join("index.json"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"format":"CTACT001","movies":index,"gaps":m.script_gaps}),
+            &serde_json::json!({"format":"CTACT001","movies":index,"gaps":recorded.issues(manifest)}),
         )?,
     )?;
     std::fs::rename(temp.path(), dir)?;

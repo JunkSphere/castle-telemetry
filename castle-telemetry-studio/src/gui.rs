@@ -35,6 +35,7 @@ mod preferences;
 mod cleanup;
 mod cache_location;
 mod random_view;
+mod scripts;
 mod recorder;
 mod recording_folder;
 mod dialogs;
@@ -2819,17 +2820,7 @@ impl App {
                         if header["paranoid"]==true{
                             ui.colored_label(ui.visuals().warn_fg_color,crate::gui::i18n::tr("Paranoid capture. Check private text and embedded scripts before sharing."));
                         }
-                        {
-                            if let Some(cat)=info.assets.as_deref().filter(|c|!c.manifest.scripts.is_empty() || !c.manifest.script_gaps.is_empty()){
-                                ui.collapsing(format!("SWF code · {} movies · {} gaps",cat.manifest.scripts.len(),cat.manifest.script_gaps.len()),|ui|{
-                                    ui.weak(crate::gui::i18n::tr("Standard logs include matching MAIN and scene DoAction blocks. Use export-code to save the unexecuted bytecode and index. Check mod permissions before sharing."));
-                                    for (key,m) in &cat.manifest.scripts{
-                                        ui.monospace(format!("{key}   {} tags   {} bytes   {}   {}",m.tags,m.bytes,m.evidence,m.scope.as_deref().unwrap_or("all action tags")));
-                                    }
-                                    for line in &cat.manifest.script_gaps{ui.colored_label(ui.visuals().warn_fg_color,line);}
-                                });
-                            }else{ui.label(crate::gui::i18n::tr("No script archive embedded. Use Auto artwork on the full recording with the matching data folder."));}
-                        }
+                        scripts::show(ui, info);
                         if let Some(compacted)=header.get("compact_copy"){
                             ui.strong(crate::gui::i18n::tr("Compact copy"));
                             ui.label(format!("{} auxiliary RNG boundaries removed. Capture counters describe the original file.",compacted["removed_rng_markers"].as_u64().unwrap_or_default()));
@@ -3041,22 +3032,84 @@ fn render_record(ui: &mut egui::Ui, v: &Value, hidden: &BTreeSet<String>) {
     record_header(ui, v, hidden, false, None);
 }
 
+fn record_caption(event: &str, v: &Value) -> String {
+    use std::fmt::Write;
+    let text = |key: &str| v[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let mut label = event.to_owned();
+    let name = text("name").or_else(|| text("role")).or_else(|| match event {
+        "art_source" => text("scene"),
+        "actor_source" => text("pak"),
+        "identity" => text("source"),
+        "disabled" => text("reason"),
+        "stopped" | "stopped_callbacks_pending" => text("stop_reason"),
+        _ => None,
+    });
+    if let Some(name) = name {
+        let _ = write!(label, " · {name}");
+    }
+    if let Some(stage) = text("stage") {
+        let _ = write!(label, " · {stage}");
+        // Most startup checkpoints use zero for an unused detail field.
+        if let Some(detail) = v["detail"].as_u64().filter(|&n| n != 0) {
+            if stage == "hook_create_begin" {
+                let _ = write!(label, " · RVA {detail:#x}");
+            } else {
+                let _ = write!(label, " · detail {detail}");
+            }
+        }
+    } else if event == "session" {
+        if let Some(build) = text("build") {
+            let _ = write!(label, " · {build}");
+        }
+        if let Some(schema) = v["schema"].as_u64() {
+            let _ = write!(label, " · schema {schema}");
+        }
+    }
+    if let Some(block) = text("block") {
+        let _ = write!(label, " · {block}");
+    }
+    for (key, prefix) in [("uid", "UID "), ("call_id", "call #"), ("seq", "seq ")] {
+        if let Some(id) = v[key].as_u64() {
+            let _ = write!(label, " · {prefix}{id}");
+        }
+    }
+    label
+}
+
+#[test]
+fn record_captions_show_only_recorded_details() {
+    use serde_json::json;
+    assert_eq!(record_caption("session", &json!({})), "session");
+    assert_eq!(record_caption("session", &json!({"build":"analysis-1", "schema":1})),
+        "session · analysis-1 · schema 1");
+    assert_eq!(record_caption("startup", &json!({"stage":"worker_started", "detail":0})),
+        "startup · worker_started");
+    assert_eq!(record_caption("startup", &json!({"stage":"hook_create_begin", "detail":256})),
+        "startup · hook_create_begin · RVA 0x100");
+    assert_eq!(record_caption("startup", &json!({"stage":"runtime_profile_waiting", "block":"invalid_PE", "detail":20})),
+        "startup · runtime_profile_waiting · detail 20 · invalid_PE");
+    assert_eq!(record_caption("entity", &json!({"name":null, "role":"enemy", "uid":7, "seq":0})),
+        "entity · enemy · UID 7 · seq 0");
+    assert_eq!(record_caption("call_enter", &json!({"name":"f_Move", "uid":null, "call_id":5, "seq":12})),
+        "call_enter · f_Move · call #5 · seq 12");
+    assert_eq!(record_caption("call_exit", &json!({"name":"", "call_id":5, "seq":null})),
+        "call_exit · call #5");
+    assert_eq!(record_caption("stats", &json!({"name":null, "role":null, "uid":null, "call_id":null, "seq":12})),
+        "stats · seq 12");
+    assert_eq!(record_caption("stopped", &json!({"stop_reason":"normal_process_exit", "seq":13})),
+        "stopped · normal_process_exit · seq 13");
+    assert_eq!(record_caption("stopped", &json!({"stop_reason":null})), "stopped");
+    assert_eq!(record_caption("disabled", &json!({"reason":"runtime_profile_timeout_or_stop", "block":"invalid_PE"})),
+        "disabled · runtime_profile_timeout_or_stop · invalid_PE");
+    assert_eq!(record_caption("art_source", &json!({"scene":"level53"})), "art_source · level53");
+    assert_eq!(record_caption("actor_source", &json!({"pak":"main"})), "actor_source · main");
+}
+
 fn record_header(
     ui: &mut egui::Ui, v: &Value, hidden: &BTreeSet<String>, selected: bool, open: Option<bool>,
 ) -> egui::Response {
     let event = v["event"].as_str().unwrap_or("record");
-    let label = format!(
-        "{}  {}  {}  {}",
-        event,
-        v.get("name")
-            .or_else(|| v.get("role"))
-            .unwrap_or(&Value::Null),
-        v.get("uid")
-            .or_else(|| v.get("call_id"))
-            .unwrap_or(&Value::Null),
-        v.get("seq").map(|x| format!("seq {x}")).unwrap_or_default()
-    );
-    let mut title = egui::RichText::new(label);
+    let mut title = egui::RichText::new(record_caption(event, v));
     if selected {
         title = title.background_color(ui.visuals().selection.bg_fill);
     }
