@@ -18,7 +18,7 @@ You can inspect a single simulation tick or compare several recordings without i
 
 ## In development for 0.9.7
 
-The recorder and helper can save [MAIN and level scripts](#main-and-level-scripts) directly in a Log, including frame 2 blocks from modified PAKs. You can inspect them without the original game installation.
+The recorder and helper can save [MAIN and level scripts](#main-and-level-scripts) directly in a Log, including modified versions. You can export the recorded gameplay blocks without the original game installation.
 
 ## What changed in 0.9.6
 
@@ -226,9 +226,11 @@ Use **Inspect details** on the timeline to pause and read the capture flags. A m
 
 ### MAIN and level scripts
 
-Open a Log and select **Session** (under **More views** in narrow windows). Below **Contexts**, expand **SWF code**. In 0.9.7, **Recording** shows how many frame 2 DoAction blocks came from each recorded movie, including nested sprites. **Artwork** identifies archives supplied by artwork. Expand a movie to compare its hashes. **AS calls** shows which functions Studio observed on a particular tick.
+Open a Log and select **Session** (under **More views** in narrow windows). Below **Contexts**, expand **SWF code**. **Recording** shows the original frame of each identified gameplay block. **Artwork** marks archives supplied by artwork. Expand a movie to compare its hashes. **AS calls** shows which functions Studio observed on a particular tick.
 
-The 0.9.7 recorder uses the matching helper to read MAIN and each loaded scene from the game files. It saves DoAction and DoInitAction blocks across all frames, even for modified movies. Recorded versions take priority over preview artwork. Unreadable or ambiguous files, a missing helper, timeouts and size limits can leave gaps. A count of zero means the captured movie had no frame 2 DoAction block.
+The 0.9.7 recorder and matching helper save one complete DoAction block from the main timeline of each version of MAIN and each loaded scene, including modified PAKs. MAIN usually declares `f_SetMainfp` on frame 2. Levels usually declare `f_Main` on frame 1, though some mods use frame 2. The helper follows those declarations across frames and skips nested sprites.
+
+A gap labelled `gameplay_block_not_found` means the helper couldn’t identify a single gameplay block. Missing files, a missing helper, timeouts and size limits can also leave gaps. Recorded code takes priority over preview artwork.
 
 For an older Log or a missing archive, try **File → Auto artwork** on the full Log with the exact PAKs used when recording. A hash alone cannot restore missing bytecode. If the code is only in an artwork copy, use that file as the input below.
 
@@ -240,7 +242,7 @@ To export directly from a file, run this command from the installed Studio folde
 .\castle-telemetry-studio.exe export-code "run.cctlog" --output "run-code"
 ```
 
-In `index.json`, find the movie and open the `.bin` files listed in `frame2_doactions`. In `blocks`, `sprite` 0 identifies the main timeline of that movie. Other IDs identify nested sprites. Each numbered `.ctactions` file holds the complete captured archive. The separate largest DoAction block may belong to a different frame. Studio never runs or decompiles these blocks.
+In `index.json`, find the movie and look up `gameplay_doaction`. It names the file containing that block’s original bytecode, such as `0000-gameplay.bin`. If Studio can’t identify a unique block in an older archive, the field is `null` and the numbered `.ctactions` file still holds the full archive. Studio never runs or decompiles the bytecode.
 
 ## Music and sound effects
 
@@ -299,7 +301,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 | Inspect the underlying data | **Export original streams** writes the recording streams to a new folder. **Compact copy** reduces redundant timing records in auxiliary contexts. |
 | Recover an interrupted run | Close the game. Use **File → Recover log** to save a separate copy through the last recoverable tick. |
 
-A recording can include player names, text and private mod code. Check permissions before sharing. Compression and splitting preserve captured scripts. A Log selection can include complete scripts for MAIN and the selected scenes, including multiple recorded versions. Both Demo formats omit the new capture records, but copied artwork can still contain scripts. Check **Session → SWF code** on the file you plan to send.
+A recording can include player names, text and private mod code. Check permissions before sharing. Compression and splitting preserve captured scripts. A Log selection keeps the recorded gameplay blocks for MAIN and the selected scenes, including multiple recorded versions. Demo exports omit the recorder’s script events, but artwork can still include scripts. Check **Session → SWF code** on the file you plan to send.
 
 ## Settings and storage
 

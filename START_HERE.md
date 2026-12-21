@@ -129,9 +129,11 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 
-**MAIN and level scripts in 0.9.7** — With the matching recorder and helper, a new **Log** can include the original bytecode from MAIN and each visited level, even with modified PAKs. Open **Session → SWF code** under **Contexts** to see frame 2 block counts and capture gaps. **AS calls** shows functions observed on a selected tick.
+**MAIN and level scripts in 0.9.7** — With the matching recorder and helper, a new **Log** can save one gameplay block per version of MAIN and each visited level, including modified PAKs. Open **Session → SWF code** below **Contexts** to see the original frames and any capture gaps. MAIN normally uses frame 2. Levels usually use frame 1, though some mods use frame 2. **AS calls** shows functions observed on a selected tick.
 
-For older Logs with missing code, try **File → Auto artwork** with the exact game files used for the recording. A preview pack cannot restore missing mod code. To save the blocks, run `.\castle-telemetry-studio.exe export-code "run.cctlog" -o "run-code"` from the Studio folder. Choose a new output folder. In its `index.json`, look up `frame2_doactions` for the movie you want.
+Select **Export SWF code…** and choose a destination. In the new `SWF-code` folder, open `index.json` and find the movie’s `gameplay_doaction` filename. The `.bin` file contains the original bytecode. You can also run `.\castle-telemetry-studio.exe export-code "run.cctlog" -o "run-code"` from the Studio folder with a new output folder.
+
+For older Logs with missing code, try **File → Auto artwork** with the exact game files used for the recording. A preview pack cannot restore missing mod code.
 
 Click the recording type beside the viewer tabs to open **Session**. If an actor scan timed out, Studio shows the first affected context and tick. New installations allow 4 ms per scan (`snapshot_budget_us=4000`).
 

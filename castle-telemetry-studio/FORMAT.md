@@ -1,6 +1,17 @@
 ## 0.9.7 recorded SWF code
 
-In the 0.9.7 development build, the Windows recorder sets `"script_capture":true` in a Log’s session header when it enables capture. It requests MAIN and each loaded scene from the recorder’s PAK index. The helper reads the observed file and returns its SHA-256 for comparison with the recorder’s fingerprint. This works for modified PAKs independently of installed resource packs. The archive preserves every DoAction (12) and DoInitAction (59) payload on all frames, including nested sprites. These are static file contents. Use recorded calls for evidence of execution.
+When capture is enabled, the 0.9.7 Windows recorder sets `script_capture` to `true` and `script_scope` to `"gameplay"` in the Log’s session header. The helper reads the indexed PAK for MAIN and each loaded scene. The recorder checks the SHA-256 of the bytes read against its own fingerprint. Modified PAKs work independently of installed resource packs.
+
+Each successful capture stores one complete, nonempty DoAction payload (tag 12) from the root timeline, with its original frame and tag ordinal. The helper skips nested sprites and DoInitAction tags. It matches exact function declarations at the top level, ignoring ASCII case. Block size and names in constant pools do not determine the choice.
+
+| Movie | First choice | Fallbacks in order |
+| --- | --- | --- |
+| MAIN | `f_SetMainfp`, usually on frame 2 | `f_ChangeLevel` or `f_LoadNewLevel` at equal priority, then a unique frame 2 block |
+| Level or other scene | `f_Main`, usually on frame 1 and sometimes on frame 2 in mods | `f_LobbyMain`, then `f_Init` |
+
+If no block qualifies or several blocks tie at the highest priority, the recorder emits a `script_gap` with reason `gameplay_block_not_found`. Captured bytecode shows what the file contained. Use recorded calls for evidence of execution.
+
+Equipment analysis can still show hints for nested sprites if Studio has a built-in table for the exact PAK digest and the recording identifies a single matching revision. These hints add no code to the Log or export. An unknown mod can lack hints for assignments outside the captured block.
 
 Gameplay stream 1 carries two optional JSON events outside the tick sequence. Group them by `movie` (PAK stem) and `sha256` (PAK digest). For multiple recorded versions of a movie, Studio uses `stem@sha256` in the index.
 
@@ -11,7 +22,9 @@ When a Log has `script_capture` enabled, Studio checks every MAIN and scene fing
 
 Capture accepts PAKs up to 32 MiB and tracks up to 512 versions. The hex envelopes, including hashes, are limited to 16 MiB per version and 64 MiB per Log. Studio accepts up to 262,144 tags and 128 MiB of decoded data per archive, with a 512 MiB total decoding budget per Log.
 
-Recorded code takes priority over the [artwork archive](#swf-code-archive), even during a pack preview. Older Logs may need **Auto artwork** with the exact original PAKs. A digest alone cannot recover missing code. Compression and splitting retain the records. Log selections keep complete captured archives and capture gaps for MAIN and the selected scene names, including all recorded versions. Both Demo modes omit the new records. Copied artwork can still contain scripts. Check permissions before sharing.
+Recorded code takes priority over the [artwork archive](#swf-code-archive), even during a pack preview. Older Logs may need **Auto artwork** with the exact original PAKs. A digest alone cannot recover missing code. Compression and splitting retain the records. Log selections keep complete captured archives and capture gaps for MAIN and the selected scene names, including all recorded versions.
+
+Both Demo exports remove `script_capture`, `script_archive` and `script_gap`. They preserve `script_scope` so Studio can regenerate linked artwork with the same script selection. Artwork can still contain scripts. Check permissions before sharing.
 
 ## 0.7.5 placement colours and transforms
 
@@ -56,7 +69,7 @@ Paranoid mode still has a 20 ms VM scan target, a maximum of 16,384 reachable ob
 
 ### SWF code archive
 
-From 0.6.18, Auto artwork normally attaches matching MAIN and visited scene movies under the scope “DoAction + DoInitAction”. Older entries without a scope use the original full tag set. Before 0.9.7, raw Logs depended on a separate artwork pass for this data.
+For recordings with `script_scope` set to `"gameplay"`, standard Auto artwork applies the [same gameplay block selection](#097-recorded-swf-code) to matching PAKs. Its archive scope is `Gameplay DoAction`. Older recordings retain the standard `DoAction + DoInitAction` scope introduced in 0.6.18. Older archive entries without a scope use the original full tag set. Before 0.9.7, raw Logs depended on a separate artwork pass for this data.
 
 Resource packs may carry a first page beginning with CTREF001 and a JSON object. The sources map indexes lowercase PAK stems and sets of SHA-256 hashes. The mains map indexes known MAIN digests and selected function fingerprints and weapon tables. Pack page and index verification cover this metadata too. No script runs on pack discovery.
 
@@ -66,7 +79,7 @@ The optional `scripts` map in the asset manifest stores Zstandard-compressed hex
 
 `export-code FILE -o NEW_FOLDER` checks the decoded action digests and creates `index.json` plus numbered files. Each `.ctactions` begins with ASCII `CTACT001` and one byte for the SWF version. Repeated little-endian `<HIIHI` headers give the enclosing sprite ID (0 for stage), one-based frame, one-based tag ordinal within that timeline, SWF tag code and payload length. Exactly that many original payload bytes follow each header. Full artwork archives can also include button records, ABC tags and clip-action-bearing placements.
 
-The index lists DoAction and DoInitAction payload offsets from the start of each archive, sizes and hashes. In 0.9.7, each frame 2 DoAction gets a separate `.bin` named in the movie’s `frame2_doactions` list and the matching `blocks[].file`. The separate `largest_doaction` can come from any frame. Export allows up to 16,384 frame 2 files. Studio neither executes nor decompiles the bytecode.
+The index lists DoAction and DoInitAction payload offsets from the start of each archive, sizes and hashes. For each identifiable gameplay block, the movie’s `gameplay_doaction` and the matching `blocks[].file` name the same single file, such as `0000-gameplay.bin`. It contains the complete original payload. When an older or full archive has no unique match, `gameplay_doaction` is `null` and Studio writes no separate binary for that movie. The numbered `.ctactions` file preserves the entire archive in either case. Studio neither executes nor decompiles the bytecode.
 
 ### Recovery and compression
 
