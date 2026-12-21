@@ -85,6 +85,7 @@ fn main() {
     println!("cargo:rustc-link-lib=shell32");
     println!("cargo:rustc-link-lib=uuid");
     let template = include_str!("windows/version.rc.in");
+    let icon_path = icon.to_str().expect("UTF-8 build path").replace('\\', "/");
     for (name, component) in [
         ("castle-telemetry-studio", "Studio"),
         ("castle-telemetry-art", "Artwork Helper"),
@@ -96,15 +97,8 @@ fn main() {
             .replace("@COMPONENT@", component)
             .replace("@TYPE@", "0x1L")
             .replace("@EXT@", "exe");
-        // Keep the shell and window icons in sync, even on machines without Studio settings.
-        if component == "Studio" {
-            let path = icon.to_str().expect("UTF-8 build path").replace('\\', "/");
-            script.push_str(&format!(
-                r#"
-1 ICON "{path}"
-"#
-            ));
-        }
+        // Give Studio and the helper the same icon in Explorer.
+        script.push_str(&format!("\n1 ICON \"{icon_path}\"\n"));
         let rc = out.join(format!("{name}.rc"));
         fs::write(&rc, script).unwrap();
         let object = rc.with_extension(if msvc { "res" } else { "o" });
