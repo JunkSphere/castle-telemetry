@@ -78,7 +78,9 @@ Setup selects **Log** by default. You can change the preset in **File → Record
 
 For a smaller playback copy, open a finished Log and choose **Export → Save as Demo…** or **Save as Reduced Demo…**. Both choices also work on a tick range under **Export selection**. Keep the original Log for analysis. To preserve all recorded data, use **Save compressed copy…**.
 
-In the compression preview, open a finished Log and choose **Export → Save with maximum compression…**. Studio writes a new `.cctlog` that opens directly in the preview. Gameplay, timestamps, RNG, recorded scripts and embedded artwork are preserved. Maximum compression can take several minutes and use more memory when opening or seeking. Studio 0.9.8 and earlier cannot open the new Log codecs. Keep the original for anyone using an older reader.
+In the compression preview, open a finished Log and choose **Export → Save with maximum compression…**. Studio writes a new `.cctlog` that opens directly in the preview. Gameplay, timestamps, RNG, recorded scripts and embedded artwork are preserved. Maximum compression can take several minutes and use more memory when opening or seeking.
+
+**Ask recipients to open the copy in the same preview build.** This build also opens Logs made by the first compression preview and can try compressing them further. The first preview cannot read version 2 gameplay windows. Studio 0.9.8 and earlier cannot read either version. Keep the original for anyone using an older reader.
 
 ```powershell
 .\castle-telemetry-studio-compression-preview.exe compress "selection.cctlog" --max-compression -o "selection-small.cctlog"

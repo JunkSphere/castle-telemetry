@@ -6,6 +6,12 @@
 //! the final authority, including for partial reads and recovery.
 mod attributes;
 mod blocks;
+mod clock;
+mod coordinates;
+mod graphics;
+mod literals;
+mod mix;
+mod write_clock;
 mod decimal;
 mod drawing;
 mod filters;
@@ -71,7 +77,8 @@ pub(crate) struct Window {
 
 impl Window {
     fn parse(mut src: &[u8], first: usize, count: usize, control: &LoadControl) -> Result<Self> {
-        ensure!(take(&mut src, 1)? == [1], "Unsupported dense Log format");
+        let version = take(&mut src, 1)?[0];
+        ensure!(matches!(version, 1 | 2), "Unsupported dense Log format");
         let n = number(&mut src)?;
         ensure!((1..=GROUPS).contains(&n), "Invalid dense group count");
         let mut layouts = Vec::with_capacity(n);
@@ -90,16 +97,13 @@ impl Window {
                 layout.encoded[i] = len;
                 *total += len;
             }
+            ensure!(version == 2 || layout.flags & filters::V2 == 0, "Unexpected predictor version");
             layout.validate()?;
             frames += layout.count;
             layouts.push(layout);
         }
         ensure!(frames == count, "Wrong dense member count");
-        let mut columns = Vec::with_capacity(FIELDS);
-        for size in sizes {
-            control.check()?;
-            columns.push(blocks::unpack(&mut src, size)?);
-        }
+        let columns = blocks::decode(&mut src, &sizes, version, control)?;
         ensure!(src.is_empty(), "Trailing dense payload");
         Ok(Self { first, end: first + count, layouts, columns })
     }
@@ -139,7 +143,7 @@ fn read_rng(mut src: &[u8], sizes: &[usize]) -> Result<Vec<Vec<u8>>> {
     ensure!(take(&mut src, 1)? == [1], "Unsupported dense RNG format");
     let len = number(&mut src)?;
     ensure!(len <= LIMIT, "Oversized dense RNG data");
-    let packed = blocks::unpack(&mut src, len)?;
+    let packed = blocks::unpack(&mut src, len, None)?;
     ensure!(src.is_empty(), "Trailing RNG data");
     rng::decode(&packed, sizes)
 }

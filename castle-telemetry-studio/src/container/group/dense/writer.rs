@@ -1,6 +1,9 @@
 //! Replace whole contiguous runs only. Failure to recognise a predictor
 //! leaves the original packets available to the ordinary maximum pass.
-use super::{blocks, filters, rng, read_rng, Layout, FIELDS, WINDOW, GROUPS, RNG_COUNT, STORED, LIMIT, MAX_FRAME, put};
+use super::{
+    blocks, filters, load, rng, read_rng, Layout, Window, FIELDS, WINDOW, GROUPS, MEMBERS,
+    RNG_COUNT, STORED, LIMIT, MAX_FRAME, put,
+};
 use super::super::{Container, strong};
 use anyhow::{Result, ensure};
 use std::{io::{BufWriter, Read, Seek, SeekFrom, Write}, path::Path, thread};
@@ -53,7 +56,7 @@ impl Sink<'_> {
 
     fn flush(&mut self, c: &mut Container, batch: &mut Batch) -> Result<()> {
         if batch.count == 0 { return Ok(()); }
-        let mut data = vec![1];
+        let mut data = vec![2];
         put(&mut data, batch.layouts.len() as u64);
         for layout in &batch.layouts {
             put(&mut data, layout.count as u64);
@@ -67,6 +70,44 @@ impl Sink<'_> {
         self.replace(c, batch.first, batch.count, 8, &data)?;
         *batch = Batch::default();
         Ok(())
+    }
+
+    // The original dense window is indivisible. Only publish a replacement
+    // after every group has been reconstructed and the entire window wins.
+    fn upgrade(&mut self, c: &mut Container, start: usize) -> Result<usize> {
+        let (first, count, data) = load(c, start, GROUPS * MEMBERS)?;
+        ensure!(first == start, "Partial dense window");
+        if data.first() == Some(&2) { return Ok(count); }
+        let window = Window::parse(&data, first, count, &c.load)?;
+        drop(data);
+        let mut batch = Batch { first, ..Batch::default() };
+        while batch.count < count {
+            c.load.check()?;
+            let id = first + batch.count;
+            let (at, members, sections) = window.group(id)?;
+            ensure!(at == id && (2..=count - batch.count).contains(&members) && sections.len() == 11,
+                "Invalid dense upgrade group");
+            // Recreate one codec 6 payload at a time. These temporary frames
+            // are only read by the predictor, so use fast Zstandard here.
+            let mut src = Vec::new();
+            for section in sections {
+                let packed = zstd::bulk::compress(&section, 1)?;
+                src.extend_from_slice(&u32::try_from(packed.len())?.to_le_bytes());
+                src.extend_from_slice(&packed);
+            }
+            let Ok((layout, columns)) = filters::encode(&src, members) else {
+                return Ok(count);
+            };
+            let bytes = columns.iter().map(Vec::len).sum::<usize>();
+            if bytes > WINDOW - batch.size { return Ok(count); }
+            batch.size += bytes;
+            batch.count += members;
+            batch.layouts.push(layout);
+            for (out, data) in batch.columns.iter_mut().zip(columns) { out.extend_from_slice(&data); }
+        }
+        drop(window);
+        self.flush(c, &mut batch)?;
+        Ok(count)
     }
 
     fn rng(&mut self, c: &mut Container, start: usize, count: usize) -> Result<()> {
@@ -116,7 +157,10 @@ pub(crate) fn repack(
         let codec = c.frames[start].codec;
         if !gameplay || codec != 6 {
             sink.flush(&mut c, &mut batch)?;
-            if random && codec == 7 {
+            if gameplay && codec == 8 {
+                progress(&format!("Applying highest compression · {}%", start * 100 / c.frames.len()));
+                start += sink.upgrade(&mut c, start)?;
+            } else if random && codec == 7 {
                 let count = c.frames[start..].iter().take(RNG_COUNT).take_while(|f| f.codec == 7).count();
                 progress("Compressing RNG columns…");
                 sink.rng(&mut c, start, count)?;
@@ -249,6 +293,11 @@ mod tests {
         let mut result = Container::from_source(Box::new(Cursor::new(after.clone())))?;
         assert_eq!(result.lengths, input.lengths);
         assert_eq!(result.frames.iter().map(|f| f.codec).collect::<Vec<_>>(), [8, 8, 8, 8, 9, 9, 9, 0]);
+        let version = result.frames[0].offset as usize + 4;
+        assert_eq!(after[version], 2);
+        assert_eq!(after[result.frames[4].offset as usize + 4], 1);
+        repack(&mut output, dir.path(), true, false, |_| {})?;
+        assert_eq!(fs::read(output.path())?, after);
         for i in [3, 5, 0, 7, 6, 2, 4, 1] {
             assert_eq!(result.packet(i)?.decode()?, input.packet(i)?.decode()?);
         }
@@ -258,6 +307,14 @@ mod tests {
             let mut reader = Container::from_source(Box::new(Cursor::new(broken)))?;
             assert!(reader.packet(id).is_err());
         }
+        // An old window claiming zero groups must fail before any of
+        // its members can be published or the RNG window can be changed.
+        let mut broken = after;
+        broken[version] = 1;
+        broken[version + 1] = 0;
+        fs::write(output.path(), &broken)?;
+        assert!(repack(&mut output, dir.path(), true, false, |_| {}).is_err());
+        assert_eq!(fs::read(output.path())?, broken);
         Ok(())
     }
 }

@@ -142,20 +142,20 @@ impl Counts {
     }
 }
 
-struct Clock {
+pub(super) struct Clock {
     history: Vec<Counts>,
     previous: u32,
 }
 
 impl Clock {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { history: vec![Counts::default(); GLOBAL + 65536], previous: 0 }
     }
 
     // A write's position within a tick and the pair of adjacent attributes
     // predict its elapsed time. Sparse contexts borrow four observations
     // from the corresponding global model.
-    fn step(&mut self, order: u64, name: usize, value: u64,
+    pub(super) fn step(&mut self, order: u64, name: usize, value: u64,
         mut apply: impl FnMut(u32, u32) -> Result<u32>) -> Result<u64>
     {
         let name = name as u32;
@@ -191,7 +191,7 @@ impl Clock {
     }
 }
 
-fn step(src: &mut &[u8]) -> Result<u64> {
+pub(super) fn step(src: &mut &[u8]) -> Result<u64> {
     let z = get(src)?;
     Ok((z >> 1) ^ 0u64.wrapping_sub(z & 1))
 }
@@ -205,7 +205,7 @@ fn columns<'a>(input: &mut &'a [u8]) -> Result<[&'a [u8]; COLUMNS]> {
     Ok(columns)
 }
 
-fn dictionary<'a>(src: &mut &'a [u8]) -> Result<Vec<&'a [u8]>> {
+pub(super) fn dictionary<'a>(src: &mut &'a [u8]) -> Result<Vec<&'a [u8]>> {
     let mut names = Vec::new();
     while !src.is_empty() {
         let n = usize::try_from(get(src)?)?;

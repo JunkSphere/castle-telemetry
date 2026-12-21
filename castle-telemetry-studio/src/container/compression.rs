@@ -266,10 +266,13 @@ pub fn copy_with_level(
         source.group = None;
         source.dense = None;
         source.rng_group = None;
+        if maximum && !demo {
+            super::group::dense::repack(&mut file, dir, true, false, &mut progress)?;
+        }
+        // The normal optimiser works on individual RNG packets. An existing
+        // codec 9 run shares its payload and must stay intact, even when the
+        // same recording also contains codec 6 or upgraded gameplay.
         if !dense {
-            if maximum && !demo {
-                super::group::dense::repack(&mut file, dir, true, false, &mut progress)?;
-            }
             super::group::optimise(&mut file, dir, maximum, &mut progress)?;
         }
     } else {
