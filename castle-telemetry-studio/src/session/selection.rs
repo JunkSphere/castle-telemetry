@@ -181,6 +181,9 @@ fn events(
             }
         }
     }
+    for gap in info.recorded_scripts.gap_rows(&scenes) {
+        row(&mut dest, &gap)?;
+    }
     row(
         &mut dest,
         &json!({"event":"stopped","stop_reason":"selection_export","selection_ticks":ticks.len()}),
