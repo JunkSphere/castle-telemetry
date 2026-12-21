@@ -56,7 +56,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/studio-tests"
           echo "TMPDIR=$(cd "$RUNNER_TEMP/studio-tests" && pwd -P)" >> "$GITHUB_ENV"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          cargo build --release --locked --manifest-path "$MANIFEST" --bin castle-telemetry-studio
+          cargo build --release --locked --manifest-path "$MANIFEST" --bin castle-telemetry-studio \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/studio-build.jsonl"
+          python3 - "$RUNNER_TEMP/studio-build.jsonl" <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          messages = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+          icons = [Path(m["out_dir"]) / "studio-home.rgba" for m in messages
+                   if m["reason"] == "build-script-executed"]
+          icon, = [p for p in icons if p.is_file()]
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"STUDIO_ICON={icon}", file=env)
+          PYTHON
       - name: Generate synthetic recordings and run Studio tests
         run: |
           python3 build-dependencies/make_examples.py castle-telemetry-studio/target/release/castle-telemetry-studio
@@ -67,7 +78,7 @@ jobs:
           target=castle-telemetry-studio/target/release
           python3 build-dependencies/package_desktop.py --binary "$target/castle-telemetry-studio" \
             --example "castle-telemetry-studio/examples/$SAMPLE" --output dist \
-            --icon "$target"/build/castle-telemetry-studio-*/out/studio-home.rgba
+            --icon "$STUDIO_ICON"
           (cd dist && shasum -a 256 -c *-${{ matrix.platform }}.*sha256)
       - name: Unpack and check the actual distribution
         run: |
