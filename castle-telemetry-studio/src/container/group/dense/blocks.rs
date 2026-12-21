@@ -1,6 +1,6 @@
 //! Entropy coding is independent for each field. Store incompressible
 //! fields verbatim, including the range-coded parts of clock and write data.
-use super::{Layout, WINDOW, matrices, mix, sorted, subcolumns, number, put, take, LoadControl};
+use super::{Layout, WINDOW, lanes as lane_order, matrices, mix, sorted, subcolumns, number, put, take, LoadControl};
 use anyhow::{Result, ensure};
 use liblzma::stream::{Action, Check, Filters, LzmaOptions, Status, Stream};
 use std::{io::Write, thread};
@@ -80,7 +80,9 @@ pub(super) fn decode(src: &mut &[u8], sizes: &[usize], layouts: &[Layout], versi
         for (i, &size) in sizes.iter().enumerate() {
             control.check()?;
             let tag = src.first().copied();
-            if version >= 4 && tag == Some(3) {
+            if version >= 5 && matches!(tag, Some(7 | 9)) {
+                result[i] = restore_split(src, size, i, layouts)?;
+            } else if version >= 4 && tag == Some(3) {
                 result[i] = restore_window(src, size, i, layouts)?;
             } else if (version >= 2 && tag == Some(1)) || (version >= 4 && tag == Some(5)) {
                 take(src, 1)?;
@@ -88,7 +90,7 @@ pub(super) fn decode(src: &mut &[u8], sizes: &[usize], layouts: &[Layout], versi
                 let data = take(src, n)?;
                 ensure!(n < size, "Oversized entropy stream");
                 let sorted = tag == Some(5);
-                ensure!(if sorted { sorted::eligible(i, size) }
+                ensure!(if sorted { sorted::eligible(i, size) && (version >= 5 || size <= 48 << 20) }
                     else { (version >= 4 || i != 6) && mix::eligible(i, size) },
                     "Unsupported entropy field");
                 workers.push((i, thread::Builder::new().spawn_scoped(scope, move || {
@@ -130,6 +132,19 @@ fn restore_window(src: &mut &[u8], size: usize, index: usize, layouts: &[Layout]
     Ok(data)
 }
 
+fn restore_split(src: &mut &[u8], size: usize, index: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
+    let tag = take(src, 1)?[0];
+    ensure!(matches!((index, tag), (5, 7) | (12, 9)), "Invalid split column");
+    let n = number(src)?;
+    ensure!(n < size, "Oversized split column");
+    let mut payload = take(src, n)?;
+    let lengths: Vec<_> = layouts.iter().map(|g| g.encoded[index]).collect();
+    if tag == 9 { return lane_order::unpack(payload, size, &lengths); }
+    let data = matrices::unpack(&mut payload, &lengths)?;
+    ensure!(payload.is_empty() && data.len() == size, "Wrong matrix block size");
+    Ok(data)
+}
+
 fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
     let mut best = if i == 1 && layouts.iter().all(|g| g.flags & (1 << 52) != 0) {
         let mut out = Vec::new();
@@ -140,6 +155,11 @@ fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
     if matches!(i, 5 | 23 | 42) && data.len() > 256 {
         let candidate = if i == 5 {
             let lengths: Vec<_> = layouts.iter().map(|g| g.encoded[i]).collect();
+            if let Ok(bytes) = matrices::pack(data, &lengths) && bytes.len() + 6 < best.len() {
+                best = vec![7];
+                put(&mut best, bytes.len() as u64);
+                best.extend_from_slice(&bytes);
+            }
             matrices::encode(i, data, &lengths)
         } else { subcolumns::encode(data, i) };
         if let Ok(transformed) = candidate && transformed.len() <= WINDOW {
@@ -153,6 +173,14 @@ fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
             }
         }
     }
+    if i == 12 && layouts.iter().all(|g| g.encoded[i] == 0 || g.flags & (1 << i) != 0) {
+        let lengths: Vec<_> = layouts.iter().map(|g| g.encoded[i]).collect();
+        if let Ok(bytes) = lane_order::pack(data, &lengths) && bytes.len() + 6 < best.len() {
+            best = vec![9];
+            put(&mut best, bytes.len() as u64);
+            best.extend_from_slice(&bytes);
+        }
+    }
     if sorted::eligible(i, data.len()) && let Ok(bytes) = sorted::encode(data)
         && bytes.len() + 6 < best.len() {
         best = vec![5];
@@ -161,6 +189,7 @@ fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
     }
     let mut src = best.as_slice();
     let decoded = match src.first() {
+        Some(7 | 9) => restore_split(&mut src, data.len(), i, layouts)?,
         Some(3) => restore_window(&mut src, data.len(), i, layouts)?,
         Some(5) => {
             take(&mut src, 1)?;

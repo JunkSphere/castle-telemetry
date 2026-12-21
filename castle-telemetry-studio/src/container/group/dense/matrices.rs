@@ -2,6 +2,9 @@
 //! frequently drawn shape gets the same small number in every group. A
 //! matrix used just once consumes the next literal with code zero. Restore
 //! each group's first-use ordering before handing it back to graphics.
+mod split;
+pub(super) use split::{pack, unpack};
+
 use super::{GROUPS, LIMIT, WINDOW, number, put, take};
 use anyhow::{Context, Result, ensure};
 use std::{cmp::Reverse, collections::HashMap};
@@ -50,7 +53,13 @@ fn visit(mut keys: &[u8], ids: &[usize], mut emit: impl FnMut(usize)) -> Result<
     Ok(())
 }
 
-pub(super) fn encode(index: usize, mut data: &[u8], lengths: &[usize]) -> Result<Vec<u8>> {
+struct Parts<'a> {
+    header: Vec<u8>,
+    entries: Vec<Entry<'a>>,
+    groups: Vec<(&'a [u8], Vec<usize>, &'a [u8])>,
+}
+
+fn collect<'a>(index: usize, mut data: &'a [u8], lengths: &[usize]) -> Result<Parts<'a>> {
     let total = size(index, lengths)?;
     ensure!(total == data.len(), "Wrong matrix window size");
     let mut entries: Vec<Entry<'_>> = Vec::new();
@@ -82,7 +91,11 @@ pub(super) fn encode(index: usize, mut data: &[u8], lengths: &[usize]) -> Result
         visit(keys, &ids, |id| entries[id].uses += 1)?;
         groups.push((keys, ids, src));
     }
-    drop(known);
+    Ok(Parts { header: out, entries, groups })
+}
+
+pub(super) fn encode(index: usize, data: &[u8], lengths: &[usize]) -> Result<Vec<u8>> {
+    let Parts { header: mut out, mut entries, groups } = collect(index, data, lengths)?;
     let mut order: Vec<_> = (0..entries.len()).collect();
     order.sort_unstable_by_key(|&id| (Reverse(entries[id].uses), id));
     let common = order.partition_point(|&id| entries[id].uses > 1);
@@ -103,8 +116,15 @@ pub(super) fn encode(index: usize, mut data: &[u8], lengths: &[usize]) -> Result
     Ok(out)
 }
 
-pub(super) fn decode(index: usize, mut data: &[u8], lengths: &[usize]) -> Result<Vec<u8>> {
-    let total = size(index, lengths)?;
+struct Header<'a> {
+    layouts: Vec<(usize, usize, usize, usize)>,
+    common: usize,
+    table: &'a [u8],
+    codes: &'a [u8],
+    tails: &'a [u8],
+}
+
+fn parse<'a>(mut data: &'a [u8], lengths: &[usize], total: usize) -> Result<Header<'a>> {
     ensure!(data.len() <= WINDOW, "Oversized matrix input");
     let mut layouts = Vec::with_capacity(lengths.len());
     let mut tail = 0;
@@ -125,10 +145,30 @@ pub(super) fn decode(index: usize, mut data: &[u8], lengths: &[usize]) -> Result
     ensure!(common <= count && count <= MAX_ENTRIES && count * WIDTH <= total, "Invalid matrix count");
     let table = take(&mut data, count * WIDTH)?;
     ensure!(tail <= data.len(), "Truncated matrix tails");
-    let (mut codes, mut tails) = data.split_at(data.len() - tail);
-    let mut out = Vec::with_capacity(total);
-    let mut local = vec![0u32; common];
+    let (codes, tails) = data.split_at(data.len() - tail);
+    Ok(Header { layouts, common, table, codes, tails })
+}
+
+pub(super) fn decode(index: usize, data: &[u8], lengths: &[usize]) -> Result<Vec<u8>> {
+    let total = size(index, lengths)?;
+    let Header { layouts, common, table, mut codes, tails } = parse(data, lengths, total)?;
     let mut literal = common;
+    let out = restore(total, layouts, table, tails, || {
+        let tag = number(&mut codes)?;
+        ensure!(tag <= common, "Invalid window matrix reference");
+        if tag != 0 { return Ok(tag - 1); }
+        literal += 1;
+        Ok(literal - 1)
+    })?;
+    ensure!(codes.is_empty() && literal == table.len() / WIDTH, "Extra window matrix data");
+    Ok(out)
+}
+
+fn restore(total: usize, layouts: Vec<(usize, usize, usize, usize)>, table: &[u8],
+    mut tails: &[u8], mut next_id: impl FnMut() -> Result<usize>) -> Result<Vec<u8>> {
+    let count = table.len() / WIDTH;
+    let mut out = Vec::with_capacity(total);
+    let mut local = vec![0u32; count];
     for (original, n, k, rest) in layouts {
         local.fill(0);
         put(&mut out, original as u64);
@@ -141,21 +181,17 @@ pub(super) fn decode(index: usize, mut data: &[u8], lengths: &[usize]) -> Result
         let mut next = 0u32;
         let mut references = 0;
         while out.len() < stop {
-            let tag = number(&mut codes)?;
             references += 1;
-            ensure!(references <= MAX_KEYS && tag <= common, "Invalid window matrix reference");
-            let id = if tag == 0 {
-                ensure!(literal < count, "Missing single-use matrix");
-                literal += 1;
-                literal - 1
-            } else { tag - 1 };
-            let key = if tag == 0 { 0 } else { local[id] };
+            ensure!(references <= MAX_KEYS, "Too many matrix references");
+            let id = next_id()?;
+            ensure!(id < count, "Missing window matrix");
+            let key = local[id];
             if key == 0 {
                 ensure!(pos < end, "Too many local matrices");
                 out[pos..pos + WIDTH].copy_from_slice(&table[id * WIDTH..(id + 1) * WIDTH]);
                 pos += WIDTH;
                 next += 1;
-                if tag != 0 { local[id] = next; }
+                local[id] = next;
             }
             let width = 1 + usize::from(key >= 128) + usize::from(key >= 16384);
             ensure!(width <= stop - out.len(), "Invalid local matrix key length");
@@ -164,7 +200,7 @@ pub(super) fn decode(index: usize, mut data: &[u8], lengths: &[usize]) -> Result
         ensure!(pos == end, "Missing local matrices");
         out.extend_from_slice(take(&mut tails, rest)?);
     }
-    ensure!(codes.is_empty() && tails.is_empty() && literal == count && out.len() == total,
+    ensure!(tails.is_empty() && out.len() == total,
         "Extra window matrix data");
     Ok(out)
 }

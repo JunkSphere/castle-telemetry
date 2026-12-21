@@ -328,7 +328,7 @@ impl App {
                         ui, &mut nav,
                         "split",
                         "Split for sharing…",
-                        "Set the maximum size in MB and choose where to save the parts.",
+                        "Set the maximum size in MiB and choose where to save the parts.",
                     ) {
                         action = Some("split")
                     }

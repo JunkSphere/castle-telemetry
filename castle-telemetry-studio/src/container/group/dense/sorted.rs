@@ -7,7 +7,7 @@ use super::{bwt, mix::{LOG, squash}, number, put, take};
 use crate::container::range::{Decoder, Encoder};
 use anyhow::{Result, ensure};
 
-const MAX_BYTES: usize = 48 << 20;
+const MAX_BYTES: usize = 64 << 20;
 const MAX_RUNS: usize = 4 << 20;
 const K: usize = 10;
 const SLOTS: usize = 1 << 21;

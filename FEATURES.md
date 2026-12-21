@@ -305,7 +305,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |
 | Save only a fight | **Export selection** (**Ctrl+E**) opens two timeline handles. Drag them, type ticks or use **Set here**. **Save selection** keeps both endpoints and the original tick numbers. |
-| Meet a file size limit | **Export → Split for sharing** lets you type a limit in MB and preview the part count. New installations default to 20 MB per part including the header. Updates and repairs keep your saved limit. Keep every part together and open any one. |
+| Meet a file size limit | **Export → Split for sharing** lets you edit the limit in MiB and preview the part count. The default is **20 MiB** (20,971,520 bytes) per part, including its 128-byte header. Updates and repairs preserve custom limits. The command-line `split --limit` option takes bytes. Keep every part together and open any one. |
 | Inspect the underlying data | **Export original streams** writes the recording streams to a new folder. **Compact copy** reduces redundant timing records in auxiliary contexts. |
 | Recover an interrupted run | Close the game. Use **File → Recover log** to save a separate copy through the last recoverable tick. |
 

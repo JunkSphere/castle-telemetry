@@ -80,7 +80,7 @@ For a smaller playback copy, open a finished Log and choose **Export → Save as
 
 In the compression preview, open a finished Log and choose **Export → Save with maximum compression…**. Studio writes a new `.cctlog` that opens directly in the preview. Gameplay, timestamps, RNG, recorded scripts and embedded artwork are preserved. Maximum compression can take several minutes and use more memory when opening or seeking.
 
-**Ask recipients to open the copy in the same preview build.** This build also opens Logs made by the first compression preview and can try compressing them further. The first preview cannot read the newer gameplay and RNG windows. Studio 0.9.8 and earlier cannot read dense windows. Keep the original for anyone using an older reader.
+**Ask recipients to open the copy in the same preview build.** This build also opens Logs made by earlier compression previews and can try compressing them further. Earlier previews cannot read the new gameplay windows. Studio 0.9.8 and earlier cannot read dense windows. Keep the original for anyone using an older reader.
 
 ```powershell
 .\castle-telemetry-studio-compression-preview.exe compress "selection.cctlog" --max-compression -o "selection-small.cctlog"
@@ -88,7 +88,7 @@ In the compression preview, open a finished Log and choose **Export → Save wit
 
 When the playback packs supply all the artwork, send the original `.cctlog` to anyone with matching packs. The local artwork cache stays on your computer. If Studio used extra game files, share the copy it created after you checked the PAK hashes. See [loading artwork](../START_HERE.md#loading-artwork) for the available choices.
 
-Open a complete Log or Demo and choose **Export → Split for sharing…**. Type or paste the maximum MB per part, such as `20` or `25.5`. Studio shows the number of parts before you choose a folder. Each part includes its header within the limit. The default is **20 MB**. Studio remembers the limit and saves the parts in a new `telemetry-parts-…` folder. The command-line `--limit` still takes bytes.
+Open a complete Log or Demo and choose **Export → Split for sharing…**. The default is **20 MiB** (20,971,520 bytes). Type or paste a custom limit in MiB, for example `19.5`. Existing custom limits retain their exact byte count. Studio shows the number of parts before you choose a folder. Each part includes its header within the limit. Studio remembers the limit and saves the parts in a new `telemetry-parts-…` folder. The command-line `--limit` still takes bytes.
 
 Send **all** `.cctpart` files. The recipient puts them together in one folder and opens any part. The viewer validates each payload and the reconstructed file hash, then reads across the parts without making a second full-size copy. Names must retain the `.cctpart` extension. Studio 0.9.7 and later accept identical copies of a part. Missing, conflicting or damaged parts produce an error. Parts are not independently playable.
 
@@ -106,7 +106,7 @@ On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.ex
 ./castle-telemetry-studio tick recording.cctlog --context 10 --tick 900
 ./castle-telemetry-studio save-demo recording.cctlog -o playback.cctdemo
 ./castle-telemetry-studio save-demo recording.cctlog --compact-timing -o reduced.cctdemo
-./castle-telemetry-studio split recording.cctlog --output shared-parts --limit 20000000
+./castle-telemetry-studio split recording.cctlog --output shared-parts --limit 20971520
 ./castle-telemetry-studio join shared-parts/session-00001-of-00003.cctpart --output restored.cctlog
 ./castle-telemetry-studio extract recording.cctlog --output original-streams
 ```

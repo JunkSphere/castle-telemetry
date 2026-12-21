@@ -375,8 +375,8 @@ def smoke_test(version, exe, payload, verify_choices=False):
         check_mode(config, "log")
         settings = Path(os.environ["APPDATA"]) / "CastleCrashersCommunity/CastleTelemetryStudio/config/settings.json"
         preferences = json.loads(settings.read_bytes())
-        if preferences["limit"] != 20_000_000:
-            raise ValueError("Fresh installation did not use the 20 MB split limit")
+        if preferences["limit"] != 20_971_520:
+            raise ValueError("Fresh installation did not use the 20 MiB split limit")
         if preferences["player_inputs"] is not True:
             raise ValueError("Fresh installation hid player inputs")
         preferences["player_inputs"] = False

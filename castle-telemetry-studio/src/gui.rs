@@ -3315,7 +3315,7 @@ impl App {
                     ui.label(crate::gui::i18n::tr("Compare with shows the previous occupant’s final observed values next to current ones. Equal readings start with =. A dash means a value was absent."));
                     ui.label(crate::gui::i18n::tr("Check attributes under Display or Inspect to show them on the map and in Entities. Raw fields filters the expanded records. These settings affect the viewer only."));
                     ui.separator();
-                    ui.label(crate::gui::i18n::tr("Recordings stay local. The default sharing limit of 20 MB includes each part’s header."));
+                    ui.label(crate::gui::i18n::tr("Recordings stay local. The default sharing limit of 20 MiB includes each part’s header."));
                 });
         }
         self.finish_settings_frame(ui.ctx());

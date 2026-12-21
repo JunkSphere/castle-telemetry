@@ -86,6 +86,53 @@ fn expand(tokens: &mut &[u8], limit: usize) -> Result<Vec<u8>> {
     }
 }
 
+// A backward step usually separates two ticks. The same short sequence
+// repeats at the beginning of each tick, but its run lengths change. Split
+// immediately after the backward token. A final sentinel also terminates
+// the last row. The number of surviving rows determines each lane's size.
+const CUT: u8 = 224 + BACKWARD;
+
+fn transpose(mut tokens: Vec<u8>) -> Vec<u8> {
+    tokens.push(CUT);
+    let mut out = Vec::with_capacity(tokens.len());
+    for i in 0..=4 {
+        for row in tokens.split_inclusive(|&t| t == CUT) {
+            if let Some(rest) = row.get(i..) {
+                if i == 4 {
+                    out.extend_from_slice(rest);
+                } else if let Some(&t) = rest.first() {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn restore(mut src: &[u8]) -> Result<Vec<u8>> {
+    let rows = src.iter().filter(|&&t| t == CUT).count();
+    ensure!(rows != 0, "Missing clock sentinel");
+    let mut out = Vec::with_capacity(src.len());
+    let mut lanes = [&[][..]; 4];
+    let mut active = rows;
+    for lane in &mut lanes {
+        *lane = take(&mut src, active)?;
+        active -= lane.iter().filter(|&&t| t == CUT).count();
+    }
+    'row: for _ in 0..rows {
+        for lane in &mut lanes {
+            let token = take(lane, 1)?[0];
+            out.push(token);
+            if token == CUT { continue 'row; }
+        }
+        let end = memchr::memchr(CUT, src).context("Truncated clock row")?;
+        out.extend_from_slice(take(&mut src, end + 1)?);
+    }
+    ensure!(lanes.iter().all(|lane| lane.is_empty()) && src.is_empty()
+        && out.pop() == Some(CUT), "Trailing clock rows");
+    Ok(out)
+}
+
 fn bucket(v: u8) -> usize {
     [4, 10, 14, 17, 21, 28, 39, 62, 128].partition_point(|&edge| edge <= v)
 }
@@ -100,9 +147,9 @@ struct Count {
     ones: u8,
 }
 
-struct Model {
+struct Model<const PREFIX: bool> {
     trees: Vec<[Count; 256]>,
-    weights: [[[i32; 14]; 8]; 5],
+    weights: Vec<[i32; 14]>,
     start: [[u8; 3]; SLOTS],
     end: [[u8; 3]; SLOTS],
     prev: [u8; 3],
@@ -111,18 +158,19 @@ struct Model {
     near: usize,
 }
 
-impl Model {
+impl<const PREFIX: bool> Model<PREFIX> {
     fn new() -> Self {
         Self {
             trees: vec![[Count::default(); 256]; 20366],
-            weights: [[[0; 14]; 8]; 5],
+            weights: vec![[0; 14]; if PREFIX { 5 * 256 } else { 5 * 8 }],
             start: [[0; 3]; SLOTS], end: [[0; 3]; SLOTS],
             prev: [0; 3], high: [0; 256], mask: 0, near: 0,
         }
     }
 
-    // Independent weights by stream and bit position. Log odds and the
-    // adaptive update use the same integer arithmetic on every target.
+    // Version 4 mixes by bit position. Version 5 keeps separate weights
+    // for every previously decoded prefix of this byte. The counts, log
+    // odds and integer probability tables stay the same in both models.
     #[inline]
     fn symbol<const N: usize>(
         &mut self, kind: usize, trees: [usize; N],
@@ -130,7 +178,8 @@ impl Model {
     ) -> Result<u8> {
         let mut node = 1;
         for shift in (0..8).rev() {
-            let weights = &mut self.weights[kind][shift];
+            let key = if PREFIX { kind * 256 + node } else { kind * 8 + shift };
+            let weights = &mut self.weights[key];
             let mut odds = [0; N];
             let mut score = 0;
             for j in 0..N {
@@ -142,7 +191,8 @@ impl Model {
             let value = bit(p, shift as u32)?;
             let error = (value as i32 * 65536) - p as i32;
             for j in 0..N {
-                let delta = (odds[j] * error + (1 << 19)) >> 20;
+                let rate = if PREFIX { 19 } else { 20 };
+                let delta = (odds[j] * error + (1 << (rate - 1))) >> rate;
                 weights[j] = (weights[j] + delta).clamp(-4096, 4096);
                 let c = &mut self.trees[trees[j]][node];
                 c.ones += value as u8;
@@ -265,11 +315,19 @@ fn lane(phase: usize) -> usize {
     match phase { 0 => 0, 5 => 2, _ => 1 }
 }
 
-pub(super) fn encode(mut input: &[u8], rows: &[(u8, usize)]) -> Option<Vec<u8>> {
+pub(super) fn encode(input: &[u8], rows: &[(u8, usize)]) -> Option<Vec<u8>> {
+    encode_with::<false>(input, rows)
+}
+
+pub(super) fn encode_v5(input: &[u8], rows: &[(u8, usize)]) -> Option<Vec<u8>> {
+    encode_with::<true>(input, rows)
+}
+
+fn encode_with<const PREFIX: bool>(mut input: &[u8], rows: &[(u8, usize)]) -> Option<Vec<u8>> {
     let total = total_size(rows).ok()?;
     if input.len() != total { return None; }
     let mut tokens = Vec::new();
-    let mut model = Model::new();
+    let mut model = Model::<PREFIX>::new();
     let mut coder = Encoder::default();
     for &(_, n) in rows {
         let mut row = take(&mut input, n).ok()?;
@@ -289,7 +347,8 @@ pub(super) fn encode(mut input: &[u8], rows: &[(u8, usize)]) -> Option<Vec<u8>> 
     }
     let coded = coder.finish();
     if coded.len() >= total { return None; }
-    let compressed = zstd::bulk::compress(&tokens, 15).ok()?;
+    if PREFIX { tokens = transpose(tokens); }
+    let compressed = zstd::bulk::compress(&tokens, if PREFIX { 19 } else { 15 }).ok()?;
     let mut out = Vec::new();
     put(&mut out, tokens.len() as u64);
     append(&mut out, &compressed);
@@ -298,16 +357,25 @@ pub(super) fn encode(mut input: &[u8], rows: &[(u8, usize)]) -> Option<Vec<u8>> 
     Some(out)
 }
 
-pub(super) fn decode(mut input: &[u8], rows: &[(u8, usize)]) -> Result<Vec<u8>> {
+pub(super) fn decode(input: &[u8], rows: &[(u8, usize)]) -> Result<Vec<u8>> {
+    decode_with::<false>(input, rows)
+}
+
+pub(super) fn decode_v5(input: &[u8], rows: &[(u8, usize)]) -> Result<Vec<u8>> {
+    decode_with::<true>(input, rows)
+}
+
+fn decode_with<const PREFIX: bool>(mut input: &[u8], rows: &[(u8, usize)]) -> Result<Vec<u8>> {
     let total = total_size(rows)?;
     ensure!(input.len() < total, "Oversized clock coding");
     let len = number(&mut input)?;
     ensure!((rows.len()..=total).contains(&len), "Invalid clock token count");
     let decoded = zstd::bulk::decompress(field(&mut input)?, len)?;
     ensure!(decoded.len() == len, "Wrong clock token count");
+    let decoded = if PREFIX { restore(&decoded)? } else { decoded };
     let mut tokens = decoded.as_slice();
     let mut coder = Decoder::new(input)?;
-    let mut model = Model::new();
+    let mut model = Model::<PREFIX>::new();
     let mut out = Vec::with_capacity(total);
     let mut lanes = [Vec::new(), Vec::new(), Vec::new()];
     for &(_, n) in rows {
@@ -356,6 +424,19 @@ mod tests {
     }
 
     #[test]
+    fn variable_clock_rows_include_short_empty_and_long_ticks() -> Result<()> {
+        let tags = vec![CUT, 1, CUT, 2, 3, CUT, 4, 5, 6, CUT, 7, 8, 9, 10, CUT,
+                        11, 12, 13, 14, 15, 16, 17, END];
+        let data = transpose(tags.clone());
+        assert_eq!(data, [CUT, 1, 2, 4, 7, 11, CUT, 3, 5, 8, 12, CUT, 6, 9, 13, CUT, 10,
+                          14, CUT, 15, 16, 17, END, CUT]);
+        assert_eq!(restore(&data)?, tags);
+        assert!(restore(&[1, 2, 3]).is_err());
+        assert!(restore(&[1, CUT, 4, 4]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn exact_clock_bytes_across_runs_and_members() -> Result<()> {
         let mut original = Vec::new();
         let mut rows = Vec::new();
@@ -371,6 +452,9 @@ mod tests {
             append(&mut original, &[199, 1].repeat(48));
             rows.push((1, original.len() - at));
         }
+        let v5 = encode_v5(&original, &rows).context("Clock v5 compression failed")?;
+        assert_eq!(decode_v5(&v5, &rows)?, original);
+        assert!(decode_v5(&v5[..v5.len() - 1], &rows).is_err());
         let encoded = encode(&original, &rows).context("Clock compression failed")?;
         assert_eq!(decode(&encoded, &rows)?, original);
         assert!(decode(&encoded[..encoded.len() - 1], &rows).is_err());

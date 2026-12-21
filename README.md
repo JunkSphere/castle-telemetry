@@ -215,7 +215,7 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
 - To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
-**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 and later accept identical copies of a part. If copies disagree, move one complete set into a fresh folder and open a part there.
+**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum size per part in MiB. Studio accepts decimals such as `19.5` and previews the part count. The default is **20 MiB** (20,971,520 bytes) per part, including its 128-byte header. Updates and repairs preserve your custom limit in bytes. The command-line `split --limit` option also takes bytes. Keep all parts together and open any one of them. Studio 0.9.7 and later accept identical copies of a part. If copies disagree, move one complete set into a fresh folder and open a part there.
 
 ### Privacy
 

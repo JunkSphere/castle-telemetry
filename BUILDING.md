@@ -96,7 +96,7 @@ On a fresh installation or when adding the recorder, check these Setup choices a
 | `/CTMode=demo` | Demo | 1 | 0 | 0 | 0 |
 | `/CTMode=reduced-demo` | Reduced Demo | 1 | 1 | 0 | 0 |
 
-Check that **Split for sharing** starts at 20 MB on first installation and that repair preserves a custom limit and modified INI. Export a Log to both Demo types, reopen each file and check that only the Reduced Demo declares omitted timestamps. Compare the tick clocks and confirm Studio offers no conversion back to a Log.
+Check that **Split for sharing** starts at 20 MiB (20,971,520 bytes) per part, including the 128-byte header. Try a fractional MiB limit and verify that updates and repairs preserve its exact byte count and the modified INI. Export a Log to both Demo types, reopen each file and check that only the Reduced Demo declares omitted timestamps. Compare the tick clocks and confirm Studio offers no conversion back to a Log.
 
 Run these checks from the repository root with the Python dependencies above.
 
