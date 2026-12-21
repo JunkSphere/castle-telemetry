@@ -11,8 +11,38 @@
 #include <exdisp.h>
 #include <shlguid.h>
 #include <servprov.h>
+#include <cwchar>
 
 namespace {
+constexpr wchar_t promptTitle[] = L"Castle Telemetry updates";
+
+// The modal loop dispatches our timer on the helper's own thread. Borrow
+// the already verified game handle, so a reused PID cannot extend the wait.
+struct Prompt {
+    HANDLE game, stop;
+    UINT_PTR timer;
+    bool active() const {
+        return (!game || WaitForSingleObject(game, 0) == WAIT_TIMEOUT)
+            && (!stop || WaitForSingleObject(stop, 0) == WAIT_TIMEOUT);
+    }
+};
+thread_local Prompt prompt{};
+
+BOOL CALLBACK dismiss(HWND window, LPARAM) {
+    wchar_t title[64], type[32];
+    if (GetClassNameW(window, type, 32) && !wcscmp(type, L"#32770") &&
+        GetWindowTextW(window, title, 64) && !wcscmp(title, promptTitle)) {
+        EndDialog(window, IDNO);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void CALLBACK checkPrompt(HWND, UINT, UINT_PTR timer, DWORD) {
+    if (timer == prompt.timer && !prompt.active())
+        EnumThreadWindows(GetCurrentThreadId(), dismiss, 0);
+}
+
 template<class T> struct Ref {
     T* ptr = nullptr;
     ~Ref() { if (ptr) ptr->Release(); }
@@ -62,6 +92,22 @@ bool desktop(const wchar_t* exe, const wchar_t* args, const wchar_t* folder) {
                                    verb.value, show) == S_OK;
 }
 } // namespace
+
+extern "C" int ct_update_prompt(HANDLE game, HANDLE stop, const wchar_t* body, UINT style) {
+    // A missing game handle is only valid for reporting a failed Studio
+    // launch after the user agreed to close the game.
+    if (prompt.timer || (!game && style != MB_OK)) return IDNO;
+    Prompt next{game, stop, 0};
+    if (!next.active()) return IDNO;
+    next.timer = SetTimer(nullptr, 0, 200, checkPrompt);
+    if (!next.timer) return IDNO;
+    prompt = next;
+    int result = MessageBoxW(nullptr, body, promptTitle, style | MB_ICONINFORMATION);
+    KillTimer(nullptr, next.timer);
+    prompt = {};
+    // A click racing with game exit or cancellation never grants consent.
+    return next.active() ? result : IDNO;
+}
 
 extern "C" int ct_desktop_update(const wchar_t* exe, const wchar_t* args, const wchar_t* folder) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) return 0;

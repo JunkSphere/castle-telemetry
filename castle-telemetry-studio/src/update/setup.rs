@@ -70,9 +70,9 @@ impl Setup {
         &self,
         net: &impl Source,
         cancel: &AtomicBool,
-        progress: impl FnMut(String),
+        mut progress: impl FnMut(String),
     ) -> Result<VerifiedSetup> {
-        game_closed()?;
+        game_closed(Some((cancel, &mut progress)))?;
         self.stage(net, &Self::location()?, cancel, progress)
     }
 
@@ -179,7 +179,7 @@ impl VerifiedSetup {
     }
 
     pub fn launch(self, update_plugins: bool) -> Result<()> {
-        game_closed()?;
+        game_closed(None)?;
         self.command(&std::env::current_exe()?, update_plugins)?.spawn()
             .with_context(|| format!("Could not start {}", self.path.display()))?;
         Ok(())

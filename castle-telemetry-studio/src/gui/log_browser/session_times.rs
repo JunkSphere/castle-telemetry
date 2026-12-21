@@ -185,6 +185,8 @@ mod tests {
         writer.demo_frame(format!("{stop}\n").as_bytes()).unwrap();
         std::fs::write(&demo, writer.finish().unwrap()).unwrap();
         let parts = parts::split(&demo, &dir.path().join("parts"), 196).unwrap();
+        let copy = parts[0].with_file_name("first (1).cctpart");
+        std::fs::copy(&parts[0], &copy).unwrap();
         let mut scan = Scan::default();
         let load = LoadControl::default();
         let check = |t: Times| {
@@ -193,6 +195,7 @@ mod tests {
             assert_eq!(t.end, "2000-02-29  00:00:00");
         };
         check(scan.read(&demo, Kind::Original, &load));
+        check(scan.read(&copy, Kind::Part, &load));
         for p in parts {
             check(scan.read(&p, Kind::Part, &load));
         }

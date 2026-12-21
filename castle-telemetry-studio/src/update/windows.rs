@@ -1,10 +1,14 @@
 use super::*;
 use std::{
     ffi::c_void,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    time::{Duration, Instant},
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+    System::Threading::{CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess,
+        PROCESS_SYNCHRONIZE, SetEvent, WaitForSingleObject},
     Networking::WinHttp::*,
     System::Diagnostics::ToolHelp::*,
 };
@@ -136,46 +140,171 @@ impl Source for Online {
         }
     }
 }
-pub(super) fn game_closed() -> Result<()> {
-    // Query process names only. Never terminate a process or modify its memory.
+
+// Only automatic cache jobs and update notices opt into cancellation. The
+// signal grants no access to a process, a recording, or an installation.
+fn stop_name(pid: u32) -> Vec<u16> {
+    wide(&format!(r"Local\CastleTelemetry.AutomaticHelper.{pid}.Stop"))
+}
+
+pub fn automatic_helper_stop() -> io::Result<OwnedHandle> {
+    // Manual reset, initially clear. The helper owns the event for this job.
+    let event = unsafe { CreateEventW(null(), 1, 0, stop_name(std::process::id()).as_ptr()) };
+    if event.is_null() { return Err(io::Error::last_os_error()); }
+    Ok(unsafe { OwnedHandle::from_raw_handle(event) })
+}
+
+fn request_stop(pid: u32) -> bool {
+    // Never create an event on behalf of an older or manual helper.
+    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, stop_name(pid).as_ptr()) };
+    if event.is_null() { return false; }
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    unsafe { SetEvent(event.as_raw_handle()) != 0 }
+}
+
+fn exited(pid: u32) -> bool {
+    // A process can exit after the snapshot, including while its old handles
+    // are still held. Access denied is not evidence that it exited.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() { return unsafe { GetLastError() == ERROR_INVALID_PARAMETER }; }
+    let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+}
+
+fn helpers_without_game() -> Result<Vec<(String, u32)>> {
+    let mut helpers = Vec::new();
+    // Finish the entire game check before asking any helper to stop.
     unsafe {
         let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        ensure!(
-            list != INVALID_HANDLE_VALUE,
-            "Unable to check for a running game"
-        );
-        struct Guard(*mut c_void);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                unsafe {
-                    CloseHandle(self.0);
-                }
-            }
-        }
-        let _guard = Guard(list);
+        ensure!(list != INVALID_HANDLE_VALUE, "Unable to check for a running game");
+        let list = OwnedHandle::from_raw_handle(list);
         let mut entry = std::mem::zeroed::<PROCESSENTRY32W>();
         entry.dwSize = std::mem::size_of_val(&entry) as u32;
-        ok(Process32FirstW(list, &mut entry))?;
+        ok(Process32FirstW(list.as_raw_handle(), &mut entry))?;
         loop {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|c| *c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
-            ensure!(
-                name != "castle.exe"
-                    && !(name.starts_with("castle-telemetry-art") && name.ends_with(".exe")),
-                "Close Castle Crashers and wait for the game helper to exit before installing."
-            );
-            if Process32NextW(list, &mut entry) == 0 {
-                ensure!(
-                    windows_sys::Win32::Foundation::GetLastError()
-                        == windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES,
-                    "Unable to finish checking running programs"
-                );
+            let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            let pid = entry.th32ProcessID;
+            if name.eq_ignore_ascii_case("castle.exe") && !exited(pid) {
+                bail!("{name} (PID {pid}) is running. Close Castle Crashers and retry the update.");
+            }
+            if (name.eq_ignore_ascii_case(HELPER_EXE)
+                || component(Path::new(&name), "castle-telemetry-art-v", ".exe").is_some())
+                && !exited(pid)
+            {
+                helpers.push((name, pid));
+            }
+            if Process32NextW(list.as_raw_handle(), &mut entry) == 0 {
+                ensure!(GetLastError() == ERROR_NO_MORE_FILES, "Unable to finish checking running programs");
                 break;
             }
+        }
+    }
+    Ok(helpers)
+}
+
+pub(super) fn game_closed(mut worker: Option<(&AtomicBool, &mut dyn FnMut(String))>) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = None;
+    loop {
+        if let Some((cancel, _)) = &worker { canceled(cancel)?; }
+        let helpers = helpers_without_game()?;
+        let Some((name, pid)) = helpers.first() else { return Ok(()) };
+        if let Some((_, progress)) = worker.as_mut()
+            && Instant::now() < deadline
+        {
+            // A helper may still be starting. Keep checking for its event, and
+            // require actual process exit before proceeding with installation.
+            let mut stopping = false;
+            for (_, id) in &helpers {
+                let sent = request_stop(*id);
+                if id == pid { stopping = sent; }
+            }
+            if last != Some((*pid, stopping)) {
+                let action = if stopping { "Stopping background helper" } else { "Waiting for helper" };
+                progress(format!("{action} · {name} (PID {pid})"));
+                last = Some((*pid, stopping));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        bail!("{name} (PID {pid}) is still running. Check for a Castle Telemetry updates window or let artwork processing finish, then retry. You can find this PID in Task Manager → Details.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::LoadControl;
+    use std::process::{Command, Stdio};
+
+    // A disposable copy of this test binary stands in for a helper or game.
+    // It exits voluntarily on a stop request or when the test releases stdin.
+    #[test]
+    #[ignore = "Child of the Windows update test"]
+    fn helper_fixture() -> Result<()> {
+        let mode = std::env::var("CT_HELPER_FIXTURE")?;
+        if mode == "automatic" {
+            let load = LoadControl::with_stop_event(automatic_helper_stop()?);
+            let reader = load.clone();
+            reader.check()?;
+            fs::write("ready", [])?;
+            let end = Instant::now() + Duration::from_secs(15);
+            while !reader.cancelled() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            ensure!(load.check().is_err(), "Automatic cache did not receive the stop request");
+        } else {
+            fs::write("ready", [])?;
+            io::stdin().read_line(&mut String::new())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Runs in isolation on a Windows runner"]
+    fn update_waits_for_automatic_helpers_only() -> Result<()> {
+        for (name, mode) in [
+            ("castle.exe", "game"),
+            ("castle-telemetry-art-test.exe", "unrelated"),
+            (HELPER_EXE, "manual"),
+            (HELPER_EXE, "automatic"),
+            ("castle-telemetry-art-v0.9.7.exe", "automatic"),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let exe = dir.path().join(name);
+            fs::copy(std::env::current_exe()?, &exe)?;
+            let mut child = Command::new(&exe)
+                .args(["--ignored", "--exact", "update::windows::tests::helper_fixture"])
+                .current_dir(dir.path())
+                .env("CT_HELPER_FIXTURE", mode)
+                .stdin(Stdio::piped())
+                .spawn()?;
+            let end = Instant::now() + Duration::from_secs(10);
+            while !dir.path().join("ready").try_exists()? {
+                ensure!(child.try_wait()?.is_none() && Instant::now() < end, "Fixture did not start");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let pid = child.id();
+            let check = game_closed(None);
+            if mode == "unrelated" {
+                check?;
+            } else {
+                let error = check.unwrap_err().to_string();
+                assert!(error.contains(name) && error.contains(&format!("PID {pid}")), "{error}");
+            }
+            if mode == "automatic" {
+                let mut notes = Vec::new();
+                game_closed(Some((&AtomicBool::new(false), &mut |note| notes.push(note))))?;
+                assert!(notes.iter().any(|s| s.contains("Stopping background helper")));
+            } else {
+                assert!(!request_stop(pid));
+                assert!(child.try_wait()?.is_none());
+            }
+            drop(child.stdin.take());
+            ensure!(child.wait()?.success(), "Helper fixture failed");
+            game_closed(None)?;
+            println!("Verified {mode} · {name} (PID {pid})");
         }
         Ok(())
     }

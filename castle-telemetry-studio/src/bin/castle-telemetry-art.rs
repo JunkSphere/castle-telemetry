@@ -242,12 +242,17 @@ fn main() -> ExitCode {
             };
         }
         Some(Command::Check) => {
+            #[cfg(windows)]
+            let Ok(stop) = update::automatic_helper_stop() else { return ExitCode::FAILURE };
             // Only a verified, newer stable release can offer an update.
             if let Ok(release) = update::latest(&update::Online)
                 && let Some(text) = notice(update::PRODUCT, &release.version)
             {
                 #[cfg(windows)]
-                startup::offer(&release, &text);
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    startup::offer(&release, &text, stop.as_raw_handle());
+                }
                 #[cfg(not(windows))]
                 println!("{text}");
             }

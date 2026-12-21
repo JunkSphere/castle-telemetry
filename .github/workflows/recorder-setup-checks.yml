@@ -11,6 +11,8 @@ on:
       - castle-telemetry-studio/src/artwork/scripts.rs
       - castle-telemetry-studio/src/artwork/scripts/**
       - castle-telemetry-studio/src/bin/castle-telemetry-art.rs
+      - castle-telemetry-studio/src/bin/startup/**
+      - castle-telemetry-studio/src/artwork/cache/exit.rs
       - build-dependencies/build_installer.py
       - castle-telemetry-studio/windows/**
       - castle-telemetry-studio/build.rs
@@ -122,7 +124,13 @@ jobs:
           studio = payload / f"castle-telemetry-studio-v{version}.exe"
           print(f"{b.sha256(studio)}  {studio.name}")
 
-      - name: Exercise Explorer handoff and native taskbar notifications
+      - name: Verify background helper cancellation and game detection
+        shell: pwsh
+        run: |
+          & .\test-build\installed-layout-test.exe --ignored --exact update::windows::tests::update_waits_for_automatic_helpers_only --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Exercise Explorer handoff, update prompts and native taskbar notifications
         if: github.ref != 'refs/heads/development/0.9.0'
         shell: cmd
         working-directory: castle-telemetry-studio/windows
@@ -130,6 +138,8 @@ jobs:
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           cl /nologo /std:c++17 /EHsc open_test.cpp open.cpp /Fe:open-test.exe /link user32.lib || exit /b 1
           open-test.exe || exit /b 1
+          cl /nologo /std:c++17 /EHsc launch_test.cpp launch.cpp /Fe:launch-test.exe /link user32.lib ole32.lib oleaut32.lib shell32.lib uuid.lib || exit /b 1
+          launch-test.exe || exit /b 1
           cl /nologo /std:c++17 /EHsc /DCT_SHELL_TEST shell_test.cpp shortcut.cpp /Fe:shell-test.exe /link user32.lib gdi32.lib ole32.lib oleaut32.lib shell32.lib uuid.lib propsys.lib || exit /b 1
           shell-test.exe || exit /b 1
 

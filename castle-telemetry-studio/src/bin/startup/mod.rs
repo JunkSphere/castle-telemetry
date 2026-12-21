@@ -18,6 +18,7 @@ use windows_sys::Win32::{
 
 unsafe extern "C" {
     fn ct_desktop_update(exe: *const u16, args: *const u16, folder: *const u16) -> i32;
+    fn ct_update_prompt(game: HANDLE, stop: HANDLE, body: *const u16, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT;
 }
 
 fn desktop_update(exe: &Path, args: &OsStr, folder: &Path) -> bool {
@@ -29,11 +30,11 @@ fn desktop_update(exe: &Path, args: &OsStr, folder: &Path) -> bool {
     unsafe { ct_desktop_update(exe.as_ptr(), args.as_ptr(), folder.as_ptr()) != 0 }
 }
 
-fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-    let title: Vec<u16> = "Castle Telemetry updates".encode_utf16().chain([0]).collect();
+fn message(game: Option<&Game>, stop: HANDLE, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    let process = game.map_or(null_mut(), |game| game.process.as_raw_handle());
     let body: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    // The strings outlive the dialog. Never make the game its modal owner.
-    unsafe { MessageBoxW(null_mut(), body.as_ptr(), title.as_ptr(), style | MB_ICONINFORMATION) }
+    // Both handles and the message outlive this synchronous, ownerless dialog.
+    unsafe { ct_update_prompt(process, stop, body.as_ptr(), style) }
 }
 
 fn parent_pid() -> Option<u32> {
@@ -139,22 +140,17 @@ impl Game {
     }
 }
 
-pub(super) fn offer(release: &update::Release, notice: &str) {
-    let Some(game) = Game::parent() else {
-        message(notice, MB_OK);
-        return;
-    };
+pub(super) fn offer(release: &update::Release, notice: &str, stop: HANDLE) {
+    // The game may already have exited while the release check was running.
+    let Some(game) = Game::parent().filter(Game::running) else { return };
     let Ok(studio) = update::startup_studio(&update::Online, release) else {
-        message(notice, MB_OK);
+        message(Some(&game), stop, notice, MB_OK);
         return;
     };
     // Null arguments check that the desktop can take the request without
     // opening anything. Never fall back to launching a child of the game.
     if unsafe { ct_desktop_update(null(), null(), null()) } == 0 {
-        message(notice, MB_OK);
-        return;
-    }
-    if !game.running() {
+        message(Some(&game), stop, notice, MB_OK);
         return;
     }
     let prompt = format!(
@@ -164,14 +160,20 @@ pub(super) fn offer(release: &update::Release, notice: &str) {
          No — Keep playing.",
         release.version, update::PRODUCT
     );
-    let consent = message(&prompt, MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES;
+    let consent = message(Some(&game), stop, &prompt, MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES;
+    let mut launch_attempted = false;
     if let Err(why) = handoff(
         consent,
         || game.request_close(),
         || unsafe { WaitForSingleObject(game.process.as_raw_handle(), 30_000) == WAIT_OBJECT_0 },
-        || studio.open_update(desktop_update).is_ok(),
+        || {
+            launch_attempted = true;
+            studio.open_update(desktop_update).is_ok()
+        },
     ) {
-        message(&format!("{why}\n\n{MANUAL}"), MB_OK);
+        // Only a failed post-close launch needs a notice after the game exits.
+        let owner = (!launch_attempted).then_some(&game);
+        message(owner, stop, &format!("{why}\n\n{MANUAL}"), MB_OK);
     }
 }
 

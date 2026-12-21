@@ -6,6 +6,9 @@
 
 In development
 
+- Studio opens split Logs and Demos with identical copies of a part in the folder. It checks each copy and counts each part number once. Conflicting or damaged copies still trigger an error.
+- When you approve an update, Studio asks the 0.9.7 helper to stop automatic artwork caching or dismiss an unused update prompt. Studio waits for the helper to exit. If a program still blocks the update, the warning names it and shows its process ID.
+- Studio reports missing script revisions after an interrupted capture. Log selections retain capture warnings for MAIN and the included scenes.
 - Full Logs can capture MAIN and loaded level scripts from modified game files. Keep the matching recorder and helper together. Check mod permissions before sharing a Log.
 - **Session → SWF code** identifies which scripts came from the recording and counts their frame 2 DoAction blocks. **Export SWF code…** saves those blocks, complete archives and an index in a new folder.
 - **Unscoped / stats** shows startup stages, session details and applicable IDs. Missing fields no longer appear as `null` in row titles.
