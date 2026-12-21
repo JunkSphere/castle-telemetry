@@ -75,7 +75,7 @@ impl App {
                     .is_some_and(|s| !s.ticks.is_empty() || s.incomplete_container),
                 "save-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Standard.available(i)),
                 "save-reduced-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Reduced.available(i)),
-                "compress" => self.info.as_ref().is_some_and(|s| s.closed && !s.incomplete_container),
+                "compress" | "compress-max" => self.info.as_ref().is_some_and(|s| s.closed && !s.incomplete_container),
                 "compact" => self.info.as_ref().is_some_and(|s| s.can_compact()),
                 _ => self.info.is_some(),
             };
@@ -162,12 +162,18 @@ impl App {
                                 self.work(Work::Demo { out, range: None, mode })
                             }
                         }
-                        "compress" if info.closed && !info.incomplete_container => {
+                        "compress" | "compress-max" if info.closed && !info.incomplete_container => {
+                            let maximum = cmd == "compress-max";
+                            let (label, suffix) = if maximum {
+                                ("Save with maximum compression…", "max")
+                            } else {
+                                ("Save compressed copy…", "compressed")
+                            };
                             // A part filename cannot tell us whether this is a Demo.
                             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
                             if let Some(mut output) = crate::gui::dialogs::Operation::Compress.dialog(None)
-                                .set_title(i18n::tr("Save compressed copy…"))
-                                .set_file_name(format!("{stem}-compressed.{ext}"))
+                                .set_title(i18n::tr(label))
+                                .set_file_name(format!("{stem}-{suffix}.{ext}"))
                                 .add_filter(i18n::tr("Telemetry"), &[ext])
                                 .save_file()
                             {
@@ -175,6 +181,7 @@ impl App {
                                 self.playing = false;
                                 self.held = None;
                                 self.work(Work::Compress {
+                                    maximum,
                                     input: path,
                                     output,
                                     progress: i18n::tr("Compressing recording"),
@@ -299,6 +306,11 @@ impl App {
                             "compress",
                             "Save compressed copy…",
                             "Keep all recorded data, including RNG data and embedded artwork. New compressed copies of Logs and Demos require Studio 0.9.2 or newer.",
+                        ),
+                        (
+                            "compress-max",
+                            "Save with maximum compression…",
+                            "Try slower lossless compression. Keep all gameplay, RNG and embedded artwork.",
                         ),
                         (
                             "compact",

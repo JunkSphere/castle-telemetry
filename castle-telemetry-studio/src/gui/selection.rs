@@ -198,6 +198,7 @@ impl App {
         let mut jump = s.track(ui, track, n, self.cursor);
         let tick = |i: usize| info.ticks[self.indices[i]].tick;
         let mut save = false;
+        let mut link_code = false;
         let mut demo = None;
         let mut close = false;
         let size = tick_input_size(ui, tick(n - 1));
@@ -261,6 +262,11 @@ impl App {
             save = ui
                 .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Save selection…")))
                 .clicked();
+            if !info.demo() && !info.recorded_scripts.scripts.is_empty() {
+                link_code = ui.add_enabled(!self.busy, egui::Button::new(i18n::tr("Save with linked code…")))
+                    .on_hover_text(i18n::tr("Save a Log selection with script differences where smaller. Reading linked scripts requires the matching Vanilla playback pack."))
+                    .clicked();
+            }
             for mode in [DemoExport::Standard, DemoExport::Reduced] {
                 if ui.add_enabled(!self.busy && mode.available(info), egui::Button::new(i18n::tr(mode.title())))
                     .on_hover_text(i18n::tr(mode.hint())).clicked()
@@ -276,18 +282,20 @@ impl App {
             self.playing = false;
             self.held = None;
         }
-        if save || demo.is_some() {
+        if save || link_code || demo.is_some() {
             self.playing = false;
             self.held = None;
             let (first, last) = (tick(s.lo), tick(s.hi));
             let prefix = match demo {
                 Some(DemoExport::Standard) => "demo",
                 Some(DemoExport::Reduced) => "reduced-demo",
+                None if link_code => "linked-selection",
                 None => "selection",
             };
             let ext = if demo.is_some() { castle_telemetry_studio::demo::EXTENSION } else { info.recording_extension() };
             let name = format!("{prefix}-c{}-{first}-{last}.{ext}", self.context);
-            let title = demo.map_or("Save selection as a new recording", DemoExport::title);
+            let title = if link_code { "Save with linked code…" }
+                else { demo.map_or("Save selection as a new recording", DemoExport::title) };
             if let Some(mut path) = (if demo.is_some() { crate::gui::dialogs::Operation::SelectionDemo } else { crate::gui::dialogs::Operation::Selection }).dialog(None)
                 .set_title(crate::gui::i18n::tr(title))
                 .set_file_name(name)
@@ -300,7 +308,7 @@ impl App {
                 if let Some(mode) = demo {
                     self.work(Work::Demo { out: path, range: Some((self.context, first, last)), mode });
                 } else {
-                    self.work(Work::Selection(self.context, first, last, path));
+                    self.work(Work::Selection { context: self.context, first, last, out: path, link_code });
                 }
             }
         }
