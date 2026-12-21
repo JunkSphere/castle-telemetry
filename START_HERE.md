@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.5 for Windows
+# Castle Telemetry 0.9.6 for Windows
 
 [Full feature list](FEATURES.md) · [Changelog](CHANGELOG.md)
 
@@ -129,11 +129,13 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 
+To see which scripts a Log includes, open **Session** and expand **SWF code** under **Contexts**. It lists MAIN, level movies and any gaps. **AS calls** shows the functions that ran on the selected tick.
+
 Click the recording type beside the viewer tabs to open **Session**. If an actor scan timed out, Studio shows the first affected context and tick. New installations allow 4 ms per scan (`snapshot_budget_us=4000`).
 
 **Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-**Sharing recordings** — Use **Studio 0.9.2 or newer** for Logs and Demos compressed with 0.9.2 through 0.9.5 and for Demos recorded or exported with those versions. Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
+**Sharing recordings** — Use **Studio 0.9.2 or newer** for Logs and Demos compressed with 0.9.2 through 0.9.6 and for Demos recorded or exported with those versions. Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
 
@@ -206,6 +208,8 @@ Starting or resuming mid-song waits for the next recorded music cue by default. 
 
 Above the Positions view, **Gameplay only** hides Studio annotations while keeping the game's HUD and the same camera framing. Turn it off to see your chosen annotations again. In **Settings → Shortcuts**, you can assign keys for gameplay only, all labels or individual label categories.
 
+When you upgrade from 0.9.5, Studio changes the default **F11** shortcut to **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
+
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
@@ -250,7 +254,9 @@ Recordings can include player names, text and script data. Check the contents be
 
 In **Check for updates**, you can independently enable checks when Studio or Castle Crashers starts. Both are off by default. Checks request public release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). They send no recordings, player names, local paths or preferences.
 
-**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.5. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
+When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
+
+**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.6. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
 

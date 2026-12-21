@@ -125,6 +125,8 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 
+To see which scripts a Log includes, open **Session** and expand **SWF code** under **Contexts**. It lists MAIN, level movies and any gaps. **AS calls** shows the functions that ran on the selected tick.
+
 Click the recording type beside the viewer tabs to open **Session**. If an actor scan timed out, Studio shows the first affected context and tick. New installations allow 4 ms per scan (`snapshot_budget_us=4000`).
 
 **Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
@@ -202,6 +204,8 @@ Starting or resuming mid-song waits for the next recorded music cue by default. 
 
 Above the Positions view, **Gameplay only** hides Studio annotations while keeping the game's HUD and the same camera framing. Turn it off to see your chosen annotations again. In **Settings → Shortcuts**, you can assign keys for gameplay only, all labels or individual label categories.
 
+When you upgrade from 0.9.5, Studio changes the default **F11** shortcut to **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
+
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
@@ -245,6 +249,8 @@ Recordings can include player names, text and script data. Check the contents be
 ## Windows updates
 
 In **Check for updates**, you can independently enable checks when Studio or Castle Crashers starts. Both are off by default. Checks request public release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). They send no recordings, player names, local paths or preferences.
+
+When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
 
 **Upgrading from 0.9.0–0.9.3** — Choose **Download and run Setup** once to move to @VERSION@. Close Castle Crashers and the artwork helper first. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings.
 

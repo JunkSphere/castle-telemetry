@@ -128,6 +128,8 @@ If the recorder reports a capture flag, select **Inspect details** on the timeli
 
 Starting or resuming mid-song waits for the next recorded music cue by default. To replay the active loop from its beginning instead, enable **Restart music mid-level** in **Sounds**. The recording has no exact audio position. Use **Sounds → Go to music start** to play from the original cue. With **Match speed and pitch** off, music and effects are muted above 1×.
 
+When you upgrade from 0.9.5, Studio changes the default **F11** shortcut to **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
+
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
