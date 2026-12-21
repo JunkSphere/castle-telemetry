@@ -55,7 +55,7 @@ jobs:
               assert!(panel.automatic && !panel.open && panel.rx.is_some());
               while panel.rx.is_some() {
                   assert!(start.elapsed().as_secs() < 160, "Timeout: {}", panel.note);
-                  let _ = ctx.run_ui(Default::default(), |ui| panel.show(ui.ctx(), false, None));
+                  ctx.run_ui(Default::default(), |ui| panel.show(ui.ctx(), false, None)).textures_delta.clear();
                   std::thread::sleep(std::time::Duration::from_millis(40));
               }
               assert!(panel.error.is_empty(), "Check failed: {}", panel.error);
