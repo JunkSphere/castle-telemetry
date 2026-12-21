@@ -30,13 +30,14 @@ pub struct Recorded {
     movie_gaps: Vec<Gap>,
     frames: BTreeMap<String, u32>,
     stems: BTreeSet<String>,
-    unresolved_links: bool,
+    unresolved: BTreeSet<String>,
+    unidentified_link: bool,
 }
 
 impl Recorded {
     /// A Log selection must not silently drop a recorded script link.
-    pub fn has_unresolved_links(&self) -> bool {
-        self.unresolved_links
+    pub(crate) fn missing_selection_code(&self, scenes: &BTreeSet<String>) -> bool {
+        self.unidentified_link || self.unresolved.contains("main") || !self.unresolved.is_disjoint(scenes)
     }
 
     pub(crate) fn gap_rows<'a>(&'a self, scenes: &'a BTreeSet<String>) -> impl Iterator<Item = Value> + 'a {
@@ -343,8 +344,9 @@ impl Collector {
                 }
             }
         }
-        recorded.unresolved_links = self.unidentified_link || !self.pending_links.is_empty();
-        recorded.stems.extend(self.pending_links.into_iter().map(|(stem, _)| stem));
+        recorded.unidentified_link = self.unidentified_link;
+        recorded.unresolved.extend(self.pending_links.into_iter().map(|(stem, _)| stem));
+        recorded.stems.extend(recorded.unresolved.iter().cloned());
         for gap in self.gaps {
             if gap.movie.is_empty() {
                 recorded.gaps.push(gap.reason);
@@ -486,7 +488,7 @@ mod tests {
             assert_eq!(result.scripts.len(), 1);
             assert!(result.scripts.contains_key("level14"));
             assert!(!result.gaps.is_empty());
-            assert!(!result.has_unresolved_links());
+            assert!(!result.missing_selection_code(&BTreeSet::new()));
         }
     }
 
@@ -509,7 +511,7 @@ mod tests {
                 collector.push(&row);
             }
             let recorded = collector.finish();
-            assert!(recorded.has_unresolved_links());
+            assert!(recorded.missing_selection_code(&BTreeSet::new()));
             let merged = recorded.combined(Some(&preview));
             assert_eq!(merged.keys().copied().collect::<Vec<_>>(), ["level14", "map"]);
             assert_eq!(recorded.gaps.len(), 1);
@@ -518,6 +520,39 @@ mod tests {
             assert_eq!(gap["sha256"], ordinary.pak_sha256);
             assert!(!gap["reason"].as_str().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn missing_level_code_blocks_only_a_selection_using_that_level() -> Result<()> {
+        use crate::session::Session;
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("source.cctlog");
+        let mut writer = Writer::new(fs::File::create(&input)?)?;
+        let mut linked = doc(1, &actions());
+        linked.packed = hex(b"CTSD\x01");
+        let mut records = vec![
+            json!({"event":"session","schema":1,"qpc_frequency":1000,"script_capture":true}),
+            json!({"event":"tick_end","context":2,"tick":7,"qpc":123,"scene":"level14"}),
+            json!({"event":"tick_end","context":2,"tick":8,"qpc":143,"scene":"level20"}),
+        ];
+        records.extend(rows("level14", &linked));
+        records.extend(rows("level20", &doc(2, &actions())));
+        records.push(json!({"event":"stopped"}));
+        for row in records {
+            let mut line = serde_json::to_vec(&row)?;
+            line.push(b'\n');
+            writer.frame(1, &line)?;
+        }
+        drop(writer.finish()?);
+        let mut session = Session::open(&input, |_| {})?;
+        let output = dir.path().join("selection.cctlog");
+        assert!(session.export_selection(2, 7, 8, &output, |_| {}).is_err());
+        assert!(!output.exists());
+        session.export_selection(2, 8, 8, &output, |_| {})?;
+        let clip = Session::open(&output, |_| {})?;
+        assert_eq!(clip.info.recorded_scripts.scripts["level20"].decode()?, actions());
+        assert!(clip.info.recorded_scripts.gaps.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -534,7 +569,7 @@ mod tests {
             input[key] = bad;
             collector.push(&input);
             let recorded = collector.finish();
-            assert!(recorded.has_unresolved_links());
+            assert!(recorded.missing_selection_code(&BTreeSet::new()));
             assert!(recorded.combined(Some(&preview)).is_empty());
             assert_eq!(recorded.gaps.len(), 1);
         }
