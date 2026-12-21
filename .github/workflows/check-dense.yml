@@ -22,5 +22,21 @@ jobs:
           sed -i '/^zstd =/a liblzma = { version = "=0.4.9", default-features = false, features = ["static"] }' Cargo.toml
           cargo tree --no-default-features | grep -F liblzma
           git diff -- Cargo.lock
-          cargo build --locked --no-default-features --lib
+          mkdir -p notices
+          for src in ~/.cargo/registry/src/*/liblzma-{0.4.9,sys-0.4.11}; do
+            sub="notices/$(basename "$src")"; mkdir -p "$sub"
+            find "$src" -maxdepth 2 -iname 'COPYING*' -o -iname 'LICENSE*'
+            cp "$src"/LICENSE* "$sub/"
+            if [ -d "$src/xz" ]; then
+              mkdir -p "$sub/xz"
+              cp "$src/xz/COPYING" "$src/xz/COPYING.0BSD" "$sub/xz/"
+            fi
+          done
+          find notices -type f -exec sha256sum {} +
           ls ~/.cargo/registry/src/*/liblzma*/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dependency-notices
+          path: castle-telemetry-studio/notices
+          retention-days: 1
+          if-no-files-found: error
