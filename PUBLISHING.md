@@ -1,6 +1,6 @@
 # Publishing Castle Telemetry
 
-Studio reads the latest stable public release of [JunkSphere/castle-telemetry](https://github.com/JunkSphere/castle-telemetry). Starting with 0.9.0, players run **`castle-telemetry-setup.exe`**. Keep the ZIP and its matching index available to the build workflow and game helper.
+Studio reads the latest stable public release of [JunkSphere/castle-telemetry](https://github.com/JunkSphere/castle-telemetry). Keep publishing the installer for new installations, migration from earlier versions and repair. From 0.9.4, both installed and portable Studio copies use the Windows ZIP and its matching index for in-app updates.
 
 ## Release assets
 
@@ -9,7 +9,7 @@ Studio reads the latest stable public release of [JunkSphere/castle-telemetry](h
 | `castle-telemetry-setup.exe` | Omit | Required | Per-user Windows installation, update, repair and uninstall |
 | `castle-telemetry-windows.zip` | Required | Required | Versioned binaries, verified packs, notices and optional cc-plugins loader |
 | `castle-telemetry-update.json` | Required | Omit | Portable updater’s index of ZIP offsets, sizes and hashes |
-| `castle-telemetry-installed.json` | Omit | Required | Same index format under a separate name for verification of installed Studio |
+| `castle-telemetry-installed.json` | Omit | Required | ZIP offsets, sizes and hashes for Studio verification and in-app updates from 0.9.4 |
 
 **Never attach `castle-telemetry-update.json` to an installer release.** Older portable clients could otherwise patch a 0.8 installation in place and skip Setup. Starting with 0.8.2, Studio can offer a verified installer when it detects a newer 0.9 release. Earlier clients may need to download the installer from the release page.
 
@@ -38,8 +38,9 @@ Use disposable Windows profiles for fresh installs. A first installation resets 
 1. Test Studio alone and then with recording enabled in a separate profile. Check the optional loader beside `castle.exe`, the DLL and INI in `plugins`, and the helper in `CastleTelemetry`. Check that existing loaders, unrelated plugins, custom packs and recordings survive.
 2. Confirm language selection and Windows Search. Open a sample, verify pack names and try a new capture. Run the installer again to repair a missing application file. Confirm the settings survive repair. Test uninstall and inspect the retained data.
 3. After publication, view [the latest release](https://github.com/JunkSphere/castle-telemetry/releases/latest) while signed out. Match the tag and file names to the table above. Drafts and prereleases are invisible to normal update checks.
-4. In a test copy of 0.8.2 or another installer-aware client, open **Check for updates**. A newer 0.9 release should offer **Download and run Setup** and show the fresh-start warning when moving from 0.8. Close Castle Crashers. Check that Studio validates the installer before starting it and closes only after launch. Cancel once to check that the old version still opens. Complete a second run and verify the installed version.
-5. On an up-to-date 0.9 installation **Check for updates** should report the current version. For a missing pack, run the same installer and choose **Repair this installation**. A 0.8 portable release continues to use its ZIP index for changed files and missing packs.
+4. Check the migration from Studio 0.9.3. **Check for updates** should offer **Download and run Setup**. Close Castle Crashers. Check that Studio verifies the installer before starting it and closes only after launch. Cancel once, then complete the upgrade and verify settings, shortcuts and file associations. When migrating from 0.8.2, also check the fresh-start warning.
+5. On installed and portable copies running 0.9.4 or newer, check that a missing official pack appears in **Files to update** even on the current release. Choose **Download and install**, restart Studio and confirm the next check reports no changes.
+6. For a newer release, verify that Studio fetches just the changed ZIP ranges after approval and checks the full archive if the server ignores the range request. Test **Update game plugins** both ways and check that the INI and unrelated mods survive. Try **Keep backups after updating** and verify the saved copies.
 
 For a 404, check the repository, release visibility and asset names. For a tag or digest mismatch, compare the uploaded assets against the build outputs and GitHub metadata. Preserve published files and issue a new version for corrections.
 

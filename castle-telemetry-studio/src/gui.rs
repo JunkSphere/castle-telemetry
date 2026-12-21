@@ -3921,7 +3921,7 @@ mod tests {
     #[test]
     fn recording_status_opens_session_and_explains_the_result() {
         for (badge, description) in [
-            ("Demo", "Demos are a work in progress in 0.9.3. Some visuals may be missing or look wrong."),
+            ("Demo", "Demos are a work in progress. Some visuals may be missing or look wrong."),
             ("Reduced Demo", "Some event timestamps were omitted. Tick timing is preserved."),
             ("Log", "You can export a smaller Demo and keep the original log."),
         ] {

@@ -25,7 +25,7 @@ pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
         if info.reduced_demo() {
             ui.label(tr("Some event timestamps were omitted. Tick timing is preserved."));
         }
-        ui.label(tr("Demos are a work in progress in 0.9.3. Some visuals may be missing or look wrong."));
+        ui.label(tr("Demos are a work in progress. Some visuals may be missing or look wrong."));
     } else {
         ui.label(tr("You can export a smaller Demo and keep the original log."));
     }
@@ -220,7 +220,7 @@ impl Editor {
                 ui.small(tr("Log"));
             }
             if d.on("demo") {
-                ui.small(tr("Demos are a work in progress in 0.9.3. Some visuals may be missing or look wrong."));
+                ui.small(tr("Demos are a work in progress. Some visuals may be missing or look wrong."));
             }
         }
         ui.separator();

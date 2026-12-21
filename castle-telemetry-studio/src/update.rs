@@ -769,8 +769,23 @@ impl Plan {
         drop(full);
         canceled(cancel)?;
         game_closed()?;
+        // An in-place patch keeps the same name. A second Studio or Setup
+        // could have installed a later release while we were downloading.
+        #[cfg(windows)]
+        if let Some(studio) = self.changes.iter().find(|c| c.entry.kind == Kind::Studio
+            && stable_name(&c.new, STUDIO_EXE)) {
+            let packs = installed::layout(&self.root, self.plugins.as_deref())?;
+            ensure!(binary_version(&studio.new)? == version(PRODUCT)?
+                && self.changes.iter().filter(|c| c.entry.kind == Kind::Pack)
+                    .all(|c| c.new.parent() == Some(packs.as_path())),
+                "The installation changed during download. Restart Studio and check again.");
+        }
         if let Some(dir) = &self.plugins {
             let (d, h) = plugin_pair(dir)?;
+            if stable_name(&d, RECORDER_DLL) {
+                ensure!(binary_version(&d)? <= version(&self.release.version)?,
+                    "A newer recorder was installed during download. Check again.");
+            }
             for c in &self.changes {
                 if (c.new.parent() == Some(dir) || c.new.parent() == h.parent())
                     && c.old.as_ref() != Some(&d)

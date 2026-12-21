@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.3 features
+# Castle Telemetry 0.9.4 features (unreleased)
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,12 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## What changed in 0.9.4
+
+After the one-time upgrade from 0.9.3 through Setup, [Studio updates](#updates) download changed files directly. You can also restore missing official packs without reinstalling Studio.
+
+Twelve character presets have distinct helmet colours for the shell and visor. Unedited presets pick up the revised palette automatically. Your custom colours stay in place.
 
 ## What changed in 0.9.3
 
@@ -215,7 +221,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Log** is the default. It keeps random number draws, actor attributes and the order of observed changes inside each tick. Logs usually take more space, but you can export a smaller Demo from a Log later.
 
-**Demos are a work in progress in 0.9.3.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset preserves individual event timestamps and saves selected actor values at the end of each tick. It keeps evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
+**Demos are a work in progress.** Some characters, animations and effects may look wrong or be missing during playback. The **Demo** preset preserves individual event timestamps and saves selected actor values at the end of each tick. It keeps evidence for combat, weapons, hitboxes, enemy slot reuse and inherited movement. It records resistances, prey, target positions, wandering, movement, inputs, player names, HUD, pause screens, animations, moving parts, scenery, orbs, projectiles, drops, sound cues and all effect types. You can customise the field list. RNG draws, combo and magic unlock arrays and ordered writes are off in this profile. Critical hits remain visible but probability checks and RNG coherence require RNG evidence.
 
 **Reduced Demo** records the same events and actor fields as Demo. It can omit individual timestamps for drawing updates, function calls, camera samples and player names. It preserves the tick timeline, timestamps for inputs, sounds and actors, and call durations. Use Demo or Log if you need to inspect the exact timing of those events.
 
@@ -238,12 +244,12 @@ Open a finished Log and choose **Export → Save as Demo…** or **Save as Reduc
 
 Save the copy with a `.cctdemo` extension. Logs use `.cctlog`. Studio keeps the original and leaves it open. The copy uses the Demo field list, drops RNG and intermediate property writes, and reuses matching resource packs. Names and recorded text can still be present. Keep the original for detailed analysis. You cannot convert a Demo back into a Log. Use **Recover** first if a recording was interrupted.
 
-From a terminal you can add up to seven extra fields. The optional range requires a context and both endpoints.
+From a terminal you can add up to seven extra fields. The optional range requires a context and both endpoints. Run these commands in the Studio installation folder. For the portable ZIP, use its versioned executable name.
 
 ```powershell
-.\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog -o run.cctdemo
-.\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog --compact-timing -o run-reduced.cctdemo
-.\castle-telemetry-studio-v0.9.3.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
+.\castle-telemetry-studio.exe save-demo run.cctlog -o run.cctdemo
+.\castle-telemetry-studio.exe save-demo run.cctlog --compact-timing -o run-reduced.cctdemo
+.\castle-telemetry-studio.exe save-demo run.cctlog --context 10 --first 6000 --last 6200 --fields agility,defense -o fight.cctdemo
 ```
 
 | Goal | What to use |
@@ -263,7 +269,7 @@ A recording can include player names, text and scripts. Review what you are send
 
 In any open dropdown, use **Up** and **Down** to browse. The list scrolls to keep the highlight visible. Press **Enter** to select the highlighted option or **Escape** to dismiss the list. Your selection in the list behind the dropdown stays in place.
 
-Use **Default** beside a setting to restore just that value. Open **Settings → Appearance → Presets**. There are 65 built-in choices. **Dark** and **Light** come first, followed by the other palettes in alphabetical order. Choose a character palette such as **Green Knight** to match the armour and magic aura. **Lethal** pairs white text with burgundy panels and a red timeline. This list stays open after you choose a preset so you can try several in a row. Changing a colour adds **(modified)** to the preset name. **Revert** beside a colour restores that colour from the selected preset. **Revert** beside the preset and **Reset colours** both restore all eight colours and clear the marker. Click outside the list or press **Escape** to keep the last selection and close the list.
+Use **Default** beside a setting to restore just that value. Open **Settings → Appearance → Presets**. There are 65 built-in choices. **Dark** and **Light** come first, followed by the other palettes in alphabetical order. Choose **Green Knight** for deep green panels and a bright green helmet, or **Lethal** for white text on burgundy panels with a rose timeline. This list stays open after you choose a preset so you can try several in a row. Changing a colour adds **(modified)** to the preset name. **Revert** beside a colour restores that colour from the selected preset. **Revert** beside the preset and **Reset colours** both restore all eight colours and clear the marker. Click outside the list or press **Escape** to keep the last selection and close the list.
 
 **Intelligent randomise** can generate light or dark palettes from any preset. It checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment. **Reset colours** restores the starting preset. Studio asks Windows to refresh the taskbar icon and the icons for registered .cctlog, .cctdemo and .cctpart files when you change the accent or panel colour. This leaves your default app choices unchanged.
 
@@ -284,6 +290,8 @@ In **Check for updates**, the Studio and Castle Crashers startup checks are inde
 
 With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. The helper uses Windows Explorer to open Studio separately from the Steam game session. If it cannot verify Studio or reach the desktop, use **Check for updates** in Studio.
 
-If you installed Studio alone, run Setup again and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update only Studio and keep the saved game path.
+If you installed Studio alone, run Setup for your current version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update Studio and its official packs while keeping your current game plugins and saved game path.
 
-For 0.9 or newer, choose **Download and run Setup**. Studio verifies the size and SHA-256 digest before opening Setup. The first installation starts with fresh preferences. Subsequent repairs and updates preserve them. Portable updates within 0.8 keep the ZIP workflow.
+In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.4. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
+
+In Studio 0.9.4 and later, choose **Download and install** for [in-app updates](START_HERE.md#windows-updates). Both installed and portable copies verify the changed files from the release ZIP. If partial downloads are unavailable, Studio checks the entire ZIP. You can keep backups for manual recovery and check again to restore missing official packs.

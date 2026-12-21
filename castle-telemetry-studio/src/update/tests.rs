@@ -206,6 +206,13 @@ fn installed_viewer_updates_in_place_and_uses_the_setup_pack_folder() -> Result<
         _ => false,
     }));
     assert!(plan.download_bytes() < plan.release.zip_size);
+    if cfg!(windows) {
+        // This fixture is deliberately outside the registered installation.
+        // The real Windows layout is exercised by installed_windows_layout.
+        assert!(plan.apply(&net, &AtomicBool::new(false), |_| {}).is_err());
+        assert_eq!(fs::read(stable)?, b"old studio");
+        return Ok(());
+    }
     let result = plan.apply(&net, &AtomicBool::new(false), |_| {})?;
     assert_eq!(result.restart.as_ref(), Some(&stable));
     assert_eq!(net.calls.get(), 4);
