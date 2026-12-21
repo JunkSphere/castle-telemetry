@@ -69,7 +69,7 @@ pub(super) fn eligible(index: usize, size: usize) -> bool {
 
 fn process(data: &mut [u8], index: usize, mut next: impl FnMut(u32, u32) -> Result<u32>) -> Result<()> {
     let mut table = vec![Tree::default(); SLOTS];
-    let mut weights = vec![[0i32; K]; 768];
+    let mut weights = vec![[0i32; K]; 524 + 256];
     let (mut word, mut classes) = (0u32, 0u32);
     let mut history = [0u8; 8];
     for byte in data {
@@ -168,7 +168,8 @@ mod tests {
 
     #[test]
     fn context_stream_checks_length_and_terminator() -> Result<()> {
-        let plain: Vec<u8> = (0..16384u32).map(|i| (i * 7 >> (i % 8)) as u8).collect();
+        let mut plain: Vec<u8> = (0..16384u32).map(|i| (i * 7 >> (i % 8)) as u8).collect();
+        plain[0] = 255;
         let bytes = encode(&plain, 7)?;
         assert_eq!(decode(&bytes, plain.len(), 7)?, plain);
         assert!(decode(&bytes[..bytes.len()-1], plain.len(), 7).is_err());
