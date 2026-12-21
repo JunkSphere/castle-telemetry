@@ -32,7 +32,7 @@ jobs:
               "accent": [255,230,106], "canvas": [0,0,0], "grid": [41,41,41],
               "plot": [20,79,122], "inactive": [36,36,36]
             },
-            "world_grid": false, "position_markers": false, "view_legend": false,
+            "player_inputs": false, "world_grid": false, "position_markers": false, "view_legend": false,
             "origin": false, "geometry": false, "waypoints": false,
             "height_guides": false, "hide_labels": false, "show_artwork_notice": false
           }
@@ -58,18 +58,25 @@ jobs:
           }
           key() { xdotool key --clearmodifiers "$1"; sleep .25; }
           click() { xdotool mousemove --sync "$1" "$2"; sleep 0.15; xdotool click 1; sleep 0.3; }
+          shot start
           click 1064 368
+          shot follow
+          click 956 366
           shot inspect
+          key Right
+          shot next
           click 426 127
-          shot camera
-          key ctrl+2
-          shot entities
-          key ctrl+1
-          key ctrl+e
-          shot export
-          click 1074 630
+          shot fit
+          click 426 127
           key Page_Down
-          shot second
+          key Left
+          shot before
+          key ctrl+e
+          shot clip
+          click 392 631
+          shot scene
+          click 865 604
+          shot trim
           SH
           identify captures/*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
