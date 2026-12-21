@@ -456,8 +456,7 @@ procedure InitializeWizard;
 var Y: Integer; Mode: String;
 begin
 #if Copy(AppVersion, 1, 2) != "0."
-  WizardForm.Caption := FmtMessage(SetupMessage(msgSetupWindowTitle),
-    ['{#Product} v{#AppVersion}']);
+  WizardForm.Caption := FmtMessage(SetupMessage(msgSetupWindowTitle), ['{#Product} v{#AppVersion}']);
 #endif
   { Inno Setup recreates the uninstall key before RegisterPreviousData.
     Remember these choices while the previous registration is still intact. }
