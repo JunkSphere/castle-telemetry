@@ -13,15 +13,32 @@ const MAX_TOTAL: usize = 64 << 20;
 const MAX_VERSIONS: usize = 512;
 const HEADER: usize = 3 * 64;
 
+// Keep the validated movie and revision separate from the display text.
+// A selection can then retain the relevant failures without copying raw rows.
+#[derive(Clone, Debug, Default)]
+struct Gap {
+    movie: String,
+    hash: String,
+    reason: String,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Recorded {
     pub scripts: BTreeMap<String, Archive>,
     pub gaps: Vec<String>,
+    movie_gaps: Vec<Gap>,
     counts: BTreeMap<String, usize>,
     stems: BTreeSet<String>,
 }
 
 impl Recorded {
+    pub(crate) fn gap_rows<'a>(&'a self, scenes: &'a BTreeSet<String>) -> impl Iterator<Item = Value> + 'a {
+        self.movie_gaps.iter()
+            .filter(|gap| gap.movie == "main" || scenes.contains(&gap.movie))
+            .map(|gap| json!({"event":"script_gap","movie":gap.movie,
+                "sha256":gap.hash,"reason":gap.reason}))
+    }
+
     /// An ambiguous movie has only qualified keys. Never let a bare
     /// substitute from another pack masquerade as the recorded version.
     pub fn combined<'a>(&'a self, manifest: Option<&'a assets::Manifest>) -> BTreeMap<&'a str, &'a Archive> {
@@ -144,25 +161,32 @@ impl Chunks {
 
 #[derive(Default)]
 pub struct Collector {
+    capture: bool,
     chunks: BTreeMap<(String, String), Chunks>,
     sources: BTreeMap<String, BTreeSet<String>>,
     source_count: usize,
     total: usize,
-    gaps: Vec<String>,
+    gaps: Vec<Gap>,
 }
 
 impl Collector {
-    fn gap(&mut self, text: String) {
+    fn gap(&mut self, movie: &str, hash: Option<&str>, reason: impl Into<String>) {
         if self.gaps.len() < MAX_VERSIONS {
-            self.gaps.push(text);
+            self.gaps.push(Gap {
+                movie: movie.into(), hash: hash.unwrap_or_default().into(), reason: reason.into(),
+            });
         } else if self.gaps.len() == MAX_VERSIONS {
-            self.gaps.push("Additional script gaps omitted".into());
+            self.gaps.push(Gap { reason: "Additional script gaps omitted".into(), ..Gap::default() });
         }
     }
 
     pub fn push(&mut self, v: &Value) {
         let kind = v["event"].as_str().unwrap_or_default();
         let name = match kind {
+            "session" => {
+                self.capture = v["script_capture"] == true && v["demo"] != true;
+                return;
+            }
             "actor_source" => v["pak"].as_str().filter(|n| n.eq_ignore_ascii_case("main")),
             "art_source" => v["scene"].as_str(),
             "script_archive" | "script_gap" => v["movie"].as_str(),
@@ -180,29 +204,29 @@ impl Collector {
             return;
         }
         let Some(name) = name else {
-            self.gap("Invalid recorded movie name".into());
+            self.gap("", None, "Invalid recorded movie name");
             return;
         };
         if kind == "script_gap" {
             let reason: String = v["reason"].as_str().unwrap_or("Script capture failed")
                 .chars().take(240).filter(|c| !c.is_control()).collect();
-            self.gap(format!("{name}   {reason}"));
+            self.gap(&name, hash, reason);
             return;
         }
         let Some(hash) = hash else {
-            self.gap(format!("{name}   Invalid recorded PAK digest"));
+            self.gap(&name, None, "Invalid recorded PAK digest");
             return;
         };
         let version = (name.clone(), hash.to_owned());
         if self.chunks.len() >= MAX_VERSIONS && !self.chunks.contains_key(&version) {
-            self.gap(format!("{name}   Too many recorded movies"));
+            self.gap(&name, Some(hash), "Too many recorded movies");
             return;
         }
         let chunk = self.chunks.entry(version).or_default();
         if !chunk.invalid && let Err(e) = chunk.append(v, &mut self.total) {
             chunk.invalid = true;
             chunk.data.clear();
-            self.gap(format!("{name}   {e}"));
+            self.gap(&name, Some(hash), e.to_string());
         }
     }
 
@@ -210,31 +234,58 @@ impl Collector {
     pub fn finish(mut self) -> Recorded {
         let mut recorded = Recorded::default();
         let mut budget = 512 << 20;
-        let mut versions = BTreeMap::<String, usize>::new();
-        for (stem, _) in self.chunks.keys() {
-            *versions.entry(stem.clone()).or_default() += 1;
+        // A source can reach disk before the helper returns even its first
+        // chunk. Count that revision too: another MAIN must not supply its rules.
+        let mut versions = BTreeMap::<String, BTreeSet<String>>::new();
+        for (stem, hash) in self.chunks.keys() {
+            versions.entry(stem.clone()).or_default().insert(hash.clone());
         }
-        for ((stem, hash), chunk) in std::mem::take(&mut self.chunks) {
-            if chunk.invalid { continue; }
-            if self.sources.get(&stem).is_some_and(|hashes| !hashes.contains(&hash)) {
-                self.gap(format!("{stem}   Script archive differs from the recorded PAK"));
-                continue;
+        for gap in &self.gaps {
+            if !gap.hash.is_empty() {
+                versions.entry(gap.movie.clone()).or_default().insert(gap.hash.clone());
             }
-            let name = if versions[&stem] > 1 {
+        }
+        let sources = std::mem::take(&mut self.sources);
+        for (stem, hashes) in &sources {
+            let known = versions.entry(stem.clone()).or_default();
+            for hash in hashes {
+                if known.insert(hash.clone()) && self.capture {
+                    self.gap(stem, Some(hash), "No script archive recorded");
+                }
+            }
+        }
+        let revision = |stem: &str, hash: &str| {
+            if !hash.is_empty() && versions.get(stem).is_some_and(|v| v.len() > 1) {
                 format!("{stem}@{hash}")
             } else {
-                stem.clone()
-            };
+                stem.to_owned()
+            }
+        };
+        for ((stem, hash), chunk) in std::mem::take(&mut self.chunks) {
+            if chunk.invalid { continue; }
+            if sources.get(&stem).is_some_and(|hashes| !hashes.contains(&hash)) {
+                self.gap(&stem, Some(&hash), "Script archive differs from the recorded PAK");
+                continue;
+            }
             match chunk.read(&hash, &mut budget) {
                 Ok((doc, count)) => {
+                    let name = revision(&stem, &hash);
                     recorded.stems.insert(stem);
                     recorded.counts.insert(name.clone(), count);
                     recorded.scripts.insert(name, doc);
                 }
-                Err(e) => self.gap(format!("{name}   {e}")),
+                Err(e) => self.gap(&stem, Some(&hash), e.to_string()),
             }
         }
-        recorded.gaps = self.gaps;
+        for gap in self.gaps {
+            if gap.movie.is_empty() {
+                recorded.gaps.push(gap.reason);
+            } else {
+                let name = revision(&gap.movie, &gap.hash);
+                recorded.gaps.push(format!("{name}   {}", gap.reason));
+                recorded.movie_gaps.push(gap);
+            }
+        }
         recorded
     }
 }
@@ -360,6 +411,96 @@ mod tests {
             assert!(result.scripts.contains_key("level14"));
             assert!(!result.gaps.is_empty());
         }
+    }
+
+    #[test]
+    fn a_missing_revision_does_not_make_the_other_main_universal() {
+        let first = doc(1, &actions());
+        let second = doc(2, &actions());
+        for explicit in [true, false] {
+            let mut collector = Collector::default();
+            collector.push(&json!({"event":"session","script_capture":true}));
+            for movie in [&first, &second, &first] {
+                collector.push(&json!({"event":"actor_source","pak":"main","sha256":movie.pak_sha256}));
+            }
+            for row in rows("main", &first) { collector.push(&row); }
+            if explicit {
+                collector.push(&json!({"event":"script_gap","movie":"main",
+                    "sha256":second.pak_sha256,"reason":"timeout"}));
+            }
+            let recorded = collector.finish();
+            let mut preview = assets::Manifest::default();
+            preview.scripts.insert("main".into(), second.clone());
+            let merged = recorded.combined(Some(&preview));
+            assert_eq!(merged.len(), 1);
+            assert!(!merged.contains_key("main"));
+            assert_eq!(recorded.frame2_count(&format!("main@{}", first.pak_sha256)), Some(3));
+            assert_eq!(recorded.gaps.len(), 1);
+            assert!(recorded.gaps[0].contains(&second.pak_sha256));
+            let gap = recorded.gap_rows(&BTreeSet::new()).next().unwrap();
+            assert_eq!(gap["sha256"], second.pak_sha256);
+            assert_eq!(gap["reason"], if explicit { "timeout" } else { "No script archive recorded" });
+        }
+    }
+
+    #[test]
+    fn fingerprints_alone_are_normal_for_older_logs_and_demos() {
+        for header in [
+            json!({"event":"session"}),
+            json!({"event":"session","script_capture":false}),
+            json!({"event":"session","demo":true,"script_capture":true}),
+        ] {
+            let mut collector = Collector::default();
+            collector.push(&header);
+            collector.push(&json!({"event":"actor_source","pak":"main","sha256":"11".repeat(32)}));
+            collector.push(&json!({"event":"art_source","scene":"map","sha256":"22".repeat(32)}));
+            assert!(collector.finish().gaps.is_empty());
+        }
+    }
+
+    #[test]
+    fn interrupted_capture_reports_missing_main_and_keeps_selected_gaps() -> Result<()> {
+        use crate::session::Session;
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("interrupted.cctlog");
+        let selection = dir.path().join("selection.cctlog");
+        let mut writer = Writer::new(fs::File::create(&input)?)?;
+        let map = doc(4, &actions());
+        // Capture ended before MAIN produced either its archive or a gap.
+        let records = [
+            json!({"event":"session","schema":1,"qpc_frequency":1000,"script_capture":true}),
+            json!({"event":"actor_source","pak":"main","sha256":"11".repeat(32)}),
+            json!({"event":"art_source","scene":"level14","sha256":"22".repeat(32)}),
+            json!({"event":"tick_end","context":2,"tick":7,"qpc":123,"scene":"level14"}),
+            json!({"event":"script_gap","movie":"level14","sha256":"22".repeat(32),"reason":"timeout"}),
+            json!({"event":"art_source","scene":"map","sha256":map.pak_sha256}),
+            json!({"event":"tick_end","context":2,"tick":8,"qpc":143,"scene":"map"}),
+            json!({"event":"tick_end","context":2,"tick":9,"qpc":163,"scene":"level20"}),
+            json!({"event":"script_gap","movie":"level20","sha256":"","reason":"missing"}),
+        ];
+        for event in records.into_iter().chain(rows("map", &map)) {
+            let mut line = serde_json::to_vec(&event)?;
+            line.push(b'\n');
+            writer.frame(1, &line)?;
+        }
+        drop(writer.finish()?);
+        for (path, full) in [(&input, true), (&selection, false)] {
+            let mut session = Session::open(path, |_| {})?;
+            let out = path.with_extension("code");
+            assert_eq!(scripts::export(path, &out)?, 1);
+            let index: Value = serde_json::from_slice(&fs::read(out.join("index.json"))?)?;
+            assert_eq!(index["movies"][0]["movie"], "map");
+            let exported: Vec<_> = index["gaps"].as_array().unwrap().iter()
+                .map(|v| v.as_str().unwrap()).collect();
+            for gaps in [session.info.recorded_scripts.issues(None), exported] {
+                assert_eq!(gaps.len(), if full { 3 } else { 2 });
+                assert!(gaps.iter().any(|s| s.contains("main") && s.contains("No script archive recorded")));
+                assert!(gaps.iter().any(|s| s.contains("level14") && s.contains("timeout")));
+                assert_eq!(gaps.iter().any(|s| s.contains("level20")), full);
+            }
+            if full { session.export_selection(2, 7, 8, &selection, |_| {})?; }
+        }
+        Ok(())
     }
 
     #[test]

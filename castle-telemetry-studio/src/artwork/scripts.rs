@@ -218,7 +218,7 @@ pub fn export(input: &Path, dir: &Path) -> Result<usize> {
         if let Some(tail) = line.strip_prefix(b"{\"event\":\"")
             && let Some(end) = memchr::memchr(b'"', tail)
             && !tail[..end].contains(&b'\\')
-            && !matches!(&tail[..end], b"art_source" | b"actor_source" | b"script_archive" | b"script_gap")
+            && !matches!(&tail[..end], b"session" | b"art_source" | b"actor_source" | b"script_archive" | b"script_gap")
         {
             return Ok(());
         }

@@ -7,9 +7,11 @@ Gameplay stream 1 carries two optional JSON events outside the tick sequence. Gr
 - `script_archive` carries a zero-based `part`, total `parts` and lowercase hex `data`. Each chunk has 65,536 characters except the last, which may be shorter. Concatenate chunks in order. The first three 64-character fields are the SHA-256 digests of the PAK, decoded SWF and uncompressed CTACT001 archive. The remaining hex encodes one Zstandard frame with its decoded size.
 - `script_gap` carries a `reason` and may have an empty digest when the source was unavailable. Missing or ambiguous PAKs, a changed digest, helper errors, timeouts and incomplete captures can leave gaps. Studio also reports invalid or incomplete archives while keeping gameplay readable.
 
+When a Log has `script_capture` enabled, Studio checks every MAIN and scene fingerprint against the archives and gaps. If recording stops after the fingerprint but before the first archive part, Studio reports the missing revision. If another revision was captured, it stays labelled with its own digest. A single captured revision cannot supply analysis rules for both.
+
 Capture accepts PAKs up to 32 MiB and tracks up to 512 versions. The hex envelopes, including hashes, are limited to 16 MiB per version and 64 MiB per Log. Studio accepts up to 262,144 tags and 128 MiB of decoded data per archive, with a 512 MiB total decoding budget per Log.
 
-Recorded code takes priority over the [artwork archive](#swf-code-archive), even during a pack preview. Older Logs may need **Auto artwork** with the exact original PAKs. A digest alone cannot recover missing code. Compression and splitting retain the records. Log selections keep complete captured archives for MAIN and the selected scene names, including all recorded versions. Both Demo modes omit the new records. Copied artwork can still contain scripts. Check permissions before sharing.
+Recorded code takes priority over the [artwork archive](#swf-code-archive), even during a pack preview. Older Logs may need **Auto artwork** with the exact original PAKs. A digest alone cannot recover missing code. Compression and splitting retain the records. Log selections keep complete captured archives and capture gaps for MAIN and the selected scene names, including all recorded versions. Both Demo modes omit the new records. Copied artwork can still contain scripts. Check permissions before sharing.
 
 ## 0.7.5 placement colours and transforms
 

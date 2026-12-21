@@ -299,7 +299,7 @@ impl Session {
             total += 1;
             let event = v["event"].as_str().unwrap_or("unknown");
             ensure!(event.len() <= 128, "Invalid length of event name");
-            if matches!(event, "script_archive" | "script_gap" | "art_source" | "actor_source") {
+            if matches!(event, "session" | "script_archive" | "script_gap" | "art_source" | "actor_source") {
                 scripts.push(&v);
                 // Script chunks have their own Session view. Keep large binary
                 // payloads out of the tick index and generic diagnostics list.
