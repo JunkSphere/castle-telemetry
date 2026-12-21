@@ -105,6 +105,8 @@ pub struct Container {
     last_positions: [usize; 3],
     cache: VecDeque<(usize, Vec<u8>)>,
     group: Option<group::Cache>,
+    dense: Option<group::dense::Window>,
+    rng_group: Option<group::dense::RngCache>,
     metadata: VecDeque<(u64, Vec<u8>)>,
     metadata_bytes: usize,
     cache_bytes: usize,
@@ -185,6 +187,8 @@ impl Container {
             last_positions: [0; 3],
             cache: VecDeque::new(),
             group: None,
+            dense: None,
+            rng_group: None,
             metadata: VecDeque::new(),
             metadata_bytes: 0,
             cache_bytes: 0,
@@ -228,11 +232,11 @@ impl Container {
                 }
                 ensure!(
                     (1..=if version == 2 { 3 } else { 2 }).contains(&stream)
-                        && (codec <= 1 || (matches!(codec, 2..=6) && stream == 1)
-                            || (codec == 7 && stream == 2))
+                        && (codec <= 1 || (matches!(codec, 2..=6 | 8) && stream == 1)
+                            || (matches!(codec, 7 | 9) && stream == 2))
                         && raw > 0
-                        && raw <= (if matches!(codec, 3..=6) { COMPRESSED_BLOCK } else { MAX_FRAME })
-                        && stored >= (if matches!(codec, 5 | 6) { 3 } else { 1 })
+                        && raw <= (if matches!(codec, 3..=6 | 8) { COMPRESSED_BLOCK } else { MAX_FRAME })
+                        && stored >= (match codec { 5 | 6 => 3, 8 | 9 => 5, _ => 1 })
                         && stored <= MAX_FRAME + 65536,
                     "Invalid or oversized frame at byte {offset}"
                 );
@@ -300,9 +304,10 @@ impl Container {
     }
     pub(crate) fn packet(&mut self, id: usize) -> Result<Packet> {
         self.load.check()?;
-        if matches!(self.frames[id].codec, 5 | 6) {
+        if matches!(self.frames[id].codec, 5 | 6 | 8) {
             return group::packet(self, id);
         }
+        if self.frames[id].codec == 9 { return group::dense::rng_packet(self, id); }
         let f = &self.frames[id];
         self.source.seek(SeekFrom::Start(f.offset))?;
         let mut packed = vec![0; f.stored];
@@ -777,7 +782,7 @@ pub(crate) struct Packet {
 impl Packet {
     pub(crate) fn decode(self) -> Result<Vec<u8>> {
         let Self { frame: f, packed } = self;
-        let data = if matches!(f.codec, 5 | 6) {
+        let data = if matches!(f.codec, 5 | 6 | 8) {
             scene::decode(&packed, f.raw)
                 .with_context(|| format!("Invalid grouped drawings at byte {}", f.offset))?
         } else if f.codec == 0 {

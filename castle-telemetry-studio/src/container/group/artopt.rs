@@ -249,20 +249,7 @@ fn compress(data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn repack(data: &[u8], codec: u32, count: usize) -> Result<Option<Vec<u8>>> {
-    if codec != 6 { return Ok(None); }
-    let mut src = data;
-    let mut dir = section(&mut src, DIRECTORY + count + 1)?;
-    ensure!(dir.len() >= count + 1, "Short drawing directory");
-    if dir[1..=count].iter().any(|&n| n & (DEPTH | TINT) != 0) { return Ok(None); }
-    let mut group = Cache::parse(data, 0, count, &LoadControl::default(), codec)?;
-    let mut parts = [&[][..]; COLUMNS + 1];
-    for part in &mut parts[1..] {
-        let first = src;
-        let n = u32::from_le_bytes(take(&mut src, 4)?.try_into()?) as usize;
-        take(&mut src, n)?;
-        *part = &first[..4 + n];
-    }
+pub(super) fn predict(group: &mut Cache, dir: &mut [u8]) -> Result<()> {
     for (i, row) in group.rows.iter().enumerate() {
         let codes = group.columns[6][row.parts[6].clone()].to_vec();
         let commands = codes.as_slice();
@@ -292,6 +279,24 @@ pub(super) fn repack(data: &[u8], codec: u32, count: usize) -> Result<Option<Vec
         group.columns[5][row.parts[5].clone()].copy_from_slice(&packed);
         dir[1 + i] |= TINT;
     }
+    Ok(())
+}
+
+pub(super) fn repack(data: &[u8], codec: u32, count: usize) -> Result<Option<Vec<u8>>> {
+    if codec != 6 { return Ok(None); }
+    let mut src = data;
+    let mut dir = section(&mut src, DIRECTORY + count + 1)?;
+    ensure!(dir.len() >= count + 1, "Short drawing directory");
+    if dir[1..=count].iter().any(|&n| n & (DEPTH | TINT) != 0) { return Ok(None); }
+    let mut group = Cache::parse(data, 0, count, &LoadControl::default(), codec)?;
+    let mut parts = [&[][..]; COLUMNS + 1];
+    for part in &mut parts[1..] {
+        let first = src;
+        let n = u32::from_le_bytes(take(&mut src, 4)?.try_into()?) as usize;
+        take(&mut src, n)?;
+        *part = &first[..4 + n];
+    }
+    predict(&mut group, &mut dir)?;
     let mut selected: [Option<Vec<u8>>; COLUMNS + 1] = Default::default();
     for (flag, index) in [(DEPTH, 4), (TINT, 6)] {
         if !dir[1..=count].iter().any(|&n| n & flag != 0) { continue; }
