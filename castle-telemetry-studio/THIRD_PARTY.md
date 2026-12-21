@@ -135,6 +135,9 @@ Original application code is MIT licensed. This inventory covers the complete Ca
 | kurbo | 0.13.1 | Apache-2.0 OR MIT | https://github.com/linebender/kurbo |
 | libc | 0.2.191 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
 | libloading | 0.8.9 | ISC | https://github.com/nagisa/rust_libloading/ |
+| liblzma | 0.4.9 | MIT OR Apache-2.0 | https://github.com/portable-network-archive/liblzma-rs |
+| liblzma-sys | 0.4.11 | MIT OR Apache-2.0 | https://github.com/portable-network-archive/liblzma-rs |
+| liblzma (XZ Utils) | 5.8.5 | 0BSD | https://tukaani.org/xz/ |
 | libm | 0.2.16 | MIT | https://github.com/rust-lang/compiler-builtins |
 | libredox | 0.1.25 | MIT | https://gitlab.redox-os.org/redox-os/libredox.git |
 | linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT | https://github.com/linebender/raw_resource_handle |

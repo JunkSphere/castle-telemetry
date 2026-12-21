@@ -134,11 +134,11 @@ enum Command {
         max_compression: bool,
     },
     /// Save a lossless copy of a Log or Demo, including RNG data and embedded artwork.
-    /// Opening the copy requires Studio 0.9.2 or newer.
+    /// Maximum compression can produce Logs requiring a Studio build with dense Log support.
     Compress {
         /// Recording or any part of a complete set.
         file: PathBuf,
-        /// Try slower lossless compression on grouped columns.
+        /// Apply maximum lossless compression. New Log codecs require a compatible reader.
         #[arg(long)]
         max_compression: bool,
         /// New filename ending in .cctlog for logs or .cctdemo for Demos.

@@ -77,3 +77,61 @@ jobs:
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib issues_007_009_level_inventory -- --ignored --nocapture
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib frost_king -- --ignored --nocapture --test-threads=1
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib captured_script_paks -- --ignored --nocapture --test-threads=1
+
+  windows-preview:
+    if: github.ref == 'refs/heads/development/log-compression'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and test the separate Windows Studio preview
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, os, shutil, subprocess, sys
+          vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+          vs = subprocess.check_output([vswhere, '-latest', '-products', '*', '-requires',
+               'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], text=True)
+          vcvars = Path(vs.strip()) / 'VC/Auxiliary/Build/vcvars64.bat'
+          variables = subprocess.check_output(f'call "{vcvars}" >nul && set', shell=True, text=True)
+          for line in variables.splitlines():
+              key, _, value = line.partition('=')
+              if key.upper() in {'PATH', 'INCLUDE', 'LIB', 'LIBPATH'}:
+                  os.environ[key] = value
+          def run(*cmd):
+              subprocess.run(cmd, check=True)
+          run('rustup', 'toolchain', 'install', os.environ['RUSTUP_TOOLCHAIN'], '--profile', 'minimal')
+          studio = Path('castle-telemetry-studio')
+          manifest = studio / 'Cargo.toml'
+          run('cargo', 'build', '--release', '--locked', '--manifest-path', manifest, '--bin', 'castle-telemetry-studio')
+          out = Path('preview')
+          out.mkdir()
+          exe = out / 'castle-telemetry-studio-compression-preview.exe'
+          shutil.copyfile(studio / 'target/release/castle-telemetry-studio.exe', exe)
+          run(exe, '--version')
+          deps = subprocess.check_output(['dumpbin', '/dependents', exe], text=True)
+          print(deps)
+          assert 'lzma.dll' not in deps.lower()
+          run(sys.executable, 'build-dependencies/make_examples.py', exe.resolve(), '--cxx', 'cl')
+          for log in (studio / 'examples').glob('synthetic-*.cctlog'):
+              dest = Path(os.environ['RUNNER_TEMP']) / log.name
+              run(exe, 'compress', log, '--max-compression', '-o', dest)
+              assert dest.stat().st_size <= log.stat().st_size
+              assert subprocess.check_output([exe, 'inspect', dest]) == subprocess.check_output([exe, 'inspect', log])
+          sys.path.insert(0, 'build-dependencies')
+          import package_desktop
+          package_desktop.write_notices(out / 'PREVIEW-NOTICES.txt')
+          print(hashlib.sha256(exe.read_bytes()).hexdigest(), exe)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: studio-windows-compression-preview
+          path: preview
+          retention-days: 7
+          if-no-files-found: error
