@@ -31,24 +31,43 @@ jobs:
           run-id: 50810557857
           name: direct-update-test
           path: checker
-      - name: Get the tested 0.9.6 ZIP and installed-update index
-        if: matrix.route == 'studio'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50810460882
-          name: windows-build
-          path: dist
       - name: Read the published 0.9.5 release metadata
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v0.9.5" > previous.json
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50810460882
-          name: windows-setup
-          path: candidate
+      - name: Verify complete release artifacts before extracting either Windows payload
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, os, subprocess, time, zipfile
+          from pathlib import Path
+
+          def fetch(asset, size, expected, dest, members):
+              api = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{asset}/zip"
+              tmp = Path(os.environ["RUNNER_TEMP"]) / f"{asset}.zip"
+              for attempt in range(3):
+                  with tmp.open("wb") as stream:
+                      response = subprocess.run(["gh", "api", api], stdout=stream, timeout=360)
+                  actual = tmp.stat().st_size
+                  with tmp.open("rb") as stream:
+                      digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                  print("Artifact", asset, "bytes", actual, "SHA256", digest, flush=True)
+                  if response.returncode == 0 and actual == size and digest == expected:
+                      break
+                  time.sleep(5)
+              else:
+                  raise RuntimeError(f"Unable to verify the complete artifact {asset}")
+              with zipfile.ZipFile(tmp) as archive:
+                  for filename in members:
+                      archive.extract(filename, dest)
+              tmp.unlink()
+
+          fetch(17443606751, 1463572700, "7be3cd72305f5c73cf377650acd556b0b32f945c0cc3a1f6df86e18062d83b1f",
+                "candidate", ["castle-telemetry-setup.exe", "SETUP_SHA256"])
+          if os.environ["UPGRADE_ROUTE"] == "studio":
+              fetch(17442731227, 1463843097, "6b8f4fb97aef2ba709a8be82540844a4c8398b3ac2c315b28fd97d4484bbc33a",
+                    "dist", ["castle-telemetry-installed.json", "castle-telemetry-windows.zip"])
       - name: Get the verified recording test and synthetic example art
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
