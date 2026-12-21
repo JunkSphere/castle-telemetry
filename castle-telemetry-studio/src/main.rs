@@ -92,12 +92,15 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Save an inclusive tick range as a stand-alone recording.
+    /// Save an inclusive tick range as a new recording.
     ExportSelection {
         file: PathBuf,
         context: u32,
         first: u64,
         last: u64,
+        /// Store recorded code as verified differences where smaller. Reading linked code requires the matching vanilla playback pack.
+        #[arg(long)]
+        link_code: bool,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -294,10 +297,16 @@ fn run() -> Result<()> {
             context,
             first,
             last,
+            link_code,
             output,
         }) => {
             let mut s = Session::open(&file, |_| {})?;
-            let bytes = s.export_selection(context, first, last, &output, |s| eprintln!("{s}"))?;
+            let report = |s: &str| eprintln!("{s}");
+            let bytes = if link_code {
+                s.export_linked_selection(context, first, last, &output, report)?
+            } else {
+                s.export_selection(context, first, last, &output, report)?
+            };
             println!(
                 "Saved ticks {first}–{last} to {} ({bytes} bytes)",
                 output.display()

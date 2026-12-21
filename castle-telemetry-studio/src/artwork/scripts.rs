@@ -16,7 +16,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, path::Path};
 
 mod gameplay;
+mod linked;
 mod recorded;
+pub(crate) use linked::Linker;
 pub(super) use gameplay::capture;
 #[cfg(test)]
 pub(super) use gameplay::primary_entry;

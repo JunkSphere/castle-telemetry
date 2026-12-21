@@ -26,6 +26,23 @@ Recorded code takes priority over the [artwork archive](#swf-code-archive), even
 
 Both Demo exports remove `script_capture`, `script_archive` and `script_gap`. They preserve `script_scope` so Studio can regenerate linked artwork with the same script selection. Artwork can still contain scripts. Check permissions before sharing.
 
+## Experimental pack-linked code in Log selections
+
+On this development branch, `export-selection --link-code` can replace the Zstandard frame in a recorded gameplay archive with a verified link to the Vanilla playback pack. The original PAK, movie and action digests in the envelope still refer to the recording. Studio keeps the complete archive when the base cannot be identified, the proposed link saves no space or reconstruction differs by even one byte. The recorder, ordinary selection export and lossless compression do not create links.
+
+After the three digests, the optional hex payload decodes to the following fields in order.
+
+| Bytes | Meaning |
+| --- | --- |
+| 4 | ASCII `CTSD` |
+| 1 | Version 1 |
+| 4 | Little-endian uncompressed target archive length |
+| 32 | SHA-256 of the base PAK |
+| 32 | SHA-256 of its uncompressed gameplay archive |
+| Remaining | One Zstandard frame using the exact base archive as a dictionary, or empty for an identical block |
+
+The base and target action archives and the decode window are each limited to 8 MiB. Resolve only by digest in the shared Vanilla playback pack. Validate the base action digest and target size, then verify the reconstructed target digest and tags before use. A missing or incorrect pack leaves a script gap. Gameplay stays readable. Restore the matching pack before saving a self-contained Log selection. Older Studio versions cannot read the linked code.
+
 ## 0.7.5 placement colours and transforms
 
 The `display_tree`, `visual_tree`, `screen_tree` and `attack_tree` pages retain the 44-byte node layout. Each new page includes a hex string named `colours`. An empty string means that every node in this page uses the identity transform. An absent field means the recorder did not sample colours.
