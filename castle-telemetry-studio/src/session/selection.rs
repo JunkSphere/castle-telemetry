@@ -268,6 +268,8 @@ fn events(
     // Both Demo formats omit recorded script events. Never materialize
     // megabytes of hex only to discard them in the Demo filter.
     if matches!(target, Target::Log | Target::LinkedLog) {
+        ensure!(!info.recorded_scripts.missing_selection_code(&scenes),
+            "This range includes unavailable linked code. Check the matching Vanilla playback pack and reopen the Log.");
         let mut linker = (target == Target::LinkedLog && !info.recorded_scripts.scripts.is_empty())
             .then(crate::artwork::scripts::Linker::new);
         for (key, archive) in &info.recorded_scripts.scripts {
@@ -636,8 +638,6 @@ impl Session {
         );
         let info = &self.info;
         let for_demo = target == Target::StagedDemo;
-        ensure!(for_demo || !info.recorded_scripts.has_unresolved_links(),
-            "Install the matching vanilla playback pack before re-exporting this Log. Some linked code could not be restored.");
         let ticks = selected_ticks(info, ctx, first, last)?;
         let folder = output
             .parent()
