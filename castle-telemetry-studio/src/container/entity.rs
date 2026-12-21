@@ -227,9 +227,17 @@ fn logged_properties(codes: &[u8]) -> Option<[Vec<u8>; 3]> {
 
 // Adjacent updates to one actor, drawing page, or function tend to have
 // identical fields. Grouping unrelated lines merely costs extra bytes.
-fn lane_key(row: &[u8]) -> Option<(u8, u32)> {
-    let event = row.strip_prefix(b"{\"event\":\"")?;
-    let (kind, key): (u8, &[u8]) = match event.split(|&b| b == b'"').next()? {
+fn lane_key(row: &[u8], include_sorted: bool) -> Option<(u8, u32)> {
+    // Earlier exports sorted the keys of rebased actors. Group those lines
+    // separately from native rows with the same UID, preserving both layouts.
+    if include_sorted && row.starts_with(b"{\"allocation_cookie\":")
+        && memchr::memmem::find(row, b",\"event\":\"entity\"").is_some()
+    {
+        let pos = memchr::memmem::rfind(row, KEYS[6])?;
+        return Some((15, digits(&row[pos + KEYS[6].len()..])?.0));
+    }
+    let event = row.strip_prefix(b"{\"event\":\"")?.split(|&b| b == b'"').next()?;
+    let (kind, key): (u8, &[u8]) = match event {
         b"entity" => (0, KEYS[6]),
         b"visual_tree" => (1, KEYS[6]),
         b"display_tree" => (2, b",\"first\":"),
@@ -253,6 +261,16 @@ fn lane_key(row: &[u8]) -> Option<(u8, u32)> {
 }
 
 pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
+    encode_with(text, false)
+}
+
+/// Optional compression trial for previously exported selections. Both
+/// layouts use the existing lane commands and the same decoder.
+pub(crate) fn regroup(text: &[u8]) -> Option<Vec<u8>> {
+    encode_with(text, true)
+}
+
+fn encode_with(text: &[u8], include_sorted: bool) -> Option<Vec<u8>> {
     if text.is_empty() || text.len() > LIMIT { return None; }
     let mut ids = HashMap::new();
     let mut lanes: Vec<(usize, u8, Vec<&[u8]>)> = Vec::new();
@@ -269,7 +287,7 @@ pub(super) fn encode(text: &[u8]) -> Option<Vec<u8>> {
         while let Some(n) = line_size(body).ok()? {
             let at = text.len() - input.len() - body.len();
             let row = take(&mut body, n).ok()?;
-            let Some(key) = lane_key(row) else { continue };
+            let Some(key) = lane_key(row, include_sorted) else { continue };
             let id = *ids.entry(key).or_insert(lanes.len());
             if id == lanes.len() {
                 if lanes.len() == MAX_LANES { return None; }
@@ -521,6 +539,45 @@ mod tests {
         let mut incompatible = Vec::new();
         block(&mut incompatible, b"{\"event\":\"entity\",\"uid\":1,\x19}\n");
         assert!(encode(&incompatible).is_none());
+    }
+
+    #[test]
+    fn regroup_recognises_sorted_actors_with_binary_attribute_operands() {
+        let actor = b"{\"allocation_cookie\":3,\"attrs\":[\x17\x0a\x19,\x18\x1a\x0a],\"event\":\"entity\",\"frame\":4,\"uid\":9}\n";
+        let other = b"{\"allocation_cookie\":3,\"event\":\"appearance\",\"uid\":9}\n";
+        assert_eq!(lane_key(actor, false), None);
+        assert_eq!(lane_key(actor, true), Some((15, 9)));
+        assert_eq!(lane_key(br#"{"event":"entity","uid":9}"#, true), Some((0, 9)));
+        assert_eq!(lane_key(other, true), None);
+        let mut input = Vec::new();
+        block(&mut input, &actor.repeat(8));
+        block(&mut input, other);
+        block(&mut input, &actor.repeat(8));
+        assert!(encode(&input).is_none());
+        let packed = regroup(&input).unwrap();
+        assert_eq!(decode(&packed, input.len()).unwrap(), input);
+        assert!(decode(&packed, input.len() - 1).is_err());
+    }
+
+    #[test]
+    fn regroup_preserves_native_rows_and_interleaved_log_writes() {
+        let native = example();
+        assert_eq!(regroup(&native), encode(&native));
+        let mut body = Vec::new();
+        for i in 0..32 {
+            writeln!(body, r#"{{"event":"entity","uid":7,"frame":{i}}}"#).unwrap();
+            writeln!(body, r#"{{"event":"attribute_writes","values":[[{i},75000000,7,"move",[16,1073741824],[16,1065353216]]]}}"#).unwrap();
+            writeln!(body, r#"{{"allocation_cookie":2,"event":"entity","frame":{i},"uid":7}}"#).unwrap();
+        }
+        let mut input = Vec::new();
+        block(&mut input, &body);
+        let ordinary = encode(&input).unwrap();
+        let regrouped = regroup(&input).unwrap();
+        assert_eq!(&regrouped[..2], &[0, 0]);
+        assert!(regrouped.len() < ordinary.len());
+        for packed in [ordinary, regrouped] {
+            assert_eq!(decode(&packed, input.len()).unwrap(), input);
+        }
     }
 
     #[test]
