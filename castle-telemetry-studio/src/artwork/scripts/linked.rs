@@ -149,6 +149,12 @@ impl Linker {
         if bytes.len() * 2 >= doc.packed.len() || Patch::parse(&bytes).ok()?.apply(base).ok()? != target {
             return None;
         }
+        // A reader materialises normal level-5 archives. Even a source
+        // compressed with a different encoder must still fit its old slot,
+        // including when the original Log was at the aggregate size limit.
+        if zstd::bulk::compress(&target, 5).ok()?.len() * 2 > doc.packed.len() {
+            return None;
+        }
         Some(hex(&bytes))
     }
 }

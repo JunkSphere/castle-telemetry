@@ -517,7 +517,7 @@ enum Work {
     Reference(Slot, Occupant),
     Global(usize),
     Split(PathBuf, PathBuf, u64),
-    Selection(u32, u64, u64, PathBuf),
+    Selection { context: u32, first: u64, last: u64, out: PathBuf, link_code: bool },
     ScriptExport(Arc<Info>, PathBuf),
     Recover(PathBuf, PathBuf),
     PackMod(PathBuf,String),
@@ -529,6 +529,7 @@ enum Work {
     Demo { out: PathBuf, range: Option<(u32, u64, u64)>, mode: DemoExport },
     // Resolve the labels on the UI thread, where the language is selected.
     Compress {
+        maximum: bool,
         input: PathBuf,
         output: PathBuf,
         progress: &'static str,
@@ -703,15 +704,19 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             Operation::ScriptExport.folder(&parent);
                             Reply::Done(format!("SWF code · {count} · {}", out.display()))
                         }
-                        Work::Selection(context, first, last, out) => {
+                        Work::Selection { context, first, last, out, link_code } => {
                             let reader = session
                                 .as_mut()
                                 .ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
-                            let bytes =
-                                reader.export_selection(context, first, last, &out, |s| {
-                                    let _ = otx.send(Reply::Progress(s.into()));
-                                    ctx.request_repaint();
-                                })?;
+                            let progress = |s: &str| {
+                                let _ = otx.send(Reply::Progress(s.into()));
+                                ctx.request_repaint();
+                            };
+                            let bytes = if link_code {
+                                reader.export_linked_selection(context, first, last, &out, progress)?
+                            } else {
+                                reader.export_selection(context, first, last, &out, progress)?
+                            };
                             Operation::Selection.file(&out);
                             Reply::Done(format!(
                                 "Saved ticks {first}–{last} · {:.2} MB · {}",
@@ -771,9 +776,9 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             (if range.is_some() { Operation::SelectionDemo } else { Operation::Demo }).file(&out);
                             Reply::Done(report.message(&out))
                         }
-                        Work::Compress { input, output, progress, saved } => {
-                            let report = castle_telemetry_studio::compression::copy(
-                                &input, &output, |s| {
+                        Work::Compress { maximum, input, output, progress, saved } => {
+                            let report = castle_telemetry_studio::compression::copy_with_level(
+                                &input, &output, maximum, |s| {
                                     let text = match s.strip_prefix("Compressing recording") {
                                         Some(suffix) => format!("{progress}{suffix}"),
                                         None => s.to_owned(),
