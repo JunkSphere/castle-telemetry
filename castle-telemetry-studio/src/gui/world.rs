@@ -1321,6 +1321,7 @@ mod filter_tests {
             raw[8] = 2;
             raw[10] = 8;
             raw[14] = flags;
+            raw[40..].copy_from_slice(&life.to_le_bytes());
             for (i, v) in [100., 100., 0., 0., x, y].into_iter().enumerate() {
                 raw[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes());
             }

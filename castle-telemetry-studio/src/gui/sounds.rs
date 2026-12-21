@@ -1537,7 +1537,8 @@ mod mute_tests {
         app.toggle_play();
         assert!(app.playing && app.settings.play_sounds);
         assert!(!app.audio.active() && app.audio.bank.is_none() && app.audio.output.is_none());
-        let out = ctx.run_ui(Default::default(), |ui| app.sounds(ui));
+        let mut out = ctx.run_ui(Default::default(), |ui| app.sounds(ui));
+        out.textures_delta.clear();
         let visible = |s: &str| out.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == s)
         });
