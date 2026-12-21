@@ -1549,7 +1549,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xffb9b7, 0x100e0d, 0x48343d, 0xf30101, 0x740e0e]),
     Scheme("Fencer", false, [0x241c2b, 0x3d3047, 0xf6f3f8, 0xe4b4db, 0x110c19, 0x49374d, 0x999999, 0x683654]),
     Scheme("Fire Demon", false, [0x3a100b, 0x5f2222, 0xf4ead1, 0xfeff2b, 0x180905, 0x4b1d15, 0xb42103, 0x5a3325]),
-    Scheme("Gold", false, [0x432904, 0x5a370b, 0xfffbed, 0xfac760, 0x201304, 0x50320c, 0xe69d2f, 0x845217]),
+    Scheme("Gold", false, [0x3b2a09, 0x513805, 0xfff9dc, 0xffda4a, 0x1d1506, 0x57400e, 0xf8b431, 0x89601b]),
     Scheme("Hatty", false, [0x232323, 0x404040, 0xfefefe, 0xf4c165, 0x0d0d0e, 0x363638, 0x910611, 0x86bcce]),
     Scheme("Iceskimo", true, [0xa1e6fc, 0xe6f4fd, 0x082236, 0x005577, 0x0c2430, 0x204758, 0x32cafb, 0x2c8eb6]),
     Scheme("Industrialist", false, [0x12132f, 0x292b4e, 0xe6e6ff, 0x6ec5fa, 0x00002b, 0x292b4e, 0x999acc, 0x3e3148]),
@@ -1985,6 +1985,7 @@ fn all_presets_keep_both_text_and_accent_legible() {
     for (name, accent) in [
         ("Afterglow", [255, 128, 121]), ("Green Knight", [20, 63, 29]),
         ("Hominid", [100, 254, 104]), ("Lethal", [255, 84, 78]),
+        ("Gold", [255, 218, 74]),
     ] {
         let mut layout = Layout::default();
         layout.scheme(SCHEMES.iter().find(|s| s.0 == name).unwrap());
