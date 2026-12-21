@@ -366,7 +366,7 @@ mod tests {
         assert!(local.join("game-update-check.enabled").is_file());
         assert!(local.join("skip-shortcut-prompt").is_file());
         assert_eq!(fs::read(profile.join("settings.json"))?, serde_json::to_vec(&Settings::default())?);
-        assert_eq!(read(profile.join("settings.json"))["limit"], 20_000_000);
+        assert_eq!(read(profile.join("settings.json"))["limit"], 20_971_520);
         assert_eq!(read(profile.join("updates.json")), json!({
             "plugins": plugins, "update_plugins":true, "startup":true, "keep_backups":false
         }));

@@ -153,16 +153,21 @@ fn members(cols: &[Vec<u8>], count: usize) -> Result<Vec<Member<'_>>> {
 }
 
 impl Member<'_> {
-    fn stamps(&self) -> Result<Vec<u64>> {
+    fn read_stamps(&self, stamps: &mut Vec<u64>) -> Result<()> {
         let bytes = timing::decode(self.clock, &[], COMPRESSED_BLOCK)?;
         let mut input = bytes.as_slice();
         let mut previous = 0u64;
-        let mut stamps = Vec::new();
         while !input.is_empty() {
             ensure!(stamps.len() < 1 << 20, "Too many clock entries");
             previous = previous.wrapping_add(unsigned(get(&mut input)?));
             stamps.push(previous);
         }
+        Ok(())
+    }
+
+    fn stamps(&self) -> Result<Vec<u64>> {
+        let mut stamps = Vec::new();
+        self.read_stamps(&mut stamps)?;
         if stamps.is_empty() { stamps.push(0); }
         stamps.sort_unstable();
         stamps.dedup();
@@ -173,14 +178,14 @@ impl Member<'_> {
 // Fields 3 and 5 hold signed differences of duration_qpc and begin_qpc.
 // Short durations are cheaper as unsigned values. A begin clock usually
 // appears verbatim in the member's ordered set of event timestamps.
-fn encode_header(member: &Member<'_>, src: &mut &[u8], cols: &mut [Vec<u8>; HEADERS]) -> Result<()> {
+fn encode_header(member: &Member<'_>, src: &mut &[u8], cols: &mut [Vec<u8>; HEADERS], timed: bool) -> Result<()> {
     ensure!(number(src)? == member.length, "Missing member header");
     let raw = number(src)?;
     ensure!((member.length..=COMPRESSED_BLOCK).contains(&raw), "Invalid field length");
     put(&mut cols[0], raw as u64);
     for i in 1..=7 {
         let mut data = field(src)?;
-        if !matches!(i, 3 | 5) {
+        if timed || !matches!(i, 3 | 5) {
             append(&mut cols[i], data);
             continue;
         }
@@ -207,14 +212,14 @@ fn encode_header(member: &Member<'_>, src: &mut &[u8], cols: &mut [Vec<u8>; HEAD
 }
 
 fn decode_header(member: &Member<'_>, cols: &mut [&[u8]; HEADERS], item: &mut Vec<u8>,
-                 limit: usize) -> Result<()> {
+                 limit: usize, timed: bool) -> Result<()> {
     let raw = number(&mut cols[0])?;
     ensure!((member.length..=COMPRESSED_BLOCK).contains(&raw), "Invalid field length");
     put(item, member.length as u64);
     put(item, raw as u64);
     for i in 1..=7 {
         let mut data = field(&mut cols[i])?;
-        if !matches!(i, 3 | 5) {
+        if timed || !matches!(i, 3 | 5) {
             ensure!(item.len() + data.len() < limit, "Oversized literal header");
             append(item, data);
             continue;
@@ -246,14 +251,14 @@ fn decode_header(member: &Member<'_>, cols: &mut [&[u8]; HEADERS], item: &mut Ve
 // A chunk contains up to eight members. The directory supplies the next
 // member's canonical length prefix. A failed split leaves the ordinary
 // filter available. Every accepted split carries all intervening bytes.
-fn encode_literals(columns: &[Vec<u8>], count: usize, mut src: &[u8]) -> Result<Vec<u8>> {
+fn encode_literals(columns: &[Vec<u8>], count: usize, mut src: &[u8], timed: bool) -> Result<Vec<u8>> {
     let members = members(columns, count)?;
     let mut cols: [Vec<u8>; HEADERS] = std::array::from_fn(|_| Vec::new());
     let mut body = Vec::new();
     for chunk in members.chunks(8) {
         let mut item = field(&mut src)?;
         for (i, member) in chunk.iter().enumerate() {
-            encode_header(member, &mut item, &mut cols)?;
+            encode_header(member, &mut item, &mut cols, timed)?;
             let length = if let Some(next) = chunk.get(i + 1) {
                 let mut prefix = Vec::new();
                 put(&mut prefix, next.length as u64);
@@ -266,6 +271,10 @@ fn encode_literals(columns: &[Vec<u8>], count: usize, mut src: &[u8]) -> Result<
         }
     }
     ensure!(src.is_empty(), "Trailing text chunks");
+    if timed {
+        let coded = trace(columns, &members, TIMED.map(|i| cols[i].as_slice()), false)?;
+        for (i, data) in TIMED.into_iter().zip(coded) { cols[i] = data; }
+    }
     let mut literal = Vec::new();
     append(&mut literal, &body);
     let mut out = Vec::new();
@@ -275,10 +284,15 @@ fn encode_literals(columns: &[Vec<u8>], count: usize, mut src: &[u8]) -> Result<
     Ok(out)
 }
 
-fn decode_literals(columns: &[Vec<u8>], count: usize, expected: usize, mut src: &[u8]) -> Result<Vec<u8>> {
+fn decode_literals(columns: &[Vec<u8>], count: usize, expected: usize, mut src: &[u8], timed: bool) -> Result<Vec<u8>> {
     let members = members(columns, count)?;
     let mut cols = [&[][..]; HEADERS];
     for col in &mut cols { *col = field(&mut src)?; }
+    let restored;
+    if timed {
+        restored = trace(columns, &members, TIMED.map(|i| cols[i]), true)?;
+        for (i, data) in TIMED.into_iter().zip(&restored) { cols[i] = data; }
+    }
     let n = number(&mut src)?;
     ensure!(n <= expected, "Invalid literal length");
     let literal = text::decode(23, src, n)?;
@@ -289,7 +303,7 @@ fn decode_literals(columns: &[Vec<u8>], count: usize, expected: usize, mut src: 
     for chunk in members.chunks(8) {
         let mut item = Vec::new();
         for member in chunk {
-            decode_header(member, &mut cols, &mut item, expected - out.len())?;
+            decode_header(member, &mut cols, &mut item, expected - out.len(), timed)?;
             let len = number(&mut cols[9])?;
             ensure!(len <= expected - out.len() - item.len(), "Invalid text segment size");
             item.extend_from_slice(take(&mut body, len)?);
@@ -306,7 +320,7 @@ pub(super) fn encode(index: usize, columns: &[Vec<u8>], count: usize) -> Result<
     let data = columns.get(index).context("Missing literal column")?;
     ensure!((1..=LIMIT).contains(&data.len()), "Invalid literal input size");
     let encoded = match index {
-        23 => encode_literals(columns, count, data)?,
+        23 => encode_literals(columns, count, data, false)?,
         42 => encode_refs(data, false, false)?,
         _ => bail!("Unsupported literal column"),
     };
@@ -321,7 +335,7 @@ pub(super) fn decode(index: usize, columns: &[Vec<u8>], count: usize, expected: 
     ensure!((1..=LIMIT).contains(&data.len()) && (1..=LIMIT).contains(&expected),
         "Invalid literal column size");
     match index {
-        23 => decode_literals(columns, count, expected, data),
+        23 => decode_literals(columns, count, expected, data, false),
         42 => decode_refs(data, expected, false, false),
         _ => bail!("Unsupported literal column"),
     }
@@ -553,7 +567,7 @@ pub(super) fn encode_extra(index: usize, columns: &[Vec<u8>], count: usize) -> R
             ensure!(reduced.len() < src.len(), "No write separators");
             let mut out = Vec::new();
             put(&mut out, reduced.len() as u64);
-            out.extend_from_slice(&encode_literals(columns, count, &reduced)?);
+            out.extend_from_slice(&encode_literals(columns, count, &reduced, false)?);
             Ok(out)
         }
         _ => bail!("Unsupported text predictor"),
@@ -570,7 +584,7 @@ pub(super) fn decode_extra(index: usize, columns: &[Vec<u8>], count: usize, expe
         23 => {
             let n = number(&mut src)?;
             ensure!(n < expected, "Bad reduced text size");
-            let plain = decode_literals(columns, count, n, src)?;
+            let plain = decode_literals(columns, count, n, src, false)?;
             let out = commas(&plain, &columns[14], true, expected)?;
             ensure!(out.len() == expected, "Wrong restored write size");
             Ok(out)
@@ -653,4 +667,275 @@ fn attribute_tails_keep_dictionary_and_numeric_markers() -> Result<()> {
     cols[42].pop();
     assert!(decode_attrs(&cols, raw.len()).is_err());
     Ok(())
+}
+
+// v5 keeps the ten header columns. Four carry prediction errors for
+// call_id, parent_call_id, duration_qpc and begin_qpc. The old begin
+// correction column now aligns the event clock at each tick_begin.
+const TIMED: [usize; 5] = [1, 2, 3, 5, 8];
+
+#[derive(Clone, Copy)]
+enum Event { Enter, Exit, Begin, End, Other }
+
+// A clear low bit takes a fresh row from that rank's lane. We need only
+// the first row to guess the event type. Gaps, dropped calls and unknown
+// layouts can affect the guess but never change the number of fields.
+fn events(mut commands: &[u8], rows: &[u8]) -> Result<Vec<Event>> {
+    let mut counts = vec![0usize; commands.len().min(1 << 16)];
+    while !commands.is_empty() {
+        let code = number(&mut commands)?;
+        *counts.get_mut(code >> 1).context("Bad trace rank")? += 1 - (code & 1);
+    }
+    let mut lines = rows.split(|&c| c == b'\n');
+    let mut kinds = Vec::new();
+    for count in counts {
+        if count == 0 { break; }
+        let row = lines.next().context("Missing trace lane")?;
+        kinds.push(if row.starts_with(b"{\"event\":\"call_enter\"") { Event::Enter }
+            else if row.starts_with(b"{\"event\":\"call_exit\"") { Event::Exit }
+            else if row.starts_with(b"{\"event\":\"tick_begin\"") { Event::Begin }
+            else if row.starts_with(b"{\"event\":\"tick_end\"") { Event::End }
+            else { Event::Other });
+        if count > 1 { lines.nth(count - 2).context("Short trace lane")?; }
+    }
+    Ok(kinds)
+}
+
+// A stack can straddle members within one chunk. Keep the original per-
+// member counts separately, even for incomplete or mismatched records.
+#[derive(Default)]
+struct Samples {
+    values: Vec<u64>,
+    ends: Vec<usize>,
+}
+
+impl Samples {
+    fn read(&mut self, mut input: &[u8], inverse: bool) -> Result<()> {
+        let mut prev = 0u64;
+        while !input.is_empty() {
+            ensure!(self.values.len() < 1 << 18, "Too many trace samples");
+            let value = unsigned(get(&mut input)?);
+            prev = if inverse { value } else { prev.wrapping_add(value) };
+            self.values.push(prev);
+        }
+        self.ends.push(self.values.len());
+        Ok(())
+    }
+
+    fn predict(&mut self, i: usize, base: u64, inverse: bool) -> u64 {
+        let Some(x) = self.values.get_mut(i) else { return base };
+        if inverse {
+            *x = x.wrapping_add(base);
+            *x
+        } else {
+            let value = *x;
+            *x = value.wrapping_sub(base);
+            value
+        }
+    }
+
+    fn write(self, out: &mut Vec<u8>, inverse: bool) -> Result<()> {
+        let mut start = 0;
+        for end in self.ends {
+            let mut bytes = Vec::new();
+            let mut prev = 0;
+            for &value in &self.values[start..end] {
+                put(&mut bytes, signed(if inverse { value.wrapping_sub(prev) } else { value }));
+                prev = value;
+            }
+            ensure!(bytes.len() <= COMPRESSED_BLOCK, "Oversized trace field");
+            append(out, &bytes);
+            start = end;
+        }
+        Ok(())
+    }
+}
+
+fn trace(cols: &[Vec<u8>], members: &[Member<'_>], mut input: [&[u8]; 5], inverse: bool)
+    -> Result<[Vec<u8>; 5]>
+{
+    let mut gaps = cols[11].as_slice();
+    let mut ranks = cols[12].as_slice();
+    let mut rows = cols[42].as_slice();
+    let mut out: [Vec<u8>; 5] = Default::default();
+    for chunk in members.chunks(8) {
+        let mut samples: [Samples; 4] = Default::default();
+        let mut stamps = Vec::new();
+        for member in chunk {
+            member.read_stamps(&mut stamps)?;
+            for (i, stream) in samples.iter_mut().enumerate() {
+                stream.read(field(&mut input[i])?, inverse)?;
+            }
+        }
+        ensure!(!stamps.is_empty(), "No trace clock");
+        let mut commands = field(&mut ranks)?;
+        let skips = super::gaps::row_counts(field(&mut gaps)?, commands)?;
+        let kinds = events(commands, field(&mut rows)?)?;
+        // Binary header bytes can look like line breaks. Re-align the
+        // estimate at matching tick starts, recording the exact adjustment.
+        let mut lookup = Vec::new();
+        if !inverse {
+            lookup.extend(stamps.iter().copied().zip(0usize..));
+            lookup.sort_unstable();
+        }
+        let (mut call, mut exit, mut tick) = (0, 0, 0);
+        let (mut last, mut start) = (0u64, 0u64);
+        let mut clock = 0u64;
+        let mut stack = Vec::new();
+        for skip in skips {
+            let kind = *kinds.get(number(&mut commands)? >> 1).context("Missing trace rank")?;
+            clock = clock.checked_add(u64::from(skip)).context("Trace index overflow")?;
+            if matches!(kind, Event::Begin) {
+                if inverse {
+                    clock = clock.wrapping_add(unsigned(get(&mut input[4])?));
+                } else {
+                    let mut pos = clock;
+                    if let Some(&target) = samples[3].values.get(tick) {
+                        let at = lookup.partition_point(|&(stamp, _)| stamp < target);
+                        if let Some(&(stamp, index)) = lookup.get(at) && stamp == target {
+                            pos = index as u64;
+                        }
+                    }
+                    put(&mut out[4], signed(pos.wrapping_sub(clock)));
+                    clock = pos;
+                }
+            }
+            let stamp = stamps[clock.min(stamps.len() as u64 - 1) as usize];
+            clock = clock.checked_add(1).context("Trace index overflow")?;
+            match kind {
+                Event::Begin => start = stamp,
+                Event::End => {
+                    samples[3].predict(tick, start, inverse);
+                    tick += 1;
+                }
+                Event::Enter | Event::Exit => {
+                    let (base, begin) = if matches!(kind, Event::Enter) {
+                        (last.wrapping_add(1), stamp)
+                    } else { stack.pop().unwrap_or((last, stamp)) };
+                    let id = samples[0].predict(call, base, inverse);
+                    let parent = stack.last().map_or(0, |&(id, _)| id);
+                    samples[1].predict(call, parent, inverse);
+                    call += 1;
+                    if matches!(kind, Event::Enter) {
+                        last = id;
+                        stack.push((id, stamp));
+                    } else {
+                        samples[2].predict(exit, stamp.wrapping_sub(begin), inverse);
+                        exit += 1;
+                    }
+                }
+                Event::Other => {}
+            }
+        }
+        for (sample, bytes) in samples.into_iter().zip(&mut out) { sample.write(bytes, inverse)?; }
+    }
+    ensure!(input.iter().all(|s| s.is_empty()) && gaps.is_empty()
+        && ranks.is_empty() && rows.is_empty(), "Trailing trace data");
+    Ok(out)
+}
+
+pub(super) fn encode_timed(columns: &[Vec<u8>], count: usize) -> Result<Vec<u8>> {
+    ensure!(columns.len() == 43, "Missing trace data");
+    let src = &columns[23];
+    ensure!((1..=LIMIT).contains(&src.len()), "Invalid trace size");
+    let reduced = commas(src, &columns[14], false, src.len())?;
+    ensure!(reduced.len() < src.len(), "No trace separators");
+    let mut out = Vec::new();
+    put(&mut out, reduced.len() as u64);
+    out.extend_from_slice(&encode_literals(columns, count, &reduced, true)?);
+    ensure!(out.len() < src.len(), "Trace prediction did not shrink");
+    Ok(out)
+}
+
+pub(super) fn decode_timed(columns: &[Vec<u8>], count: usize, expected: usize) -> Result<Vec<u8>> {
+    ensure!(columns.len() == 43 && (1..=LIMIT).contains(&expected), "Invalid trace layout");
+    let mut src = columns[23].as_slice();
+    let n = number(&mut src)?;
+    ensure!(n < expected && columns[23].len() <= LIMIT, "Bad reduced trace size");
+    let plain = decode_literals(columns, count, n, src, true)?;
+    let out = commas(&plain, &columns[14], true, expected)?;
+    ensure!(out.len() == expected, "Wrong restored trace size");
+    Ok(out)
+}
+
+#[cfg(test)]
+mod timed_tests {
+    use super::*;
+
+    #[test]
+    fn nested_calls_cross_members_and_realign_after_a_skipped_event() -> Result<()> {
+        let mut cols = vec![Vec::new(); 43];
+        cols[0] = vec![5, 1, 1];
+        append(&mut cols[11], &[0, 6]);
+        append(&mut cols[12], &[4, 0, 1, 2, 3, 6]);
+        append(&mut cols[42], b"{\"event\":\"call_enter\"}\n{\"event\":\"call_exit\"}\n\
+            {\"event\":\"tick_begin\"}\n{\"event\":\"tick_end\"}\n");
+        let mut item = Vec::new();
+        let mut steps = Vec::new();
+        for i in 0..2 {
+            let clock = timing::encode(&[20 + 8 * i, 2, 2, 2], &[]).unwrap();
+            put(&mut cols[0], clock.len() as u64);
+            cols[0].extend([0; 8]);
+            cols[1].extend(clock);
+            let len = 9000 + u64::from(i);
+            put(&mut cols[0], len * 2 + 1);
+            put(&mut item, len);
+            put(&mut item, len + 10);
+            for field in 1..=7 {
+                let data: &[u8] = match (i, field) {
+                    (0, 1) => &[200, 1, 2],     // IDs 100 and 101
+                    (0, 2) => &[0, 200, 1],
+                    (1, 1) => &[202, 1, 1],     // IDs 101 and 100
+                    (1, 2) => &[200, 1, 199, 1],
+                    (1, 3) => &[2, 4],          // durations 1 and 3
+                    (1, 5) => &[22],            // begin_qpc 11 at index 1
+                    _ => &[],
+                };
+                append(&mut item, data);
+            }
+            if i == 0 {
+                put(&mut steps, item.len() as u64);
+                steps.extend([1; 256]);
+                item.extend([b','; 256]);
+            }
+            item.extend_from_slice(b"other bytes\n");
+        }
+        append(&mut cols[14], &steps);
+        append(&mut cols[23], &item);
+        let original = cols[23].clone();
+        cols[23] = encode_timed(&cols, 2)?;
+        let mut input = cols[23].as_slice();
+        number(&mut input)?;
+        let mut fields = Vec::new();
+        for _ in 0..HEADERS { fields.push(field(&mut input)?); }
+        assert_eq!(fields[2], [2, 0, 0, 2, 0, 0]);
+        assert_eq!(fields[3], [0, 2, 0, 0]);
+        assert_eq!(fields[5], [0, 1, 0]);
+        assert_eq!(fields[8], [2]);
+        assert_eq!(decode_timed(&cols, 2, original.len())?, original);
+        assert!(decode_timed(&cols, 2, original.len() - 1).is_err());
+        cols[11] = vec![2, 0, 7];
+        assert!(decode_timed(&cols, 2, original.len()).is_err());
+        cols[11] = vec![2, 0, 6];
+        cols[42].clear();
+        assert!(decode_timed(&cols, 2, original.len()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn wraps_and_retains_unpaired_samples() -> Result<()> {
+        let mut samples = Samples::default();
+        samples.read(&[1, 4, 1], false)?;
+        assert_eq!(samples.predict(0, 1, false), u64::MAX);
+        assert_eq!(samples.predict(7, 9, false), 9);
+        let mut coded = Vec::new();
+        samples.write(&mut coded, false)?;
+        let mut samples = Samples::default();
+        samples.read(field(&mut coded.as_slice())?, true)?;
+        assert_eq!(samples.predict(0, 1, true), u64::MAX);
+        let mut original = Vec::new();
+        samples.write(&mut original, true)?;
+        assert_eq!(original, [3, 1, 4, 1]);
+        Ok(())
+    }
 }

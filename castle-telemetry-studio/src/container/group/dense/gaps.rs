@@ -84,8 +84,8 @@ fn compact(mut gaps: &[u8], order: &[usize], mut text: &[u8]) -> Result<Vec<u8>>
     Ok(out)
 }
 
-fn expand(mut data: &[u8], order: &[usize], mut text: &[u8]) -> Result<Vec<u8>> {
-    let mut tokens = vec![0u32; order.len()];
+fn tokens(mut data: &[u8], count: usize, limit: usize) -> Result<Vec<u32>> {
+    let mut tokens = vec![0u32; count];
     let mut i = 0;
     while i < tokens.len() {
         match get(&mut data)? {
@@ -97,17 +97,33 @@ fn expand(mut data: &[u8], order: &[usize], mut text: &[u8]) -> Result<Vec<u8>> 
             }
             1 => {
                 let n = usize::try_from(get(&mut data)?)?;
-                ensure!((1..=text.len()).contains(&n), "Invalid literal gap");
+                ensure!((1..=limit).contains(&n), "Invalid literal gap");
                 tokens[i] = LITERAL | n as u32;
             }
             n => {
-                ensure!(n <= text.len() as u64 + 1, "Invalid gap line count");
+                ensure!(n <= limit as u64 + 1, "Invalid gap line count");
                 tokens[i] = n as u32;
             }
         }
         i += 1;
     }
     ensure!(data.is_empty(), "Trailing gap data");
+    Ok(tokens)
+}
+
+// Estimate skipped event counts directly from the compact gap tokens.
+// Timing prediction cannot inspect the gap text until headers are restored.
+pub(super) fn row_counts(data: &[u8], commands: &[u8]) -> Result<Vec<u32>> {
+    let order = positions(commands)?;
+    let tokens = tokens(data, order.len(), COMPRESSED_BLOCK)?;
+    Ok(order.into_iter().map(|i| {
+        let token = tokens[i];
+        if token & LITERAL == 0 { token.saturating_sub(1) } else { 0 }
+    }).collect())
+}
+
+fn expand(data: &[u8], order: &[usize], mut text: &[u8]) -> Result<Vec<u8>> {
+    let tokens = tokens(data, order.len(), text.len())?;
     let mut out = Vec::with_capacity(order.len());
     for &index in order {
         let token = tokens[index];
@@ -195,6 +211,8 @@ mod tests {
         let encoded = compact(&raw, &order, text)?;
         assert_eq!(encoded, [0, 2, 1, 2, 0, 1, 3, 2]);
         assert_eq!(expand(&encoded, &order, text)?, raw);
+        assert_eq!(row_counts(&encoded, &[4, 0, 2, 1, 5, 3])?, [2, 0, 0, 0, 1, 0]);
+        assert!(row_counts(&[0, 3], &[0, 1]).is_err());
         assert!(expand(&[0, 0], &order, text).is_err());
         assert!(expand(&[0, 7], &order, text).is_err());
         assert!(expand(&[5, 0, 5], &order, text).is_err());

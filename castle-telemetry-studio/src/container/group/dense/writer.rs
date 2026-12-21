@@ -57,7 +57,7 @@ impl Sink<'_> {
 
     fn flush(&mut self, c: &mut Container, batch: &mut Batch) -> Result<()> {
         if batch.count == 0 { return Ok(()); }
-        let mut data = vec![4];
+        let mut data = vec![super::VERSION];
         put(&mut data, batch.layouts.len() as u64);
         for layout in &batch.layouts {
             put(&mut data, layout.count as u64);
@@ -78,7 +78,7 @@ impl Sink<'_> {
     fn upgrade(&mut self, c: &mut Container, start: usize) -> Result<usize> {
         let (first, count, data) = load(c, start, GROUPS * MEMBERS)?;
         ensure!(first == start, "Partial dense window");
-        if data.first() == Some(&4) { return Ok(count); }
+        if data.first() == Some(&super::VERSION) { return Ok(count); }
         let window = Window::parse(&data, first, count, &c.load)?;
         drop(data);
         let mut batch = Batch { first, ..Batch::default() };
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(result.lengths, input.lengths);
         assert_eq!(result.frames.iter().map(|f| f.codec).collect::<Vec<_>>(), [8, 8, 8, 8, 9, 9, 9, 0]);
         let version = result.frames[0].offset as usize + 4;
-        assert_eq!(after[version], 4);
+        assert_eq!(after[version], super::super::VERSION);
         assert!(matches!(after[result.frames[4].offset as usize + 4], 1 | 2));
         repack(&mut output, dir.path(), true, false, |_| {})?;
         assert_eq!(fs::read(output.path())?, after);

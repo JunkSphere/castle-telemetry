@@ -6,6 +6,9 @@
 use crate::container::{delta::{get, put}, group::{LIMIT, take}};
 use anyhow::{Context, Result, ensure};
 
+mod motion;
+use motion::{Motion, Property};
+
 const MAX_VALUES: usize = 1 << 20;
 const FRACTION: u32 = 56;
 
@@ -94,7 +97,10 @@ impl<'a> Lane<'a> {
         })
     }
 
-    fn row(&mut self, count: usize, sorted: bool, attrs: &[u32; 512], inverse: bool) -> Result<()> {
+    fn row(
+        &mut self, count: usize, sorted: bool, attrs: &[u32; 512], inverse: bool,
+        mut motion: Option<&mut Motion<'_>>,
+    ) -> Result<()> {
         let restore_flags = self.compact && inverse;
         ensure!(count <= self.history.len(), "Invalid property count");
         ensure!(self.restored_flags.len() + count <= MAX_VALUES, "Too many coordinate flags");
@@ -102,7 +108,10 @@ impl<'a> Lane<'a> {
         for j in 0..count {
             let mut flag = if restore_flags { 0 } else { take(&mut self.flags, 1)?[0] };
             ensure!(flag & 127 <= 9, "Invalid coordinate precision");
-            let code = get(&mut self.values)?;
+            let code = match motion.as_deref_mut() {
+                Some(m) if inverse => m.tag()?,
+                _ => get(&mut self.values)?,
+            };
             let sample = &mut self.history[j];
             let prior = fixed(sample.bits)?;
             // Native properties usually start with x and y. In the sorted
@@ -118,6 +127,7 @@ impl<'a> Lane<'a> {
                 prior - first[1],
                 prior + first[1],
             ];
+            let property = Property { index: j, count, old: sample.bits, projected: candidates[0] };
             // 0 repeats the previous value, 1 copies an attribute, 2..33
             // select a predictor and a small bit correction. The remaining
             // codes are original bit differences biased past these markers.
@@ -129,7 +139,10 @@ impl<'a> Lane<'a> {
                         let k = (code - 2) as usize;
                         predict(candidates[k / 8]).wrapping_add(unzig((k % 8) as u32))
                     }
-                    _ => sample.bits.wrapping_add(unzig(u32::try_from(code - 33)?)),
+                    _ => match motion.as_deref_mut() {
+                        Some(m) => m.decode(property, code)?,
+                        None => sample.bits.wrapping_add(unzig(u32::try_from(code - 33)?)),
+                    },
                 }
             } else {
                 let mag = sample.magnitude.wrapping_add(unzig(u32::try_from(code)?));
@@ -170,7 +183,11 @@ impl<'a> Lane<'a> {
                     result
                 }
             };
-            put(&mut self.output, encoded);
+            if let Some(m) = motion.as_deref_mut() {
+                if !inverse { m.encode(property, bits, value, encoded)?; }
+                m.record(property, bits, inverse)?;
+            }
+            if inverse || motion.is_none() { put(&mut self.output, encoded); }
             let movement = value - prior;
             if j < first.len() { first[j] = movement; }
             *sample = Sample { bits, magnitude, movement };
@@ -188,7 +205,7 @@ impl<'a> Lane<'a> {
 }
 
 fn transform(
-    cols: &[Vec<u8>], expected: Option<[usize; 4]>, compact: bool,
+    cols: &[Vec<u8>], expected: Option<[usize; 4]>, compact: bool, use_motion: bool,
 ) -> Result<[Vec<u8>; 4]> {
     ensure!(cols.len() == 43, "Wrong coordinate layout");
     let mut space = LIMIT;
@@ -209,13 +226,21 @@ fn transform(
     let limits = expected.unwrap_or([space; 4]);
     let mut streams = [36, 37, 38, 39, 40, 41, 42].map(|i| cols[i].as_slice());
     let mut out: [Vec<u8>; 4] = std::array::from_fn(|_| Vec::new());
+    let inverse = expected.is_some();
+    let mut motion = if use_motion {
+        let src = if inverse { Some(std::mem::take(&mut streams[5])) } else { None };
+        Some(Motion::new(src)?)
+    } else { None };
     let mut chunks = 0;
     while !streams[6].is_empty() {
         chunks += 1;
         ensure!(chunks <= 8, "Too many coordinate chunks");
+        if let Some(m) = &mut motion { m.reset(); }
         let mut parts = [&[] as &[u8]; 7];
         for (i, stream) in streams.iter_mut().enumerate() {
-            if !restore_flags || !matches!(i, 0 | 4) { parts[i] = chunk(stream)?; }
+            if restore_flags && matches!(i, 0 | 4) { continue; }
+            if inverse && use_motion && i == 5 { continue; }
+            parts[i] = chunk(stream)?;
         }
         let [a, b, mut ids, mut changes, c, d, mut text] = parts;
         let mut lanes = [Lane::new(a, b)?, Lane::new(c, d)?];
@@ -238,7 +263,8 @@ fn transform(
             if tag == b'\n' || text.is_empty() {
                 for i in 0..2 {
                     if counts[i] != 0 {
-                        lanes[i].row(counts[i], i == 0, &attrs, expected.is_some())?;
+                        let native = if i == 1 { motion.as_mut() } else { None };
+                        lanes[i].row(counts[i], i == 0, &attrs, inverse, native)?;
                         counts[i] = 0;
                     }
                 }
@@ -253,9 +279,17 @@ fn transform(
                     "Oversized coordinate flags");
                 out[k].extend_from_slice(&lane.restored_flags);
             }
-            lane.finish(&mut out[k + 1], limits[k + 1])?;
+            if i == 1 && use_motion && !inverse {
+                ensure!(lane.flags.is_empty() && lane.values.is_empty(), "Extra decimal values");
+            } else {
+                lane.finish(&mut out[k + 1], limits[k + 1])?;
+            }
         }
         ensure!(out.iter().map(Vec::len).sum::<usize>() <= space, "Oversized coordinate columns");
+    }
+    if let Some(m) = motion {
+        let limit = space - out[1].len();
+        m.finish(&mut out[3], limit, inverse)?;
     }
     ensure!(chunks > 0 && streams.iter().all(|s| s.is_empty()), "Mismatched coordinate chunks");
     if let Some(sizes) = expected {
@@ -265,22 +299,31 @@ fn transform(
 }
 
 pub(super) fn encode(cols: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u8>)> {
-    let [_, a, _, b] = transform(cols, None, false)?;
+    let [_, a, _, b] = transform(cols, None, false, false)?;
     Ok((a, b))
 }
 
 pub(super) fn decode(cols: &[Vec<u8>], sizes: [usize; 2]) -> Result<(Vec<u8>, Vec<u8>)> {
-    let [_, a, _, b] = transform(cols, Some([0, sizes[0], 0, sizes[1]]), false)?;
+    let [_, a, _, b] = transform(cols, Some([0, sizes[0], 0, sizes[1]]), false, false)?;
     Ok((a, b))
 }
 
 pub(super) fn encode_compact(cols: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u8>)> {
-    let [_, a, _, b] = transform(cols, None, true)?;
+    let [_, a, _, b] = transform(cols, None, true, false)?;
     Ok((a, b))
 }
 
 pub(super) fn decode_compact(cols: &[Vec<u8>], sizes: [usize; 4]) -> Result<[Vec<u8>; 4]> {
-    transform(cols, Some(sizes), true)
+    transform(cols, Some(sizes), true, false)
+}
+
+pub(super) fn encode_motion(cols: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let [_, a, _, b] = transform(cols, None, true, true)?;
+    Ok((a, b))
+}
+
+pub(super) fn decode_motion(cols: &[Vec<u8>], sizes: [usize; 4]) -> Result<[Vec<u8>; 4]> {
+    transform(cols, Some(sizes), true, true)
 }
 
 #[cfg(test)]
@@ -353,6 +396,27 @@ mod tests {
     }
 
     #[test]
+    fn motion_restores_chunk_boundaries_and_rejects_malformed_streams() -> Result<()> {
+        let mut cols = sample();
+        let originals = [36, 37, 40, 41].map(|k| cols[k].clone());
+        let sizes = originals.each_ref().map(Vec::len);
+        let encoded = encode_motion(&cols)?;
+        assert_eq!(encoded.0, encode_compact(&cols)?.0);
+        (cols[37], cols[41]) = encoded;
+        cols[36].clear();
+        cols[40].clear();
+        assert_eq!(decode_motion(&cols, sizes)?, originals);
+        cols[41].push(0);
+        assert!(decode_motion(&cols, sizes).is_err());
+        cols[41].pop();
+        cols[41][1] = 41;
+        assert!(decode_motion(&cols, sizes).is_err());
+        cols[41].truncate(3);
+        assert!(decode_motion(&cols, sizes).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_omits_recoverable_precision() -> Result<()> {
         for (x, flag) in [(-0.0f32, 128), (-3.5, 129), (0.125, 3), (1000.5, 1)] {
             assert_eq!(format_flag(x.to_bits(), fixed(x.to_bits())?), flag);
@@ -376,9 +440,9 @@ mod tests {
             assert_eq!(predict(fixed(x.to_bits())?), x.to_bits());
         }
         let mut lane = Lane::new(&[128], &[0])?;
-        lane.row(1, false, &[0; 512], false)?;
+        lane.row(1, false, &[0; 512], false, None)?;
         let mut restore = Lane::new(&[128], &lane.output)?;
-        restore.row(1, false, &[0; 512], true)?;
+        restore.row(1, false, &[0; 512], true, None)?;
         assert_eq!(restore.output, [0]);
         Ok(())
     }
@@ -388,9 +452,9 @@ mod tests {
         let mut data = Vec::new();
         put(&mut data, u64::from(zig(100_000_003)));
         let mut lane = Lane::new(&[8], &data)?;
-        assert!(lane.row(1, false, &[0; 512], false).is_err());
+        assert!(lane.row(1, false, &[0; 512], false, None).is_err());
         let mut lane = Lane::new(&[0], &[1])?;
-        assert!(lane.row(1, false, &[u32::MAX; 512], true).is_err());
+        assert!(lane.row(1, false, &[u32::MAX; 512], true, None).is_err());
         let mut cols = sample();
         cols[42] = vec![1, 4];
         assert!(encode(&cols).is_err());

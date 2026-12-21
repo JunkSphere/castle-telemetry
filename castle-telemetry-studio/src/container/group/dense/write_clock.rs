@@ -2,6 +2,8 @@
 //! Keep the exact stamps, including repeats, wrapping and backward steps.
 //! Only the prediction history crosses chunks. The original clock codes
 //! are reconstructed with the same model and boundaries used by writes.rs.
+mod sync;
+
 use super::{FIELDS, LIMIT, MEMBERS, number, take};
 use crate::container::{delta::put, range, writes};
 use anyhow::{Context, Result, ensure};
@@ -99,7 +101,35 @@ impl Model {
     }
 }
 
-fn transcode(columns: &[Vec<u8>], input: Option<(&[u8], usize)>) -> Result<Vec<u8>> {
+struct TimedWrite {
+    gap: usize,
+    order: u64,
+    actor: u64,
+    name: u32,
+    next: u32,
+    last: u64,
+}
+
+enum Predictor<'a> {
+    Original(Model),
+    Sync(sync::Model<'a>),
+}
+
+impl Predictor<'_> {
+    fn step(&mut self, row: TimedWrite, value: u64, budget: &mut usize,
+        apply: impl FnMut(u32, u32) -> Result<u32>) -> Result<u64>
+    {
+        match self {
+            Self::Original(model) => model.step(row.gap, row.order, row.actor, row.name,
+                value, budget, apply),
+            Self::Sync(model) => model.step(row, value, budget, apply),
+        }
+    }
+}
+
+fn transcode(columns: &[Vec<u8>], input: Option<(&[u8], usize)>,
+    anchors: Option<&[(u8, usize)]>) -> Result<Vec<u8>>
+{
     ensure!(columns.len() == FIELDS && columns[14..=19].iter().all(|v| v.len() <= LIMIT),
         "Invalid write clock columns");
     let mut gaps = columns[14].as_slice();
@@ -118,7 +148,10 @@ fn transcode(columns: &[Vec<u8>], input: Option<(&[u8], usize)>) -> Result<Vec<u
     };
     let mut writer = range::Encoder::default();
     let mut out = Vec::new();
-    let mut model = Model::new();
+    let mut model = match anchors {
+        Some(rows) => Predictor::Sync(sync::Model::new(&columns[1], rows)?),
+        None => Predictor::Original(Model::new()),
+    };
     let mut shared = HashMap::new();
     let mut last = 0u64;
     let mut chunks = 0;
@@ -154,8 +187,13 @@ fn transcode(columns: &[Vec<u8>], input: Option<(&[u8], usize)>) -> Result<Vec<u
             let distance = number(&mut gap)?;
             position = position.wrapping_add(writes::step(&mut order)?);
             uid = uid.wrapping_add(writes::step(&mut actor)?);
+            let next = if anchors.is_some() && !id.is_empty() {
+                let mut lookahead = id;
+                *keys.get(number(&mut lookahead)?).context("Unknown next write name")?
+            } else { 0 };
+            let row = TimedWrite { gap: distance, order: position, actor: uid, name: key, next, last };
             if let Some(dec) = &mut reader {
-                let delta = model.step(distance, position, uid, key, 0, &mut budget,
+                let delta = model.step(row, 0, &mut budget,
                     |p, _| dec.bit(p))?;
                 let current = last.wrapping_add(delta);
                 old.step(position, index, current.wrapping_sub(stamp),
@@ -164,7 +202,7 @@ fn transcode(columns: &[Vec<u8>], input: Option<(&[u8], usize)>) -> Result<Vec<u
             } else {
                 let dec = old_reader.as_mut().context("Missing write clock reader")?;
                 stamp = stamp.wrapping_add(old.step(position, index, 0, |p, _| dec.bit(p))?);
-                model.step(distance, position, uid, key, stamp.wrapping_sub(last), &mut budget,
+                model.step(row, stamp.wrapping_sub(last), &mut budget,
                     |p, b| { writer.bit(p, b); Ok(b) })?;
             }
             last = stamp;
@@ -181,8 +219,10 @@ fn transcode(columns: &[Vec<u8>], input: Option<(&[u8], usize)>) -> Result<Vec<u
     }
     ensure!(gaps.is_empty() && orders.is_empty() && actors.is_empty() && names.is_empty(),
         "Extra write clock chunks");
+    if let Predictor::Sync(model) = model { model.finish()?; }
     if let Some(dec) = reader {
         dec.finish()?;
+        ensure!(input.is_some_and(|(_, size)| size == out.len()), "Wrong write clock length");
         Ok(out)
     } else {
         ensure!(clocks.is_empty(), "Unused write clocks");
@@ -191,13 +231,21 @@ fn transcode(columns: &[Vec<u8>], input: Option<(&[u8], usize)>) -> Result<Vec<u
 }
 
 pub(super) fn encode(columns: &[Vec<u8>]) -> Result<Vec<u8>> {
-    transcode(columns, None)
+    transcode(columns, None, None)
 }
 
 pub(super) fn decode(columns: &[Vec<u8>], input: &[u8], size: usize) -> Result<Vec<u8>> {
-    let out = transcode(columns, Some((input, size)))?;
-    ensure!(out.len() == size, "Wrong write clock length");
-    Ok(out)
+    transcode(columns, Some((input, size)), None)
+}
+
+pub(super) fn encode_sync(columns: &[Vec<u8>], rows: &[(u8, usize)]) -> Result<Vec<u8>> {
+    transcode(columns, None, Some(rows))
+}
+
+pub(super) fn decode_sync(columns: &[Vec<u8>], input: &[u8], size: usize,
+    rows: &[(u8, usize)]) -> Result<Vec<u8>>
+{
+    transcode(columns, Some((input, size)), Some(rows))
 }
 
 #[cfg(test)]
@@ -287,6 +335,27 @@ mod tests {
         }
         columns[19] = vec![0xff; 12];
         assert!(encode(&columns).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn synchronised_clock_restores_original_bytes_and_rejects_truncation() -> Result<()> {
+        let mut columns = sample()?;
+        let row = [4, 16, 1, 17, 16, 2, 130, 24, 1, 1, 1, 12];
+        let rows = [(1, row.len()); 2];
+        columns[1] = row.repeat(2);
+        let packed = encode_sync(&columns, &rows)?;
+        let original = std::mem::replace(&mut columns[16], packed);
+        let size = original.len();
+        let bytes = columns[16].as_slice();
+        assert_eq!(decode_sync(&columns, bytes, size, &rows)?, original);
+        assert!(decode_sync(&columns, &bytes[..bytes.len() - 1], size, &rows).is_err());
+        assert!(decode_sync(&columns, bytes, size + 1, &rows).is_err());
+        assert!(decode_sync(&columns, bytes, size, &rows[..1]).is_err());
+        columns[16] = original;
+        columns[1].pop();
+        assert!(encode_sync(&columns, &rows).is_err());
+        assert!(encode_sync(&columns[..19], &rows).is_err());
         Ok(())
     }
 }

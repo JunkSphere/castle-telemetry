@@ -3,7 +3,7 @@
 //! SA-IS sorts the suffixes without materialising the input as wide words.
 use anyhow::{Result, ensure};
 
-const MAX: usize = 48 << 20;
+const MAX: usize = 64 << 20;
 const EMPTY: u32 = u32::MAX;
 
 trait Symbols {

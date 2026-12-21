@@ -98,7 +98,7 @@ The earlier December 6 capture also passed byte-exact conversion, extraction and
 3. Confirm one new `.cctlog` exists under the executable's `telemetry-logs` folder. Open it in Studio. Inspect Session for closure and warning/counter data.
 4. Check player/enemy x/y/health and IDs; inspect paired damage calls and per-tick RNG. Confirm actual camera values in `camera_state` and compare the dotted rectangle with video.
 5. Drag the view, re-centre, scrub backward/forward, change context, and toggle display fields. No recording should change.
-6. Set a small temporary split limit (for example 100,000 bytes), split, open a part with all siblings present, then temporarily move one part aside and confirm a missing-part error. Restore it. Restore the default of 20,000,000 bytes.
+6. Note the current limit. Set **Split for sharing** to `0.5` MiB and split a recording larger than 1 MiB. Confirm that each part is at most 524,288 bytes including its 128-byte header. Repeat with `split --limit 524288` in a separate folder. Open a part with all siblings present, then move one part aside and confirm a missing-part error. Restore the part and your previous limit. The default is 20 MiB (20,971,520 bytes).
 7. For byte-level regression on an old recording, run `python tools/check_roundtrip.py --studio PATH_TO_STUDIO PATH_TO_OLD.jsonl`. This preserves originals and tests conversion, extraction and sharing parts in a temporary folder.
 
 If the game fails to start, remove only the new telemetry DLL and retry. Retain any `.cctlog` diagnostics. If camera data is missing, report the camera flags/property statuses and the scene/mod name; guessed offsets or fallback camera sizes are deliberately not used.

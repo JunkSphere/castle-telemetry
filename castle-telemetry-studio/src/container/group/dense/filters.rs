@@ -116,6 +116,12 @@ const GAP: u64 = 1 << 11;
 const WRITES: u64 = (1 << 14) | (1 << 15) | (1 << 17) | (1 << 20) | (1 << 21);
 pub(super) const V4: u64 = MIXED | PRECISION | ENTITIES | TEMPO | TINTS | DEPTH | GAP | WRITES;
 
+const SYNC: u64 = 1 << 55;
+const MOTION: u64 = 1 << 56;
+const TIMED: u64 = 1 << 57;
+const ADAPTIVE: u64 = 1 << 58;
+pub(super) const V5: u64 = SYNC | MOTION | TIMED | ADAPTIVE;
+
 fn extra(index: usize) -> u64 {
     match index { 23 => EXTRA_23, 42 => EXTRA_42, _ => 0 }
 }
@@ -126,6 +132,7 @@ fn mode(index: usize) -> u64 {
 
 pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)> {
     let mut cols = prepare(src, count)?;
+    let (rows, _, _) = density::layout(&cols[0], count)?;
     let mut flags = 0u64;
     let mut check = crc32fast::Hasher::new();
     for col in &cols { check.update(col); }
@@ -137,7 +144,10 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
             flags |= GAP;
         }
         // Predict from the unmodified actor attributes and scene references.
-        if let Ok((a, b)) = coordinates::encode_compact(&cols) {
+        let compact = coordinates::encode_motion(&cols).map(|pair| (pair, MOTION))
+            .or_else(|_| coordinates::encode_compact(&cols).map(|pair| (pair, 0)));
+        if let Ok(((a, b), mode)) = compact {
+            flags |= mode;
             cols[36].clear();
             cols[37] = a;
             cols[40].clear();
@@ -148,7 +158,10 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
             cols[41] = b;
             flags |= COORD | PAIR;
         }
-        if let Ok(coded) = write_clock::encode(&cols) && coded.len() < cols[16].len() {
+        if let Ok(coded) = write_clock::encode_sync(&cols, &rows) && coded.len() < cols[16].len() {
+            cols[16] = coded;
+            flags |= WRITE | SYNC;
+        } else if let Ok(coded) = write_clock::encode(&cols) && coded.len() < cols[16].len() {
             cols[16] = coded;
             flags |= WRITE;
         }
@@ -159,6 +172,11 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
         cols[8] = runs;
         cols[9] = merged;
         flags |= PATCH | DRAW_PAIR;
+    }
+    // Call timing needs the gap counts, original entity ranks and header text.
+    if flags & GAP != 0 && let Ok(data) = literals::encode_timed(&cols, count) {
+        cols[23] = data;
+        flags |= TIMED | EXTRA_23 | (1 << 23);
     }
     for i in OPTIONAL {
         if flags & (1 << i) != 0 || cols[i].is_empty() { continue; }
@@ -206,8 +224,10 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
         cols[7] = data;
         flags |= RANK;
     }
-    let (rows, _, _) = density::layout(&cols[0], count)?;
-    if let Some(coded) = tempo::encode(&cols[1], &rows) && coded.len() < cols[1].len() {
+    if let Some(coded) = tempo::encode_v5(&cols[1], &rows) && coded.len() < cols[1].len() {
+        cols[1] = coded;
+        flags |= CLOCK | TEMPO | ADAPTIVE;
+    } else if let Some(coded) = tempo::encode(&cols[1], &rows) && coded.len() < cols[1].len() {
         cols[1] = coded;
         flags |= CLOCK | TEMPO;
     } else if let Some(coded) = clock::encode(&cols[1], &rows) && coded.len() < cols[1].len() {
@@ -235,12 +255,17 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
     if flags & CLOCK != 0 {
         let (rows, _, _) = density::layout(&cols[0], count)?;
         ensure!(cols[0][0] & 2 == 0, "Nested clock prediction");
-        cols[1] = if flags & TEMPO != 0 {
+        cols[1] = if flags & ADAPTIVE != 0 {
+            tempo::decode_v5(&cols[1], &rows)?
+        } else if flags & TEMPO != 0 {
             tempo::decode(&cols[1], &rows)?
         } else { clock::decode(&cols[1], &rows)? };
         ensure!(cols[1].len() == original[1], "Wrong clock size");
     }
-    if flags & WRITE != 0 {
+    if flags & SYNC != 0 {
+        let (rows, _, _) = density::layout(&cols[0], count)?;
+        cols[16] = write_clock::decode_sync(&cols, &cols[16], original[16], &rows)?;
+    } else if flags & WRITE != 0 {
         cols[16] = write_clock::decode(&cols, &cols[16], original[16])?;
     }
     if flags & RANK != 0 {
@@ -262,7 +287,7 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
             cols[i] = literals::decode_attrs(&cols, original[i])?;
             continue;
         }
-        if i == 8 && flags & PATCH != 0 { continue; }
+        if i == 8 && flags & PATCH != 0 || i == 23 && flags & TIMED != 0 { continue; }
         if flags & extra(i) != 0 {
             cols[i] = literals::decode_extra(i, &cols, count, original[i])?;
             continue;
@@ -283,10 +308,15 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
             };
         }
     }
+    if flags & TIMED != 0 {
+        cols[23] = literals::decode_timed(&cols, count, original[23])?;
+    }
     if flags & ATTR != 0 { attributes::transform(&mut cols, true)?; }
     if flags & PRECISION != 0 {
-        let [a, b, c, d] = coordinates::decode_compact(&cols,
-            [original[36], original[37], original[40], original[41]])?;
+        let sizes = [original[36], original[37], original[40], original[41]];
+        let [a, b, c, d] = if flags & MOTION != 0 {
+            coordinates::decode_motion(&cols, sizes)?
+        } else { coordinates::decode_compact(&cols, sizes)? };
         cols[36] = a;
         cols[37] = b;
         cols[40] = c;
@@ -321,13 +351,14 @@ impl Layout {
                 || self.flags & (mode(i) | (1 << i)) == 1 << i, "Invalid row layout");
         }
         for (flag, required) in [
+            (SYNC, WRITE), (MOTION, PRECISION), (TIMED, EXTRA_23 | GAP), (ADAPTIVE, TEMPO),
             (PRECISION, PRECISION | COORD), (TEMPO, CLOCK), (ENTITIES, EXTRA_42), (TINTS, 1 << 6),
             (DEPTH, (1 << 4) | (1 << 5)), (WRITES, WRITES | ATTR),
         ] {
             ensure!(self.flags & flag == 0 || self.flags & required == required,
                 "Incomplete Log predictor dependencies");
         }
-        let allowed = OPTIONAL.iter().fold(ATTR | V2 | V3 | V4, |acc, &i| acc | (1 << i));
+        let allowed = OPTIONAL.iter().fold(ATTR | V2 | V3 | V4 | V5, |acc, &i| acc | (1 << i));
         ensure!((2..=MEMBERS).contains(&self.count) && self.flags & !allowed == 0,
             "Invalid dense group flags");
         for lengths in [&self.original, &self.encoded] {

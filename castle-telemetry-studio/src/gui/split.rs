@@ -2,27 +2,30 @@
 //! until the user confirms, so clearing or pasting cannot save a partial limit.
 use super::*;
 
-const MB: u64 = 1_000_000;
-pub(super) const MAX_LIMIT: u64 = 10_000 * MB;
+const MIB: u64 = 1024 * 1024;
+const SCALE: u64 = 10_000_000;
+pub(super) const MAX_LIMIT: u64 = 10_000 * MIB;
 
-fn as_mb(bytes: u64) -> String {
-    let text = format!("{}.{:06}", bytes / MB, bytes % MB);
+fn as_mib(bytes: u64) -> String {
+    // Round up on display so rounding down on input recovers the exact byte count.
+    let fraction = ((bytes % MIB) * SCALE).div_ceil(MIB);
+    let text = format!("{}.{fraction:07}", bytes / MIB);
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-fn parse_mb(text: &str) -> Result<u64, &'static str> {
-    const FORMAT: &str = "Enter a size in MB, for example 25 or 19.5.";
-    const RANGE: &str = "Enter a size from 0.000129 to 10000 MB.";
+fn parse_mib(text: &str) -> Result<u64, &'static str> {
+    const FORMAT: &str = "Enter a size in MiB, for example 25 or 19.5.";
+    const RANGE: &str = "Enter a size from 0.0001231 to 10000 MiB.";
     let lower = text.trim().to_ascii_lowercase();
-    let number = lower.strip_suffix("mb").unwrap_or(&lower).trim_end();
+    let number = lower.strip_suffix("mib").unwrap_or(&lower).trim_end();
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
     if (whole.is_empty() && fraction.is_empty())
         || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
     {
         return Err(FORMAT);
     }
-    if fraction.len() > 6 {
-        return Err("Use up to six decimal places.");
+    if fraction.len() > 7 {
+        return Err("Use up to seven decimal places.");
     }
     // Decimal fixed point keeps every previously saved byte limit exact.
     let whole = if whole.is_empty() {
@@ -30,10 +33,14 @@ fn parse_mb(text: &str) -> Result<u64, &'static str> {
     } else {
         whole.parse::<u64>().map_err(|_| RANGE)?
     };
-    let fractional_bytes = fraction.bytes().zip([100_000_u64, 10_000, 1_000, 100, 10, 1])
+    let digits = fraction.bytes().zip([1_000_000_u64, 100_000, 10_000, 1_000, 100, 10, 1])
         .map(|(digit, place)| u64::from(digit - b'0') * place)
         .sum::<u64>();
-    let limit = whole.checked_mul(MB)
+    if whole == 10_000 && digits != 0 {
+        return Err(RANGE);
+    }
+    let fractional_bytes = digits * MIB / SCALE;
+    let limit = whole.checked_mul(MIB)
         .and_then(|bytes| bytes.checked_add(fractional_bytes))
         .ok_or(RANGE)?;
     if (parts::MIN_LIMIT..=MAX_LIMIT).contains(&limit) {
@@ -81,9 +88,9 @@ impl Dialog {
                     )));
                     edit.state.store(ctx, edit.response.id);
                 }
-                ui.label("MB");
-                if defaults::button(ui, self.text != as_mb(parts::DEFAULT_LIMIT), crate::gui::i18n::tr("Restore 20 MB per part")) {
-                    self.text = as_mb(parts::DEFAULT_LIMIT);
+                ui.label("MiB");
+                if defaults::button(ui, self.text != as_mib(parts::DEFAULT_LIMIT), crate::gui::i18n::tr("Restore 20 MiB per part")) {
+                    self.text = as_mib(parts::DEFAULT_LIMIT);
                     self.focus = true;
                     ctx.request_repaint();
                 }
@@ -91,7 +98,7 @@ impl Dialog {
             }).inner;
             let submit = edit.lost_focus() && !egui::Popup::is_any_open(ui.ctx())
                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let preview = parse_mb(&self.text).and_then(|limit| {
+            let preview = parse_mib(&self.text).and_then(|limit| {
                 parts::part_count(self.size, limit)
                     .map(|count| (limit, count))
                     .map_err(|_| "Too many parts. Increase the size per part.")
@@ -99,7 +106,7 @@ impl Dialog {
             match preview {
                 Ok((_, count)) => {
                     let unit = if count == 1 { "part" } else { "parts" };
-                    ui.strong(format!("{} MB in {count} {unit}", as_mb(self.size)));
+                    ui.strong(format!("{} MiB in {count} {unit}", as_mib(self.size)));
                 }
                 Err(message) => {
                     // Single-line edits release focus on Enter. Keep typing in
@@ -107,7 +114,7 @@ impl Dialog {
                     if submit {
                         edit.request_focus();
                     }
-                    ui.colored_label(ui.visuals().warn_fg_color, message);
+                    ui.colored_label(ui.visuals().warn_fg_color, crate::gui::i18n::tr(message));
                 }
             }
             ui.weak(crate::gui::i18n::tr("The limit includes each file header. Keep all parts together and open any one to load the recording."));
@@ -142,7 +149,7 @@ impl App {
         self.split = Some(Dialog {
             path,
             size,
-            text: as_mb(self.settings.limit),
+            text: as_mib(self.settings.limit),
             focus: true,
         });
     }
@@ -182,31 +189,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decimal_megabytes_keep_existing_byte_limits_exact() {
-        assert_eq!(as_mb(parts::DEFAULT_LIMIT), "20");
-        assert_eq!(Settings::default().limit, 20_000_000);
-        for limit in [19_000_000, 19_900_000, 25_500_000] {
+    fn mebibytes_keep_existing_byte_limits_exact() {
+        assert_eq!(as_mib(parts::DEFAULT_LIMIT), "20");
+        assert_eq!(Settings::default().limit, 20_971_520);
+        for limit in [19_000_000, 19_900_000, 20_000_000, 25_500_000] {
             let mut saved: Settings = serde_json::from_value(serde_json::json!({"limit": limit})).unwrap();
             saved.sanitize().unwrap();
             assert_eq!(saved.limit, limit);
         }
-        assert_eq!(parse_mb(" 19.5 MB "), Ok(19_500_000));
-        assert_eq!(parse_mb(".25"), Ok(250_000));
-        assert_eq!(parse_mb("430"), Ok(430_000_000));
+        assert_eq!(parse_mib(" 19.5 MiB "), Ok(19 * MIB + MIB / 2));
+        assert_eq!(parse_mib(".25"), Ok(MIB / 4));
+        assert_eq!(parse_mib("430"), Ok(430 * MIB));
+        assert_eq!(parse_mib("0.0001231"), Ok(129));
+        assert_eq!(parse_mib("1.0000009"), Ok(MIB));
         for limit in [129, 999_999, 19_000_001, 423_753_009, MAX_LIMIT] {
-            assert_eq!(parse_mb(&as_mb(limit)), Ok(limit));
+            assert_eq!(parse_mib(&as_mib(limit)), Ok(limit));
         }
-        for bad in ["", ".", "0", "0.000128", "1.2.3", "1e6", "1.0000009", "-1",
-            "10000.000001", "18446744073709551615", "18446744073709551616"] {
-            assert!(parse_mb(bad).is_err(), "{bad}");
+        for bad in ["", ".", "0", "0.0001230", "20 MB", "1.2.3", "1e6", "1.00000009", "-1",
+            "10000.0000001", "18446744073709551615", "18446744073709551616"] {
+            assert!(parse_mib(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn preview_accounts_for_a_header_in_each_part() {
         let limit = parts::DEFAULT_LIMIT;
-        assert_eq!(parts::part_count(19_999_872, limit).unwrap(), 1);
-        assert_eq!(parts::part_count(19_999_873, limit).unwrap(), 2);
+        assert_eq!(parts::part_count(20_971_392, limit).unwrap(), 1);
+        assert_eq!(parts::part_count(20_971_393, limit).unwrap(), 2);
         let two = (limit - 128) * 2;
         assert_eq!(parts::part_count(two, limit).unwrap(), 2);
         assert_eq!(parts::part_count(two + 1, limit).unwrap(), 3);
@@ -220,8 +229,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut dialog = Dialog {
             path: "recording.cctlog".into(),
-            size: 75 * MB,
-            text: as_mb(parts::DEFAULT_LIMIT),
+            size: 75 * MIB,
+            text: as_mib(parts::DEFAULT_LIMIT),
             focus: true,
         };
         let pass = |dialog: &mut Dialog, events: Vec<Event>| {
@@ -245,6 +254,6 @@ mod tests {
         assert!(matches!(pass(&mut dialog, vec![key(Key::Enter)]), Action::Edit));
         pass(&mut dialog, vec![Event::Paste("25.5".into())]);
         assert_eq!(dialog.text, "25.5");
-        assert!(matches!(pass(&mut dialog, vec![key(Key::Enter)]), Action::Choose(25_500_000)));
+        assert!(matches!(pass(&mut dialog, vec![key(Key::Enter)]), Action::Choose(26_738_688)));
     }
 }
