@@ -231,6 +231,52 @@ pub(super) fn packet(c: &mut Container, id: usize) -> Result<Packet> {
     Ok(Packet { frame, packed })
 }
 
+// Keep reads on the original handle (including joined split Logs). Once
+// inflated, a group owns everything it needs to restore and check its
+// frames. Bound the number of groups in memory and discard each raw frame
+// immediately after verifying its CRC.
+pub(super) fn verify(c: &mut Container) -> Result<()> {
+    use std::{collections::VecDeque, thread};
+    let lanes = thread::available_parallelism().map_or(1, usize::from).min(3);
+    thread::scope(|scope| -> Result<()> {
+        let mut jobs: VecDeque<thread::ScopedJoinHandle<'_, Result<()>>> = VecDeque::new();
+        let mut first = 0;
+        while first < c.frames.len() {
+            c.load.check()?;
+            if !matches!(c.frames[first].codec, 5 | 6 | 8) || lanes == 1 {
+                c.packet(first)?.decode()?;
+                first += 1;
+                continue;
+            }
+            if jobs.len() == lanes && let Some(job) = jobs.pop_front() {
+                job.join().map_err(|_| anyhow::anyhow!("Log verification worker stopped"))??;
+            }
+            let mut cache = match c.group.take() {
+                Some(group) if group.first == first => group,
+                _ => Cache::read(c, first)?,
+            };
+            ensure!(cache.first == first && !cache.rows.is_empty()
+                && cache.rows.len() <= c.frames.len() - first, "Invalid Log verification group");
+            let end = first + cache.rows.len();
+            let frames = c.frames[first..end].to_vec();
+            let load = c.load.clone();
+            jobs.push_back(thread::Builder::new().spawn_scoped(scope, move || {
+                for (i, frame) in frames.into_iter().enumerate() {
+                    load.check()?;
+                    let packed = cache.restore(first+i, frame.raw)?;
+                    Packet { frame, packed }.decode()?;
+                }
+                Ok(())
+            })?);
+            first = end;
+        }
+        for job in jobs {
+            job.join().map_err(|_| anyhow::anyhow!("Log verification worker stopped"))??;
+        }
+        Ok(())
+    })
+}
+
 #[derive(Default)]
 struct Batch {
     columns: [Vec<u8>; COLUMNS],

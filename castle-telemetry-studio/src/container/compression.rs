@@ -256,9 +256,7 @@ pub fn copy_with_level(
         // Grouped packets share data. Validate every stream, then keep the
         // original packet layout, including any interleaved RNG or artwork.
         progress("Checking compressed recording…");
-        for id in 0..source.frames.len() {
-            source.packet(id)?.decode()?;
-        }
+        super::group::verify(&mut source)?;
         progress("Copying compressed recording…");
         source.source.seek(SeekFrom::Start(0))?;
         let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
@@ -267,11 +265,10 @@ pub fn copy_with_level(
         source.dense = None;
         source.rng_group = None;
         if maximum && !demo {
-            super::group::dense::repack(&mut file, dir, true, false, &mut progress)?;
+            super::group::dense::repack(&mut file, dir, true, dense, &mut progress)?;
         }
-        // The normal optimiser works on individual RNG packets. An existing
-        // codec 9 run shares its payload and must stay intact, even when the
-        // same recording also contains codec 6 or upgraded gameplay.
+        // The normal optimiser works on individual RNG packets. Only
+        // the dense pass can replace a complete shared RNG window.
         if !dense {
             super::group::optimise(&mut file, dir, maximum, &mut progress)?;
         }
