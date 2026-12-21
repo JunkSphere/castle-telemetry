@@ -259,6 +259,7 @@ mod tests {
         }
         continuous(&mut packets, true)?;
         assert_eq!(packets, originals);
+        Ok(())
     }
 
     #[test]
@@ -284,6 +285,7 @@ mod tests {
         let malformed = packets.clone();
         assert!(continuous(&mut packets, true).is_err());
         assert_eq!(packets, malformed);
+        Ok(())
     }
 
     #[test]
