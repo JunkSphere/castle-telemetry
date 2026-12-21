@@ -495,6 +495,20 @@ impl<'a> Actor<'a> {
                 .iter().any(|prefix| id.starts_with(*prefix))
         })
     }
+    pub fn frost_teleport(&self) -> bool {
+        let v = self.record;
+        let int = |k: &str| v[k].as_u64().unwrap_or_default();
+        self.frost_king() && castle_telemetry_studio::session::frost_teleport(
+            v["display_visible"].as_bool(),
+            [int("frame"), int("frames")],
+            [int("child_frame"), int("child_frames")],
+        )
+    }
+    // Without a live branch, older Demos can have no matching tile for
+    // an inactive teleport. A static portrait would cover the blank frames.
+    pub fn missing_teleport_pose(&self) -> bool {
+        self.animation.is_none() && self.frost_teleport() && !self.active()
+    }
     pub fn boss_name(&self) -> Option<&'static str> {
         if self.role() != "enemy" {
             return None;

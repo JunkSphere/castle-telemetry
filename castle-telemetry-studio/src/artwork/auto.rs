@@ -1005,7 +1005,7 @@ mod regeneration_tests {
         Ok(())
     }
 
-    fn frost_king_art(rows: Vec<serde_json::Value>) -> Result<(assets::Catalog, Report)> {
+    fn frost_king_recording(rows: Vec<serde_json::Value>) -> Result<Container> {
         let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
         let dir = packs.parent().context("Invalid pack folder")?;
         // Both pack tests can run in one process, sharing the same location.
@@ -1021,8 +1021,7 @@ mod regeneration_tests {
             lines.push(b'\n');
         }
         writer.frame(1, &lines)?;
-        let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
-        crate::artwork::from_packs(&mut c, |_| {})
+        Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))
     }
 
     #[test]
@@ -1046,7 +1045,8 @@ mod regeneration_tests {
             rows.push(json!({"event":"tick_end","context":1,"tick":id,"scene":scene}));
             samples.push((e, step, blank));
         }
-        let (art, report) = frost_king_art(rows)?;
+        let mut recording = frost_king_recording(rows)?;
+        let (art, report) = crate::artwork::from_packs(&mut recording, |_| {})?;
         let m = &art.manifest;
         for (e, step, blank) in samples {
             let sprite = m.sprite("enemy", scene, &e)
@@ -1091,8 +1091,10 @@ mod regeneration_tests {
             rows.push(json!({"event":"tick_end","context":1,"tick":tick,"scene":scene}));
             samples.push((e, step));
         }
-        let (art, report) = frost_king_art(rows)?;
-        let m = &art.manifest;
+        let mut recording = frost_king_recording(rows)?;
+        let current = prepare(&mut recording, Inputs::Installed(None), true, false, |_| {})?;
+        let report = &current.report;
+        let m = &current.manifest;
         for (e, step) in samples.iter().rev().chain(&samples) {
             let sprite = m.sprite("enemy", scene, e)
                 .with_context(|| format!("Missing boss sprite. Skipped {:?}", report.skipped))?;
@@ -1104,6 +1106,26 @@ mod regeneration_tests {
             assert_eq!(selected.index, *step);
             assert!(!selected.estimated);
             assert_eq!(selected.tile.blank, *step >= 124, "Teleport frame {step}");
+        }
+        // Compact both generations of embedded art, then reopen and compare
+        // the entire manifest (including all image hashes) against the source.
+        let (inputs, _) = current.installed_recipe.as_ref().context("Missing recipe")?
+            .inputs(&mut crate::playback_pages::Pages::installed())?;
+        let legacy = prepare(&mut recording, inputs, true, false, |_| {})?;
+        assert!(current.needs_frost_poses && !legacy.needs_frost_poses);
+        let dir = tempfile::tempdir()?;
+        for (version, mut art) in [(3, legacy), (4, current)] {
+            let path = dir.path().join(format!("embedded-{version}.cctlog"));
+            assets::write_embedded(&mut recording, &art.manifest, &mut art.blobs, &path)?;
+            let mut embedded = Container::open(&path)?;
+            let (compact, extra) = Playback::compact_demo(&mut embedded, |_| {})?;
+            assert!(extra.is_empty());
+            assert_eq!(serde_json::to_value(&compact.playback)?["revision"], version);
+            let linked = dir.path().join(format!("linked-{version}.cctlog"));
+            assets::write_embedded(&mut recording, &compact, &mut assets::Blobs::default(), &linked)?;
+            let mut source = Container::open(&linked)?;
+            let restored = assets::catalog(&mut source)?.context("Missing linked artwork")?;
+            assert!(serde_json::to_vec(&restored.manifest)? == serde_json::to_vec(&art.manifest)?);
         }
         Ok(())
     }

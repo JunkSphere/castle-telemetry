@@ -14,6 +14,7 @@ enum Stage {
     SeekingEnd,
     SeekingBack,
     PlaybackOnly,
+    CapturePlayback,
     Restored,
     ReadingFrame(mpsc::Receiver<Arc<egui::ColorImage>>),
 }
@@ -59,6 +60,11 @@ impl Check {
                 ensure!(app.fullscreen.application, "Studio did not enter full screen");
                 app.toggle_fullscreen(ctx, true);
                 ensure!(app.fullscreen.playback(), "Playback view did not expand");
+                self.stage = Stage::CapturePlayback;
+            }
+            Stage::CapturePlayback => {
+                // app.ui has now drawn the playback-only layout at least once.
+                ensure!(app.fullscreen.playback(), "Playback view closed before capture");
                 let (tx, rx) = mpsc::channel();
                 ctx.request_screenshot(move |image| {
                     let _ = tx.send(image);
