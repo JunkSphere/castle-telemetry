@@ -42,16 +42,19 @@ std::string reply(char marker) {
     return data + "ab";
 }
 
-int child() {
+int child(bool main_movie) {
     char input[32]{};
     DWORD n = 0;
     if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), input, sizeof(input), &n, nullptr)
         || !n || std::string(input, n) != fixture(input[0])) return 10;
+    if (main_movie != (input[0] == 'a' || input[0] == 'c')) return 13;
+    if (input[0] == '0') return 20; // No identifiable gameplay block, empty pipe.
     auto data = reply(input[0] == 'd' ? 'a' : input[0]); // Wrong PAK.
     if (input[0] == 'e') data.back() = '"'; // Must never reach the JSON writer.
     DWORD written = 0;
     if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), data.data(), DWORD(data.size()), &written, nullptr)
         || written != data.size()) return 11;
+    if (input[0] == '1') return 20; // A partial response is still a helper failure.
     return input[0] == 'f' ? 12 : 0;
 }
 
@@ -150,6 +153,8 @@ void exercise(const fs::path& root, const fs::path& executable) {
     put(levels / "changed.pak", 'd');
     put(levels / "malformed.pak", 'e');
     put(levels / "error.pak", 'f');
+    put(levels / "unidentified.pak", '0');
+    put(levels / "partial.pak", '1');
     put(levels / "last.pak", '7');
     {
         ct::ScriptCapture unavailable(module);
@@ -177,7 +182,8 @@ void exercise(const fs::path& root, const fs::path& executable) {
     expect_archive(collect(scripts), "main", 'c');
     for (const auto& [movie, reason] : std::map<std::string, std::string>{
             {"missing", "missing"}, {"changed", "hash_mismatch"},
-            {"malformed", "invalid_reply"}, {"error", "helper_failed"}}) {
+            {"malformed", "invalid_reply"}, {"error", "helper_failed"},
+            {"unidentified", "gameplay_block_not_found"}, {"partial", "helper_failed"}}) {
         art.observe(movie.c_str(), "", digest, true);
         expect_gap(collect(scripts), reason);
     }
@@ -187,7 +193,8 @@ void exercise(const fs::path& root, const fs::path& executable) {
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc == 2 && std::wstring(argv[1]) == L"--capture-scripts") return child();
+    if (argc == 2 && std::wstring(argv[1]) == L"--capture-main") return child(true);
+    if (argc == 2 && std::wstring(argv[1]) == L"--capture-scripts") return child(false);
     try {
         if (argc == 4 && std::wstring(argv[1]) == L"--verify-movie") return verify_movie(argv[2], argv[3]);
         if (argc != 1) return 2;

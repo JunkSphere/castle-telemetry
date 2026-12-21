@@ -798,6 +798,7 @@ pub(super) fn prepare(
         builder.manifest.script_gaps.clear();
         super::scripts::collect(
             actors.paranoid,
+            actors.gameplay_scripts,
             &data,
             &candidates,
             &evidence,

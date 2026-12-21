@@ -19,10 +19,11 @@ fn movie_name(key: &str, pak: &str) -> String {
     format!("{name}{suffix}")
 }
 
-fn source(frame2: Option<usize>) -> String {
-    match frame2 {
-        Some(n) => format!("{} · Frame 2 · {}", tr("Recording"), count(n, "DoAction block")),
-        None => tr("Artwork").to_owned(),
+fn source(recorded: bool, frame: Option<u32>) -> String {
+    match (recorded, frame) {
+        (true, Some(n)) => format!("{} · Frame {n} · DoAction", tr("Recording")),
+        (true, None) => tr("Recording").to_owned(),
+        (false, _) => tr("Artwork").to_owned(),
     }
 }
 
@@ -59,7 +60,7 @@ pub(super) fn show(ui: &mut egui::Ui, info: &Info, busy: bool) -> Option<PathBuf
         for (key, archive) in movies {
             let caption = format!("{} · {} · {} · {}",
                 movie_name(key, &archive.pak_sha256),
-                source(info.recorded_scripts.frame2_count(key)),
+                source(info.recorded_scripts.scripts.contains_key(key), info.recorded_scripts.gameplay_frame(key)),
                 count(archive.tags as usize, "tag"), count(archive.bytes, "byte"));
             egui::CollapsingHeader::new(caption).id_salt(("swf-code", key)).show(ui, |ui| {
                 ui.label(format!("{} · {}", archive.scope.as_deref().unwrap_or("all action tags"), archive.evidence));
@@ -90,15 +91,16 @@ fn repeated_script_exports_leave_existing_folders_alone() -> std::io::Result<()>
 }
 
 #[test]
-fn archive_labels_distinguish_recording_revisions_and_unknown_counts() {
+fn archive_labels_distinguish_recording_revisions_and_gameplay_frames() {
     let hash = "0123456789abcdef".repeat(4);
     assert_eq!(movie_name("main", &hash), "MAIN");
     assert_eq!(movie_name(&format!("main@{hash}"), &hash), "MAIN @0123456789ab");
     assert_eq!(movie_name("level53", &hash), "level53");
     assert_eq!(movie_name("mod@west", &hash), "mod@west");
-    assert_eq!(source(Some(1)), "Recording · Frame 2 · 1 DoAction block");
-    assert_eq!(source(Some(0)), "Recording · Frame 2 · 0 DoAction blocks");
-    assert_eq!(source(None), "Artwork");
+    assert_eq!(source(true, Some(1)), "Recording · Frame 1 · DoAction");
+    assert_eq!(source(true, Some(2)), "Recording · Frame 2 · DoAction");
+    assert_eq!(source(true, None), "Recording");
+    assert_eq!(source(false, None), "Artwork");
     assert_eq!(count(1, "gap"), "1 gap");
     assert_eq!(count(2, "movie"), "2 movies");
 }

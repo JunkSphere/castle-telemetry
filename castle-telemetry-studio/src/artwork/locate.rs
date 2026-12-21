@@ -223,8 +223,10 @@ pub(super) fn scan_with_actors(
             return Ok(());
         }
         if event == "session" {
-            actors.paranoid =
-                serde_json::from_slice::<serde_json::Value>(line)?["paranoid"] == true;
+            let header: serde_json::Value = serde_json::from_slice(line)?;
+            actors.paranoid = header["paranoid"] == true;
+            // Older playback recipes verify a manifest with the original script scope.
+            actors.gameplay_scripts = header["script_scope"] == "gameplay";
             return Ok(());
         }
         if actors.paranoid
@@ -660,6 +662,21 @@ mod tests {
         ]));
         assert_eq!(current.screens().collect::<Vec<_>>(), ["horse", "mount2"]);
     }
+    #[test]
+    fn artwork_script_scope_follows_the_header_in_logs_and_converted_demos() {
+        for (header, gameplay) in [
+            (r#"{"event":"session","script_capture":true,"script_scope":"gameplay"}"#, true),
+            (r#"{"demo":true,"script_scope":"gameplay","event":"session"}"#, true),
+            (r#"{"event":"session","script_capture":true}"#, false),
+            (r#"{"event":"session"}"#, false),
+        ] {
+            let mut input = capture(&format!("{header}\n{{\"event\":\"tick_end\",\"scene\":\"map\"}}\n"));
+            let mut actors = Index::default();
+            scan_with_actors(&mut input, false, &mut actors).unwrap();
+            assert_eq!(actors.gameplay_scripts, gameplay, "{header}");
+        }
+    }
+
     #[test]
     fn exported_and_spaced_rows_preserve_visual_streams_and_script_evidence() {
         let mut input = capture(concat!(

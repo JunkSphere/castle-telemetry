@@ -27,7 +27,7 @@ pub struct Recorded {
     pub scripts: BTreeMap<String, Archive>,
     pub gaps: Vec<String>,
     movie_gaps: Vec<Gap>,
-    counts: BTreeMap<String, usize>,
+    frames: BTreeMap<String, u32>,
     stems: BTreeSet<String>,
 }
 
@@ -69,10 +69,9 @@ impl Recorded {
         gaps
     }
 
-    /// Count DoAction blocks on frame 2, including nested sprite timelines.
-    /// None means the movie came from a legacy artwork archive.
-    pub fn frame2_count(&self, key: &str) -> Option<usize> {
-        self.counts.get(key).copied()
+    /// Original timeline frame of the gameplay block, including modded movies.
+    pub fn gameplay_frame(&self, key: &str) -> Option<u32> {
+        self.frames.get(key).copied()
     }
 }
 
@@ -122,7 +121,7 @@ impl Chunks {
         Ok(())
     }
 
-    fn read(self, expected: &str, budget: &mut usize) -> Result<(Archive, usize)> {
+    fn read(self, expected: &str, budget: &mut usize, main: bool) -> Result<(Archive, Option<u32>)> {
         use zstd::zstd_safe::{find_frame_compressed_size, get_frame_content_size};
         ensure!(self.next == self.parts && self.data.len() > HEADER, "Incomplete script archive");
         // append() checked that the entire envelope is lowercase hexadecimal.
@@ -139,14 +138,14 @@ impl Chunks {
         let data = zstd::bulk::decompress(&compressed, size as usize)?;
         ensure!(data.len() as u64 == size && hex(&Sha256::digest(&data)) == self.data[128..HEADER],
             "Recorded action digest mismatch");
-        let mut frame2 = 0;
         let tags = visit_tags(&data, |t| {
             ensure!(matches!(t.kind, 12 | 59), "Unexpected recorded script tag");
-            if t.kind == 12 && t.frame == 2 { frame2 += 1; }
             Ok(())
         })?;
+        let frame = super::gameplay::select(&data, main)?.map(|t| t.frame);
+        let scope = if tags == 1 && frame.is_some() { "Gameplay DoAction" } else { "DoAction + DoInitAction" };
         let archive = Archive {
-            scope: Some("DoAction + DoInitAction".into()),
+            scope: Some(scope.into()),
             pak_sha256: expected.to_owned(),
             swf_sha256: self.data[64..128].to_owned(),
             action_sha256: self.data[128..HEADER].to_owned(),
@@ -155,7 +154,7 @@ impl Chunks {
             bytes: data.len(),
             packed: packed.to_owned(),
         };
-        Ok((archive, frame2))
+        Ok((archive, frame))
     }
 }
 
@@ -267,11 +266,11 @@ impl Collector {
                 self.gap(&stem, Some(&hash), "Script archive differs from the recorded PAK");
                 continue;
             }
-            match chunk.read(&hash, &mut budget) {
-                Ok((doc, count)) => {
+            match chunk.read(&hash, &mut budget, stem == "main") {
+                Ok((doc, frame)) => {
                     let name = revision(&stem, &hash);
                     recorded.stems.insert(stem);
-                    recorded.counts.insert(name.clone(), count);
+                    if let Some(frame) = frame { recorded.frames.insert(name.clone(), frame); }
                     recorded.scripts.insert(name, doc);
                 }
                 Err(e) => self.gap(&stem, Some(&hash), e.to_string()),
@@ -318,10 +317,13 @@ mod tests {
         }
     }
 
+    const MAIN: &[u8] = b"\x9b\x10\x00f_SetMainfp\0\0\0\x01\x00\0\0";
+    const LEVEL: &[u8] = b"\x9b\x0b\x00f_Main\0\0\0\x01\x00\0\0";
+
     fn actions() -> Vec<u8> {
         let mut data = b"CTACT001\x07".to_vec();
-        block(&mut data, 0, 1, 1, 12, b"larger block on another frame");
-        block(&mut data, 0, 2, 3, 12, b"first");
+        block(&mut data, 0, 1, 1, 12, LEVEL);
+        block(&mut data, 0, 2, 3, 12, MAIN);
         block(&mut data, 0, 2, 4, 12, b"second");
         block(&mut data, 0, 2, 5, 59, b"init");
         block(&mut data, 4, 2, 3, 12, b"nested");
@@ -348,7 +350,7 @@ mod tests {
         assert!(!merged.contains_key("main") && merged.contains_key("map"));
         for (key, doc) in &recorded.scripts {
             assert!(key.starts_with("main@"));
-            assert_eq!(recorded.frame2_count(key), Some(3));
+            assert_eq!(recorded.gameplay_frame(key), Some(2));
             assert_eq!(rows(key, doc).next().unwrap()["movie"], "main");
         }
         assert_eq!(recorded.issues(Some(&manifest)), ["level7   busy", "Other gap"]);
@@ -372,6 +374,11 @@ mod tests {
         assert_eq!(index["movies"][0]["movie"], "main");
         assert_eq!(index["movies"][0]["pak_sha256"], original.pak_sha256);
         assert_eq!(index["movies"][1]["movie"], "map");
+        for (movie, bytes) in index["movies"].as_array().unwrap().iter().zip([MAIN, LEVEL]) {
+            let file = movie["gameplay_doaction"].as_str().unwrap();
+            assert_eq!(fs::read(path.join(file))?, bytes);
+        }
+        assert_eq!(recorded.gameplay_frame("main"), Some(2));
         assert_eq!(index["gaps"], json!([]));
         Ok(())
     }
@@ -434,7 +441,7 @@ mod tests {
             let merged = recorded.combined(Some(&preview));
             assert_eq!(merged.len(), 1);
             assert!(!merged.contains_key("main"));
-            assert_eq!(recorded.frame2_count(&format!("main@{}", first.pak_sha256)), Some(3));
+            assert_eq!(recorded.gameplay_frame(&format!("main@{}", first.pak_sha256)), Some(2));
             assert_eq!(recorded.gaps.len(), 1);
             assert!(recorded.gaps[0].contains(&second.pak_sha256));
             let gap = recorded.gap_rows(&BTreeSet::new()).next().unwrap();
@@ -548,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_log_exports_root_and_nested_frame_two_after_compress_and_split() -> Result<()> {
+    fn legacy_log_exports_only_gameplay_while_preserving_the_archive_after_compress_and_split() -> Result<()> {
         let mut data = actions();
         // Force a multi-part envelope with a reproducible incompressible sample.
         let mut state = 1234567u32;
@@ -586,15 +593,12 @@ mod tests {
         assert_eq!(entry["movie"], "main");
         assert_eq!(entry["tags"], 6);
         assert_eq!(fs::read(out.join("0000.ctactions"))?, data);
-        assert_eq!(fs::read(out.join("0000-largest-DoAction.bin"))?, payload);
-        let files = entry["frame2_doactions"].as_array().unwrap();
-        assert_eq!(files.len(), 3);
-        for (file, expected) in files.iter().zip(["first", "second", "nested"]) {
-            assert_eq!(fs::read(out.join(file.as_str().unwrap()))?, expected.as_bytes());
-        }
+        let file = entry["gameplay_doaction"].as_str().unwrap();
+        assert_eq!(fs::read(out.join(file))?, MAIN);
+        assert_eq!(entry["blocks"][1]["file"], file);
         assert_eq!(entry["blocks"][4]["sprite"], 4);
-        assert_eq!(entry["blocks"][4]["file"], files[2]);
-        assert!(entry["blocks"][3].get("file").is_none());
+        assert!(entry["blocks"][4].get("file").is_none());
+        assert_eq!(fs::read_dir(&out)?.count(), 3); // index, archive, one gameplay payload
         Ok(())
     }
 }

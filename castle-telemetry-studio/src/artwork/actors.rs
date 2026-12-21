@@ -164,6 +164,7 @@ pub(super) struct Index {
     pub needs_actor_movies: bool,
     pub preview_differences: BTreeSet<String>,
     pub paranoid: bool,
+    pub gameplay_scripts: bool,
     pub recorded_movies: BTreeSet<String>,
     pub attack_trees: bool,
     pub visual_trees: bool,

@@ -604,7 +604,7 @@ DWORD WINAPI worker(void*) {
     header+=",\"demo\":"+std::string(config.demo?"true":"false");
     demo::Timing timing(config.demo,config.compact_timing,config.paranoid);
     timing.describe(header);
-    if(scripts)header+=",\"script_capture\":true";
+    if(scripts)header+=",\"script_capture\":true,\"script_scope\":\"gameplay\"";
     header+=",\"resistances\":"+std::string(config.attributes.resistances?"true":"false");
     header+=",\"enemy_parts\":"+std::string(config.motion&&config.enemy_parts?"true":"false");
     header+=",\"unnamed_frames\":"+std::string(config.motion&&config.unnamed_frames?"true":"false");
