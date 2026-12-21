@@ -1,0 +1,87 @@
+name: Check Studio 0.9.4 startup against the public 0.9.5 release
+on:
+  push:
+    branches: [testing/0.9.4-startup]
+    paths: [.github/workflows/startup-check.yml]
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: castle-telemetry-studio
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e37d7b5562f5951f7b4d98697f9ae8dfeecf8ebd
+          persist-credentials: false
+      - name: Add an isolated entry point to the public Studio sources
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          if os.name != "nt" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+              raise RuntimeError("Use a disposable hosted Windows runner")
+          main = Path("src/main.rs")
+          text = main.read_text(encoding="utf8")
+          text = text.replace('fn main() {', '''fn main() {
+              if std::env::var_os("CT_STARTUP_PROBE").is_some() {
+                  return gui::probe();
+              }
+          ''')
+          main.write_text(text, encoding="utf8")
+          with open("src/gui.rs", "a", encoding="utf8") as f:
+              f.write("\npub(crate) fn probe() { update_view::probe() }\n")
+          with open("src/gui/update_view.rs", "a", encoding="utf8") as f:
+              f.write(r'''
+          pub(super) fn probe() {
+              assert_eq!(PRODUCT, "0.9.4");
+              assert!(!location().unwrap().try_exists().unwrap());
+              let ctx = egui::Context::default();
+              let mut off = Panel::new();
+              off.on_launch(&ctx, None);
+              assert!(!off.visible() && off.rx.is_none());
+              Panel::save(&Preferences { startup: true, ..Default::default() }).unwrap();
+              let mut panel = Panel::new();
+              assert!(panel.prefs.startup && panel.prefs.plugins.is_none());
+              let start = std::time::Instant::now();
+              panel.on_launch(&ctx, None);
+              assert!(panel.automatic && !panel.open && panel.rx.is_some());
+              while panel.rx.is_some() {
+                  assert!(start.elapsed().as_secs() < 160, "Timeout: {}", panel.note);
+                  let _ = ctx.run_ui(Default::default(), |ui| panel.show(ui.ctx(), false, None));
+                  std::thread::sleep(std::time::Duration::from_millis(40));
+              }
+              assert!(panel.error.is_empty(), "Check failed: {}", panel.error);
+              assert!(panel.open && !panel.working(), "Missing review: {}", panel.note);
+              let plan = panel.plan.unwrap();
+              assert_eq!(plan.release.version, "0.9.5");
+              assert!(plan.changes.iter().any(|c| matches!(c.entry.kind, update::Kind::Studio)));
+              println!("Automatic Studio {} check opened review for {} after {:?}. No manual check or installation.", PRODUCT, plan.release.version, start.elapsed());
+          }
+          ''')
+      - name: Build the Windows client with locked dependencies
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          rustup toolchain install "%RUSTUP_TOOLCHAIN%" --profile minimal || exit /b 1
+          cargo build --locked --bin castle-telemetry-studio || exit /b 1
+      - name: Run the startup check through the production WinHTTP client and egui panel
+        shell: python
+        run: |
+          import os, shutil, subprocess, tempfile
+          from pathlib import Path
+          with tempfile.TemporaryDirectory() as folder:
+              path = Path(folder) / "castle-telemetry-studio-v0.9.4.exe"
+              shutil.copyfile("target/debug/castle-telemetry-studio.exe", path)
+              result = subprocess.run([path], env=dict(os.environ, CT_STARTUP_PROBE="1"),
+                                     capture_output=True, text=True, errors="replace", timeout=190)
+              print(result.stdout, result.stderr)
+              result.check_returncode()
+              assert "opened review for 0.9.5" in result.stdout
