@@ -1,0 +1,79 @@
+name: Capture Studio guide screenshots
+on:
+  push:
+    branches: [docs/studio-guide-captures]
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50899428415
+          name: Studio-preview-linux-x86_64
+      - name: Prepare the tested Linux preview and the built-in Contrast preset
+        run: |
+          set -euo pipefail
+          echo '9fbf02eb94de8474af10bff095130d52eb611bad98e3bb9278344feb6cd1ad1d  castle-telemetry-studio-v1.0.0-linux-x86_64.tar.gz' | sha256sum -c -
+          tar -xzf castle-telemetry-studio-v1.0.0-linux-x86_64.tar.gz
+          sudo apt-get update -q
+          sudo apt-get install -y xvfb xauth xdotool imagemagick libxkbcommon-x11-0 libgl1-mesa-dri
+          mkdir -p captures profile/castletelemetrystudio
+          cat >profile/castletelemetrystudio/settings.json <<'END'
+          {
+            "ui": {
+              "colour_preset": "Contrast", "custom": true, "light": false,
+              "panel": [0,0,0], "window": [10,10,10], "text": [255,255,255],
+              "accent": [255,230,106], "canvas": [0,0,0], "grid": [41,41,41],
+              "plot": [20,79,122], "inactive": [36,36,36]
+            },
+            "world_grid": false, "position_markers": false, "view_legend": false,
+            "origin": false, "geometry": false, "waypoints": false,
+            "height_guides": false, "hide_labels": false, "show_artwork_notice": false
+          }
+          END
+      - name: Capture the actual Studio window with the bundled example recording
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          export XDG_CONFIG_HOME="$PWD/profile"
+          xvfb-run -a -s '-screen 0 1600x1050x24' bash -euo pipefail <<'SH'
+          cd Castle-Telemetry-Studio
+          ./castle-telemetry-studio examples/synthetic-scene-art-demo.cctlog &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          win=$(timeout 25 xdotool search --sync --onlyvisible --name 'Castle Telemetry' | head -1)
+          xdotool windowsize --sync "$win" 1180 780 windowmove "$win" 0 0 windowfocus "$win"
+          sleep 2
+          shot() {
+            xdotool mousemove 1450 980
+            sleep .6
+            import -window "$win" -strip "../captures/$1.png"
+          }
+          key() { xdotool key --clearmodifiers "$1"; sleep .25; }
+          shot playback
+          key ctrl+e
+          shot selection
+          key Escape
+          key ctrl+2
+          shot entities
+          key ctrl+1
+          key ctrl+l
+          shot art
+          key ctrl+l
+          key ctrl+comma
+          shot settings
+          SH
+          identify captures/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guide-screenshots
+          path: captures/*.png
+          if-no-files-found: error
+          retention-days: 2
