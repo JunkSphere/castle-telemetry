@@ -240,6 +240,18 @@ struct Stamp {
 }
 
 impl Stamp {
+    #[cfg(target_os = "macos")]
+    fn recheck_ancestor(self, path: &Path, opened: &Self, ancestor: bool) -> Result<Self> {
+        // A sibling in the shared temporary directory can change its size or
+        // mtime between stat and open. macOS uses paths for traversal, so
+        // check the name again and still require a full match to the handle.
+        // Never refresh a selected directory, a descendant or a new inode.
+        if ancestor && self.dir && opened.dir && self.identity == opened.identity && &self != opened {
+            return Self::read(&path.symlink_metadata()?);
+        }
+        Ok(self)
+    }
+
     fn matches_opened(&self, opened: &Self, ancestor: bool) -> bool {
         // On Linux, we walk through pinned directory descriptors. A sibling
         // created in a shared parent (e.g. /tmp) can change its size or mtime
@@ -300,6 +312,8 @@ impl Guard {
         }
         let handle = opts.open(path).with_context(|| format!("Cannot open {}. Close any active recording.", path.display()))?;
         let opened = Stamp::read(&handle.metadata()?)?;
+        #[cfg(target_os = "macos")]
+        let stamp = stamp.recheck_ancestor(path, &opened, ancestor)?;
         ensure!(stamp.matches_opened(&opened, ancestor), "The selection changed. Review it again.");
         #[cfg(target_os = "linux")]
         let path = if stamp.dir {
@@ -436,6 +450,28 @@ mod tests {
         assert!(!before.matches_opened(&after, false));
         after.identity.1 ^= 1;
         assert!(!before.matches_opened(&after, true));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recheck_only_the_same_unselected_ancestor() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let handle = File::open(path)?;
+        let opened = Stamp::read(&handle.metadata()?)?;
+        let stale = || -> Result<Stamp> {
+            let mut stamp = Stamp::read(&handle.metadata()?)?;
+            stamp.bytes += 1;
+            Ok(stamp)
+        };
+        assert!(stale()?.recheck_ancestor(path, &opened, true)? == opened);
+        assert!(stale()?.recheck_ancestor(path, &opened, false)? != opened);
+        let mut replaced = stale()?;
+        replaced.identity.1 ^= 1;
+        assert!(replaced.recheck_ancestor(path, &opened, true)? != opened);
+        let other = tempfile::tempdir()?;
+        assert!(stale()?.recheck_ancestor(other.path(), &opened, true)? != opened);
         Ok(())
     }
 

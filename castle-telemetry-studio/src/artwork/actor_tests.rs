@@ -119,6 +119,31 @@ fn direct_instance_name_and_explicit_family_cover_untraced_calls() {
     assert_eq!(idx.humans.len(), 1);
 }
 #[test]
+fn inactive_frost_poses_are_scoped_to_the_boss_and_new_artwork() {
+    let sample = |scene, name: &str, legacy| {
+        let mut index = Index::default();
+        index.legacy_frost_poses = legacy;
+        let mut e = active("enemy", 2, 1);
+        e["properties"]["active"] = ok(false);
+        e["properties"]["health"] = ok(2);
+        e["display_visible"] = true.into();
+        e["frame"] = 2.into();
+        e["frames"] = 8.into();
+        e["child_frame"] = 74.into();
+        e["child_frames"] = 130.into();
+        feed(&mut index, e);
+        feed(&mut index, json!({"event":"appearance","context":4,"uid":2,
+            "properties":{"instance_name":ok(name)}}));
+        index.tick(4, 1, Some(scene));
+        index.needs_frost_poses
+    };
+    assert!(sample("level83", "e_boss", false));
+    assert!(!sample("level83", "e_boss", true));
+    assert!(!sample("level83", "e_other", false));
+    assert!(!sample("level82", "e_boss", false));
+}
+
+#[test]
 fn frost_king_requires_an_exact_level_and_actor_with_no_named_replacement() {
     let scene = "soulflylevel30";
     let level = "ae426275b1f8a51b25f3a63d28529e0946dc215b2ed657c49994c7bd163f9c6a";

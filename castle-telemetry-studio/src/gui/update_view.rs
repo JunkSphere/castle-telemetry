@@ -177,7 +177,7 @@ impl Panel {
 
     pub(super) fn new() -> Self {
         let mut view = Self::default();
-        if !cfg!(test) {
+        if cfg!(all(windows, not(test))) {
             #[cfg(windows)]
             let _ = std::thread::Builder::new()
                 .name("update-cleanup".into())
@@ -197,6 +197,9 @@ impl Panel {
     }
 
     pub(super) fn on_launch(&mut self, ctx: &egui::Context, from_game: Option<PathBuf>) {
+        if !cfg!(windows) {
+            return;
+        }
         if let Some(dir) = from_game {
             // A handoff can only request a review. Never start an installation
             // from command-line arguments or override a disabled checkbox.
@@ -305,6 +308,9 @@ impl Panel {
         Ok(())
     }
     pub(super) fn check(&mut self, ctx: &egui::Context, manual: bool) {
+        if !cfg!(any(windows, test)) {
+            return;
+        }
         if manual {
             // Reopening the restart prompt must not register the old executable
             // in place of the updated Studio.
@@ -822,6 +828,18 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn viewer_skips_automatic_updates_and_game_handoffs() {
+        let ctx = egui::Context::default();
+        let mut panel = Panel::new();
+        panel.prefs.startup = true;
+        panel.on_launch(&ctx, None);
+        panel.on_launch(&ctx, Some(PathBuf::from("plugins")));
+        assert!(panel.rx.is_none() && !panel.visible());
+        assert!(panel.game_plugins().is_none());
+    }
 
     #[test]
     fn only_edits_enter_history_and_undo_does_not_record_itself() {

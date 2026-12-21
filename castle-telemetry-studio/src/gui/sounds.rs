@@ -375,6 +375,11 @@ impl App {
     // Check before dispatch and again after the UI, since the speed selector
     // and imported preferences can change the rate after the clock has run.
     pub(super) fn sync_playback_mute(&mut self) -> bool {
+        // A Windows profile may request audio. Skip both dispatch and paused
+        // preloading when the viewer has no output backend.
+        if !self.windows_integration {
+            return false;
+        }
         // An uncached visual frame sets busy while the worker reads it.
         // The indexed audio timeline can keep playing during that read.
         let audible = self.playing
@@ -415,6 +420,17 @@ impl App {
     }
 
     fn sound_controls(&mut self, ui: &mut egui::Ui, compact: bool) {
+        if self.windows_integration {
+            self.sound_playback_controls(ui, compact);
+        } else {
+            ui.weak(crate::gui::i18n::tr("Sound output requires Windows"));
+        }
+        if self.info.as_ref().is_some_and(|info| info.audio.is_empty()) {
+            ui.label(crate::gui::i18n::tr("This recording has no tick-scoped sound events. Enable sounds=1 for a new recording."));
+        }
+    }
+
+    fn sound_playback_controls(&mut self, ui: &mut egui::Ui, compact: bool) {
         let d = defaults::settings();
         let width = ui.available_width();
         let checkbox = if compact && width < 225. {
@@ -503,13 +519,10 @@ impl App {
         if !self.audio.notice.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.audio.notice);
         }
-        if self.info.as_ref().is_some_and(|info| info.audio.is_empty()) {
-            ui.label(crate::gui::i18n::tr("This recording has no tick-scoped sound events. Enable sounds=1 for a new recording."));
-            return;
-        }
     }
     pub(super) fn sounds(&mut self, ui: &mut egui::Ui) {
         self.sound_controls(ui, false);
+        let can_play = self.windows_integration;
         let Some(info) = self.info.as_ref() else {
             return;
         };
@@ -561,7 +574,11 @@ impl App {
                 )).on_hover_text(&cue.id);
                 if let Ok(i) = self.indices.binary_search_by_key(&start, |&i| info.ticks[i].tick)
                     && ui.button(crate::gui::i18n::tr("Go to music start"))
-                        .on_hover_text(crate::gui::i18n::tr("Jump to the recorded request and press Play to hear the track from the start."))
+                        .on_hover_text(if can_play {
+                            crate::gui::i18n::tr("Jump to the recorded request and press Play to hear the track from the start.")
+                        } else {
+                            cue.asset.as_str()
+                        })
                         .clicked()
                 {
                     self.audio.stop();
@@ -572,7 +589,8 @@ impl App {
             });
         }
         ui.separator();
-        let reset = self.audio.requests.show(ui, self.settings.muted_sounds.iter().cloned());
+        let reset = can_play
+            && self.audio.requests.show(ui, self.settings.muted_sounds.iter().cloned());
         let Some(cues) = info.audio.get(&(ctx, tick)) else {
             ui.weak(crate::gui::i18n::tr("No audio requests on this tick."));
             return;
@@ -584,7 +602,7 @@ impl App {
             ui.weak(crate::gui::i18n::tr("No matching sound starts. Show all includes unavailable sounds and control events."));
             return;
         }
-        if visible.iter().any(|(_, cue)| cue.start()) {
+        if can_play && visible.iter().any(|(_, cue)| cue.start()) {
             all_switch(ui, &mut self.settings.muted_sounds, visible.iter().map(|&(_, cue)| cue));
         }
         let selected = visible.iter().position(|&(i, _)| self.audio.selected_request == Some((ctx, tick, i)));
@@ -602,7 +620,8 @@ impl App {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for (pos, (i, cue)) in visible.into_iter().enumerate() {
                 let row = ui.horizontal(|ui| {
-                    let changed = cue.start()
+                    let changed = can_play
+                        && cue.start()
                         && sound_switch(ui, &mut self.settings.muted_sounds, cue);
                     let selected = self.audio.selected_request == Some((ctx, tick, i));
                     let seq = egui::RichText::new(format!("#{}", cue.seq)).monospace();
@@ -621,7 +640,9 @@ impl App {
                         }
                         if !identified(cue) {
                             ui.weak(crate::gui::i18n::tr("Unavailable"));
-                        } else if ui.button(crate::gui::i18n::tr("Preview once")).clicked() {
+                        } else if can_play
+                            && ui.button(crate::gui::i18n::tr("Preview once")).clicked()
+                        {
                             self.audio.selected_request = Some((ctx, tick, i));
                             list_focus::claim(ui.ctx(), "sound-requests");
                             self.held = None;
@@ -1100,6 +1121,7 @@ impl App {
             return;
         }
         self.sound_controls(ui, true);
+        let can_play = self.windows_integration;
         let info = self.info.as_ref().unwrap();
         if info.audio.is_empty() {
             return;
@@ -1159,7 +1181,8 @@ impl App {
                 reset_scroll = true;
             }
         });
-        reset_scroll |= list.visibility.show(ui, self.settings.muted_sounds.iter().cloned());
+        reset_scroll |= can_play
+            && list.visibility.show(ui, self.settings.muted_sounds.iter().cloned());
         let visible = list.visible(lo, hi, tick);
         let mut preview = None;
         let mut stop_preview = false;
@@ -1169,7 +1192,7 @@ impl App {
             list.focused = true;
         }
         let next_row = list.navigate(&visible, step);
-        if defaults::checkbox(
+        if can_play && defaults::checkbox(
             ui,
             &mut self.settings.sound_key_preview,
             defaults::settings().sound_key_preview,
@@ -1187,11 +1210,12 @@ impl App {
             ui.separator();
             ui.add(egui::Label::new(egui::RichText::new(&r.title).strong()).truncate())
                 .on_hover_text(format!("{}\n{}", r.title, r.cue.id));
-            if list.focused && command == "art_hide" {
+            if can_play && list.focused && command == "art_hide" {
                 let audible = self.settings.muted_sounds.contains(&r.cue.id);
                 set_audible(&mut self.settings.muted_sounds, &r.cue, audible);
             }
-            if !self.playing
+            if can_play
+                && !self.playing
                 && list.focused
                 && (command == "art_play" || next_row.is_some() && self.settings.sound_key_preview)
             {
@@ -1208,12 +1232,13 @@ impl App {
                 .map(|n| ticks[n]);
             let next = ticks.get(ticks.partition_point(|&t| t <= tick)).copied();
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        identified(&r.cue),
-                        egui::Button::new(crate::gui::i18n::tr("Preview once")),
-                    )
-                    .clicked()
+                if can_play
+                    && ui
+                        .add_enabled(
+                            identified(&r.cue),
+                            egui::Button::new(crate::gui::i18n::tr("Preview once")),
+                        )
+                        .clicked()
                 {
                     preview = Some(r.cue.clone());
                     list.focused = true;
@@ -1238,11 +1263,13 @@ impl App {
             return;
         }
         ui.horizontal(|ui| {
-            all_switch(
-                ui,
-                &mut self.settings.muted_sounds,
-                visible.iter().map(|&(i, _, _)| &list.rows[i].cue),
-            );
+            if can_play {
+                all_switch(
+                    ui,
+                    &mut self.settings.muted_sounds,
+                    visible.iter().map(|&(i, _, _)| &list.rows[i].cue),
+                );
+            }
             ui.small(format!("{} sounds", visible.len()));
         });
         ui.small(crate::gui::i18n::tr("Highlighted sounds start on this tick."));
@@ -1270,7 +1297,8 @@ impl App {
                         };
                         ui.push_id(idx, |ui| {
                             ui.horizontal(|ui| {
-                                let changed = sound_switch(ui, &mut self.settings.muted_sounds, &row.cue);
+                                let changed = can_play
+                                    && sound_switch(ui, &mut self.settings.muted_sounds, &row.cue);
                                 if ui
                                     .add_sized(
                                         [ui.available_width(), height],
@@ -1491,6 +1519,31 @@ mod mute_tests {
         assert_eq!(rows.len(), 1);
         assert!(identified(&list.rows[rows[0].0].cue));
         assert!(!identified(&cue('z', "start")));
+    }
+
+    #[test]
+    fn viewer_keeps_cue_navigation_without_loading_audio_from_a_windows_profile() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.windows_integration = false;
+        app.settings.play_sounds = true;
+        let mut info = Info::default();
+        info.ticks.push(session::Tick { tick: 1, context: 3, ..Default::default() });
+        info.audio.insert((3, 1), vec![cue('a', "start")]);
+        app.info = Some(Arc::new(info));
+        app.context = 3;
+        app.indices = vec![0];
+        assert!(!app.sync_playback_mute());
+        app.toggle_play();
+        assert!(app.playing && app.settings.play_sounds);
+        assert!(!app.audio.active() && app.audio.bank.is_none() && app.audio.output.is_none());
+        let out = ctx.run_ui(Default::default(), |ui| app.sounds(ui));
+        let visible = |s: &str| out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == s)
+        });
+        assert!(visible("Sound output requires Windows"));
+        assert!(visible("same-name") && visible("Previous sound") && visible("Next sound"));
+        assert!(!visible("Preview once") && !visible("Sound playback"));
     }
 
     #[test]

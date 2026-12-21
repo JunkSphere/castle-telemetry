@@ -85,6 +85,7 @@ pub(super) struct Builder {
     // 1 and 2 used one dictionary per thumbnail and a narrower movie set.
     pub(super) legacy_actor_movies: bool,
     pub(super) needs_actor_movies: bool,
+    pub(super) needs_frost_poses: bool,
     // Source mapping is independent of identical thumbnail pixels.
     pub(super) movies: BTreeMap<(u32, u64), (String, u16)>,
     pub(super) dynamic: BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -463,6 +464,8 @@ pub(super) fn prepare(
     progress("Finding recorded scene visits…");
     let mut actors = Index::default();
     actors.legacy_actor_movies = matches!(&inputs, Inputs::Packed { revision: 1 | 2, .. });
+    // Pack-linked copies verify every tile. Keep older recipes byte-exact.
+    actors.legacy_frost_poses = matches!(&inputs, Inputs::Packed { revision: 1..=3, .. });
     if let Inputs::Installed(Some(offer)) = &inputs {
         actors.preview_differences.extend(offer.differing.iter().cloned());
     }
@@ -504,6 +507,7 @@ pub(super) fn prepare(
         load: c.load.clone(),
         legacy_actor_movies: actors.legacy_actor_movies,
         needs_actor_movies: actors.needs_actor_movies,
+        needs_frost_poses: actors.needs_frost_poses,
         ..Default::default()
     };
     let mut differing: &[String] = &[];
@@ -1001,13 +1005,30 @@ mod regeneration_tests {
         Ok(())
     }
 
+    fn frost_king_art(rows: Vec<serde_json::Value>) -> Result<(assets::Catalog, Report)> {
+        let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
+        let dir = packs.parent().context("Invalid pack folder")?;
+        // Both pack tests can run in one process, sharing the same location.
+        if let Err(err) = crate::mod_pack::use_helper_installation(dir.into())
+            && crate::mod_pack::studio_dir()? != dir
+        {
+            return Err(err);
+        }
+        let mut writer = crate::container::Writer::new(Vec::new())?;
+        let mut lines = Vec::new();
+        for row in rows {
+            serde_json::to_writer(&mut lines, &row)?;
+            lines.push(b'\n');
+        }
+        writer.frame(1, &lines)?;
+        let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+        crate::artwork::from_packs(&mut c, |_| {})
+    }
+
     #[test]
     #[ignore = "Set CT_PACK_DIR to the official Vanilla and Crusades playback packs"]
     fn crusades_frost_king_replays_the_recorded_child_and_blank_transition() -> Result<()> {
-        use crate::{artwork, container::Writer};
         use serde_json::json;
-        let packs = PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
-        crate::mod_pack::use_helper_installation(packs.parent().context("Invalid pack folder")?.into())?;
         let scene = "soulflylevel30";
         let level = "ae426275b1f8a51b25f3a63d28529e0946dc215b2ed657c49994c7bd163f9c6a";
         let mut rows = vec![
@@ -1025,15 +1046,7 @@ mod regeneration_tests {
             rows.push(json!({"event":"tick_end","context":1,"tick":id,"scene":scene}));
             samples.push((e, step, blank));
         }
-        let mut writer = Writer::new(Vec::new())?;
-        let mut lines = Vec::new();
-        for row in rows {
-            serde_json::to_writer(&mut lines, &row)?;
-            lines.push(b'\n');
-        }
-        writer.frame(1, &lines)?;
-        let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
-        let (art, report) = artwork::from_packs(&mut c, |_| {})?;
+        let (art, report) = frost_king_art(rows)?;
         let m = &art.manifest;
         for (e, step, blank) in samples {
             let sprite = m.sprite("enemy", scene, &e)
@@ -1045,6 +1058,52 @@ mod regeneration_tests {
             assert_eq!(selected.index, step);
             assert!(!selected.estimated);
             assert_eq!(selected.tile.blank, blank);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Set CT_PACK_DIR to the official Vanilla and BossR playback packs"]
+    fn bossr_frost_king_teleport_keeps_the_inactive_fade_and_return() -> Result<()> {
+        use serde_json::json;
+        let scene = "level83";
+        let level = "8d461d3c67a0b8192017c9bb744c11695c8603f9fc1914dc11e4c2196a425887";
+        let mut rows = vec![
+            json!({"event":"art_source","scene":scene,"sha256":level}),
+            json!({"event":"actor_source","pak":"eboss","status":"missing"}),
+        ];
+        let mut samples = Vec::new();
+        // AI switches off before the particles fade. The old UID still owns
+        // the first frame of the return, then the slot is assigned a new UID.
+        for (i, step) in (73u16..=130).chain([1, 2]).enumerate() {
+            let tick = i + 1;
+            let uid = if step == 2 { 12 } else { 11 };
+            if i == 0 || step == 2 {
+                rows.push(json!({"event":"appearance","context":1,"tick":tick,"uid":uid,
+                    "properties":{"instance_name":{"status":"ok","value":"e_boss"},
+                                  "boss_meter":{"status":"ok","value":true}}}));
+            }
+            let e = json!({"event":"entity","context":1,"tick":tick,"uid":uid,"role":"enemy","slot":1,
+                "frame":2,"frames":8,"child_frame":step,"child_frames":130,"display_visible":true,
+                "properties":{"active":{"status":"ok","value":matches!(step, 73 | 2)},
+                              "health":{"status":"ok","value":2}}});
+            rows.push(e.clone());
+            rows.push(json!({"event":"tick_end","context":1,"tick":tick,"scene":scene}));
+            samples.push((e, step));
+        }
+        let (art, report) = frost_king_art(rows)?;
+        let m = &art.manifest;
+        for (e, step) in samples.iter().rev().chain(&samples) {
+            let sprite = m.sprite("enemy", scene, e)
+                .with_context(|| format!("Missing boss sprite. Skipped {:?}", report.skipped))?;
+            assert!(sprite.source_id().starts_with("actor-lefrost-"));
+            assert!(m.movies.contains_key(&format!("@{}", sprite.image)));
+            let animation = &m.animations[sprite.animation.context("No boss animation")?];
+            let selected = animation.select(e, 0)
+                .with_context(|| format!("Missing teleport frame {step}"))?;
+            assert_eq!(selected.index, *step);
+            assert!(!selected.estimated);
+            assert_eq!(selected.tile.blank, *step >= 124, "Teleport frame {step}");
         }
         Ok(())
     }

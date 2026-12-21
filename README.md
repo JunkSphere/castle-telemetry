@@ -4,7 +4,9 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What changed in 0.9.4](CHANGELOG.md#094)** · [Download the 0.9.4 Windows installer](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.9.4/castle-telemetry-setup.exe)
+**[0.9.5 changes (unreleased)](CHANGELOG.md#095-unreleased)** · [Linux and macOS Studio previews](docs/desktop-preview.md) · [Download the 0.9.4 Windows installer](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.9.4/castle-telemetry-setup.exe)
+
+[Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml?query=branch%3Adevelopment%2F0.9.5)
 
 ## Features
 

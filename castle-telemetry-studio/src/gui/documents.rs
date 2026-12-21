@@ -140,7 +140,7 @@ impl App {
                 !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
             })))
     }
-    fn background_progress(&mut self) {
+    pub(super) fn background_progress(&mut self) {
         for doc in &mut self.documents.others {
             if !doc.indexing() || doc.documents.pending.is_some() {
                 continue;
@@ -192,6 +192,7 @@ impl App {
         self.documents.font = game_font::current(ctx);
         game_font::restore(ctx, other.documents.font.take());
         // The updater, preferences and any live operations belong to Studio.
+        mem::swap(&mut self.fullscreen, &mut other.fullscreen);
         mem::swap(&mut self.updates, &mut other.updates);
         mem::swap(&mut self.opening, &mut other.opening);
         mem::swap(&mut self.settings, &mut other.settings);
@@ -277,6 +278,7 @@ impl App {
         self.open_tab_mode(ctx, path, false, log_browser::Source::External);
     }
     pub(super) fn open_tab_mode(&mut self, ctx: &egui::Context, path: PathBuf, original: bool, source: log_browser::Source) {
+        self.exit_playback(ctx);
         // A pending load has already chosen whether to consult the cache.
         // Switching to it can immediately apply a reply and show a prompt,
         // so match the requested mode before activating any document.

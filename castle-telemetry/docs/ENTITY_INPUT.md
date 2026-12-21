@@ -90,7 +90,7 @@ borrow appearance from a later tick or a different enemy lifetime.
 
 ## Viewing buttons on each tick
 
-**Display → Player inputs** adds a row above Positions. **Inputs** shows positive checks for each active player in slots 1 through 4. Studio joins the controls by actor ID and slot and shows action names such as **Light attack** and **Use item**. A button is listed once per code even when several actions share that binding. The raw view retains the mapping and query evidence.
+**Display → Readouts → Player inputs** shows a row above Positions by default. Studio remembers if you turn it off. **Inputs** shows positive checks for each active player in slots 1 through 4. Studio joins the controls by actor ID and slot and shows action names such as **Light attack** and **Use item**. A button is listed once per code even when several actions share that binding. The raw view retains the mapping and query evidence.
 
 **Held but unchecked** means a button was down at a snapshot boundary but no check of that code was recorded. If query records are missing the summary can show **Held**. **Input unavailable** and **No confirmed input** signal absent or incomplete evidence. **No input** means no mapped check was positive and there was no recorded unchecked hold. The earlier **No buttons read** label is now **Held but unchecked** followed by the button names. A negative check of another code does not rule out this label. A positive check can repeat each tick. The game can check a button and still reject an action. Shared codes cannot identify the caller, and the local game may omit remote input.
 

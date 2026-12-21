@@ -194,7 +194,7 @@ Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio s
 
 Recording rules have their own controls in the INI editor. Save the INI to apply changes on the next launch.
 
-Fresh installations show only camera bounds and health bars over gameplay. A repair preserves your current display settings.
+Fresh installations show camera bounds and health bars over gameplay, with **Player inputs** above Positions. A repair preserves your current display settings.
 
 If the recorder reports a capture flag, select **Inspect details** on the timeline. This pauses playback and explains the selected tick. A missing gameplay world is normal during loading and on menu screens. Dropped frames measure playback separately.
 
@@ -205,6 +205,9 @@ Above the Positions view, **Gameplay only** hides Studio annotations while keepi
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
+| Toggle full screen for Studio | F11 |
+| Toggle full screen playback | F |
+| Leave full screen playback or Studio full screen | Esc |
 | Step back or forward | Left or Right |
 | Play backwards or forwards | Hold Left or Right |
 | Pan or zoom | Drag or scroll |

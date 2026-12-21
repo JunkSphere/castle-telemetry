@@ -67,6 +67,7 @@ pub(super) struct Rendered {
     pub map_bounds: Option<[f64; 4]>,
     pub paper: Option<Color32>,
     actors: BTreeMap<ActorKey, Vec<Layer>>,
+    fallback_positions: BTreeMap<ActorKey, (f64, f64)>,
     transparent: BTreeSet<ActorKey>,
     hidden_actors: HiddenActors,
     pub captions: Vec<screens::Caption>,
@@ -123,6 +124,10 @@ impl Rendered {
     pub fn transparent(&self, v: &Value) -> bool {
         !self.transparent.is_empty()
             && ownership::actor_key(v).is_some_and(|k| self.transparent.contains(&k))
+    }
+    pub(super) fn display_position(&self, v: &Value) -> Option<(f64, f64)> {
+        session::display_position(v)
+            .or_else(|| self.fallback_positions.get(&ownership::actor_key(v)?).copied())
     }
     pub fn actor(&self, v: &Value) -> Option<&[Layer]> {
         self.actors
@@ -938,6 +943,7 @@ impl Browser {
         }
         let sample = self.prepare(scene, w, d, info);
         let tree = &sample.tree;
+        rendered.fallback_positions.clone_from(&sample.plan.fallback_positions);
         for (i, n) in tree.nodes.iter().enumerate() {
             if n.life != 0 && n.clip && actor_matrices::transparent_branch(tree, i) {
                 rendered.transparent.insert((n.life, n.depth));
@@ -1303,6 +1309,74 @@ mod filter_tests {
         assert!(!hidden.contains((0, 6)));
         s.splash = true;
         assert!(!HiddenActors::from_samples(&actors, &s).contains((20, -80)));
+    }
+
+    #[test]
+    fn missing_coordinate_uses_only_the_current_unique_visible_actor_root() {
+        use serde_json::json;
+        fn clip(parent: u16, flags: u8, life: u32, x: f32, y: f32) -> String {
+            let mut raw = [0u8; 44];
+            raw[..2].copy_from_slice(&parent.to_le_bytes());
+            raw[4] = 19;
+            raw[8] = 2;
+            raw[10] = 8;
+            raw[14] = flags;
+            for (i, v) in [100., 100., 0., 0., x, y].into_iter().enumerate() {
+                raw[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes());
+            }
+            container::hex(&raw)
+        }
+        let actor = json!({"event":"entity","role":"enemy","uid":1,"allocation_cookie":42,
+            "display_depth":19,"display_visible":true,"frame":2,"frames":8,
+            "properties":{"x":{"status":"ok","value":15.25},"y":{"status":"ok","value":null}}});
+        let game = clip(0, 15, 0, 50., -40.);
+        let root = clip(1, 3, 42, 15.25, -20.);
+        let scene = assets::Scene { world: Some(World::default()), ..Default::default() };
+        let mut browser = Browser::default();
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let mut position = |tick, v: &Value, nodes: &str, duplicate: bool| {
+                let mut records = vec![v.clone()];
+                if duplicate {
+                    records.push(v.clone());
+                }
+                records.push(json!({"event":"display_tree","flags":1,"first":0,
+                    "nodes":format!("{game}{nodes}")}));
+                let d = Detail {
+                    context: 1, tick, records, rng: vec![], state: None, state_phase: String::new(),
+                };
+                browser.view(ui, &scene, &d, &Info::default(), &Settings::default(),
+                    None, &HiddenActors::default()).display_position(v)
+            };
+            for (tick, y) in [(1, -20.), (2, 80.), (1, -20.)] {
+                let visible = clip(1, 3, 42, 15.25, y);
+                assert_eq!(position(tick, &actor, &visible, false), Some((15.25, f64::from(y))));
+            }
+            let mut other = actor.clone();
+            other["properties"]["y"]["value"] = (-31).into();
+            assert_eq!(position(3, &other, &root, false), Some((15.25, -31.)));
+            other["properties"]["x"]["value"] = Value::Null;
+            assert_eq!(position(4, &other, &root, false), None);
+            other["properties"]["y"]["value"] = (-20).into();
+            assert_eq!(position(5, &other, &root, false), Some((15.25, -20.)));
+            assert_eq!(position(6, &actor, &root, true), None);
+            assert_eq!(position(7, &actor, &format!("{root}{root}"), false), None);
+            assert_eq!(position(8, &actor, &clip(1, 1, 42, 15.25, -20.), false), None);
+            let nested = clip(1, 3, 4, 0., 0.) + &clip(2, 3, 42, 15.25, -20.);
+            assert_eq!(position(9, &actor, &nested, false), None);
+            for (tick, field) in [(10, "frame"), (11, "frames"), (12, "allocation_cookie"),
+                (13, "display_depth"), (14, "display_visible"), (15, "role")]
+            {
+                let mut invalid = actor.clone();
+                invalid[field] = Value::Null;
+                assert_eq!(position(tick, &invalid, &root, false), None);
+            }
+            other["properties"]["y"]["value"] = Value::Null;
+            assert_eq!(position(16, &other, &root, false), None);
+            assert_eq!(position(17, &actor, "", false), None);
+            assert_eq!(position(18, &actor, &clip(1, 3, 42, 15.5, -20.), false), None);
+        });
+        output.textures_delta.clear();
+        assert_eq!(session::display_position(&actor), None);
     }
 
     #[test]

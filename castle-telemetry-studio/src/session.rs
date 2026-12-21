@@ -932,6 +932,13 @@ pub fn finishing_pose(
             .iter()
             .any(|&[at, len]| len > 1 && (1..=len).contains(&at))
 }
+/// Frost King switches off AI before his teleport finishes. The actor
+/// identity must also match. A stopped root or a missing playhead is not
+/// evidence of a teleport, and the animation itself can include blank frames.
+pub fn frost_teleport(visible: Option<bool>, root: [u64; 2], child: [u64; 2]) -> bool {
+    visible == Some(true) && matches!(root, [2, 7 | 8]) && matches!(child, [1..=130, 130])
+}
+
 pub fn display_position(record: &Value) -> Option<(f64, f64)> {
     if record["role"] == "drop"
         && let (Some(x), Some(y)) = (record["display_x"].as_f64(), record["display_y"].as_f64())

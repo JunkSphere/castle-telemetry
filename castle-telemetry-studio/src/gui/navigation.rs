@@ -106,6 +106,9 @@ impl App {
         }
     }
     pub(super) fn open_recorder(&mut self) {
+        if !self.windows_integration {
+            return;
+        }
         self.playing = false;
         self.held = None;
         self.recorder.launch(self.updates.game_plugins());
@@ -248,9 +251,17 @@ impl App {
                             action = Some(key)
                         }
                     }
-                    ui.separator();
-                    if self.menu_action(ui, &mut nav, "recorder","Recording settings (INI)…","Create or edit the game plugin's INI and see all default rules.") {
-                        action=Some("recorder");
+                    if self.windows_integration {
+                        ui.separator();
+                        if self.menu_action(
+                            ui,
+                            &mut nav,
+                            "recorder",
+                            "Recording settings (INI)…",
+                            "Create or edit the game plugin's INI and see all default rules.",
+                        ) {
+                            action = Some("recorder");
+                        }
                     }
                     ui.separator();
                     ui.strong(crate::gui::i18n::tr("Recording artwork"));
@@ -336,15 +347,18 @@ impl App {
                             self.show_help = true;
                             ui.close()
                         }
-                        let row = ui.button(crate::gui::i18n::tr("Check for updates"));
-                        if nav.activate(ui, &row, false) {
-                            self.updates.check(ui.ctx(), true);
-                            ui.close()
+                        if self.windows_integration {
+                            let row = ui.button(crate::gui::i18n::tr("Check for updates"));
+                            if nav.activate(ui, &row, false) {
+                                self.updates.check(ui.ctx(), true);
+                                ui.close()
+                            }
                         }
                     });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !compact_menu
+                    if self.windows_integration
+                        && !compact_menu
                         && ui
                             .button(crate::gui::i18n::tr("Check for updates"))
                             .on_hover_text(crate::gui::i18n::tr("Check GitHub releases and configure startup checks."))
@@ -405,10 +419,12 @@ impl App {
                     self.pack_form = Some((folder, label));
                 }
             }
-            let updates = ui.button(crate::gui::i18n::tr("Check for updates"));
-            if nav.activate(ui, &updates, false) {
-                self.updates.check(ui.ctx(), true);
-                ui.close()
+            if self.windows_integration {
+                let updates = ui.button(crate::gui::i18n::tr("Check for updates"));
+                if nav.activate(ui, &updates, false) {
+                    self.updates.check(ui.ctx(), true);
+                    ui.close()
+                }
             }
             let Some(cat) = self.info.as_ref().and_then(|i| i.assets.as_ref()) else {
                 return;
@@ -626,7 +642,11 @@ impl App {
                         }
                     };
                     checkbox(&mut self.world.open, crate::gui::i18n::tr("Art library"))
-                        .on_hover_text(crate::gui::i18n::tr("Preview sprites and sounds on the right."));
+                        .on_hover_text(crate::gui::i18n::tr(if self.windows_integration {
+                            "Preview sprites and sounds on the right."
+                        } else {
+                            "Show art and sound library"
+                        }));
                     let mut live = self.live_visible();
                     if checkbox(&mut live, crate::gui::i18n::tr("Live values")).changed() {
                         self.live.mode = Some(live)

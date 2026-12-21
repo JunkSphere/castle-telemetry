@@ -278,7 +278,7 @@ fn frame(
         let uid = v["uid"].as_u64().unwrap_or_default();
         if !s.render_actor(actor)
             || v["display_visible"] == false
-            || session::display_position(v).is_none()
+            || r.display_position(v).is_none()
         {
             a.note("filtered", role, "", uid, 1);
             continue;

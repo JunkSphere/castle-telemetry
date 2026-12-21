@@ -122,7 +122,7 @@ Select **Hitbox targets** to find the previous or next tick with an attack check
 
 Drag the edge or corner of the settings window to resize it. Use **Default** beside a setting or the reset arrow in Inspect to restore a single value. **Undo** or **Ctrl+Z** reverses up to 48 recent Studio settings changes. **Settings → Appearance → Randomise colours** creates a palette. **Intelligent randomise** checks text contrast by default. Recording rules have their own reset buttons in the INI editor. Save the INI to apply changes on the next launch.
 
-New profiles show only camera bounds and health bars over gameplay. Existing profiles retain their display settings.
+New profiles show camera bounds and health bars over gameplay, with **Player inputs** above Positions. Existing profiles retain their display settings.
 
 If the recorder reports a capture flag, select **Inspect details** on the timeline. This pauses playback and explains the selected tick. A missing gameplay world is normal during loading and on menu screens. Dropped frames measure playback separately.
 
@@ -131,6 +131,9 @@ Starting or resuming mid-song waits for the next recorded music cue by default. 
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
+| Toggle full screen for Studio | F11 |
+| Toggle full screen playback | F |
+| Leave full screen playback or Studio full screen | Esc |
 | Step back or forward | Left or Right |
 | Play backwards or forwards | Hold Left or Right |
 | Pan or zoom | Drag or scroll |
