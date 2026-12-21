@@ -82,13 +82,13 @@ For a smaller playback copy, open a finished Log and choose **Export → Save as
 
 **Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-**Export → Save with linked code…** is an optional 1.0.0 feature for complete Logs with recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
+**Export → Save with linked code…** works with complete Logs that contain recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
 
 Choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
 
 Studio checks MAIN and level scripts against mod and Vanilla playback packs. It keeps the full block unless it can verify that a reference or patch saves space and restores the exact script.
 
-Use Studio 1.0.0 for mod links. Studio 0.9.9 supports Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log. Linked copies can still contain private mod code.
+Use Studio 1.0.0 or newer for mod links and 0.9.9 or newer for Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log. Linked copies can still contain private mod code.
 
 ```powershell
 .\castle-telemetry-studio.exe compress "selection.cctlog" --max-compression -o "selection-small.cctlog"

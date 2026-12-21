@@ -4,13 +4,13 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What changed in 0.9.9](CHANGELOG.md#099)** · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.9) · [Linux and macOS Studio previews](docs/desktop-preview.md)
+**[What changed in 1.0.0](CHANGELOG.md#100)** · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.0) · [Linux and macOS Studio previews](docs/desktop-preview.md)
 
 [Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml)
 
-**[1.0.0 in development](CHANGELOG.md#100-unreleased)** — **Analysis → Overjuggle** is the new name for **Damage at 0 HP**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit. You can also save complete Logs with links to matching mod or Vanilla playback packs.
+**Analysis → Overjuggle** is the new name for **Damage at 0 HP**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit. Hitboxes show attack names and verified ranges without the “Depth unknown” label.
 
-Studio 0.9.9 can save smaller Logs without losing gameplay, timestamps, RNG draws, recorded scripts or embedded artwork. Choose **Export → Save with maximum compression…**. For sharing, the default part size is now **20 MiB**.
+Choose **Export → Save with linked code…** to shrink a complete Log by storing only verified script differences when they save space. The **Mod** menu controls both Analysis and linked exports. Studio remembers your choice for recordings with matching movie names and PAK fingerprints. Recipients need the matching playback packs to read linked scripts.
 
 With a matching recorder and helper from version 0.9.7 or later, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks.
 
@@ -49,9 +49,11 @@ The recorder DLL and INI go in `CastleCrashers\plugins`. Setup puts the helper i
 
 In **Check for updates**, you can independently enable checks when Studio or Castle Crashers starts. Both are off by default. Checks request public release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). They send no recordings, player names, local paths or preferences.
 
+**Windows launch issue** — [An unconfirmed report](https://github.com/JunkSphere/castle-telemetry/issues/2) describes Castle Crashers exiting before any prompt when Studio is open and an update is available. If this happens, try opening **Resource packs → Check for updates** in Studio and unticking **Check when Castle Crashers starts** before launching the game again.
+
 When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
 
-**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.9. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
+**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 1.0.0. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
 
@@ -185,13 +187,13 @@ The recorder compresses Demo drawings and timestamps in small blocks while you p
 
 **Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-**Export → Save with linked code…** is an optional 1.0.0 feature for complete Logs with recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
+**Export → Save with linked code…** works with complete Logs that contain recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
 
 Choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
 
 Studio checks MAIN and level scripts against mod and Vanilla playback packs. It keeps the full block unless it can verify that a reference or patch saves space and restores the exact script.
 
-Use Studio 1.0.0 for mod links. Studio 0.9.9 supports Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log. Linked copies can still contain private mod code.
+Use Studio 1.0.0 or newer for mod links and 0.9.9 or newer for Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log. Linked copies can still contain private mod code.
 
 From the command line, use `compress run.cctlog --link-code --max-compression -o run-linked.cctlog`. Omit `--max-compression` for standard compression. For a clip, use `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog` with your context and tick range. For either command, use `--link-code --mod "Troll Mod 5.1.2"` with the exact installed label, or omit `--mod` for automatic detection.
 
