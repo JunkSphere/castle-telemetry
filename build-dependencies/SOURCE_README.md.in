@@ -158,11 +158,13 @@ In **Positions → Art library → Art**, choose **Level** for scenery and skies
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
 - To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
-**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them.
+**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 accepts identical copies of a part. If copies disagree, move one complete set into a fresh folder and open a part there.
 
 For older recordings with embedded artwork, **Resource packs → Save smaller copy** can replace matching resources with links to the listed packs. Keep the full recording.
 
-Recordings can include player names, text and script data. Check the contents before sharing.
+With the 0.9.7 recorder and helper, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks. Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork.
+
+Even a short Log selection can include complete mod scripts. Check names, private text and the mod author’s permissions before sharing. Embedded artwork can also contain scripts.
 
 ## Optional Windows updates
 
@@ -175,8 +177,10 @@ With both game plugins on version 0.7.9 or later, the helper verifies the regist
 
 ### Review and install
 
+When upgrading from 0.9.4–0.9.6, check for a **Castle Telemetry updates** window and let any artwork jobs finish. If Castle Crashers is closed and an older artwork helper is stuck, you may need to end that helper once in **Task Manager → Details** and retry.
+
 1. Close Castle Crashers before updating the game plugins. Pause playback and finish any file operations. In Studio, open **Check for updates** if the review isn’t already open.
-2. **Update game plugins** is ticked by default. Studio tries to detect the game folder. If necessary, select **Choose folder…** and choose `CastleCrashers` or its `plugins` folder. The plugins folder must already contain one matching recorder DLL and helper.
+2. Leave **Update game plugins** ticked for script capture and automatic helper shutdown. Studio tries to detect the game folder. If necessary, select **Choose folder…** and choose `CastleCrashers` or its `plugins` folder. The plugins folder must already contain one matching recorder DLL and helper.
 3. Untick **Update game plugins** to update only the Studio folder. Studio remembers the path and leaves the game startup check unchanged. Without a detected or selected folder, only the Studio folder is updated.
 4. Check the file paths and download size. Even if you chose **Yes** in the game, installation requires **Download and install** in Studio. Choose **Not now** to cancel. Keep Studio open during installation.
 5. Select **Restart Studio**. Untick **Reopen current recording** for a single restart without a recording. Studio updates its Windows Search shortcut automatically. Repoint any manually created shortcuts to the new EXE.

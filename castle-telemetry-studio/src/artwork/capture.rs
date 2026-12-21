@@ -193,6 +193,24 @@ mod tests {
     }
 
     #[test]
+    fn omitted_end_requires_the_exact_final_frame_and_length() -> Result<()> {
+        let mut swf = MOVIE.to_vec();
+        swf.extend(tag(12, &declaration("f_Main", &[0], true)));
+        swf.extend(tag(1, &[]));
+        swf.extend(tag(1, &[]));
+        assert!(scripts::capture(&swf, false).is_err());
+        let size = swf.len() as u32;
+        swf[4..8].copy_from_slice(&size.to_le_bytes());
+        assert!(scripts::capture(&swf, false)?.is_some());
+        swf[12] = 3;
+        assert!(scripts::capture(&swf, false).is_err());
+        swf[12] = 2;
+        swf.pop();
+        assert!(scripts::capture(&swf, false).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn invalid_input_never_sends_a_partial_response() {
         let mut output = Vec::new();
         assert!(capture_scripts(&b"invalid"[..], &mut output, true).is_err());
@@ -223,9 +241,13 @@ mod tests {
             .filter(|(name, hash)| level_name(name) && index.movies.get(name.as_str()).is_some_and(|v| v != *hash))
             .min_by_key(|(name, _)| name.as_str() != "level14")
             .map(|(name, hash)| (name.as_str(), hash));
+        // Refracted puts f_Init and f_Main on separate frames in this level.
+        let moved = indexes.iter().find(|(edition, _, _)| edition.starts_with("Refracted "))
+            .and_then(|(_, _, index)| index.movies.get("level70"));
         let bridge = std::env::var_os("CT_SCRIPT_BRIDGE");
         for (name, hash) in [("main", main), ("level20", level)]
             .into_iter().chain(modified.map(|hash| ("main", hash))).chain(modified_level)
+            .chain(moved.map(|hash| ("level70", hash)))
         {
             let (_, source) = pages.find(hash, pak::LIMIT)?;
             let mut reply = Vec::new();
@@ -233,15 +255,26 @@ mod tests {
             let data = receive(name, hash, &reply)?;
             let swf = pak::decode(&source)?;
             assert!(&reply[64..128] == hex(&Sha256::digest(&swf)).as_bytes());
-            let frame = if name == "main" { 2 } else { 1 };
-            let full = scripts::extract(&swf, false)?.1;
-            let original = blocks(&full)?.into_iter()
-                .filter(|(sprite, f, kind, _)| *sprite == 0 && *f == frame && *kind == 12)
-                .collect::<Vec<_>>();
-            ensure!(original.len() == 1 && !original[0].3.is_empty(), "Unexpected {name} timeline");
-            ensure!(blocks(&data)? == original, "{name} capture changed the root gameplay code");
+            let captured = blocks(&data)?;
+            ensure!(captured.len() == 1, "Expected one gameplay block for {name}");
+            let (sprite, frame, kind, bytes) = captured[0];
+            ensure!(sprite == 0 && kind == 12 && !bytes.is_empty(), "Expected root DoAction");
+            if hash == main || Some(hash) == moved { assert_eq!(frame, 2); }
+            if hash == level { assert_eq!(frame, 1); }
+            assert!(scripts::primary_entry(&data, name == "main"), "{name} {hash}");
+            // Check against the original tag at the recorded ordinal without
+            // depending on whether unrelated sprite timelines can be parsed.
+            let ordinal = u32::from_le_bytes(data[15..19].try_into()?);
+            let mut root = Reader::new(&swf[8..]);
+            root.rect()?;
+            root.take(4)?;
+            let mut actual_frame = 1;
+            for _ in 1..ordinal {
+                if root.tag()?.0 == 1 { actual_frame += 1; }
+            }
+            ensure!(frame == actual_frame && root.tag()? == (12, bytes), "{name} changed the gameplay block");
             eprintln!("{name} {hash} · root frame {frame} · {} script bytes · {} wire bytes",
-                original[0].3.len(), reply.len());
+                bytes.len(), reply.len());
             if let Some(path) = &bridge {
                 verify_bridge(path, name, &source, hash, &data)?;
             }

@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.7 features (in development)
+# Castle Telemetry 0.9.7 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,9 +16,11 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
-## In development for 0.9.7
+## What changed in 0.9.7
 
 The recorder and helper can save [MAIN and level scripts](#main-and-level-scripts) directly in a Log, including modified versions. You can export the recorded gameplay blocks without the original game installation.
+
+Studio accepts identical copies of split parts, asks automatic artwork helpers to exit before updating and shows startup stages and session details in **Unscoped / stats**.
 
 ## What changed in 0.9.6
 
@@ -263,7 +265,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Reduced Demo** records the same events and actor fields as Demo. It can omit individual timestamps for drawing updates, function calls, camera samples and player names. It preserves the tick timeline, timestamps for inputs, sounds and actors, and call durations. Use Demo or Log if you need to inspect the exact timing of those events.
 
-**New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
+Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. **New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
 
 If you have a Demo with embedded artwork, **Export → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
@@ -292,7 +294,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 
 | Goal | What to use |
 | --- | --- |
-| Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use Studio 0.9.2 or newer, or 0.9.5 for pack-linked copies with the new Frost King teleport frames. |
+| Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. |
 | Share a run with people who have matching playback packs | Send the original `.cctlog`. The local cache stays on your PC. |
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |
@@ -332,6 +334,8 @@ With both game plugins on version 0.7.9 or later, the helper can offer to close 
 
 If you installed Studio alone, run Setup for your current version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update Studio and its official packs while keeping your current game plugins and saved game path.
 
-In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.6. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
+In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.7. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
 
-In Studio 0.9.4 and later, choose **Download and install** for [in-app updates](START_HERE.md#windows-updates). Both installed and portable copies verify the changed files from the release ZIP. If partial downloads are unavailable, Studio checks the entire ZIP. You can keep backups for manual recovery and check again to restore missing official packs.
+In Studio 0.9.4 and later, choose **Download and install** for [in-app updates](START_HERE.md#windows-updates). Both installed and portable copies verify the changed files from the release ZIP. If partial downloads are unavailable, Studio checks the entire ZIP. You can keep backups for manual recovery and check again to restore missing official packs. Leave **Update game plugins** ticked for script capture and automatic helper shutdown.
+
+When upgrading from 0.9.4–0.9.6, check for a **Castle Telemetry updates** window and let any artwork jobs finish. If Castle Crashers is closed and an older artwork helper is stuck, you may need to end that helper once in **Task Manager → Details** and retry.
