@@ -1,6 +1,15 @@
 # Castle Telemetry changelog
 
-[0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.9
+
+[Released 21 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.9)
+
+- Choose **Export → Save with maximum compression…** for smaller Logs, including exported selections. Studio preserves gameplay, exact timestamps, RNG draws, recorded scripts and embedded artwork. Large files can take several minutes to compress and use more memory during playback. Use Studio 0.9.9 or newer to open these copies.
+- Studio can open and recompress Logs from earlier compression previews. It checks that the original streams can be restored exactly.
+- **Export selection → Save with linked code…** can store only the changes to a gameplay script when that saves space. Reading linked scripts requires the matching Vanilla playback pack. **Save selection** still includes captured scripts in full.
+- **Split for sharing…** now uses MiB. The default is 20 MiB (20,971,520 bytes) per part, including its 128-byte header. Existing limits keep their exact byte count.
 
 ## 0.9.8
 

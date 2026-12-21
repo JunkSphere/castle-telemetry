@@ -78,12 +78,12 @@ Setup selects **Log** by default. You can change the preset in **File → Record
 
 For a smaller playback copy, open a finished Log and choose **Export → Save as Demo…** or **Save as Reduced Demo…**. Both choices also work on a tick range under **Export selection**. Keep the original Log for analysis. To preserve all recorded data, use **Save compressed copy…**.
 
-In the compression preview, open a finished Log and choose **Export → Save with maximum compression…**. Studio writes a new `.cctlog` that opens directly in the preview. Gameplay, timestamps, RNG, recorded scripts and embedded artwork are preserved. Maximum compression can take several minutes and use more memory when opening or seeking.
+**Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-**Ask recipients to open the copy in the same preview build.** This build also opens Logs made by earlier compression previews and can try compressing them further. Earlier previews cannot read the new gameplay windows. Studio 0.9.8 and earlier cannot read dense windows. Keep the original for anyone using an older reader.
+**Export selection → Save with linked code…** can store a reference for an unchanged gameplay script or just the differences for a modified one. Studio keeps the full script if it cannot verify the result or the link saves no space. Reading linked scripts requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Without the pack, you can still play the recording. Choose **Save selection** to include captured scripts in full.
 
 ```powershell
-.\castle-telemetry-studio-compression-preview.exe compress "selection.cctlog" --max-compression -o "selection-small.cctlog"
+.\castle-telemetry-studio.exe compress "selection.cctlog" --max-compression -o "selection-small.cctlog"
 ```
 
 When the playback packs supply all the artwork, send the original `.cctlog` to anyone with matching packs. The local artwork cache stays on your computer. If Studio used extra game files, share the copy it created after you checked the PAK hashes. See [loading artwork](../START_HERE.md#loading-artwork) for the available choices.
@@ -96,7 +96,7 @@ To split an already split session again, use the `join` command to reconstruct a
 
 ## Command-line tools
 
-On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v0.9.8.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
+On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v0.9.9.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
 
 ```bash
 ./castle-telemetry-studio recording.cctlog

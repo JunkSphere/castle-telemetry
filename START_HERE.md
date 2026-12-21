@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.8 for Windows
+# Castle Telemetry 0.9.9 for Windows
 
 [Full feature list](FEATURES.md) · [Changelog](CHANGELOG.md)
 
@@ -139,9 +139,13 @@ Click the recording type beside the viewer tabs to open **Session**. If an actor
 
 **Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-**Sharing recordings** — Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Demos and compressed copies made since 0.9.2 require at least Studio 0.9.2. Pack-linked copies with the new Frost King teleport frames require at least Studio 0.9.5. Keep the original if you need its file hash or support for an older viewer.
+**Sharing recordings** — Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Standard compression and Demos require at least Studio 0.9.2. Logs saved with maximum compression can require Studio 0.9.9 even if you later save a standard compressed copy. Pack-linked copies with the new Frost King teleport frames require at least Studio 0.9.5. Keep the original if you need its file hash or support for an older viewer.
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
+
+**Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
+
+**Export selection → Save with linked code…** can store a reference for an unchanged gameplay script or just the differences for a modified one. Studio keeps the full script if it cannot verify the result or the link saves no space. Reading linked scripts requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Without the pack, you can still play the recording. Choose **Save selection** to include captured scripts in full.
 
 The command line offers two optional size controls. `--max-compression` on `compress` or `save-demo` takes extra time to try stronger lossless compression. Use `save-demo --compact-timing` to export a Reduced Demo. Both options are off by default.
 
@@ -260,7 +264,7 @@ In **Check for updates**, you can independently enable checks when Studio or Cas
 
 When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
 
-**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.8. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
+**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.9. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
 

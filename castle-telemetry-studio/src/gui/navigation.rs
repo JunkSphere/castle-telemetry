@@ -310,7 +310,7 @@ impl App {
                         (
                             "compress-max",
                             "Save with maximum compression…",
-                            "Try slower lossless compression. Keep all gameplay, RNG and embedded artwork. Opening a maximum-compression Log may require this preview.",
+                            "Try slower lossless compression. Keep all gameplay, RNG and embedded artwork. Opening a maximum-compression Log may require Studio 0.9.9 or newer.",
                         ),
                         (
                             "compact",

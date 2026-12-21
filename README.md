@@ -4,11 +4,11 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What changed in 0.9.8](CHANGELOG.md#098)** · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.8) · [Linux and macOS Studio previews](docs/desktop-preview.md)
+**[What changed in 0.9.9](CHANGELOG.md#099)** · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.9) · [Linux and macOS Studio previews](docs/desktop-preview.md)
 
-[Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml?query=branch%3Adevelopment%2F0.9.8)
+[Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml)
 
-**Export selection** saves Log and Demo clips faster in Studio 0.9.8. Large Log selections can use multiple CPU cores. When the recording has no embedded artwork, Studio writes Demo clips directly and skips the temporary Log. Lossless compression can also shrink older compressed Logs by aligning RNG records.
+Studio 0.9.9 can save smaller Logs without losing gameplay, timestamps, RNG draws, recorded scripts or embedded artwork. Choose **Export → Save with maximum compression…**. For sharing, the default part size is now **20 MiB**.
 
 With a matching recorder and helper from version 0.9.7 or later, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks.
 
@@ -49,7 +49,7 @@ In **Check for updates**, you can independently enable checks when Studio or Cas
 
 When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
 
-**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.8. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
+**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.9. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
 
@@ -177,13 +177,13 @@ Click the recording type beside the viewer tabs to open **Session**. If an actor
 
 **Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-**Sharing recordings** — Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Demos and compressed copies made since 0.9.2 require at least Studio 0.9.2. Pack-linked copies with the new Frost King teleport frames require at least Studio 0.9.5. Keep the original if you need its file hash or support for an older viewer.
+**Sharing recordings** — Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Standard compression and Demos require at least Studio 0.9.2. Logs saved with maximum compression can require Studio 0.9.9 even if you later save a standard compressed copy. Pack-linked copies with the new Frost King teleport frames require at least Studio 0.9.5. Keep the original if you need its file hash or support for an older viewer.
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
 
-In the compression preview, **Export → Save with maximum compression…** (`compress --max-compression`) can reduce the size of a complete Log or a Log selection while preserving every recorded stream. The copy opens directly in Studio. **Recipients should use the same preview build.** Studio 0.9.8 and earlier cannot read the new Log codecs. This preview can also open and recompress Logs made by the first compression preview.
+**Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-For a smaller Log selection with recorded scripts, use **Export selection → Save with linked code…** on this branch. The command-line equivalent is `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog`. Replace the context and tick range with your own. An unchanged gameplay block becomes a reference. A modified block can use a patch when that saves space. **Reading linked code requires this development build and the exact Vanilla playback pack.** Without that pack, Studio reports the missing script and still shows the gameplay. Leave off `--link-code` for self-contained script archives. Linked copies can still contain private mod code.
+**Export selection → Save with linked code…** can store a reference for an unchanged gameplay script or just the differences for a modified one. Studio keeps the full script if it cannot verify the result or the link saves no space. Reading linked scripts requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Without the pack, you can still play the recording. Choose **Save selection** to include captured scripts in full. From the command line, run `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog` with your context and tick range. Linked copies can still contain private mod code.
 
 The command line offers two optional size controls. `--max-compression` on `compress` or `save-demo` takes extra time to try stronger lossless compression. Use `save-demo --compact-timing` to export a Reduced Demo. Both options are off by default.
 

@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**Updating from 0.9.4–0.9.7** — Close Castle Crashers and choose **Check for updates** in Studio. Leave **Update game plugins** ticked for script capture and automatic helper shutdown, then choose **Download and install**. Studio verifies the files and keeps your settings and recordings.
+**Updating from 0.9.4–0.9.8** — Close Castle Crashers and choose **Check for updates** in Studio. Leave **Update game plugins** ticked for script capture and automatic helper shutdown, then choose **Download and install**. Studio verifies the files and keeps your settings and recordings.
 
 When upgrading from 0.9.4–0.9.6, check for a **Castle Telemetry updates** window and let any artwork jobs finish. If Castle Crashers is closed and an older artwork helper is stuck, you may need to end that helper once in **Task Manager → Details** and retry.
 
@@ -16,9 +16,9 @@ Setup selects **Log** (`.cctlog`) by default. Logs keep random number draws, det
 
 **Demo** (`.cctdemo`) keeps individual event timestamps but skips RNG draws and ordered property changes. **Reduced Demo** uses the same file type and omits some timestamps for drawing updates, function calls, camera samples and player names. It retains tick timing. Both Demo modes are a work in progress. Some characters, effects or animations may be missing or look wrong.
 
-You can export either Demo from a Log. Keep the Log for analysis because omitted data cannot be restored. **Split for sharing** starts at 20 MB per part including the header. Updates and repairs keep your saved limit.
+You can export either Demo from a Log. Keep the Log for analysis because omitted data cannot be restored. **Split for sharing** starts at 20 MiB per part (20,971,520 bytes including the header). Updates and repairs keep your saved limit.
 
-**Sharing recordings** — Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Demos and compressed copies made since 0.9.2 require at least Studio 0.9.2. Pack-linked copies with the new Frost King teleport frames require at least Studio 0.9.5. Even a short Log selection can include complete mod scripts. Check names, private text and the mod author’s permissions before sharing. Embedded artwork can also contain scripts.
+**Sharing recordings** — Reading scripts saved with **Save with linked code…** requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Standard compression and Demos require at least Studio 0.9.2. Logs saved with maximum compression can require Studio 0.9.9 even if you later save a standard compressed copy. Pack-linked copies with the new Frost King teleport frames require at least Studio 0.9.5. Even a short Log selection can include complete mod scripts. Check names, private text and the mod author’s permissions before sharing. Embedded artwork can also contain scripts.
 
 Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
