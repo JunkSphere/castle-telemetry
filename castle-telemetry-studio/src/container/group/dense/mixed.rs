@@ -18,6 +18,7 @@ fn eligible(cols: &[Vec<u8>], count: usize) -> Result<()> {
     ensure!((2..=MEMBERS).contains(&count) && cols.len() == FIELDS
         && cols[0].first().is_some_and(|mode| mode & 5 == 1)
         && cols.iter().map(Vec::len).sum::<usize>() <= LIMIT, "Expected unrotated text");
+    Ok(())
 }
 
 pub(super) fn split(cols: &mut [Vec<u8>], count: usize) -> Result<()> {
