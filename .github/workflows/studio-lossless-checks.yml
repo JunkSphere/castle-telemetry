@@ -48,7 +48,7 @@ jobs:
           cargo build --locked --no-default-features --bin castle-telemetry-studio
           cli="$PWD/target/debug/castle-telemetry-studio"
           python3 ../build-dependencies/make_examples.py "$cli"
-          cargo test --locked --lib --bins
+          cargo test --locked
           if ! pkg-config --exists libzstd; then
             sudo apt-get update -q
             sudo apt-get install -y libzstd-dev

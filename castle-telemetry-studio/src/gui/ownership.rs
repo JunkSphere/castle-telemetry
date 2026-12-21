@@ -1,8 +1,8 @@
 //! A display node can be a level object, an attached movie or an actor that
 //! already has an entity record. Placement names alone cannot distinguish them.
-use super::super::tree::{inv, mul};
+use super::super::tree::{Node, inv, mul};
 use super::*;
-pub(super) fn name<'a>(w: &'a World, tree: &Tree, n: &super::super::tree::Node) -> &'a str {
+pub(super) fn name<'a>(w: &'a World, tree: &Tree, n: &Node) -> &'a str {
     let Some(p) = n.parent.and_then(|i| tree.nodes.get(i)) else {
         return "Level";
     };
