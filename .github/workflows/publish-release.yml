@@ -1,4 +1,4 @@
-name: Check the held 1.0.0 draft
+name: Check that 0.9.9 remains the public update
 on:
   push:
     branches: [release/publish-1.0.0]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Verify the private draft and the previous public update
+      - name: Confirm the current public update and absence of a 1.0.0 tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -18,14 +18,9 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           gh api "$repo/releases/latest" | jq -e '
             .tag_name == "v0.9.9" and .id == 491826110 and .draft == false and .prerelease == false'
-          gh api "$repo/releases/491909102" | jq -e '
-            .tag_name == "v1.0.0" and .draft == true and .published_at == null and
-            .target_commitish == "9ee76281634e1aab962610b281c7155b01661b48" and
-            (.assets | length) == 3 and
-            all(.assets[]; .state == "uploaded") and
-            ([.assets[] | {key: .name, value: .digest}] | from_entries) == {
-              "castle-telemetry-installed.json": "sha256:22820b17bb6085fcc1f50766aa41d871756f9eb7e687ff4a0ca58406af8f6795",
-              "castle-telemetry-setup.exe": "sha256:2c6cadd78f1e9a9f4b55c7b7c54be1e0fbb49479456f0bc48786c0a536cfd2c2",
-              "castle-telemetry-windows.zip": "sha256:76d4b5b1b8619956b569bf11e0f9e154cac44195803670426041008e0e113675"
-            }'
-          echo "The tested 1.0.0 build is a draft. The latest public release is 0.9.9."
+
+          gh api "$repo/tags?per_page=100" | jq -e '
+            any(.[]; .name == "v0.9.9") and all(.[]; .name != "v1.0.0")'
+          gh api "$repo/releases?per_page=100" | jq -e '
+            all(.[]; .tag_name != "v1.0.0" or .draft == true)'
+          echo "The latest public release is 0.9.9. There is no public 1.0.0 release or tag."
