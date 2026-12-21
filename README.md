@@ -8,7 +8,7 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 [Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml?query=branch%3Adevelopment%2F0.9.8)
 
-**Export selection** saves Log and Demo clips faster in Studio 0.9.8. Large Log selections can use multiple CPU cores. When the recording has no embedded artwork, Studio writes Demo clips directly and skips the temporary Log. Lossless compression keeps the same settings.
+**Export selection** saves Log and Demo clips faster in Studio 0.9.8. Large Log selections can use multiple CPU cores. When the recording has no embedded artwork, Studio writes Demo clips directly and skips the temporary Log. Lossless compression can also shrink older compressed Logs by aligning RNG records.
 
 With a matching recorder and helper from version 0.9.7 or later, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks.
 

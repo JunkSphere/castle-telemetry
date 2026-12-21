@@ -62,11 +62,24 @@ jobs:
               result.check_returncode()
               print('::endgroup::')
               hashes[revision] = re.findall(r'(cct\w+ ticks=\S+ run=\d+).*?(gameplay_sha256=\w+ rng_sha256=\w+)', result.stdout)
-              compressed[revision] = re.findall(r'(compress maximum=\w+ run=\d+).*?(bytes=\d+ sha256=\w+)', result.stdout)
+              trials = re.findall(
+                  r'compress maximum=(false|true) run=([1-3]) ms=[\d.]+ bytes=(\d+) sha256=[0-9a-f]{64} '
+                  r'gameplay_stored_bytes=(\d+) gameplay_stored_sha256=([0-9a-f]{64})\b', result.stdout)
+              compressed[revision] = {
+                  (level, run): (int(total), int(stored), digest)
+                  for level, run, total, stored, digest in trials
+              }
+              if len(trials) != 6 or len(compressed[revision]) != 6:
+                  raise RuntimeError(f'Missing or duplicate compression trials for {revision}')
               for line in result.stdout.splitlines():
                   if 'median_ms=' in line:
                       print(revision, line)
           if len(hashes['current']) != 12 or hashes['baseline'] != hashes['current']:
               raise RuntimeError('Selection data differs from 0.9.7 or results are missing')
-          if len(compressed['current']) != 6 or compressed['baseline'] != compressed['current']:
-              raise RuntimeError('Compressed files differ from 0.9.7 or results are missing')
+          # The RNG stream may shrink. Every stored gameplay frame must match.
+          for trial, (limit, stored, digest) in compressed['baseline'].items():
+              total, current_stored, current_digest = compressed['current'][trial]
+              if (current_stored, current_digest) != (stored, digest):
+                  raise RuntimeError(f'Stored gameplay differs from 0.9.7 for {trial}')
+              if total > limit:
+                  raise RuntimeError(f'Compressed file grew from {limit} to {total} bytes for {trial}')

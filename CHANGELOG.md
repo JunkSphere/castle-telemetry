@@ -9,6 +9,7 @@
 - Studio exports Log selections faster by copying unchanged records and compressing large selections across multiple CPU cores.
 - Demo selections without embedded artwork go straight to the Demo writer. Studio skips the temporary Log and keeps the final playback checks.
 - Standard and maximum compression can compare encodings in parallel. Studio keeps the same compression settings and verifies the results. Compact copies also compress large Log streams in parallel.
+- **Save compressed copy** can now shrink previously compressed Logs by aligning the RNG records before encoding them. Studio keeps the smaller result after checking every decoded byte. Maximum compression also tries a stronger RNG encoding.
 
 ## 0.9.7
 

@@ -251,13 +251,22 @@ impl Batch {
 
 // RNG frames stay independently decodable. If the record layout is unknown
 // or prediction costs more than the current packet, copy that packet intact.
-fn compress_rng(c: &mut Container, id: usize, sink: &mut impl Write) -> Result<bool> {
-    let raw = c.packet(id)?.decode()?;
-    let Some(columns) = super::rng_columns::encode(&raw) else { return Ok(false) };
-    let compressed = zstd::bulk::compress(&columns, 9)?;
-    if compressed.len() >= c.frames[id].stored { return Ok(false); }
+fn rng_payload(raw: &[u8], limit: usize, maximum: bool) -> Result<Option<Vec<u8>>> {
+    let Some(columns) = super::rng_columns::encode(raw) else { return Ok(None) };
+    let mut compressed = zstd::bulk::compress(&columns, 9)?;
+    if maximum {
+        let strongest = zstd::bulk::compress(&columns, 22)?;
+        if strongest.len() < compressed.len() { compressed = strongest; }
+    }
+    if compressed.len() >= limit { return Ok(None); }
     let check = zstd::bulk::decompress(&compressed, raw.len())?;
     ensure!(super::rng_columns::decode(&check, raw.len())? == raw, "RNG frame did not round-trip");
+    Ok(Some(compressed))
+}
+
+fn compress_rng(c: &mut Container, id: usize, sink: &mut impl Write, maximum: bool) -> Result<bool> {
+    let raw = c.packet(id)?.decode()?;
+    let Some(compressed) = rng_payload(&raw, c.frames[id].stored, maximum)? else { return Ok(false) };
     let mut header = [0u8; 32];
     c.source.seek(SeekFrom::Start(c.frames[id].offset - 32))?;
     c.source.read_exact(&mut header)?;
@@ -268,11 +277,64 @@ fn compress_rng(c: &mut Container, id: usize, sink: &mut impl Write) -> Result<b
     Ok(true)
 }
 
-// Start with an already verified, independently readable file. Replace runs
-// only if they get smaller, retaining physical sequence numbers, raw sizes,
-// CRCs and embedded artwork. RNG uses its own independent size comparison.
+// The 64-byte RNG header leaves every 1 MiB boundary halfway through a
+// 128-byte record. Codec 7 predicts whole records, with a possible prefix
+// on the first frame. Move each cut back to a complete record. Compare
+// the entire stored run with the normal per-packet result before replacing
+// anything. A bounded scratch file avoids buffering a long game in RAM.
+fn align_rng(
+    c: &mut Container, sink: &mut BufWriter<&mut std::fs::File>, dir: &Path, begin: u64, maximum: bool,
+) -> Result<()> {
+    const HEADER: u64 = 64;
+    const RECORD: u64 = 128;
+    let ids = c.stream_frames(1);
+    let count = ids.len();
+    if count < 2 || c.lengths[1] <= MAX_FRAME as u64 || c.lengths[1] % RECORD != HEADER {
+        return Ok(());
+    }
+    let first = ids[0];
+    if ids[count - 1] != first + count - 1
+        || ids.iter().skip(1).all(|&i| c.frames[i].logical % RECORD == HEADER)
+        || c.read_stream(1, 0, 16)? != b"CCTRNG01\x01\0\0\0\x80\0\0\0"
+    {
+        return Ok(());
+    }
+
+    let budget = sink.stream_position()? - begin;
+    let mut candidate = tempfile::tempfile_in(dir)?;
+    let mut writer = super::Writer { output: &mut candidate, seq: first as u64, max_stream: 2 };
+    let mut raw = Vec::new();
+    let mut pos = 0;
+    let mut bytes = 0;
+    for id in first..first + count {
+        let f = &c.frames[id];
+        let end = f.logical + f.raw as u64;
+        if end < HEADER { return Ok(()); }
+        let aligned = end - (end - HEADER) % RECORD;
+        let len = aligned - pos;
+        if !(RECORD..=MAX_FRAME as u64).contains(&len) { return Ok(()); }
+        raw.clear();
+        c.append_stream(1, pos, len as usize, &mut raw)?;
+        let Some(packed) = rng_payload(&raw, raw.len(), maximum)? else { return Ok(()) };
+        bytes += 32 + packed.len() as u64;
+        if bytes >= budget { return Ok(()); }
+        writer.emit(2, 7, &raw, &packed)?;
+        pos = aligned;
+    }
+    ensure!(pos == c.lengths[1], "Incomplete aligned RNG stream");
+    candidate.rewind()?;
+    sink.seek(SeekFrom::Start(begin))?;
+    ensure!(std::io::copy(&mut candidate, sink)? == bytes, "Short aligned RNG copy");
+    sink.flush()?;
+    sink.get_ref().set_len(begin + bytes)?;
+    Ok(())
+}
+
+// Group gameplay without changing frame numbers, raw sizes, CRCs or
+// embedded artwork. An aligned RNG run keeps the same frame count and
+// receives new lengths and checksums for the exact original stream.
 pub(crate) fn optimise(
-    file: &mut NamedTempFile, dir: &Path, mut progress: impl FnMut(&str),
+    file: &mut NamedTempFile, dir: &Path, maximum: bool, mut progress: impl FnMut(&str),
 ) -> Result<()> {
     let mut c = Container::from_source(Box::new(file.reopen()?))?;
     ensure!(c.clean, "Incomplete recording before grouping");
@@ -285,13 +347,24 @@ pub(crate) fn optimise(
     sink.write_all(&header)?;
     let mut start = 0;
     let mut last = None;
+    let mut rng_begin = 0;
     while start < c.frames.len() {
         let percent = start * 100 / c.frames.len();
         if last != Some(percent) {
             progress(&format!("Compressing recording columns · {percent}%"));
             last = Some(percent);
         }
-        if c.stream_frames(1).binary_search(&start).is_ok() && compress_rng(&mut c, start, &mut sink)? {
+        if let Ok(i) = c.stream_frames(1).binary_search(&start) {
+            if i == 0 { rng_begin = sink.stream_position()?; }
+            if !compress_rng(&mut c, start, &mut sink, maximum)? {
+                let f = &c.frames[start];
+                c.source.seek(SeekFrom::Start(f.offset - 32))?;
+                let n = 32 + f.stored as u64;
+                ensure!(std::io::copy(&mut c.source.by_ref().take(n), &mut sink)? == n, "Short RNG copy");
+            }
+            if i + 1 == c.stream_frames(1).len() {
+                align_rng(&mut c, &mut sink, dir, rng_begin, maximum)?;
+            }
             start += 1;
             continue;
         }

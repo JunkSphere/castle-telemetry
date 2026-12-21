@@ -347,6 +347,8 @@ Restore the encoded item headers, including the low bit set, and remove the leng
 
 #### Codec 7 — RNG columns
 
+Studio 0.9.8 can move frame boundaries in a contiguous RNG stream to the ends of 128-byte records after the 64-byte header. It keeps the new boundaries only if the whole run shrinks, with verified stream bytes and the same number of frames. Each frame gets a checksum of its own decoded bytes. This requires no decoder change.
+
 Studio 0.9.2 or newer can read this independent stream 2 frame. Decode Zstandard to exactly the declared length (128 bytes to 1 MiB). Copy the first `length % 128` bytes verbatim. The rest encodes `length / 128` whole 32-word rows, rounding down. Words are little-endian unsigned 32-bit integers indexed from zero.
 
 Read one kind (word 8, range 1–9) per row in original order. For each kind in ascending order, read the other 31 word columns in index order. Each column has one residual per row of that kind in encounter order. Restore rows in original order by adding predictions modulo 2^32. Words 0–3 use the preceding row, regardless of kind. Other residuals use the preceding row of the same kind except as shown below. Histories, the last draw, all 624 generator words and the generator index start at zero per frame. Use the native generator described under logical stream 2. At index 625, seed with 4357 before the next twist.

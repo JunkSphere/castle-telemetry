@@ -80,7 +80,7 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
     ensure!(src.is_empty(), "Trailing Demo sections");
 
     // Usually the text takes about as long as the other columns combined.
-    // Process only one group at a time, with at most one extra Zstd worker.
+    // Each group uses at most one extra Zstd worker.
     let mut dir = columns.remove(0);
     let times = columns.remove(0);
     let modes = if codec == 6 { dir.plain.first().copied().context("Empty group directory")? } else { 0 };
@@ -178,47 +178,40 @@ fn copy(src: &mut (impl Read + Seek), dst: &mut impl Write, start: u64, end: u64
     Ok(())
 }
 
-pub(crate) fn repack(
-    file: &mut NamedTempFile, dir: &Path, mut progress: impl FnMut(&str),
-) -> Result<()> {
-    let size = file.as_file().metadata()?.len();
-    let mut src = BufReader::new(file.reopen()?);
-    let mut dest = tempfile::Builder::new().prefix(".cct-strong-").tempfile_in(dir)?;
-    let mut sink = BufWriter::new(dest.as_file_mut());
-    let parallel = thread::available_parallelism().is_ok_and(|n| n.get() > 1);
-    let mut copied = 0;
-    let mut last = None;
-    src.seek(SeekFrom::Start(16))?;
-    loop {
-        let start = src.stream_position()?;
-        let mut header = [0; 32];
-        src.read_exact(&mut header)?;
-        let codec = u32le(&header, 4);
-        let stored = u32le(&header, 12);
-        if u32le(&header, 0) == 0 {
-            ensure!(codec == 0 && stored == 0 && start + 32 == size, "Invalid recording end");
-            break;
-        }
-        if !matches!(codec, 5 | 6) {
-            src.seek_relative(i64::from(stored))?;
-            continue;
-        }
-        let percent = start.saturating_mul(100) / size;
-        if last != Some(percent) {
-            progress(&format!("Applying highest compression · {percent}%"));
-            last = Some(percent);
-        }
-        let (headers, data) = read_group(&mut src, header, codec)?;
-        let count = headers.len();
-        let packed = stronger(&data, codec, count, parallel)?;
-        if packed.len() >= data.len() { continue; }
+// Scheduling hint only. The regular section reader still validates every
+// frame and checks its decoded length before the data is used.
+fn expanded(mut src: &[u8]) -> Option<usize> {
+    let mut total = 0usize;
+    for _ in 0..=COLUMNS {
+        let n = u32::from_le_bytes(super::take(&mut src, 4).ok()?.try_into().ok()?) as usize;
+        let frame = super::take(&mut src, n).ok()?;
+        let size = zstd::zstd_safe::get_frame_content_size(frame).ok()??;
+        total = total.checked_add(usize::try_from(size).ok()?)?;
+    }
+    src.is_empty().then_some(total)
+}
+
+struct Group {
+    start: u64,
+    end: u64,
+    headers: Vec<[u8; 32]>,
+    data: Vec<u8>,
+}
+
+impl Group {
+    fn pack(&self, parallel: bool) -> Result<Vec<u8>> {
+        stronger(&self.data, u32le(&self.headers[0], 4), self.headers.len(), parallel)
+    }
+
+    fn write(&self, packed: Vec<u8>, src: &mut (impl Read + Seek), sink: &mut impl Write,
+             copied: &mut u64) -> Result<()> {
+        if packed.len() >= self.data.len() { return Ok(()); }
+        let count = self.headers.len();
         ensure!(packed.len() >= count, "Empty group member");
-        let end = src.stream_position()?;
-        copy(&mut src, &mut sink, copied, start)?;
-        src.seek(SeekFrom::Start(end))?;
-        copied = end;
+        copy(src, sink, *copied, self.start)?;
+        *copied = self.end;
         let mut at = 0;
-        for (i, mut h) in headers.into_iter().enumerate() {
+        for (i, mut h) in self.headers.iter().copied().enumerate() {
             let next = (packed.len() as u64 * (i + 1) as u64 / count as u64) as usize;
             let piece = &packed[at..next];
             h[12..16].copy_from_slice(&((piece.len() + 2) as u32).to_le_bytes());
@@ -227,6 +220,75 @@ pub(crate) fn repack(
             sink.write_all(piece)?;
             at = next;
         }
+        Ok(())
+    }
+}
+
+pub(crate) fn repack(
+    file: &mut NamedTempFile, dir: &Path, progress: impl FnMut(&str),
+) -> Result<()> {
+    repack_with_cores(file, dir, progress, thread::available_parallelism().map_or(1, usize::from))
+}
+
+fn repack_with_cores(
+    file: &mut NamedTempFile, dir: &Path, mut progress: impl FnMut(&str), cores: usize,
+) -> Result<()> {
+    let size = file.as_file().metadata()?.len();
+    let mut src = BufReader::new(file.reopen()?);
+    let mut dest = tempfile::Builder::new().prefix(".cct-strong-").tempfile_in(dir)?;
+    let mut sink = BufWriter::new(dest.as_file_mut());
+    let mut copied = 0;
+    let mut last = None;
+    let mut groups = Vec::with_capacity(2);
+    src.seek(SeekFrom::Start(16))?;
+    loop {
+        let start = src.stream_position()?;
+        let mut header = [0; 32];
+        src.read_exact(&mut header)?;
+        let codec = u32le(&header, 4);
+        let stored = u32le(&header, 12);
+        let done = u32le(&header, 0) == 0;
+        if done {
+            ensure!(codec == 0 && stored == 0 && start + 32 == size, "Invalid recording end");
+        } else if !matches!(codec, 5 | 6) {
+            src.seek_relative(i64::from(stored))?;
+            continue;
+        } else {
+            let percent = start.saturating_mul(100) / size;
+            if last != Some(percent) {
+                progress(&format!("Applying highest compression · {percent}%"));
+                last = Some(percent);
+            }
+            let (headers, data) = read_group(&mut src, header, codec)?;
+            groups.push(Group { start, end: src.stream_position()?, headers, data });
+            // Only retain a small compressed group while looking for a partner.
+            if cores >= 4 && groups.len() == 1 && groups[0].data.len() <= 16 * MAX_FRAME {
+                continue;
+            }
+        }
+        let resume = src.stream_position()?;
+        let mut emit = |g: &Group, packed| g.write(packed, &mut src, &mut sink, &mut copied);
+        if let [a, b] = groups.as_slice()
+            && let Some(left) = expanded(&a.data)
+            && let Some(right) = expanded(&b.data)
+            && left.checked_add(right).is_some_and(|n| n <= LIMIT)
+        {
+            thread::scope(|scope| -> Result<()> {
+                let Ok(worker) = thread::Builder::new().spawn_scoped(scope, || b.pack(true)) else {
+                    emit(a, a.pack(true)?)?;
+                    return emit(b, b.pack(true)?);
+                };
+                let first = a.pack(true);
+                let second = worker.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?;
+                emit(a, first?)?;
+                emit(b, second?)
+            })?;
+        } else {
+            for g in &groups { emit(g, g.pack(cores > 1)?)?; }
+        }
+        groups.clear();
+        if done { break; }
+        src.seek(SeekFrom::Start(resume))?;
     }
     if copied != 0 {
         copy(&mut src, &mut sink, copied, size)?;
@@ -286,11 +348,16 @@ mod tests {
         group(&mut writer, 5)?;
         writer.frame(2, b"RNG")?;
         group(&mut writer, 6)?;
+        group(&mut writer, 5)?; // Unpaired final group
         writer.frame(3, b"artwork")?;
         let before = writer.finish()?;
         file.write_all(&before)?;
-        repack(&mut file, dir.path(), |_| {})?;
+        let mut serial = NamedTempFile::new_in(dir.path())?;
+        serial.write_all(&before)?;
+        repack_with_cores(&mut serial, dir.path(), |_| {}, 1)?;
+        repack_with_cores(&mut file, dir.path(), |_| {}, 4)?;
         let after = fs::read(file.path())?;
+        assert_eq!(after, fs::read(serial.path())?);
         assert!(after.len() < before.len());
         let mut a = Container::from_source(Box::new(Cursor::new(before.clone())))?;
         let mut b = Container::from_source(Box::new(Cursor::new(after.clone())))?;
@@ -323,6 +390,8 @@ mod tests {
             input.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             input.extend_from_slice(&bytes);
         }
+        assert_eq!(expanded(&input), Some(MAX_FRAME));
+        assert_eq!(expanded(&input[..input.len() - 1]), None);
         assert_eq!(stronger(&input, 5, 2, true)?, stronger(&input, 5, 2, false)?);
         assert!(stronger(&input[..input.len() - 1], 5, 2, false).is_err());
         input.push(0);

@@ -52,7 +52,9 @@ fn pack(raw: &[u8], parallel: bool) -> Result<Option<(u32, Vec<u8>)>> {
         && memchr::memmem::find(&columns, b",\"nodes\":\"").is_some()
     {
         thread::scope(|scope| -> Result<_> {
-            let job = thread::Builder::new().spawn_scoped(scope, || archive(&columns))?;
+            let Ok(job) = thread::Builder::new().spawn_scoped(scope, || archive(&columns)) else {
+                return Ok((archive(&columns)?, drawings()?));
+            };
             let candidate = drawings();
             let original = job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))??;
             Ok((original, candidate?))
@@ -260,13 +262,13 @@ pub fn copy_with_level(
         let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
         ensure!(copied == before, "Recording changed while copying");
         source.group = None;
-        super::group::optimise(&mut file, dir, &mut progress)?;
+        super::group::optimise(&mut file, dir, maximum, &mut progress)?;
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
         transcode(&mut source, &mut writer, &mut progress)?;
         writer.finish()?.flush()?;
-        super::group::optimise(&mut file, dir, &mut progress)?;
+        super::group::optimise(&mut file, dir, maximum, &mut progress)?;
     }
     if maximum {
         source.group = None;
@@ -313,6 +315,72 @@ mod tests {
         let mut bad = fs::read(output)?;
         bad[start] = 1;
         assert!(Container::from_source(Box::new(Cursor::new(bad))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rng_alignment_preserves_split_markers_and_rejects_bad_crc() -> Result<()> {
+        let game = b"{\"event\":\"session\",\"qpc_frequency\":1000,\"pid\":5}\n{\"event\":\"stopped\"}\n";
+        let art = b"embedded artwork";
+        // The recorder's 1 MiB cuts bisect two tick markers after the 64-byte header.
+        let tail = 513 * 128;
+        let mut rng = vec![0; 64 + 2 * MAX_FRAME + tail];
+        rng[..8].copy_from_slice(b"CCTRNG01");
+        rng[8] = 1;
+        rng[12] = 128;
+        rng[16..24].copy_from_slice(&1000u64.to_le_bytes());
+        rng[24] = 5;
+        let end = rng.len() - 128;
+        for (i, row) in rng[64..].chunks_exact_mut(128).enumerate() {
+            let seq = i as u64 + 1;
+            row[..8].copy_from_slice(&seq.to_le_bytes());
+            row[8..16].copy_from_slice(&(seq * 16).to_le_bytes());
+            if 64 + i * 128 == end {
+                row[32] = 8; // End
+            } else {
+                row[16..24].copy_from_slice(&seq.div_ceil(2).to_le_bytes());
+                row[32] = 6 + (i % 2) as u8; // TickBegin, TickEnd
+                row[36] = 1; // Scoped
+                row[40] = 3;
+            }
+        }
+        for supported in [true, false] {
+            let dir = tempfile::tempdir()?;
+            let src = dir.path().join("capture.cctlog");
+            let dst = dir.path().join("compressed.cctlog");
+            // An unknown final kind must abandon the entire alignment trial.
+            if !supported { rng[end + 32] = 99; }
+            let mut w = Writer::with_assets(Vec::new())?;
+            w.frame(1, game)?;
+            for part in rng.chunks(MAX_FRAME) { w.frame(2, part)?; }
+            w.frame(3, art)?;
+            fs::write(&src, w.finish()?)?;
+            let report = copy(&src, &dst, |_| {})?;
+            let mut c = Container::open(&dst)?;
+            assert_eq!(c.lengths, [game.len() as u64, rng.len() as u64, art.len() as u64]);
+            assert_eq!(c.read_stream(0, 0, game.len())?, game);
+            assert_eq!(c.read_stream(2, 0, art.len())?, art);
+            let shift = if supported { 64 } else { 0 };
+            let sizes: Vec<_> = c.stream_frames(1).iter().map(|&id| c.frames[id].raw).collect();
+            assert_eq!(sizes, [MAX_FRAME - shift, MAX_FRAME, 64 + tail + shift]);
+            for (i, part) in rng.chunks(MAX_FRAME).enumerate().rev() {
+                assert!(c.read_stream(1, (i * MAX_FRAME) as u64, part.len())? == part, "RNG page {i}");
+            }
+            if !supported { continue; }
+            assert!(report.after < report.before);
+            assert!(c.stream_frames(1).iter().all(|&id| c.frames[id].codec == 7));
+            let crc = c.frames[c.stream_frames(1)[2]].offset as usize - 8;
+            drop(c);
+            let again = dir.path().join("again.cctlog");
+            copy(&dst, &again, |_| {})?;
+            let mut bytes = fs::read(&dst)?;
+            assert_eq!(bytes, fs::read(&again)?);
+            fs::remove_file(&again)?;
+            bytes[crc] ^= 1;
+            fs::write(&src, bytes)?;
+            assert!(copy(&src, &again, |_| {}).is_err());
+            assert!(!again.exists());
+        }
         Ok(())
     }
 
@@ -554,7 +622,7 @@ mod tests {
         w.frame(1, &raw[header + rows.len()..])?;
         w.frame(3, b"embedded artwork")?;
         w.finish()?.flush()?;
-        crate::container::group::optimise(&mut file, dir.path(), |_| {})?;
+        crate::container::group::optimise(&mut file, dir.path(), false, |_| {})?;
         let mut c = Container::open(file.path())?;
         assert!(c.frames.iter().filter(|f| matches!(f.codec, 5 | 6)).count() >= 2);
         let boundary = (header + 64 * rows.len()) as u64;
