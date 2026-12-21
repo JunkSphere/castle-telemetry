@@ -17,6 +17,8 @@ use std::{
 };
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::automatic_helper_stop;
 mod startup;
 mod setup;
 mod installed;
@@ -603,9 +605,11 @@ pub struct Applied {
     pub leftovers: Vec<PathBuf>,
 }
 type Stage = (Change, tempfile::NamedTempFile);
-fn game_closed() -> Result<()> {
+// Download workers can wait for the optional helper. The final Setup launch
+// runs on the UI thread and must only take a fresh snapshot.
+fn game_closed(_worker: Option<(&AtomicBool, &mut dyn FnMut(String))>) -> Result<()> {
     #[cfg(windows)]
-    windows::game_closed()?;
+    windows::game_closed(_worker)?;
     Ok(())
 }
 fn canceled(cancel: &AtomicBool) -> Result<()> {
@@ -687,7 +691,7 @@ impl Plan {
         keep_backups: bool,
         mut progress: impl FnMut(String),
     ) -> Result<Applied> {
-        game_closed()?;
+        game_closed(Some((cancel, &mut progress)))?;
         let mut staged: Vec<Stage> = vec![];
         let mut full = None;
         for c in &self.changes {
@@ -772,7 +776,8 @@ impl Plan {
         }
         drop(full);
         canceled(cancel)?;
-        game_closed()?;
+        game_closed(Some((cancel, &mut progress)))?;
+        canceled(cancel)?;
         // An in-place patch keeps the same name. A second Studio or Setup
         // could have installed a later release while we were downloading.
         #[cfg(windows)]

@@ -85,15 +85,21 @@ pub fn set_on_exit(on: bool) -> Result<()> {
 /// One finished recording per helper process. The regular Studio cache key
 /// incorporates the same version, pack inventory and recording digest.
 pub fn after_exit(original: &Path) -> Result<()> {
+    #[cfg(windows)]
+    let load = crate::container::LoadControl::with_stop_event(crate::update::automatic_helper_stop()?);
+    #[cfg(not(windows))]
+    let load = crate::container::LoadControl::default();
     let file = marker()?;
     let dir = source(&file)?;
     crate::mod_pack::use_helper_installation(dir.clone())?;
     // Never follow a recording's references to additional files or game data.
-    let mut c = Container::from_source(Box::new(File::open(original)?))?;
+    let mut c = Container::from_source_with_load(Box::new(File::open(original)?), load)?;
     ensure!(c.clean && c.lengths[0] > 0 && c.lengths[2] == 0, "Expected a complete gameplay recording");
     let (path, key) = entry(&mut c, original).context("Artwork cache unavailable")?;
     if read(&path, &key).is_ok() { return Ok(()); }
+    c.load.check()?;
     let (catalog, report) = crate::artwork::from_packs(&mut c, |_| {})?;
+    c.load.check()?;
     ensure!(source(&file)? == dir, "Cache preference changed while preparing artwork");
     save(&path, &key, &catalog, &report, &c.load)
 }

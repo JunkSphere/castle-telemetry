@@ -246,7 +246,7 @@ In **Positions → Art library → Art**, choose **Level** for scenery and skies
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
 - To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
-**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them.
+**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 accepts identical copies. If two copies disagree, place one complete set from a trusted source in a fresh folder and open a part there.
 
 For older recordings with embedded artwork, **Resource packs → Save smaller copy** can replace matching resources with links to the listed packs. Keep the full recording.
 
@@ -267,5 +267,7 @@ When the Studio startup check is enabled, hover over **Studio updates** to see p
 3. Choose **Restart Studio** to use the updated files. Your INI, loader, other plugins, custom packs and recordings stay in place.
 
 Studio backs up the files it replaces so it can roll back a failed update. Tick **Keep backups after updating** before installing to keep those copies in `telemetry-update-backups` for manual recovery.
+
+If the game is closed and an update is waiting, check for a **Castle Telemetry updates** window. The helper can also be preparing cached artwork. From 0.9.7, Studio asks matching automatic helpers to stop and waits up to ten seconds for them to exit. Manual artwork jobs can finish normally. If the warning remains, check the named process ID in **Task Manager → Details**, then retry after it exits. Older helpers cannot accept the stop request.
 
 The optional game startup check uses the helper even if Studio is closed or recording is disabled. If it finds an update and verifies your Studio executable, it can offer to close the game normally and open Studio for review. **Unsaved progress may be lost.** Choose **No** to keep playing. Choosing **Yes** still leaves the download and installation for you to approve. If the helper cannot verify Studio, use **Check for updates** in Studio.

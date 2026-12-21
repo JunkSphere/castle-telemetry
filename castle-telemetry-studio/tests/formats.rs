@@ -107,15 +107,62 @@ fn split_roundtrip_limits_and_missing_part() {
     assert!(parts::open_source(&paths[0]).is_err());
 }
 #[test]
-fn corrupt_and_duplicate_parts_rejected() {
+fn identical_split_copies_open_and_join_once_per_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.cctlog");
+    let original = fixture();
+    fs::write(&file, &original).unwrap();
+    let out = dir.path().join("parts");
+    let paths = parts::split(&file, &out, 180).unwrap();
+    let selected = out.join("part (1).CCTPART");
+    fs::copy(&paths[1], &selected).unwrap();
+    fs::copy(&paths[1], out.join("another copy.cctpart")).unwrap();
+    fs::copy(&paths[0], out.join("part 1 - Copy.cctpart")).unwrap();
+    for path in [&paths[0], &selected, paths.last().unwrap()] {
+        let session = Session::open(path, |_| {}).unwrap();
+        assert_eq!(session.info.ticks.len(), 1);
+        assert_eq!(session.info.ticks[0].tick, 9);
+    }
+    let joined = dir.path().join("joined.cctlog");
+    parts::join(&selected, &joined).unwrap();
+    assert_eq!(fs::read(joined).unwrap(), original);
+
+    // Opening the chosen copy must not depend on its same-index siblings later.
+    let mut source = parts::open_source(&selected).unwrap();
+    fs::remove_file(&paths[1]).unwrap();
+    fs::remove_file(out.join("another copy.cctpart")).unwrap();
+    let mut actual = vec![];
+    source.read_to_end(&mut actual).unwrap();
+    assert_eq!(actual, original);
+    drop(source);
+    // The extra copy of part 1 must never substitute for a missing part 2.
+    fs::remove_file(selected).unwrap();
+    assert!(parts::open_source(&paths[0]).is_err());
+}
+#[test]
+fn conflicting_or_damaged_split_copies_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("test.cctlog");
     fs::write(&file, fixture()).unwrap();
     let out = dir.path().join("parts");
     let paths = parts::split(&file, &out, 180).unwrap();
     let duplicate = out.join("copy.cctpart");
-    fs::copy(&paths[0], &duplicate).unwrap();
-    assert!(parts::open_source(&paths[0]).is_err());
+    let original = fs::read(&paths[0]).unwrap();
+    let joined = dir.path().join("joined.cctlog");
+    // Conflicting counts, payload digests, reserved bytes, payloads and lengths.
+    for at in [60, 80, 112, 128, original.len()] {
+        let mut damaged = original.clone();
+        if at == original.len() {
+            damaged.pop();
+        } else {
+            damaged[at] ^= 1;
+        }
+        fs::write(&duplicate, damaged).unwrap();
+        for path in [&paths[0], &duplicate, &paths[1]] {
+            assert!(parts::join(path, &joined).is_err());
+            assert!(!joined.exists());
+        }
+    }
     fs::remove_file(duplicate).unwrap();
     let mut f = fs::OpenOptions::new().write(true).open(&paths[1]).unwrap();
     f.seek(SeekFrom::Start(128)).unwrap();

@@ -400,7 +400,7 @@ Each sharing part consists of a fixed 128-byte header and an exact contiguous sl
 | 80 | 32 | SHA-256 of this payload |
 | 112 | 16 | Reserved, all zero |
 
-The configured limit includes the header. The maximum payload is `limit - 128`. The default total file limit is 20,000,000 bytes. Offsets must cover the entire original file exactly with no gaps/overlaps. All headers must agree on session hash, original size and count. Duplicate indices, missing parts, incorrect payload sizes/hashes and a mismatched reconstructed hash are rejected. Matching siblings are discovered in the selected part's folder by `.cctpart` extension and header identity. Unrelated sessions are ignored.
+The configured limit includes the header. The maximum payload is `limit - 128`. The default total file limit is 20,000,000 bytes. Offsets must cover the entire original file exactly with no gaps/overlaps. All headers must agree on session hash, original size and count. From Studio 0.9.7, identical copies of a part count once. Studio verifies every copy and uses the selected file for its index. Conflicting copies, missing parts, incorrect payload sizes or hashes and a mismatched reconstructed hash still cause an error. Matching siblings are discovered in the selected part's folder by `.cctpart` extension and header identity. Unrelated sessions are ignored.
 
 The viewer checks all parts before exposing a virtual seekable source. It does not concatenate them into memory. `join` creates an exact original file without overwriting an existing path. These hashes provide corruption detection only; they do not establish authenticity.
 

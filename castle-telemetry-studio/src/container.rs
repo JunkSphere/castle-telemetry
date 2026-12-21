@@ -47,27 +47,45 @@ pub struct Frame {
 /// Each tab has a single reader. Only open and cache operations are
 /// cancellable. Ending a job and accepting Cancel are mutually exclusive.
 #[derive(Clone, Default)]
-pub struct LoadControl(Arc<AtomicU8>);
+pub struct LoadControl {
+    state: Arc<AtomicU8>,
+    #[cfg(windows)]
+    stop: Option<Arc<std::os::windows::io::OwnedHandle>>,
+}
 impl LoadControl {
     const IDLE: u8 = 0;
     const RUNNING: u8 = 1;
     const CANCELLED: u8 = 2;
 
+    /// Only the optional cache-on-exit job listens for an updater request.
+    #[cfg(windows)]
+    pub fn with_stop_event(stop: std::os::windows::io::OwnedHandle) -> Self {
+        Self { stop: Some(Arc::new(stop)), ..Self::default() }
+    }
     pub fn begin(&self) -> bool {
-        self.0.compare_exchange(Self::IDLE, Self::RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.state.compare_exchange(Self::IDLE, Self::RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
     pub fn cancel(&self) -> bool {
-        self.0.compare_exchange(Self::RUNNING, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.state.compare_exchange(Self::RUNNING, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
     pub fn active(&self) -> bool {
-        self.0.load(Ordering::Acquire) != Self::IDLE
+        self.state.load(Ordering::Acquire) != Self::IDLE
     }
     pub fn cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::CANCELLED
+        #[cfg(windows)]
+        if let Some(stop) = &self.stop {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
+            // The shared handle stays open for the lifetime of every reader.
+            if unsafe { WaitForSingleObject(stop.as_raw_handle(), 0) } != WAIT_TIMEOUT {
+                return true;
+            }
+        }
+        self.state.load(Ordering::Acquire) == Self::CANCELLED
     }
     /// Called on the reader before committing any session or artwork changes.
     pub fn finish(&self) -> bool {
-        self.0.swap(Self::IDLE, Ordering::AcqRel) != Self::CANCELLED
+        self.state.swap(Self::IDLE, Ordering::AcqRel) != Self::CANCELLED
     }
     pub fn check(&self) -> Result<()> {
         ensure!(!self.cancelled(), "Loading cancelled");
@@ -131,7 +149,11 @@ impl Container {
         Self::scan(crate::parts::open_for_load(path, load)?, false, load.clone())
     }
     pub fn from_source(source: Box<dyn ReadSeek>) -> Result<Self> {
-        Self::scan(source, false, LoadControl::default())
+        Self::from_source_with_load(source, LoadControl::default())
+    }
+    pub(crate) fn from_source_with_load(source: Box<dyn ReadSeek>, load: LoadControl) -> Result<Self> {
+        load.check()?;
+        Self::scan(source, false, load)
     }
     /// Recovery alone is allowed to use the verified prefix after damage.
     pub(crate) fn verified_prefix(path: &Path) -> Result<Self> {

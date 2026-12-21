@@ -2,6 +2,7 @@ use crate::container::{ReadSeek, u32le, u64le};
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -46,10 +47,12 @@ fn header(part: &Part) -> [u8; 128] {
     b[80..112].copy_from_slice(&part.payload);
     b
 }
-fn read_header(path: &Path) -> Result<Part> {
-    let mut f = File::open(path)?;
+fn read_header(path: &Path) -> Result<[u8; 128]> {
     let mut b = [0; 128];
-    f.read_exact(&mut b)?;
+    File::open(path)?.read_exact(&mut b)?;
+    Ok(b)
+}
+fn parse_header(path: &Path, b: [u8; 128]) -> Result<Part> {
     ensure!(
         &b[..8] == b"CCTPART1"
             && u32le(&b, 8) == 1
@@ -72,8 +75,7 @@ fn read_header(path: &Path) -> Result<Part> {
         p.total > 0
             && p.index < p.total
             && p.length > 0
-            && p.offset.checked_add(p.length).is_some_and(|n| n <= p.size)
-            && f.metadata()?.len() == HEADER + p.length,
+            && p.offset.checked_add(p.length).is_some_and(|n| n <= p.size),
         "Invalid split-file size/count: {}",
         path.display()
     );
@@ -193,65 +195,97 @@ impl Seek for PartsSource {
 pub fn open_source(path: &Path) -> Result<Box<dyn ReadSeek>> {
     open_for_load(path, &crate::container::LoadControl::default())
 }
+// A matching header alone cannot establish that a second download is intact.
+// Verify every copy, but feed only one copy per index to the recording hash.
+fn verify_payload(
+    p: &Part,
+    load: &crate::container::LoadControl,
+    mut recording: Option<&mut Sha256>,
+) -> Result<()> {
+    let mut f = File::open(&p.path)?;
+    ensure!(
+        HEADER.checked_add(p.length) == Some(f.metadata()?.len()),
+        "Invalid split-file size: {}",
+        p.path.display()
+    );
+    f.seek(SeekFrom::Start(HEADER))?;
+    let mut hash = Sha256::new();
+    let mut b = [0; 65536];
+    let mut remaining = p.length;
+    while remaining > 0 {
+        load.check()?;
+        let n = remaining.min(b.len() as u64) as usize;
+        f.read_exact(&mut b[..n])?;
+        hash.update(&b[..n]);
+        if let Some(all) = &mut recording {
+            all.update(&b[..n]);
+        }
+        remaining -= n as u64;
+    }
+    ensure!(
+        <[u8; 32]>::from(hash.finalize()) == p.payload,
+        "Corrupt split payload: {}",
+        p.path.display()
+    );
+    Ok(())
+}
 pub(crate) fn open_for_load(path: &Path, load: &crate::container::LoadControl) -> Result<Box<dyn ReadSeek>> {
     if crate::container::sniff(path)? != *b"CCTPART1" {
         return Ok(Box::new(File::open(path)?));
     }
-    let first = read_header(path)?;
+    let first = parse_header(path, read_header(path)?)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut parts = vec![];
+    // Keep the selected path for its index, regardless of directory order.
+    // Allocate only for actual files, never for the count claimed by a header.
+    let mut by_index = BTreeMap::from([(first.index, first.clone())]);
     for entry in fs::read_dir(parent)? {
         load.check()?;
         let p = entry?.path();
-        if !p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cctpart")) || !p.is_file() {
+        if p.file_name() == path.file_name()
+            || !p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cctpart"))
+            || !p.is_file()
+        {
             continue;
         }
-        if let Ok(part) = read_header(&p)
-            && part.hash == first.hash
+        if let Ok(bytes) = read_header(&p)
+            && &bytes[..8] == b"CCTPART1" && bytes[16..48] == first.hash
         {
+            let part = parse_header(&p, bytes)?;
             ensure!(
                 part.total == first.total && part.size == first.size,
                 "Conflicting split session headers"
             );
-            parts.push(part);
+            if let Some(previous) = by_index.get(&part.index) {
+                ensure!(
+                    header(previous) == bytes,
+                    "Conflicting copies of part {} in {} and {}",
+                    part.index + 1, previous.path.display(), part.path.display()
+                );
+                verify_payload(&part, load, None)?;
+            } else {
+                by_index.insert(part.index, part);
+            }
         }
     }
-    parts.sort_by_key(|p| p.index);
     ensure!(
-        parts.len() == first.total as usize,
-        "This session needs all {} parts; found {} valid parts in {}",
+        by_index.len() == first.total as usize,
+        "This session needs all {} parts. Found {} distinct parts in {}",
         first.total,
-        parts.len(),
+        by_index.len(),
         parent.display()
     );
+    let parts: Vec<_> = by_index.into_values().collect();
     let mut offset = 0;
     let mut hasher = Sha256::new();
-    let mut b = [0; 65536];
     for (i, p) in parts.iter().enumerate() {
         ensure!(
             p.index as usize == i && p.offset == offset,
-            "Duplicate, missing, or overlapping split part"
+            "Missing or overlapping split part"
         );
-        let mut f = File::open(&p.path)?;
-        f.seek(SeekFrom::Start(HEADER))?;
-        let mut ph = Sha256::new();
-        let mut remaining = p.length;
-        while remaining > 0 {
-            load.check()?;
-            let n = (remaining as usize).min(b.len());
-            f.read_exact(&mut b[..n])?;
-            ph.update(&b[..n]);
-            hasher.update(&b[..n]);
-            remaining -= n as u64;
-        }
-        ensure!(
-            <[u8; 32]>::from(ph.finalize()) == p.payload,
-            "Corrupt split payload: {}",
-            p.path.display()
-        );
+        verify_payload(p, load, Some(&mut hasher))?;
         offset += p.length;
     }
     ensure!(
