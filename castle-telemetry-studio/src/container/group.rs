@@ -366,8 +366,6 @@ pub(crate) fn optimise(
     let mut start = 0;
     let mut last = None;
     let mut rng_begin = 0;
-    // The window pass can compress all aligned RNG residuals together.
-    let max_rng = maximum && !c.frames.iter().any(|f| f.codec == 8);
     while start < c.frames.len() {
         let percent = start * 100 / c.frames.len();
         if last != Some(percent) {
@@ -376,14 +374,14 @@ pub(crate) fn optimise(
         }
         if let Ok(i) = c.stream_frames(1).binary_search(&start) {
             if i == 0 { rng_begin = sink.stream_position()?; }
-            if !compress_rng(&mut c, start, &mut sink, max_rng)? {
+            if !compress_rng(&mut c, start, &mut sink, maximum)? {
                 let f = &c.frames[start];
                 c.source.seek(SeekFrom::Start(f.offset - 32))?;
                 let n = 32 + f.stored as u64;
                 ensure!(std::io::copy(&mut c.source.by_ref().take(n), &mut sink)? == n, "Short RNG copy");
             }
             if i + 1 == c.stream_frames(1).len() {
-                align_rng(&mut c, &mut sink, dir, rng_begin, max_rng)?;
+                align_rng(&mut c, &mut sink, dir, rng_begin, maximum)?;
             }
             start += 1;
             continue;

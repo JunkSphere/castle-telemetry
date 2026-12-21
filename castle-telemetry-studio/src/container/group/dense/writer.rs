@@ -6,7 +6,6 @@ use anyhow::{Result, ensure};
 use std::{io::{BufWriter, Read, Seek, SeekFrom, Write}, path::Path, thread};
 use tempfile::NamedTempFile;
 
-
 struct Batch {
     first: usize,
     count: usize,
@@ -134,10 +133,16 @@ pub(crate) fn repack(
         // fixed, independent of hardware and timing.
         let trials = thread::scope(|scope| -> Result<Vec<(usize, Trial)>> {
             let mut workers = Vec::new();
+            let mut remaining = LIMIT;
             for _ in 0..lanes {
                 if !c.frames.get(start).is_some_and(|f| f.codec == 6) { break; }
                 let first = start;
                 let (count, src) = trial(&mut c, start)?;
+                // Re-read a deferred group by its recorded offset. A large
+                // batch of unexpanded inputs must not exhaust worker memory.
+                let bytes = strong::expanded(&src).unwrap_or(LIMIT);
+                if bytes > remaining && !workers.is_empty() { break; }
+                remaining = remaining.saturating_sub(bytes);
                 start += count;
                 workers.push((first, thread::Builder::new().spawn_scoped(scope, move || filters::encode(&src, count))?));
             }
@@ -172,4 +177,87 @@ pub(crate) fn repack(
         *file = dest;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::{Writer, rng_columns};
+    use std::{fs, io::Cursor};
+
+    // A literal drawing with a single clock value, represented in the
+    // original scene columns and a plain (unpredicted) text column.
+    fn fixture(letter: u8, batch: &mut Batch, writer: &mut Writer<Vec<u8>>) -> Result<()> {
+        let head = b"{\"event\":\"draw\"";
+        let mut raw = head.to_vec();
+        raw.extend_from_slice(b",\"qpc\":1,\"nodes\":\"");
+        raw.extend_from_slice(&[b'0'; 88]);
+        raw.extend_from_slice(b"\",\"text\":\"");
+        raw.extend_from_slice(&[letter; 1024]);
+        raw.extend_from_slice(b"\"}\n");
+        let mut text = head.to_vec();
+        text.extend_from_slice(b"\x01\x04\x2c,\"text\":\"");
+        text.extend_from_slice(&[letter; 1024]);
+        text.extend_from_slice(b"\"}\n");
+        let parts: [&[u8]; 10] = [&[2], &[], &[], &[0, 0], &[0; 42], &[], &[], &[], &[], &text];
+        let mut dir = vec![0; 3];
+        let mut sizes = [0; FIELDS];
+        for _ in 0..2 {
+            writer.emit(1, 0, &raw, &raw)?;
+            for (i, part) in parts.iter().enumerate() {
+                let len = if i == 9 { part.len() * 2 } else { part.len() };
+                put(&mut dir, len as u64);
+                batch.columns[i+1].extend_from_slice(part);
+                sizes[i+1] += part.len();
+            }
+        }
+        sizes[0] = dir.len();
+        batch.columns[0].extend_from_slice(&dir);
+        batch.layouts.push(Layout { count: 2, flags: 0, original: sizes, encoded: sizes });
+        batch.count += 2;
+        Ok(())
+    }
+
+    #[test]
+    fn seeks_between_groups_checks_indices_and_preserves_streams() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut batch = Batch::default();
+        let mut w = Writer::with_assets(Vec::new())?;
+        fixture(b'a', &mut batch, &mut w)?;
+        fixture(b'b', &mut batch, &mut w)?;
+        for n in 0..3 {
+            let mut raw = vec![0; 128 * 4096];
+            for (i, row) in raw.chunks_exact_mut(128).enumerate() {
+                row[32] = 6 + (i % 2) as u8;
+                row[..8].copy_from_slice(&(4096 * n + i as u64).to_le_bytes());
+            }
+            let encoded = rng_columns::encode(&raw).unwrap();
+            // Store with a plain Zstd frame so the RNG window has room.
+            w.emit(2, 7, &raw, &zstd::bulk::compress(&encoded, -100)?)?;
+        }
+        w.frame(3, b"unchanged embedded artwork")?;
+        let original = w.finish()?;
+        let mut input = Container::from_source(Box::new(Cursor::new(original.clone())))?;
+        let mut output = NamedTempFile::new_in(dir.path())?;
+        let mut sink = Sink { output: BufWriter::new(output.as_file_mut()), copied: 0 };
+        sink.flush(&mut input, &mut batch)?;
+        sink.rng(&mut input, 4, 3)?;
+        strong::copy(&mut input.source, &mut sink.output, sink.copied, original.len() as u64)?;
+        sink.output.flush()?;
+        drop(sink);
+        let after = fs::read(output.path())?;
+        let mut result = Container::from_source(Box::new(Cursor::new(after.clone())))?;
+        assert_eq!(result.lengths, input.lengths);
+        assert_eq!(result.frames.iter().map(|f| f.codec).collect::<Vec<_>>(), [8, 8, 8, 8, 9, 9, 9, 0]);
+        for i in [3, 5, 0, 7, 6, 2, 4, 1] {
+            assert_eq!(result.packet(i)?.decode()?, input.packet(i)?.decode()?);
+        }
+        for (id, member) in [(3, 1), (6, 4)] {
+            let mut broken = after.clone();
+            broken[result.frames[member].offset as usize] ^= 1;
+            let mut reader = Container::from_source(Box::new(Cursor::new(broken)))?;
+            assert!(reader.packet(id).is_err());
+        }
+        Ok(())
+    }
 }

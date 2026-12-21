@@ -120,9 +120,9 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
     }
     if flags & ATTR != 0 { attributes::transform(&mut cols, true)?; }
     ensure!(cols.iter().map(Vec::len).eq(original), "Wrong decoded Log column lengths");
-    let mut tail = cols.split_off(10);
-    let mut text = std::mem::take(&mut tail[0]);
-    for part in &tail[1..] { text.extend_from_slice(part); }
+    let tail = cols.split_off(10);
+    let mut text = Vec::with_capacity(tail.iter().map(Vec::len).sum());
+    for part in tail { text.extend_from_slice(&part); }
     cols.push(text);
     Ok(cols)
 }
