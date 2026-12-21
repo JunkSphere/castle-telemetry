@@ -99,19 +99,26 @@ std::wstring portable_module(const fs::path& root) {
 
 // Run the real helper in a disposable game tree. The caller supplies the
 // expected fingerprint independently and consumes the unaltered JSON lines.
-int verify_main(const std::wstring& sha) {
+int verify_movie(const std::wstring& stem, const std::wstring& sha) {
+    const bool main_movie = stem == L"main";
+    check(main_movie || (stem.rfind(L"level", 0) == 0 && stem.size() > 5 &&
+          stem.find_first_not_of(L"0123456789", 5) == std::wstring::npos), "Unknown test movie");
+    const std::string name(stem.begin(), stem.end());
     check(sha.size() == 64 && sha.find_first_not_of(L"0123456789abcdef") == std::wstring::npos,
           "Expected a lowercase SHA-256 fingerprint");
     static const std::string expected(sha.begin(), sha.end());
     const auto root = fs::current_path();
-    ct::ScriptCapture scripts(portable_module(root));
+    // Exercise both versioned ZIP and installed helper resolution.
+    ct::ScriptCapture scripts(main_movie ? portable_module(root)
+        : (root / "plugins" / "castle-telemetry.dll").wstring());
     ct::Artwork art(root.wstring() + L"\\", &scripts);
-    art.observe("main", "", [](const wchar_t*, char* out) {
+    const auto path = main_movie ? std::string{} : "../" + name + "/" + name + ".swf";
+    art.observe(name.c_str(), path.c_str(), [](const wchar_t*, char* out) {
         std::memcpy(out, expected.c_str(), 65);
         return true;
     }, true);
     const auto rows = collect(scripts);
-    check(!rows.empty(), "MAIN capture produced no records");
+    check(!rows.empty(), "Movie capture produced no records");
     for (const auto& row : rows) {
         if (row.find("\"event\":\"script_archive\"") == std::string::npos) {
             std::cerr << row;
@@ -182,7 +189,7 @@ void exercise(const fs::path& root, const fs::path& executable) {
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--capture-scripts") return child();
     try {
-        if (argc == 3 && std::wstring(argv[1]) == L"--verify-main") return verify_main(argv[2]);
+        if (argc == 4 && std::wstring(argv[1]) == L"--verify-movie") return verify_movie(argv[2], argv[3]);
         if (argc != 1) return 2;
         const auto root = fs::temp_directory_path() /
             ("Studio script capture " + std::to_string(GetCurrentProcessId()));

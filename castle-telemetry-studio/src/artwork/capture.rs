@@ -69,20 +69,32 @@ mod tests {
         archive.decode()
     }
 
-    fn verify_bridge(bridge: &std::ffi::OsStr, source: &[u8], hash: &str, expected: &[u8]) -> Result<()> {
+    fn level_name(name: &str) -> bool {
+        name.strip_prefix("level").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    fn verify_bridge(bridge: &std::ffi::OsStr, name: &str, source: &[u8], hash: &str, expected: &[u8]) -> Result<()> {
         use std::{fs, path::PathBuf, process::Command};
         let plugins = PathBuf::from(std::env::var_os("CT_SCRIPT_PLUGINS").context("CT_SCRIPT_PLUGINS")?);
         let helper = concat!("castle-telemetry-art-v", env!("CARGO_PKG_VERSION"), ".exe");
         let game = tempfile::tempdir()?;
-        fs::create_dir(game.path().join("data"))?;
-        fs::write(game.path().join("data/main.pak"), source)?;
         fs::create_dir(game.path().join("plugins"))?;
-        fs::copy(plugins.join(helper), game.path().join("plugins").join(helper))?;
+        fs::create_dir_all(game.path().join("data/levels"))?;
+        let target = if name == "main" {
+            fs::write(game.path().join("data/main.pak"), source)?;
+            game.path().join("plugins").join(helper)
+        } else {
+            ensure!(level_name(name), "Expected a numeric level name");
+            fs::write(game.path().join(format!("data/levels/{name}.pak")), source)?;
+            fs::create_dir(game.path().join("CastleTelemetry"))?;
+            game.path().join("CastleTelemetry/castle-telemetry-art.exe")
+        };
+        fs::copy(plugins.join(helper), target)?;
         let output = Command::new(std::path::absolute(bridge)?)
             .current_dir(game.path())
-            .args(["--verify-main", hash])
+            .args(["--verify-movie", name, hash])
             .output()?;
-        ensure!(output.status.success(), "MAIN bridge failed ({})", output.status);
+        ensure!(output.status.success(), "{name} bridge failed ({})", output.status);
         ensure!(output.stdout.ends_with(b"\n") && !output.stdout.contains(&b'\r'), "Expected LF JSONL");
         let mut collector = scripts::Collector::default();
         for line in std::str::from_utf8(&output.stdout)?.lines() {
@@ -91,9 +103,9 @@ mod tests {
             ensure!(row["event"] == "script_archive", "Unexpected bridge record");
             collector.push(&row);
         }
-        let actual = decoded(collector, "main", hash)?;
-        ensure!(actual == expected, "MAIN bridge changed the action archive");
-        eprintln!("MAIN bridge {hash} · {} JSONL bytes", output.stdout.len());
+        let actual = decoded(collector, name, hash)?;
+        ensure!(actual == expected, "{name} bridge changed the action archive");
+        eprintln!("{name} bridge {hash} · {} JSONL bytes", output.stdout.len());
         Ok(())
     }
 
@@ -168,9 +180,17 @@ mod tests {
             .filter(|(_, vanilla, _)| !*vanilla)
             .filter_map(|(_, _, index)| index.movies.get("main"))
             .find(|hash| *hash != main);
+        // Some mod packs replace the scripts in a level as well as MAIN.
+        // Prefer the level from the reported preview when it is present.
+        let modified_level = indexes.iter()
+            .filter(|(_, vanilla, _)| !*vanilla)
+            .flat_map(|(_, _, other)| other.movies.iter())
+            .filter(|(name, hash)| level_name(name) && index.movies.get(name.as_str()).is_some_and(|v| v != *hash))
+            .min_by_key(|(name, _)| name.as_str() != "level14")
+            .map(|(name, hash)| (name.as_str(), hash));
         let bridge = std::env::var_os("CT_SCRIPT_BRIDGE");
         for (name, hash) in [("main", main), ("level20", level)]
-            .into_iter().chain(modified.map(|hash| ("main", hash)))
+            .into_iter().chain(modified.map(|hash| ("main", hash))).chain(modified_level)
         {
             let (_, source) = pages.find(hash, pak::LIMIT)?;
             let mut reply = Vec::new();
@@ -182,10 +202,12 @@ mod tests {
             let second = blocks(&data)?.iter()
                 .filter(|(_, frame, tag, bytes)| *frame == 2 && *tag == 12 && !bytes.is_empty())
                 .count();
-            assert!(second > 0, "Expected frame 2 actions in {name}");
+            if name == "main" || hash == level {
+                assert!(second > 0, "Expected frame 2 actions in {name}");
+            }
             eprintln!("{name} {hash} · {second} frame 2 actions · {} wire bytes", reply.len());
-            if name == "main" && let Some(path) = &bridge {
-                verify_bridge(path, &source, hash, &data)?;
+            if let Some(path) = &bridge {
+                verify_bridge(path, name, &source, hash, &data)?;
             }
         }
         Ok(())
