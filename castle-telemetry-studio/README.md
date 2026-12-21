@@ -64,11 +64,23 @@ Click a marker, a label or a row in **Entities → Values**. In **E1  #40**, E1 
 - **Entities → Values** lists enemies first. Search by role, slot label or UID. **All attributes** temporarily includes every column. Scroll horizontally to see more columns and hover shortened cells for their full text. Enable **Inactive objects** under Display to include inactive entities in Positions and Entities.
 - To keep labels legible, the map shows up to four extra attributes per entity, prioritises the selection and suppresses overlapping cards when necessary. Use the table or Inspect for full values. Pinning an attribute cannot recover a field absent from the recording.
 
+## Recording presets
+
+Setup selects **Log** by default. You can change the preset in **File → Recording settings (INI)**. Save the INI and restart the game for changes to take effect.
+
+| Preset | What it keeps |
+| --- | --- |
+| Log (`.cctlog`) | Detailed actor data, RNG draws and the order of observed property changes within each tick. |
+| Demo (`.cctdemo`) | Combat, selected actor fields and individual event timestamps. Skips RNG draws and ordered property changes. |
+| Reduced Demo (`.cctdemo`) | Demo data with some drawing, call, camera and player-name timestamps omitted. Retains tick timing, call durations and timestamps for inputs, sounds and actors. |
+
 ## Share a recording
+
+For a smaller playback copy, open a finished Log and choose **Export → Save as Demo…** or **Save as Reduced Demo…**. Both choices also work on a tick range under **Export selection**. Keep the original Log for analysis. To preserve all recorded data, use **Save compressed copy…**.
 
 When the playback packs supply all the artwork, send the original `.cctlog` to anyone with matching packs. The local artwork cache stays on your computer. If Studio used extra game files, share the copy it created after you checked the PAK hashes. See [loading artwork](../START_HERE.md#loading-artwork) for the available choices.
 
-Open a complete `.cctlog` and choose **Export → Split for sharing…**. Type or paste the maximum MB per part, such as `19` or `25.5`. Studio shows the number of parts before you choose a folder. Each part includes its header within the limit. The default is **19 MB**. Studio remembers the limit and saves the parts in a new `telemetry-parts-…` folder. The command-line `--limit` still takes bytes.
+Open a complete Log or Demo and choose **Export → Split for sharing…**. Type or paste the maximum MB per part, such as `20` or `25.5`. Studio shows the number of parts before you choose a folder. Each part includes its header within the limit. The default is **20 MB**. Studio remembers the limit and saves the parts in a new `telemetry-parts-…` folder. The command-line `--limit` still takes bytes.
 
 Send **all** `.cctpart` files. The recipient puts them together in one folder and opens any part. The viewer validates each payload and the reconstructed file hash, then reads across the parts without making a second full-size copy. Names must retain the `.cctpart` extension. Missing, duplicate, conflicting or damaged parts produce an error. Parts are not independently playable.
 
@@ -76,7 +88,7 @@ To split an already split session again, use the `join` command to reconstruct a
 
 ## Command-line tools
 
-Use `castle-telemetry-studio-v0.8.2.exe` instead of `./castle-telemetry-studio` on Windows. Paths with spaces need quotes. Output files/directories must not already exist.
+Use `castle-telemetry-studio-v0.9.3.exe` instead of `./castle-telemetry-studio` on Windows. Paths with spaces need quotes. Output files/directories must not already exist.
 
 ```bash
 ./castle-telemetry-studio recording.cctlog
@@ -84,7 +96,9 @@ Use `castle-telemetry-studio-v0.8.2.exe` instead of `./castle-telemetry-studio` 
 ./castle-telemetry-studio compact recording.cctlog -o smaller.cctlog
 ./castle-telemetry-studio inspect recording.cctlog
 ./castle-telemetry-studio tick recording.cctlog --context 10 --tick 900
-./castle-telemetry-studio split recording.cctlog --output shared-parts --limit 19000000
+./castle-telemetry-studio save-demo recording.cctlog -o playback.cctdemo
+./castle-telemetry-studio save-demo recording.cctlog --compact-timing -o reduced.cctdemo
+./castle-telemetry-studio split recording.cctlog --output shared-parts --limit 20000000
 ./castle-telemetry-studio join shared-parts/session-00001-of-00003.cctpart --output restored.cctlog
 ./castle-telemetry-studio extract recording.cctlog --output original-streams
 ```

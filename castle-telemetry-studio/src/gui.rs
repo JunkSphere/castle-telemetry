@@ -471,6 +471,42 @@ impl Settings {
         let _ = self.local_save();
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DemoExport {
+    Standard,
+    Reduced,
+}
+
+impl DemoExport {
+    fn available(self, info: &Info) -> bool {
+        info.closed && !info.ticks.is_empty() && match self {
+            Self::Standard => !info.demo(),
+            Self::Reduced => !info.reduced_demo(),
+        }
+    }
+
+    fn options(self) -> castle_telemetry_studio::demo::Options {
+        castle_telemetry_studio::demo::Options {
+            compact_timing: self == Self::Reduced,
+            ..Default::default()
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Standard => "Save as Demo…",
+            Self::Reduced => "Save as Reduced Demo…",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Standard => "Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged. New Demos require Studio 0.9.2 or newer.",
+            Self::Reduced => "Smaller playback file. Like Demo, but skips some drawing, camera, player name and call timestamps. Tick timing is kept.",
+        }
+    }
+}
+
 enum Work {
     Open(PathBuf, bool, log_browser::Source),
     Seek(usize),
@@ -487,7 +523,7 @@ enum Work {
         PathBuf,
         Option<castle_telemetry_studio::vanilla::Edition>,
     ),
-    Demo(PathBuf, Option<(u32, u64, u64)>),
+    Demo { out: PathBuf, range: Option<(u32, u64, u64)>, mode: DemoExport },
     // Resolve the labels on the UI thread, where the language is selected.
     Compress {
         input: PathBuf,
@@ -707,18 +743,20 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             Operation::Vanilla.file(&out);
                             Reply::Done(message)
                         }
-                        Work::Demo(out, range) => {
+                        Work::Demo { out, range, mode } => {
                             let reader = session.as_mut().ok_or_else(|| anyhow::anyhow!("Open a recording first"))?;
                             let progress = |s: &str| {
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             };
                             let report = if let Some((context, first, last)) = range {
-                                castle_telemetry_studio::demo::selection(
-                                    reader, context, first, last, &out, &[], progress
+                                castle_telemetry_studio::demo::selection_with_options(
+                                    reader, context, first, last, &out, &[], mode.options(), progress
                                 )?
                             } else {
-                                castle_telemetry_studio::demo::copy(&reader.info.path, &out, &[], progress)?
+                                castle_telemetry_studio::demo::copy_with_options(
+                                    &reader.info.path, &out, &[], mode.options(), progress
+                                )?
                             };
                             (if range.is_some() { Operation::SelectionDemo } else { Operation::Demo }).file(&out);
                             Reply::Done(report.message(&out))
@@ -1115,7 +1153,7 @@ impl App {
         let stage = match job {
             Work::Open(..) => "Checking container and split parts…",
             Work::Convert(..) => "Converting legacy recording…",
-            Work::Demo(..) => crate::gui::i18n::tr("Converting to Demo…"),
+            Work::Demo { .. } => crate::gui::i18n::tr("Converting to Demo…"),
             Work::Compress { progress, .. } => progress,
             Work::PackArt(_, Some(_)) => "Rechecking preview resources…",
             Work::PackArt(_, None) => "Checking for cached artwork…",
@@ -3157,7 +3195,7 @@ impl App {
                     ui.label(crate::gui::i18n::tr("Compare with shows the previous occupant’s final observed values next to current ones. Equal readings start with =. A dash means a value was absent."));
                     ui.label(crate::gui::i18n::tr("Check attributes under Display or Inspect to show them on the map and in Entities. Raw fields filters the expanded records. These settings affect the viewer only."));
                     ui.separator();
-                    ui.label(crate::gui::i18n::tr("Recordings stay local. The default sharing limit of 19 MB includes each part’s header."));
+                    ui.label(crate::gui::i18n::tr("Recordings stay local. The default sharing limit of 20 MB includes each part’s header."));
                 });
         }
         self.finish_settings_frame(ui.ctx());
@@ -3859,15 +3897,40 @@ mod tests {
         output
     }
     #[test]
+    fn demo_exports_keep_timing_reduction_explicit() {
+        let (_, mut app) = fixture();
+        let info = Arc::make_mut(app.info.as_mut().unwrap());
+        info.closed = true;
+        info.metadata.insert(0, serde_json::json!({"event":"session","demo":false}));
+        assert!(DemoExport::Standard.available(info));
+        assert!(DemoExport::Reduced.available(info));
+        assert!(!DemoExport::Standard.options().compact_timing);
+        assert!(DemoExport::Reduced.options().compact_timing);
+        info.metadata[0]["demo"] = true.into();
+        assert!(!DemoExport::Standard.available(info));
+        assert!(DemoExport::Reduced.available(info));
+        info.metadata[0]["demo_conversion"] = serde_json::json!({"event_timing_omitted":["call_enter"]});
+        assert!(info.reduced_demo());
+        assert!(!DemoExport::Standard.available(info));
+        assert!(!DemoExport::Reduced.available(info));
+        info.metadata[0] = serde_json::json!({"event":"session"});
+        info.closed = false;
+        assert!(!DemoExport::Standard.available(info));
+        assert!(!DemoExport::Reduced.available(info));
+    }
+    #[test]
     fn recording_status_opens_session_and_explains_the_result() {
-        for (demo, badge, description) in [
-            (true, "Demo", "Demos are a work in progress in 0.9.2. Some visuals may be missing or look wrong."),
-            (false, "Log", "You can export a smaller Demo and keep the original log."),
+        for (badge, description) in [
+            ("Demo", "Demos are a work in progress in 0.9.3. Some visuals may be missing or look wrong."),
+            ("Reduced Demo", "Some event timestamps were omitted. Tick timing is preserved."),
+            ("Log", "You can export a smaller Demo and keep the original log."),
         ] {
             let (ctx, mut app) = fixture();
-            Arc::make_mut(app.info.as_mut().unwrap()).metadata.insert(
-                0, serde_json::json!({"event":"session", "demo":demo}),
-            );
+            let mut header = serde_json::json!({"event":"session", "demo":badge != "Log"});
+            if badge == "Reduced Demo" {
+                header["demo_conversion"] = serde_json::json!({"event_timing_omitted":["call_enter"]});
+            }
+            Arc::make_mut(app.info.as_mut().unwrap()).metadata.insert(0, header);
             for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
             let pos = label_pos(&frame(&ctx, &mut app, vec![]), badge);
             click(&ctx, &mut app, pos);
@@ -4005,9 +4068,9 @@ mod tests {
         let dropdown=label_pos(&out,"Presets")-Vec2::new(72.,0.);
         click(&ctx,&mut app,dropdown);
         let out=draw(&mut app);
-        click(&ctx,&mut app,label_pos(&out,"Oak"));
+        click(&ctx,&mut app,label_pos(&out,"Abyss"));
         let out=draw(&mut app);
-        assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
+        assert_eq!(app.settings.ui.accent,[0x34,0xfa,0xcb]);
         click(&ctx,&mut app,label_pos(&out,"Shortcuts"));
         let out=draw(&mut app);
         let footer=label_pos(&out,"Recording settings (INI)…");
@@ -4032,7 +4095,7 @@ mod tests {
         let cross = Pos2::new(bounds().right() - 15., label_pos(&out, "Studio settings").y);
         click(&ctx, &mut app, cross);
         assert!(!app.prefs.open);
-        assert_eq!(app.settings.ui.accent,[0xa7,0xda,0x79]);
+        assert_eq!(app.settings.ui.accent,[0x34,0xfa,0xcb]);
     }
     #[test]
     fn preset_arrows_reveal_offscreen_choices_and_enter_applies_only_the_highlight() {
@@ -4061,26 +4124,29 @@ mod tests {
         click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
         let out = draw(&mut app);
         assert!(visible(&out, "Light"));
-        assert!(!visible(&out, "Hominid"));
-        click(&ctx, &mut app, label_pos(&out, "Oak"));
+        let choices = preferences::preset_choices(None);
+        let (last, last_palette) = choices[choices.len() - 1];
+        let (previous, previous_palette) = choices[choices.len() - 2];
+        assert!(!visible(&out, last));
+        click(&ctx, &mut app, label_pos(&out, "Abyss"));
         let _ = draw(&mut app);
         let original = app.settings.ui.clone();
-        press(&mut app, ArrowDown, 60);
+        press(&mut app, ArrowDown, choices.len());
         let out = draw(&mut app);
-        assert!(visible(&out, "Hominid"));
+        assert!(visible(&out, last));
         assert!(!visible(&out, "Light"));
         assert_eq!(app.settings.ui, original);
         press(&mut app, ArrowUp, 1);
         press(&mut app, Enter, 1);
-        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+        assert_eq!(app.settings.ui.accent, previous_palette[3]);
         press(&mut app, ArrowDown, 1);
         press(&mut app, Enter, 1);
-        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
-        press(&mut app, ArrowUp, 60);
+        assert_eq!(app.settings.ui.accent, last_palette[3]);
+        press(&mut app, ArrowUp, choices.len());
         let out = draw(&mut app);
         assert!(visible(&out, "Light"));
         assert!(visible(&out, "Dark"));
-        assert_eq!(app.settings.ui.accent, [100, 254, 104]);
+        assert_eq!(app.settings.ui.accent, last_palette[3]);
         frame(&ctx, &mut app, vec![Event::Key {
             key: Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
         }]);
@@ -4088,10 +4154,24 @@ mod tests {
         let out = draw(&mut app);
         click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
         let out = draw(&mut app);
-        assert!(visible(&out, "Afterglow"));
+        assert!(visible(&out, previous));
         press(&mut app, ArrowUp, 1);
         press(&mut app, Enter, 1);
-        assert_eq!(app.settings.ui.accent, [255, 128, 121]);
+        assert_eq!(app.settings.ui.accent, previous_palette[3]);
+
+        for (name, panel) in [
+            ("Green Knight", [0x97, 0xe4, 0x91]),
+            ("Open Faced Gray Knight", [0xd9, 0xdb, 0xe2]),
+        ] {
+            let index = choices.iter().position(|c| c.0 == name).unwrap();
+            press(&mut app, ArrowUp, choices.len());
+            press(&mut app, ArrowDown, index);
+            let out = draw(&mut app);
+            assert!(visible(&out, name), "{name}");
+            click(&ctx, &mut app, label_pos(&out, name));
+            assert_eq!(app.settings.ui.panel, panel);
+            assert_eq!(app.settings.ui.text, [0; 3]);
+        }
     }
 
     #[test]
@@ -4200,7 +4280,7 @@ mod tests {
                 key: egui::Key::ArrowUp, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE,
             };
             let mut keys = vec![up(true, false)];
-            keys.extend(vec![up(true, true); 40]);
+            keys.extend(vec![up(true, true); preferences::preset_choices(None).len()]);
             keys.push(up(false, false));
             frame(&ctx, &mut app, keys);
             for _ in 0..20 { frame(&ctx, &mut app, vec![]); }
@@ -4336,6 +4416,8 @@ mod tests {
         action(&mut app,"Demo");
         action(&mut app,"Keep editing");
         action(&mut app,"Demo");
+        action(&mut app,"Apply to draft");
+        action(&mut app,"Reduced Demo");
         action(&mut app,"Apply to draft");
         action(&mut app,"Log");
         action(&mut app,"Apply to draft");

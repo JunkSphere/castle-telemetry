@@ -41,6 +41,9 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
             return Some("Paranoid mode overrides this setting.");
         }
     } else {
+        if key == "compact_timing" && !d.on("demo") {
+            return Some("Requires demo=1.");
+        }
         if matches!(key, "enemy_parts" | "unnamed_frames") && !d.on("animation_frames") {
             return Some("Requires animation_frames=1.");
         }

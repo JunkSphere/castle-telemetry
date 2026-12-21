@@ -8,15 +8,17 @@ You only need **castle-telemetry-setup.exe**. This single installer includes Stu
 
 To record, select the folder containing `castle.exe`. Setup creates `plugins` for the recorder and `CastleTelemetry` for its helper. Leave the loader selected to install `dinput8.dll` if missing. Setup keeps any existing loader. Installing the recorder resets its INI, so save a copy of any custom settings first.
 
-**Demo is selected by default and is a work in progress in 0.9.2.** Demos (`.cctdemo`) are smaller and easier to share. Some characters, effects and animations may be missing or look wrong during playback.
+Setup selects **Log** (`.cctlog`) by default. Logs keep random number draws, detailed actor data and the order of changes within each tick.
 
-Choose **Log** (`.cctlog`) for deeper analysis. Logs take more space and keep random number draws and changes within each tick. You can export a smaller Demo from a Log, but you cannot convert a Demo back into a Log.
+**Demo** (`.cctdemo`) keeps individual event timestamps but skips RNG draws and ordered property changes. **Reduced Demo** uses the same file type and omits some timestamps for drawing updates, function calls, camera samples and player names. It retains tick timing. Both Demo modes are a work in progress in 0.9.3. Some characters, effects or animations may be missing or look wrong.
 
-**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2. The same requirement applies to Demos recorded or exported with 0.9.2. **Export → Save compressed copy…** keeps the original and preserves every gameplay record, timestamp, RNG draw and embedded artwork asset. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies.
+You can export either Demo from a Log. Keep the Log for analysis because omitted data cannot be restored. **Split for sharing** starts at 20 MB per part including the header. Updates and repairs keep your saved limit.
+
+**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2 or 0.9.3. The same requirement applies to Demos recorded or exported by either version. **Export → Save compressed copy…** keeps the original and preserves every gameplay record, timestamp, RNG draw and embedded artwork asset. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies.
 
 Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
-**Upgrading from 0.9.0 or 0.9.1** — Close Studio, Castle Crashers and the artwork helper. Run Setup and select **Update this installation** to keep your settings and recordings.
+**Upgrading from an earlier 0.9 release** — Close Studio, Castle Crashers and the artwork helper. Run Setup and select **Update this installation** to keep your existing settings and recordings.
 
 Uninstall keeps your recordings by default. Check the displayed folder and hold the delete button for two seconds to remove recognised recordings and the empty `telemetry-logs` folder.
 
@@ -24,7 +26,7 @@ Uninstall keeps your recordings by default. Check the displayed folder and hold 
 
 ## Features
 
-- **Recording** — Record gameplay at 30 simulation ticks per second. Choose Demo for smaller files or Log for extra detail, including RNG state.
+- **Recording** — Record gameplay at 30 simulation ticks per second. Choose Log for detailed analysis, Demo for playback with event timestamps or Reduced Demo for smaller files.
 - **Playback** — Timeline, scene selection, single-tick stepping, reverse playback and adjustable speed.
 - **Display** — Level artwork, character animations, projectiles, effects, camera bounds, BSP lines, waypoints and hitboxes.
 - **Inspection** — Tracking by entity ID or slot, changes within a tick, live values and graphs.

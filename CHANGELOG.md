@@ -1,10 +1,23 @@
 # Castle Telemetry changelog
 
-[0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.3
+
+[Released 21 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.3)
+
+- Setup and Studio explain all three recording presets. **Log** is the new installation default and keeps RNG draws and ordered changes within each tick. **Demo** retains timestamps for the events it records. **Reduced Demo** saves space by omitting selected event timestamps while keeping tick timing.
+- **Save as Reduced Demo…** is available for a whole Log or a selected tick range. Both Demo exports leave the original intact.
+- **Split for sharing** now defaults to 20 MB per part including its header. Updates and repairs keep the saved limit.
+- The new shorter helmet has a tapered visor and a rounded jaw. Setup, Studio, the taskbar, managed shortcuts and recording icons in File Explorer share the new design.
+- Added 33 colour presets, bringing the total to 65. **Dark** and **Light** come first, followed by the other choices in alphabetical order.
+- The Knight palettes share white windows and black text. Their panels match the armour, with name-tag colours for gameplay and a secondary colour from the magic aura or open visor for pauses.
+- **Lethal** pairs white text with burgundy panels and a red timeline. **Gold** uses the gold skull’s bright yellow, warm amber and ivory. **Beekeeper** adds honey-gold highlights to dark armour.
+- The menu makes room for longer names alongside the colour samples.
 
 ## 0.9.2
 
-[Released 20 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.2)
+[Released 21 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.2)
 
 - Export selections from recovered recordings that still contain the original interruption report.
 

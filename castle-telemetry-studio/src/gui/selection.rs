@@ -198,7 +198,7 @@ impl App {
         let mut jump = s.track(ui, track, n, self.cursor);
         let tick = |i: usize| info.ticks[self.indices[i]].tick;
         let mut save = false;
-        let mut demo = false;
+        let mut demo = None;
         let mut close = false;
         let size = tick_input_size(ui, tick(n - 1));
         ui.horizontal_wrapped(|ui| {
@@ -261,10 +261,13 @@ impl App {
             save = ui
                 .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Save selection…")))
                 .clicked();
-            demo = ui.add_enabled(!self.busy && info.closed,
-                egui::Button::new(crate::gui::i18n::tr("Save as Demo…")))
-                .on_hover_text(crate::gui::i18n::tr("Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged. New Demos require Studio 0.9.2 or newer."))
-                .clicked();
+            for mode in [DemoExport::Standard, DemoExport::Reduced] {
+                if ui.add_enabled(!self.busy && mode.available(info), egui::Button::new(i18n::tr(mode.title())))
+                    .on_hover_text(i18n::tr(mode.hint())).clicked()
+                {
+                    demo = Some(mode);
+                }
+            }
             close = ui.button(crate::gui::i18n::tr("Close")).clicked();
         });
         self.selection = (!close).then_some(s);
@@ -273,15 +276,19 @@ impl App {
             self.playing = false;
             self.held = None;
         }
-        if save || demo {
+        if save || demo.is_some() {
             self.playing = false;
             self.held = None;
             let (first, last) = (tick(s.lo), tick(s.hi));
-            let prefix = if demo { "demo" } else { "selection" };
-            let ext = if demo { castle_telemetry_studio::demo::EXTENSION } else { info.recording_extension() };
+            let prefix = match demo {
+                Some(DemoExport::Standard) => "demo",
+                Some(DemoExport::Reduced) => "reduced-demo",
+                None => "selection",
+            };
+            let ext = if demo.is_some() { castle_telemetry_studio::demo::EXTENSION } else { info.recording_extension() };
             let name = format!("{prefix}-c{}-{first}-{last}.{ext}", self.context);
-            let title = if demo { "Save a Demo recording" } else { "Save selection as a new recording" };
-            if let Some(mut path) = (if demo { crate::gui::dialogs::Operation::SelectionDemo } else { crate::gui::dialogs::Operation::Selection }).dialog(None)
+            let title = demo.map_or("Save selection as a new recording", DemoExport::title);
+            if let Some(mut path) = (if demo.is_some() { crate::gui::dialogs::Operation::SelectionDemo } else { crate::gui::dialogs::Operation::Selection }).dialog(None)
                 .set_title(crate::gui::i18n::tr(title))
                 .set_file_name(name)
                 .add_filter(crate::gui::i18n::tr("Telemetry"), &[ext])
@@ -290,8 +297,8 @@ impl App {
                 if path.extension().is_none() {
                     path.set_extension(ext);
                 }
-                if demo {
-                    self.work(Work::Demo(path, Some((self.context, first, last))));
+                if let Some(mode) = demo {
+                    self.work(Work::Demo { out: path, range: Some((self.context, first, last)), mode });
                 } else {
                     self.work(Work::Selection(self.context, first, last, path));
                 }

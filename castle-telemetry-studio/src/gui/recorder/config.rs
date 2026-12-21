@@ -42,17 +42,27 @@ static DEMO: LazyLock<Values> = LazyLock::new(|| {
     values
 });
 
+static REDUCED_DEMO: LazyLock<Values> = LazyLock::new(|| {
+    let mut values = DEMO.clone();
+    *values.get_mut("compact_timing").expect("missing recorder setting") = "1".into();
+    values
+});
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Preset {
     Log,
     Demo,
+    ReducedDemo,
 }
 
 impl Preset {
+    pub(super) const ALL: [Self; 3] = [Self::Log, Self::Demo, Self::ReducedDemo];
+
     pub(super) fn values(self) -> &'static Values {
         match self {
             Self::Log => &DEFAULTS,
             Self::Demo => &DEMO,
+            Self::ReducedDemo => &REDUCED_DEMO,
         }
     }
 }
@@ -124,7 +134,7 @@ impl Draft {
         self.values.clone_from(preset.values());
     }
     pub fn preset(&self) -> Option<Preset> {
-        [Preset::Log, Preset::Demo]
+        Preset::ALL
             .into_iter()
             .find(|p| p.values() == &self.values)
     }
@@ -213,6 +223,36 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reduced_demo_round_trips_and_only_changes_demo_timing() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join(NAME);
+        // Existing INIs have no compact_timing key. Opening one must not add it.
+        let legacy = "[telemetry]\r\n; custom\r\nmod_setting=1\r\n";
+        fs::write(&path, legacy)?;
+        let mut d = Draft::new(Some(path.clone()))?;
+        assert_eq!(d.bytes()?, legacy.as_bytes());
+        assert_eq!(d.preset(), Some(Preset::Log));
+        d.apply(Preset::Demo);
+        d.save(&path)?;
+        assert!(!d.on("compact_timing"));
+        assert!(!fs::read_to_string(&path)?.contains("compact_timing"));
+        d.apply(Preset::ReducedDemo);
+        assert!(d.on("demo") && d.on("compact_timing"));
+        for key in DEFAULTS.keys() {
+            assert_eq!(d.changed(key), key == "compact_timing", "{key}");
+        }
+        d.save(&path)?;
+        assert_eq!(d.preset(), Some(Preset::ReducedDemo));
+        assert!(fs::read_to_string(&path)?.contains("mod_setting=1"));
+        for preset in [Preset::Demo, Preset::Log] {
+            d.apply(preset);
+            d.save(&path)?;
+            assert_eq!(d.preset(), Some(preset));
+            assert!(!d.on("compact_timing"));
+        }
+        Ok(())
+    }
     #[test]
     fn ordinary_logs_can_be_saved_and_restored_without_losing_extras() -> Result<()> {
         let dir = tempfile::tempdir()?;

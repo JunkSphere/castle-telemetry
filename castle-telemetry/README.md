@@ -20,9 +20,13 @@ MAIN's hash is **not** an activation requirement: modified PAKs are allowed. The
 
 ## Capture
 
+Choose **Log** (the default), **Demo** or **Reduced Demo** in Setup or Studio’s **File → Recording settings (INI)**. Log records detailed actor data, RNG draws and ordered changes within each tick. Both Demo presets skip RNG draws and ordered property changes. Demo preserves individual event timestamps. Reduced Demo also omits some timestamps for drawing updates, calls, camera samples and player names, while retaining tick timing.
+
+The `demo=1` switch selects the Demo format. Use the Studio presets to apply the corresponding capture rules. The recorder honours `compact_timing=1` only with `demo=1` and `paranoid=0`. See [Reduced Demo timing](docs/COMPACT_FORMAT.md#reduced-demo-timing) for the exact event list and header fields.
+
 Each `tick_end` includes `scene` (the loaded/requested asset basename), `scene_status` (`loading`, `loaded` or `unknown`) and `scene_id`. `scene_state` retains the full script path and transition evidence. During loading the name is the destination, not proof that the destination is already active. The name comes from the observed SWF path. It is not an independently inspected PAK filename. No INI change is needed.
 
-The binary RNG stream records every profiled raw draw rather than spending the selected AS-call budget on RNG. Complete 624-word checkpoints and deterministic reconstruction support state queries between checkpoints. Calls outside an observed tick remain unscoped. Bounded queues, batched writes and binary encoding limit work, but no zero-overhead claim is made. See [RNG.md](docs/RNG.md) for optional `rng_enabled=0` timing comparisons and reader commands. Both streams are now compressed by the worker. See [format details](docs/COMPACT_FORMAT.md).
+When enabled, the binary RNG stream records every profiled raw draw rather than spending the selected AS-call budget on RNG. Complete 624-word checkpoints and deterministic reconstruction support state queries between checkpoints. Calls outside an observed tick remain unscoped. Bounded queues, batched writes and binary encoding limit work, but no zero-overhead claim is made. See [RNG.md](docs/RNG.md) for optional `rng_enabled=0` timing comparisons and reader commands. Both streams are now compressed by the worker. See [format details](docs/COMPACT_FORMAT.md).
 
 ## Build
 

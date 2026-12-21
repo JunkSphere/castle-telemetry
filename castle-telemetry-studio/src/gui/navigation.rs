@@ -73,7 +73,8 @@ impl App {
                     .info
                     .as_ref()
                     .is_some_and(|s| !s.ticks.is_empty() || s.incomplete_container),
-                "save-demo" => self.info.as_ref().is_some_and(|i| i.closed && !i.ticks.is_empty() && !i.demo()),
+                "save-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Standard.available(i)),
+                "save-reduced-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Reduced.available(i)),
                 "compress" => self.info.as_ref().is_some_and(|s| s.closed && !s.incomplete_container),
                 "compact" => self.info.as_ref().is_some_and(|s| s.can_compact()),
                 _ => self.info.is_some(),
@@ -82,7 +83,7 @@ impl App {
         if let Some(bind) = self.settings.ui.bindings.get(cmd) {
             button = button.shortcut_text(bind)
         }
-        let full_demo = cmd == "save-demo";
+        let full_demo = matches!(cmd, "save-demo" | "save-reduced-demo");
         let hint = if cmd == "compact" && let Some(info) = self.info.as_ref().filter(|i| i.demo()) {
             if info.artwork_bytes == 0 {
                 "This Demo already uses resource packs for artwork."
@@ -140,10 +141,14 @@ impl App {
                     let ext = info.recording_extension();
                     match cmd {
                         "split" => self.start_split(path),
-                        "save-demo" if info.closed && !info.ticks.is_empty() && !info.demo() => {
-                            let name = format!("{}.cctdemo", path.file_stem().unwrap_or_default().to_string_lossy());
+                        "save-demo" | "save-reduced-demo" => {
+                            let mode = if cmd == "save-reduced-demo" { DemoExport::Reduced } else { DemoExport::Standard };
+                            if !mode.available(info) { return; }
+                            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                            let suffix = if mode == DemoExport::Reduced { "-reduced" } else { "" };
+                            let name = format!("{stem}{suffix}.cctdemo");
                             if let Some(mut out) = crate::gui::dialogs::Operation::Demo.dialog(None)
-                                .set_title(crate::gui::i18n::tr("Save a Demo recording"))
+                                .set_title(i18n::tr(mode.title()))
                                 .set_file_name(name)
                                 .add_filter(crate::gui::i18n::tr("Demo"), &[castle_telemetry_studio::demo::EXTENSION])
                                 .save_file()
@@ -151,7 +156,7 @@ impl App {
                                 if out.extension().is_none() { out.set_extension(castle_telemetry_studio::demo::EXTENSION); }
                                 self.playing = false;
                                 self.held = None;
-                                self.work(Work::Demo(out, None))
+                                self.work(Work::Demo { out, range: None, mode })
                             }
                         }
                         "compress" if info.closed && !info.incomplete_container => {
@@ -277,11 +282,8 @@ impl App {
                             "Export original streams…",
                             "Write the original telemetry streams to a new folder.",
                         ),
-                        (
-                            "save-demo",
-                            "Save as Demo…",
-                            "Save a smaller playback copy without RNG or ordered property changes. The original recording stays unchanged. New Demos require Studio 0.9.2 or newer.",
-                        ),
+                        ("save-demo", DemoExport::Standard.title(), DemoExport::Standard.hint()),
+                        ("save-reduced-demo", DemoExport::Reduced.title(), DemoExport::Reduced.hint()),
                         (
                             "compress",
                             "Save compressed copy…",

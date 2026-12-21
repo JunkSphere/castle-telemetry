@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import urllib.request
@@ -150,10 +151,94 @@ def compiler():
     raise FileNotFoundError("Install Inno Setup 6 or add ISCC.exe to PATH")
 
 
+def icon_bytes(group, read_image):
+    """Turn RT_GROUP_ICON's 14-byte entries into ICO entries with file offsets."""
+    if len(group) < 6 or group[:4] != b"\x00\x00\x01\x00":
+        raise ValueError("Invalid Windows icon group")
+    count, = struct.unpack_from("<H", group, 4)
+    if not 1 <= count <= 64 or len(group) < 6 + 14 * count:
+        raise ValueError("Invalid Windows icon directory")
+    directory = bytearray(group[:6])
+    images = bytearray()
+    for i in range(count):
+        pos = 6 + 14 * i
+        size, resource_id = struct.unpack_from("<IH", group, pos + 8)
+        image = read_image(resource_id)
+        if not size or len(image) != size:
+            raise ValueError(f"Invalid icon image size for resource {resource_id}")
+        directory.extend(group[pos:pos + 12])
+        directory.extend(struct.pack("<I", 6 + count * 16 + len(images)))
+        images.extend(image)
+    return bytes(directory + images)
+
+
+def executable_icon(path, *, setup=False):
+    """Read Studio's group 1, or the first shell icon from the compiled installer."""
+    import ctypes as ct
+    from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    enum_name = ct.WINFUNCTYPE(BOOL, HANDLE, ct.c_void_p, ct.c_void_p, ct.c_ssize_t)
+
+    def bind(name, result, *args):
+        function = getattr(kernel, name)
+        function.argtypes = args
+        function.restype = result
+        return function
+
+    load = bind("LoadLibraryExW", HANDLE, LPCWSTR, HANDLE, DWORD)
+    release = bind("FreeLibrary", BOOL, HANDLE)
+    names = bind("EnumResourceNamesW", BOOL, HANDLE, ct.c_void_p, enum_name, ct.c_ssize_t)
+    find = bind("FindResourceW", HANDLE, HANDLE, ct.c_void_p, ct.c_void_p)
+    size_of = bind("SizeofResource", DWORD, HANDLE, HANDLE)
+    load_resource = bind("LoadResource", HANDLE, HANDLE, HANDLE)
+    lock = bind("LockResource", ct.c_void_p, HANDLE)
+
+    # LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE: never execute code or load imports.
+    module = load(str(path.resolve(strict=True)), None, 0x40)
+    if not module:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        def read(kind, name):
+            resource = find(module, LPCWSTR(name) if isinstance(name, str) else name, kind)
+            if not resource:
+                raise ct.WinError(ct.get_last_error())
+            size = size_of(module, resource)
+            if not 0 < size <= 1024 * 1024:
+                raise ValueError(f"Unexpected icon resource size in {path.name}")
+            handle = load_resource(module, resource)
+            address = lock(handle) if handle else None
+            if not address:
+                raise ct.WinError(ct.get_last_error())
+            return ct.string_at(address, size)
+
+        # Inno can use a named group. Copy the name before returning from the callback.
+        groups = []
+
+        @enum_name
+        def collect(_module, _kind, name, _param):
+            groups.append(name if not name or name <= 0xffff else ct.wstring_at(name))
+            return True
+
+        if setup and (not names(module, 14, collect, 0) or not groups):
+            raise ValueError(f"No Setup icon in {path.name}")
+        group = read(14, groups[0] if setup else 1)  # RT_GROUP_ICON
+        return icon_bytes(group, lambda index: read(3, index))  # RT_ICON
+    finally:
+        release(module)
+
+
+def stage_icon(version, payload):
+    studio = payload / f"castle-telemetry-studio-v{version}.exe"
+    (payload / "studio.ico").write_bytes(executable_icon(studio))
+
+
 def smoke_test(version, exe, payload, verify_choices=False):
     """Exercise the real executable on a disposable Windows runner, including per-user state."""
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Use --smoke-test only on a disposable GitHub-hosted Windows runner")
+    if executable_icon(exe, setup=True) != (payload / "studio.ico").read_bytes():
+        raise ValueError("Setup and Studio must contain the same icon images at every size")
     small_package = Path(exe).stat().st_size < 128 * 1024 * 1024
     folder = payload.parent / "Setup test"
     app = folder / "Studio"
@@ -222,6 +307,15 @@ def smoke_test(version, exe, payload, verify_choices=False):
         return " | ".join(line for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                           if "Studio configure-install" in line) or "Setup never called Studio"
 
+    def check_mode(ini, mode):
+        settings = ini.read_text(encoding="utf-8-sig").splitlines()
+        demo = int(mode != "log")
+        expected = {f"demo={demo}", f"compact_timing={int(mode == 'reduced-demo')}",
+                    f"rng_enabled={1 - demo}", f"intra_tick={1 - demo}",
+                    f"all_attributes={1 - demo}", f"resistances={demo}"}
+        if missing := expected.difference(settings):
+            raise ValueError(f"Incorrect {mode} profile in {ini}. Missing {sorted(missing)}")
+
     first_log = folder / "first install.log"
     result = subprocess.run([*install, f"/LOG={first_log}"], timeout=600)
     if result.returncode:
@@ -229,13 +323,13 @@ def smoke_test(version, exe, payload, verify_choices=False):
     check_install()
     if verify_choices:
         config = plugins / "castle-telemetry.ini"
-        settings = config.read_text(encoding="utf-8-sig").splitlines()
-        expected = ("demo=1", "resistances=1", "rng_enabled=0", "intra_tick=0")
-        if not all(line in settings for line in expected):
-            keys = tuple(line.split("=")[0] + "=" for line in expected)
-            actual = [line for line in settings if line.startswith(keys)]
-            raise ValueError(f"Studio did not apply the default Demo profile: {actual}. "
-                             f"{configuration_log(first_log)}")
+        check_mode(config, "log")
+        settings = Path(os.environ["APPDATA"]) / "CastleCrashersCommunity/CastleTelemetryStudio/config/settings.json"
+        preferences = json.loads(settings.read_bytes())
+        if preferences["limit"] != 20_000_000:
+            raise ValueError("Fresh installation did not use the 20 MB split limit")
+        preferences["limit"] = 19_000_000
+        settings.write_text(json.dumps(preferences), encoding="utf-8")
         config.write_bytes(config.read_bytes() + b"\r\n; user preference\r\n")
         before = config.read_bytes()
     if sha256(loader) != LOADER_SHA256:
@@ -267,7 +361,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
             check_install()
         else:
             installed.write_bytes(original_dll)
-    if verify_choices and config.read_bytes() != before:
+    if verify_choices and (config.read_bytes() != before or json.loads(settings.read_bytes()) != preferences):
         raise ValueError("Repair reset the player profile")
     if any(p.read_bytes() != b"Keep this file" for p in keep):
         raise ValueError("Repair changed a shared or player-owned file")
@@ -318,7 +412,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
     shared = stock / "dinput8.dll"
     shared.write_bytes(b"Existing game loader")
     installation = (local / "installation.json").read_bytes()
-    subprocess.run([*repair_viewer, "/CTAddRecorder=1", f"/CTGame={stock}", "/CTMode=log"],
+    subprocess.run([*repair_viewer, "/CTAddRecorder=1", f"/CTGame={stock}", "/CTMode=reduced-demo"],
                    check=True, timeout=600)
     if (local / "installation.json").read_bytes() != installation:
         raise ValueError("Adding the recorder changed the Studio installation settings")
@@ -326,10 +420,9 @@ def smoke_test(version, exe, payload, verify_choices=False):
         raise ValueError("Adding the recorder did not retain the viewer recording folder")
     recorder = stock / "plugins" / plugin
     ini = stock / "plugins/castle-telemetry.ini"
+    check_mode(ini, "reduced-demo")
     if (sha256(recorder) != sha256(payload / "plugins" / plugin)
             or sha256(stock / "CastleTelemetry" / helper) != sha256(payload / "plugins" / helper)
-            or not {"demo=0", "rng_enabled=1", "intra_tick=1", "all_attributes=1"}.issubset(
-                ini.read_text(encoding="utf-8-sig").splitlines())
             or shared.read_bytes() != b"Existing game loader"):
         raise ValueError("Could not add the recorder and keep the existing loader")
     if small_package:
@@ -348,7 +441,9 @@ def smoke_test(version, exe, payload, verify_choices=False):
     clean = folder / "No loader game"
     clean.mkdir()
     (clean / "castle.exe").write_bytes(b"Game placeholder")
-    subprocess.run(fresh_install(opt_out, clean, r"*recorder,!recorder\loader"), check=True, timeout=600)
+    command = fresh_install(opt_out, clean, r"*recorder,!recorder\loader")
+    subprocess.run([*command, "/CTMode=demo"], check=True, timeout=600)
+    check_mode(clean / "plugins/castle-telemetry.ini", "demo")
     if (clean / "dinput8.dll").exists() or not (clean / "plugins" / plugin).is_file():
         raise ValueError("The loader opt-out must still install the recorder")
     subprocess.run([opt_out / "unins000.exe", *quiet], check=True, timeout=300)
@@ -486,6 +581,7 @@ def build(version, assets, test=False):
         work = Path(temp)
         payload = work / "payload"
         stage(version, assets, payload)
+        stage_icon(version, payload)
         language_file(payload)
         history = None
         if test and (source := os.environ.get("CT_RELEASE_HISTORY")):
