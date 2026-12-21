@@ -26,9 +26,9 @@ Recorded code takes priority over the [artwork archive](#swf-code-archive), even
 
 Both Demo exports remove `script_capture`, `script_archive` and `script_gap`. They preserve `script_scope` so Studio can regenerate linked artwork with the same script selection. Artwork can still contain scripts. Check permissions before sharing.
 
-## Experimental pack-linked code in Log selections
+## Pack-linked code in Log selections
 
-On this development branch, `export-selection --link-code` can replace the Zstandard frame in a recorded gameplay archive with a verified link to the Vanilla playback pack. The original PAK, movie and action digests in the envelope still refer to the recording. Studio keeps the complete archive when the base cannot be identified, the proposed link saves no space or reconstruction differs by even one byte. The recorder, ordinary selection export and lossless compression do not create links.
+From Studio 0.9.9, `export-selection --link-code` can replace the Zstandard frame in a recorded gameplay archive with a verified link to the Vanilla playback pack. The original PAK, movie and action digests in the envelope still refer to the recording. Studio keeps the complete archive when the base cannot be identified, the proposed link saves no space or reconstruction differs by even one byte. The recorder, ordinary selection export and lossless compression do not create links.
 
 After the three digests, the optional hex payload decodes to the following fields in order.
 
@@ -307,7 +307,7 @@ The session header sets `demo_conversion.derived` to `true` and lists the affect
 
 #### Codecs 8 and 9 — maximum compression for Logs
 
-The compression preview can write these codecs when you use **Save with maximum compression…** on a Log. They require a compatible reader. Studio 0.9.8 and earlier cannot read them. Keep the original if a recipient needs an older version. This preview reads gameplay windows from earlier compression previews and can try recompressing them. It replaces an older window only if the entire replacement window, including fragment headers, is smaller. Different versions can occur in one Log. Applying ordinary compression to an already dense Log retains the newer format.
+Studio 0.9.9 can write these codecs when you use **Save with maximum compression…** on a Log. They require a compatible reader. Studio 0.9.8 and earlier cannot read them. Keep the original if a recipient needs an older version. Studio 0.9.9 reads gameplay windows from earlier compression previews and can try recompressing them. It replaces an older window only if the entire replacement window, including fragment headers, is smaller. Different versions can occur in one Log. Applying ordinary compression to an already dense Log retains the newer format.
 
 Each consecutive frame starts with a little-endian 16-bit zero-based fragment index and a little-endian 16-bit fragment count. Every fragment has a nonempty body. Require the same codec, count and consecutive indices throughout. Concatenate the bodies, up to 64 MiB. The first byte gives the window version. Gameplay (codec 8) accepts versions 1–5. RNG (codec 9) accepts versions 1 and 2. This byte is independent of the container header version. The remaining framing integers use shortest-form unsigned LEB128.
 

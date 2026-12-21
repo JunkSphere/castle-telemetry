@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.8 features
+# Castle Telemetry 0.9.9 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,14 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## What changed in 0.9.9
+
+**Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
+
+**Export selection → Save with linked code…** can store a reference for an unchanged gameplay script or just the differences for a modified one. Studio keeps the full script if it cannot verify the result or the link saves no space. Reading linked scripts requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Without the pack, you can still play the recording. Choose **Save selection** to include captured scripts in full.
+
+**Split for sharing…** now uses MiB. The default is 20 MiB per part including the header. Studio keeps existing custom limits.
 
 ## What changed in 0.9.8
 
@@ -271,7 +279,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Reduced Demo** records the same events and actor fields as Demo. It can omit individual timestamps for drawing updates, function calls, camera samples and player names. It preserves the tick timeline, timestamps for inputs, sounds and actors, and call durations. Use Demo or Log if you need to inspect the exact timing of those events.
 
-Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. **New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
+Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Standard compression and Demos require at least Studio 0.9.2. **Use Studio 0.9.9 or newer for Logs saved with maximum compression.** Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
 
 If you have a Demo with embedded artwork, **Export → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
@@ -301,6 +309,8 @@ From a terminal you can add up to seven extra fields. The optional range require
 | Goal | What to use |
 | --- | --- |
 | Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. |
+| Compress a Log further | **Export → Save with maximum compression…** tries stronger lossless compression. Allow extra time and ask recipients to use Studio 0.9.9 or newer. |
+| Reduce the size of recorded scripts in a clip | **Export selection → Save with linked code…** can store verified differences. Recipients need the matching Vanilla playback pack to read linked scripts. |
 | Share a run with people who have matching playback packs | Send the original `.cctlog`. The local cache stays on your PC. |
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |
@@ -340,7 +350,7 @@ With both game plugins on version 0.7.9 or later, the helper can offer to close 
 
 If you installed Studio alone, run Setup for your current version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update Studio and its official packs while keeping your current game plugins and saved game path.
 
-In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.8. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
+In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.9. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
 
 In Studio 0.9.4 and later, choose **Download and install** for [in-app updates](START_HERE.md#windows-updates). Both installed and portable copies verify the changed files from the release ZIP. If partial downloads are unavailable, Studio checks the entire ZIP. You can keep backups for manual recovery and check again to restore missing official packs. Leave **Update game plugins** ticked for script capture and automatic helper shutdown.
 
