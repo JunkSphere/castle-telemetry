@@ -5,6 +5,7 @@ use super::{
     RNG_COUNT, STORED, LIMIT, MAX_FRAME, put,
 };
 use super::super::{Container, strong};
+use crate::container::rng_columns;
 use anyhow::{Result, ensure};
 use std::{io::{BufWriter, Read, Seek, SeekFrom, Write}, path::Path, thread};
 use tempfile::NamedTempFile;
@@ -56,7 +57,7 @@ impl Sink<'_> {
 
     fn flush(&mut self, c: &mut Container, batch: &mut Batch) -> Result<()> {
         if batch.count == 0 { return Ok(()); }
-        let mut data = vec![2];
+        let mut data = vec![3];
         put(&mut data, batch.layouts.len() as u64);
         for layout in &batch.layouts {
             put(&mut data, layout.count as u64);
@@ -77,7 +78,7 @@ impl Sink<'_> {
     fn upgrade(&mut self, c: &mut Container, start: usize) -> Result<usize> {
         let (first, count, data) = load(c, start, GROUPS * MEMBERS)?;
         ensure!(first == start, "Partial dense window");
-        if data.first() == Some(&2) { return Ok(count); }
+        if data.first() == Some(&3) { return Ok(count); }
         let window = Window::parse(&data, first, count, &c.load)?;
         drop(data);
         let mut batch = Batch { first, ..Batch::default() };
@@ -122,13 +123,44 @@ impl Sink<'_> {
             packets.push(bytes);
             sizes.push(size);
         }
-        let Ok(plain) = rng::encode(&packets) else { return Ok(()) };
-        if plain.len() > LIMIT { return Ok(()); }
-        let mut data = vec![1];
-        put(&mut data, plain.len() as u64);
-        data.extend_from_slice(&blocks::pack(&plain, FIELDS)?);
-        ensure!(read_rng(&data, &sizes)? == packets, "RNG predictions failed verification");
-        self.replace(c, start, count, 9, &data)
+        self.rng_candidates(c, start, &packets, &sizes, true)
+    }
+
+    fn upgrade_rng(&mut self, c: &mut Container, start: usize) -> Result<usize> {
+        let (first, count, data) = load(c, start, RNG_COUNT)?;
+        ensure!(first == start, "Partial dense RNG window");
+        if data.first() == Some(&2) { return Ok(count); }
+        let sizes: Vec<_> = c.frames[first..first+count].iter().map(|f| f.raw).collect();
+        let packets = read_rng(&data, &sizes)?;
+        self.rng_candidates(c, start, &packets, &sizes, false)?;
+        Ok(count)
+    }
+
+    fn rng_candidates(&mut self, c: &mut Container, start: usize, packets: &[Vec<u8>],
+        sizes: &[usize], try_independent: bool) -> Result<()>
+    {
+        let mut best = None;
+        let mut consider = |version: u8, columns: &[Vec<u8>]| -> Result<()> {
+            let Ok(plain) = rng::encode(columns) else { return Ok(()) };
+            if plain.len() > LIMIT { return Ok(()); }
+            let mut data = vec![version];
+            put(&mut data, plain.len() as u64);
+            data.extend_from_slice(&blocks::pack(&plain, FIELDS)?);
+            if best.as_ref().is_none_or(|old: &Vec<u8>| data.len() < old.len()) {
+                best = Some(data);
+            }
+            Ok(())
+        };
+        if try_independent { consider(1, packets)?; }
+        let mut shared = packets.to_vec();
+        rng_columns::continuous(&mut shared, false)?;
+        consider(2, &shared)?;
+        drop(shared);
+        if let Some(data) = best {
+            ensure!(read_rng(&data, sizes)? == packets, "RNG predictions failed verification");
+            self.replace(c, start, packets.len(), 9, &data)?;
+        }
+        Ok(())
     }
 }
 
@@ -160,6 +192,9 @@ pub(crate) fn repack(
             if gameplay && codec == 8 {
                 progress(&format!("Applying highest compression · {}%", start * 100 / c.frames.len()));
                 start += sink.upgrade(&mut c, start)?;
+            } else if random && codec == 9 {
+                progress("Compressing RNG columns…");
+                start += sink.upgrade_rng(&mut c, start)?;
             } else if random && codec == 7 {
                 let count = c.frames[start..].iter().take(RNG_COUNT).take_while(|f| f.codec == 7).count();
                 progress("Compressing RNG columns…");
@@ -294,8 +329,8 @@ mod tests {
         assert_eq!(result.lengths, input.lengths);
         assert_eq!(result.frames.iter().map(|f| f.codec).collect::<Vec<_>>(), [8, 8, 8, 8, 9, 9, 9, 0]);
         let version = result.frames[0].offset as usize + 4;
-        assert_eq!(after[version], 2);
-        assert_eq!(after[result.frames[4].offset as usize + 4], 1);
+        assert_eq!(after[version], 3);
+        assert!(matches!(after[result.frames[4].offset as usize + 4], 1 | 2));
         repack(&mut output, dir.path(), true, false, |_| {})?;
         assert_eq!(fs::read(output.path())?, after);
         for i in [3, 5, 0, 7, 6, 2, 4, 1] {

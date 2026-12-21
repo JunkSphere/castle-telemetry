@@ -11,6 +11,8 @@ mod coordinates;
 mod graphics;
 mod literals;
 mod mix;
+mod patches;
+mod ranks;
 mod write_clock;
 mod decimal;
 mod drawing;
@@ -78,7 +80,7 @@ pub(crate) struct Window {
 impl Window {
     fn parse(mut src: &[u8], first: usize, count: usize, control: &LoadControl) -> Result<Self> {
         let version = take(&mut src, 1)?[0];
-        ensure!(matches!(version, 1 | 2), "Unsupported dense Log format");
+        ensure!(matches!(version, 1..=3), "Unsupported dense Log format");
         let n = number(&mut src)?;
         ensure!((1..=GROUPS).contains(&n), "Invalid dense group count");
         let mut layouts = Vec::with_capacity(n);
@@ -97,7 +99,8 @@ impl Window {
                 layout.encoded[i] = len;
                 *total += len;
             }
-            ensure!(version == 2 || layout.flags & filters::V2 == 0, "Unexpected predictor version");
+            ensure!(version >= 2 || layout.flags & filters::V2 == 0, "Unexpected predictor version");
+            ensure!(version >= 3 || layout.flags & filters::V3 == 0, "Unexpected predictor extension");
             layout.validate()?;
             frames += layout.count;
             layouts.push(layout);
@@ -140,12 +143,17 @@ pub(crate) struct RngCache {
 }
 
 fn read_rng(mut src: &[u8], sizes: &[usize]) -> Result<Vec<Vec<u8>>> {
-    ensure!(take(&mut src, 1)? == [1], "Unsupported dense RNG format");
+    let version = take(&mut src, 1)?[0];
+    ensure!(matches!(version, 1 | 2), "Unsupported dense RNG format");
     let len = number(&mut src)?;
     ensure!(len <= LIMIT, "Oversized dense RNG data");
     let packed = blocks::unpack(&mut src, len, None)?;
     ensure!(src.is_empty(), "Trailing RNG data");
-    rng::decode(&packed, sizes)
+    let mut packets = rng::decode(&packed, sizes)?;
+    if version == 2 {
+        rng_columns::continuous(&mut packets, true)?;
+    }
+    Ok(packets)
 }
 
 pub(crate) fn rng_packet(c: &mut Container, id: usize) -> Result<Packet> {

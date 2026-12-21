@@ -79,7 +79,7 @@ pub(super) fn decode(src: &mut &[u8], sizes: &[usize], version: u8, control: &Lo
         let mut workers = Vec::new();
         for (i, &size) in sizes.iter().enumerate() {
             control.check()?;
-            if version == 2 && src.first() == Some(&1) {
+            if version >= 2 && src.first() == Some(&1) {
                 take(src, 1)?;
                 let n = number(src)?;
                 let data = take(src, n)?;

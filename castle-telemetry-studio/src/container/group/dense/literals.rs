@@ -28,8 +28,8 @@ fn unsigned(n: u64) -> u64 {
 
 // Zero is a singleton. A one consumes a dictionary entry, either the next
 // unseen row or a delta from the last miss. Hits move to the front.
-fn encode_refs(src: &[u8]) -> Result<Vec<u8>> {
-    let packed = text::encode(42, src)?;
+fn encode_refs(src: &[u8], extra: bool) -> Result<Vec<u8>> {
+    let packed = if extra { text::encode_lines(src, true, true)? } else { text::encode(42, src)? };
     let mut input = packed.as_slice();
     let layout = field(&mut input)?;
     let mut ids = field(&mut input)?;
@@ -65,7 +65,7 @@ fn encode_refs(src: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn decode_refs(mut input: &[u8], expected: usize) -> Result<Vec<u8>> {
+fn decode_refs(mut input: &[u8], expected: usize, extra: bool) -> Result<Vec<u8>> {
     let layout = field(&mut input)?;
     let hits = field(&mut input)?;
     let mut misses = field(&mut input)?;
@@ -103,7 +103,8 @@ fn decode_refs(mut input: &[u8], expected: usize) -> Result<Vec<u8>> {
     append(&mut restored, layout);
     append(&mut restored, &ids);
     restored.extend_from_slice(input);
-    text::decode(42, &restored, expected)
+    if extra { text::decode_lines(&restored, expected, true, true) }
+    else { text::decode(42, &restored, expected) }
 }
 
 struct Member<'a> {
@@ -224,9 +225,8 @@ fn decode_header(member: &Member<'_>, cols: &mut [&[u8]; HEADERS], item: &mut Ve
 // A chunk contains up to eight members. The directory supplies the next
 // member's canonical length prefix. A failed split leaves the ordinary
 // filter available. Every accepted split carries all intervening bytes.
-fn encode_literals(columns: &[Vec<u8>], count: usize) -> Result<Vec<u8>> {
+fn encode_literals(columns: &[Vec<u8>], count: usize, mut src: &[u8]) -> Result<Vec<u8>> {
     let members = members(columns, count)?;
-    let mut src = columns[23].as_slice();
     let mut cols: [Vec<u8>; HEADERS] = std::array::from_fn(|_| Vec::new());
     let mut body = Vec::new();
     for chunk in members.chunks(8) {
@@ -254,9 +254,8 @@ fn encode_literals(columns: &[Vec<u8>], count: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn decode_literals(columns: &[Vec<u8>], count: usize, expected: usize) -> Result<Vec<u8>> {
+fn decode_literals(columns: &[Vec<u8>], count: usize, expected: usize, mut src: &[u8]) -> Result<Vec<u8>> {
     let members = members(columns, count)?;
-    let mut src = columns[23].as_slice();
     let mut cols = [&[][..]; HEADERS];
     for col in &mut cols { *col = field(&mut src)?; }
     let n = number(&mut src)?;
@@ -286,8 +285,8 @@ pub(super) fn encode(index: usize, columns: &[Vec<u8>], count: usize) -> Result<
     let data = columns.get(index).context("Missing literal column")?;
     ensure!((1..=LIMIT).contains(&data.len()), "Invalid literal input size");
     let encoded = match index {
-        23 => encode_literals(columns, count)?,
-        42 => encode_refs(data)?,
+        23 => encode_literals(columns, count, data)?,
+        42 => encode_refs(data, false)?,
         _ => bail!("Unsupported literal column"),
     };
     ensure!(encoded.len() <= LIMIT, "Oversized literal output");
@@ -301,8 +300,8 @@ pub(super) fn decode(index: usize, columns: &[Vec<u8>], count: usize, expected: 
     ensure!((1..=LIMIT).contains(&data.len()) && (1..=LIMIT).contains(&expected),
         "Invalid literal column size");
     match index {
-        23 => decode_literals(columns, count, expected),
-        42 => decode_refs(data, expected),
+        23 => decode_literals(columns, count, expected, data),
+        42 => decode_refs(data, expected, false),
         _ => bail!("Unsupported literal column"),
     }
 }
@@ -331,8 +330,8 @@ mod tests {
         for i in 0..100 { rows.push_str(&format!("{i}\n")); }
         append(&mut cols[42], rows.as_bytes());
         round_trip(42, cols, 2)?;
-        assert!(decode_refs(&[1, 0, 1, 2, 0], 1).is_err());
-        assert!(decode_refs(&[1, 0, 1, 1, 0], 1).is_err());
+        assert!(decode_refs(&[1, 0, 1, 2, 0], 1, false).is_err());
+        assert!(decode_refs(&[1, 0, 1, 1, 0], 1, false).is_err());
         Ok(())
     }
 
@@ -368,6 +367,206 @@ mod tests {
         round_trip(23, cols.clone(), count)?;
         cols[1].clear();
         assert!(encode(23, &cols, count).is_err());
+        Ok(())
+    }
+}
+
+// Additional filters run once per dictionary row. Attribute cells repeat
+// their signed decimal value as raw hexadecimal bits. Object addresses,
+// weapon clocks and attribute counts change slowly in dictionary order.
+const ESC: u8 = 127;
+const RAW: &[u8] = b"\"raw_bits\":\"0x";
+const VALUE: &[u8] = b"\",\"value\":";
+const KEYS: [&[u8]; 3] = [b"\"weapon_draw_tick\":", b"\"object\":\"0x", b"\"count\":"];
+
+fn decimal(data: &[u8]) -> Option<(u64, usize)> {
+    let n = data.iter().take(21).take_while(|b| b.is_ascii_digit()).count();
+    if n == 0 || n > 20 || (n > 1 && data[0] == b'0') { return None; }
+    Some((std::str::from_utf8(&data[..n]).ok()?.parse().ok()?, n))
+}
+
+fn bits(data: &[u8]) -> Option<u32> {
+    let neg = data.first() == Some(&b'-');
+    let (value, _) = decimal(&data[usize::from(neg)..])?;
+    let word = u32::try_from(value).ok()?;
+    Some(if neg { word.wrapping_neg() } else { word })
+}
+
+fn hex(data: &[u8]) -> Option<u32> {
+    let bytes = data.get(..8)?;
+    if !bytes.iter().all(|&c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
+    u32::from_str_radix(std::str::from_utf8(bytes).ok()?, 16).ok()
+}
+
+pub(super) fn compact_rows(lines: &[&[u8]], dst: &mut Vec<u8>) -> Result<Vec<Vec<u8>>> {
+    let mut cols = [Vec::new(), Vec::new(), Vec::new()];
+    let mut last = [0u64; 3];
+    let mut rows = Vec::new();
+    for &line in lines {
+        ensure!(!line.contains(&ESC), "Reserved text marker");
+        let mut row = Vec::new();
+        let mut pos = 0;
+        let mut used = [false; 3];
+        for at in memchr::memchr_iter(b'"', line) {
+            if at < pos { continue; }
+            let tail = &line[at..];
+            if let Some(raw) = tail.strip_prefix(RAW)
+                && let Some(word) = hex(raw)
+                && let Some(value) = raw[8..].strip_prefix(VALUE)
+                && bits(value) == Some(word)
+            {
+                row.extend_from_slice(&line[pos..at]);
+                row.extend([ESC, b'A']);
+                pos = line.len() - value.len();
+                continue;
+            }
+            for (i, key) in KEYS.iter().enumerate() {
+                if used[i] { continue; }
+                let Some(data) = tail.strip_prefix(*key) else { continue };
+                let (v, n) = if i == 1 {
+                    let Some(v) = hex(data) else { continue };
+                    (u64::from(v), 8)
+                } else {
+                    let Some((v, n)) = decimal(data) else { continue };
+                    if i == 2 && !data[n..].starts_with(b",\"changes\":") { continue; }
+                    (v, n)
+                };
+                put(&mut cols[i], signed(v.wrapping_sub(last[i])));
+                last[i] = v;
+                used[i] = true;
+                row.extend_from_slice(&line[pos..at]);
+                row.extend([ESC, b'C' + i as u8]);
+                pos = at + key.len() + n;
+                break;
+            }
+        }
+        row.extend_from_slice(&line[pos..]);
+        rows.push(row);
+    }
+    for col in cols { append(dst, &col); }
+    Ok(rows)
+}
+
+pub(super) fn restore_row(mut data: &[u8], mut dst: &mut [u8], cols: &mut [&[u8]; 3],
+                          last: &mut [u64; 3]) -> Result<usize> {
+    use std::io::Write;
+    let len = dst.len();
+    while let Some(at) = memchr::memchr(ESC, data) {
+        dst.write_all(&data[..at])?;
+        data = &data[at + 1..];
+        let tag = take(&mut data, 1)?[0];
+        if tag == b'A' {
+            let word = bits(data).context("Missing integer value")?;
+            dst.write_all(RAW)?;
+            write!(dst, "{word:08x}")?;
+            dst.write_all(VALUE)?;
+        } else {
+            ensure!((b'C'..=b'E').contains(&tag), "Invalid literal marker");
+            let i = usize::from(tag - b'C');
+            last[i] = last[i].wrapping_add(unsigned(get(&mut cols[i])?));
+            dst.write_all(KEYS[i])?;
+            if i == 1 {
+                write!(dst, "{:08x}", u32::try_from(last[i])?)?;
+            } else {
+                write!(dst, "{}", last[i])?;
+            }
+        }
+    }
+    dst.write_all(data)?;
+    Ok(len - dst.len())
+}
+
+// Each one-byte write gap represents a single comma. Verify this invariant
+// before removing it, then restore the separator using the same gap stream.
+fn commas(mut src: &[u8], mut gaps: &[u8], inverse: bool, limit: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while !src.is_empty() {
+        let mut item = field(&mut src)?;
+        let mut steps = field(&mut gaps)?;
+        let mut buf = Vec::new();
+        while !steps.is_empty() {
+            let n = number(&mut steps)?;
+            if n == 1 {
+                if inverse { buf.push(b','); }
+                else { ensure!(take(&mut item, 1)? == b",", "Non-comma write gap"); }
+            } else {
+                buf.extend_from_slice(take(&mut item, n)?);
+            }
+            ensure!(out.len() + buf.len() <= limit, "Excess write separators");
+        }
+        ensure!(out.len() + buf.len() + item.len() <= limit, "Oversized write body");
+        buf.extend_from_slice(item);
+        append(&mut out, &buf);
+        ensure!(out.len() <= limit, "Oversized write column");
+    }
+    ensure!(gaps.is_empty(), "Extra write gaps");
+    Ok(out)
+}
+
+pub(super) fn encode_extra(index: usize, columns: &[Vec<u8>], count: usize) -> Result<Vec<u8>> {
+    let src = columns.get(index).context("Missing text")?;
+    ensure!((1..=LIMIT).contains(&src.len()), "Invalid text size");
+    match index {
+        42 => encode_refs(src, true),
+        23 => {
+            let reduced = commas(src, &columns[14], false, src.len())?;
+            ensure!(reduced.len() < src.len(), "No write separators");
+            let mut out = Vec::new();
+            put(&mut out, reduced.len() as u64);
+            out.extend_from_slice(&encode_literals(columns, count, &reduced)?);
+            Ok(out)
+        }
+        _ => bail!("Unsupported text predictor"),
+    }
+}
+
+pub(super) fn decode_extra(index: usize, columns: &[Vec<u8>], count: usize, expected: usize)
+    -> Result<Vec<u8>>
+{
+    let mut src = columns.get(index).context("Missing text")?.as_slice();
+    ensure!((1..=LIMIT).contains(&expected) && src.len() <= LIMIT, "Invalid text size");
+    match index {
+        42 => decode_refs(src, expected, true),
+        23 => {
+            let n = number(&mut src)?;
+            ensure!(n < expected, "Bad reduced text size");
+            let plain = decode_literals(columns, count, n, src)?;
+            let out = commas(&plain, &columns[14], true, expected)?;
+            ensure!(out.len() == expected, "Wrong restored write size");
+            Ok(out)
+        }
+        _ => bail!("Unsupported text predictor"),
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn compact_dictionary_restores_signed_bits_and_reused_rows() -> Result<()> {
+        let mut raw = Vec::new();
+        for i in 0..20 {
+            let row = format!("\"object\":\"0x{:08x}\",\"weapon_draw_tick\":{},\"count\":2,\"changes\":[],\"raw_bits\":\"0xffffffff\",\"value\":-1\n", i % 10, 80 - i % 10);
+            append(&mut raw, row.as_bytes());
+        }
+        let mut cols = vec![Vec::new(); 43];
+        cols[42] = raw.clone();
+        cols[42] = encode_extra(42, &cols, 2)?;
+        assert_eq!(decode_extra(42, &cols, 2, raw.len())?, raw);
+        assert!(decode_extra(42, &cols, 2, raw.len() - 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn write_separator_gaps_restore_only_checked_commas() -> Result<()> {
+        let raw = b"\x06ab,,cd";
+        let gaps = &[3, 2, 1, 1];
+        let packed = commas(raw, gaps, false, raw.len())?;
+        assert_eq!(packed, b"\x04abcd");
+        assert_eq!(commas(&packed, gaps, true, raw.len())?, raw);
+        assert!(commas(raw, &[1, 1], false, raw.len()).is_err());
+        assert!(commas(&packed, gaps, true, raw.len() - 1).is_err());
         Ok(())
     }
 }

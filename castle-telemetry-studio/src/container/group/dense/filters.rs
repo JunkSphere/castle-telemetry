@@ -1,6 +1,6 @@
 //! Keep group boundaries while exposing related fields to one compressor.
 //! Predictions have separate histories for each original group.
-use super::{clock, coordinates, graphics, literals, write_clock};
+use super::{clock, coordinates, graphics, literals, patches, ranks, write_clock};
 use super::{Layout, FIELDS, MEMBERS, LIMIT, number, take, attributes, drawing, decimal, text};
 use super::super::{artopt, density, refs, Cache, COLUMNS, DIRECTORY, section};
 use crate::container::{LoadControl, qpc};
@@ -98,6 +98,17 @@ const PAIR: u64 = (1 << 37) | (1 << 41);
 const MODES: [(usize, u64); 4] = [(23, 1 << 44), (42, 1 << 45), (5, 1 << 46), (8, 1 << 47)];
 pub(super) const V2: u64 = CLOCK | WRITE | COORD | (15 << 44);
 
+const EXTRA_23: u64 = 1 << 48;
+const EXTRA_42: u64 = 1 << 49;
+const RANK: u64 = 1 << 7;
+const PATCH: u64 = 1 << 50;
+const DRAW_PAIR: u64 = (1 << 8) | (1 << 9);
+pub(super) const V3: u64 = RANK | EXTRA_23 | EXTRA_42 | PATCH | (1 << 9);
+
+fn extra(index: usize) -> u64 {
+    match index { 23 => EXTRA_23, 42 => EXTRA_42, _ => 0 }
+}
+
 fn mode(index: usize) -> u64 {
     MODES.iter().find(|&&(i, _)| index == i).map_or(0, |&(_, bit)| bit)
 }
@@ -121,8 +132,19 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
         }
         if attributes::transform(&mut cols, false).is_ok() { flags |= ATTR; }
     }
+    if !cols[8].is_empty() && !cols[9].is_empty()
+        && let Ok([runs, merged]) = patches::encode(&cols[8], &cols[9]) {
+        cols[8] = runs;
+        cols[9] = merged;
+        flags |= PATCH | DRAW_PAIR;
+    }
     for i in OPTIONAL {
         if flags & (1 << i) != 0 || cols[i].is_empty() { continue; }
+        if extra(i) != 0 && let Ok(data) = literals::encode_extra(i, &cols, count) {
+            cols[i] = data;
+            flags |= extra(i) | (1 << i);
+            continue;
+        }
         if matches!(i, 23 | 42) && let Ok(data) = literals::encode(i, &cols, count) {
             cols[i] = data;
             flags |= mode(i) | (1 << i);
@@ -141,6 +163,10 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
             cols[i] = data;
             flags |= 1 << i;
         }
+    }
+    if let Ok(data) = ranks::encode(&cols[7], &cols[0], count) {
+        cols[7] = data;
+        flags |= RANK;
     }
     let (rows, _, _) = density::layout(&cols[0], count)?;
     if let Some(coded) = clock::encode(&cols[1], &rows) && coded.len() < cols[1].len() {
@@ -170,7 +196,20 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
     if flags & WRITE != 0 {
         cols[16] = write_clock::decode(&cols, &cols[16], original[16])?;
     }
+    if flags & RANK != 0 {
+        cols[7] = ranks::decode(&cols[7], &cols[0], count, original[7])?;
+    }
+    if flags & PATCH != 0 {
+        let [masks, deltas] = patches::decode(&cols[8], &cols[9], original[8], original[9])?;
+        cols[8] = masks;
+        cols[9] = deltas;
+    }
     for i in OPTIONAL {
+        if i == 8 && flags & PATCH != 0 { continue; }
+        if flags & extra(i) != 0 {
+            cols[i] = literals::decode_extra(i, &cols, count, original[i])?;
+            continue;
+        }
         if flags & COORD != 0 && matches!(i, 37 | 41) { continue; }
         if flags & (1 << i) != 0 {
             if flags & mode(i) != 0 {
@@ -207,7 +246,15 @@ impl Layout {
         for (i, flag) in MODES {
             ensure!(self.flags & flag == 0 || self.flags & (1 << i) != 0, "Missing predictor");
         }
-        let allowed = OPTIONAL.iter().fold(ATTR | V2, |acc, &i| acc | (1 << i));
+        if self.flags & (PATCH | (1 << 9)) != 0 {
+            ensure!(self.flags & (PATCH | DRAW_PAIR | mode(8)) == PATCH | DRAW_PAIR,
+                "Invalid mask and patch pair");
+        }
+        for i in [23, 42] {
+            ensure!(self.flags & extra(i) == 0
+                || self.flags & (mode(i) | (1 << i)) == 1 << i, "Invalid row layout");
+        }
+        let allowed = OPTIONAL.iter().fold(ATTR | V2 | V3, |acc, &i| acc | (1 << i));
         ensure!((2..=MEMBERS).contains(&self.count) && self.flags & !allowed == 0,
             "Invalid dense group flags");
         for lengths in [&self.original, &self.encoded] {
