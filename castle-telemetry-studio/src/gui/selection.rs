@@ -263,8 +263,10 @@ impl App {
                 .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Save selection…")))
                 .clicked();
             if !info.demo() && !info.recorded_scripts.scripts.is_empty() {
-                link_code = ui.add_enabled(!self.busy, egui::Button::new(i18n::tr("Save with linked code…")))
-                    .on_hover_text(i18n::tr("Save a Log selection with script differences where smaller. Reading linked scripts requires the matching Vanilla playback pack."))
+                let hint = self.code_hint(info);
+                link_code = ui.add_enabled(!self.busy && self.can_link_code(), egui::Button::new(i18n::tr("Save with linked code…")))
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(&hint)
                     .clicked();
             }
             for mode in [DemoExport::Standard, DemoExport::Reduced] {
@@ -308,7 +310,7 @@ impl App {
                 if let Some(mode) = demo {
                     self.work(Work::Demo { out: path, range: Some((self.context, first, last)), mode });
                 } else {
-                    self.work(Work::Selection { context: self.context, first, last, out: path, link_code });
+                    self.work(Work::Selection { context: self.context, first, last, out: path, link_code: link_code.then_some(self.mod_choice) });
                 }
             }
         }

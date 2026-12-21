@@ -114,6 +114,42 @@ pub struct Container {
     pub warnings: Vec<String>,
     pub clean: bool,
 }
+// Split gameplay records identically when indexing a Log and when checking
+// a newly written stream. Record boundaries are independent of frame edges.
+#[derive(Default)]
+struct GameplayLines {
+    pending: Vec<u8>,
+    logical: u64,
+}
+
+impl GameplayLines {
+    fn push(&mut self, data: &[u8], mut visit: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'\n', data) {
+            let segment = &data[start..=end];
+            let size = self.pending.len() + segment.len();
+            ensure!(size <= MAX_FRAME, "JSON record exceeds 1 MiB limit");
+            if self.pending.is_empty() {
+                if size > 1 {
+                    visit(self.logical, segment)?;
+                }
+            } else {
+                self.pending.extend_from_slice(segment);
+                visit(self.logical, &self.pending)?;
+                self.pending.clear();
+            }
+            self.logical += size as u64;
+            start = end + 1;
+        }
+        ensure!(
+            self.pending.len() + data.len() - start <= MAX_FRAME,
+            "JSON record exceeds 1 MiB limit"
+        );
+        self.pending.extend_from_slice(&data[start..]);
+        Ok(())
+    }
+}
+
 impl Container {
     /// Hash the joined, compressed bytes through the open handle. This also
     /// covers split recordings and avoids reopening a potentially renamed log.
@@ -425,35 +461,13 @@ impl Container {
         &mut self,
         mut visit: impl FnMut(u64, &[u8]) -> Result<()>,
     ) -> Result<()> {
-        let mut pending = Vec::new();
-        let mut logical = 0u64;
+        let mut lines = GameplayLines::default();
         for pos in 0..self.streams[0].len() {
             let id = self.streams[0][pos];
             let data = self.frame(id)?;
-            let mut start = 0;
-            for end in memchr::memchr_iter(b'\n', data) {
-                let segment = &data[start..=end];
-                let size = pending.len() + segment.len();
-                ensure!(size <= MAX_FRAME, "JSON record exceeds 1 MiB limit");
-                if pending.is_empty() {
-                    if size > 1 {
-                        visit(logical, segment)?;
-                    }
-                } else {
-                    pending.extend_from_slice(segment);
-                    visit(logical, &pending)?;
-                    pending.clear();
-                }
-                logical += size as u64;
-                start = end + 1;
-            }
-            ensure!(
-                pending.len() + data.len() - start <= MAX_FRAME,
-                "JSON record exceeds 1 MiB limit"
-            );
-            pending.extend_from_slice(&data[start..]);
+            lines.push(data, &mut visit)?;
         }
-        if !pending.is_empty() {
+        if !lines.pending.is_empty() {
             self.warnings
                 .push("Incomplete final JSON record discarded".into());
         }

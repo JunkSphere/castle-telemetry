@@ -98,9 +98,12 @@ enum Command {
         context: u32,
         first: u64,
         last: u64,
-        /// Store recorded code as verified differences where smaller. Reading linked code requires the matching vanilla playback pack.
+        /// Store recorded code as verified differences where smaller. Reading linked code requires the matching mod or Vanilla playback packs.
         #[arg(long)]
         link_code: bool,
+        /// Use one installed mod by its full display name instead of auto-detecting it.
+        #[arg(long = "mod", requires = "link_code", value_name = "NAME")]
+        code_mod: Option<String>,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -141,6 +144,13 @@ enum Command {
         /// Apply maximum lossless compression. New Log codecs require a compatible reader.
         #[arg(long)]
         max_compression: bool,
+        /// For Logs, store smaller verified script differences against installed packs.
+        /// Reading linked code requires the matching mod or Vanilla playback packs.
+        #[arg(long)]
+        link_code: bool,
+        /// Use one installed mod by its full display name instead of auto-detecting it.
+        #[arg(long = "mod", requires = "link_code", value_name = "NAME")]
+        code_mod: Option<String>,
         /// New filename ending in .cctlog for logs or .cctdemo for Demos.
         #[arg(short, long)]
         output: PathBuf,
@@ -217,6 +227,17 @@ enum Command {
         output: PathBuf,
     },
 }
+// The CLI never reads or updates the GUI's per-recording preferences.
+fn code_choice(name: Option<&str>) -> Result<castle_telemetry_studio::reference::Select> {
+    use castle_telemetry_studio::{mod_pack, reference::Select};
+    let Some(name) = name else { return Ok(Select::Auto); };
+    let packs = mod_pack::regular_packs();
+    let mut matched = packs.iter().filter(|p| p.present && p.label.eq_ignore_ascii_case(name.trim()));
+    let first = matched.next().with_context(|| format!("No installed mod named {name}. Use the full name shown under Mod."))?;
+    anyhow::ensure!(matched.next().is_none(), "Several installed mods are named {name}. Select one in Studio.");
+    Ok(Select::Installed(first.id))
+}
+
 fn run() -> Result<()> {
     let args = Args::parse();
     match args.command {
@@ -298,12 +319,13 @@ fn run() -> Result<()> {
             first,
             last,
             link_code,
+            code_mod,
             output,
         }) => {
             let mut s = Session::open(&file, |_| {})?;
             let report = |s: &str| eprintln!("{s}");
             let bytes = if link_code {
-                s.export_linked_selection(context, first, last, &output, report)?
+                s.export_linked_selection_report(context, first, last, &output, code_choice(code_mod.as_deref())?, report)?.0
             } else {
                 s.export_selection(context, first, last, &output, report)?
             };
@@ -329,9 +351,14 @@ fn run() -> Result<()> {
             };
             println!("{}", result.message(&output));
         }
-        Some(Command::Compress { file, output, max_compression }) => {
-            let report =
-                castle_telemetry_studio::compression::copy_with_level(&file, &output, max_compression, |s| eprintln!("{s}"))?;
+        Some(Command::Compress { file, output, max_compression, link_code, code_mod }) => {
+            use castle_telemetry_studio::compression;
+            let progress = |s: &str| eprintln!("{s}");
+            let report = if link_code {
+                compression::copy_with_code_choice(&file, &output, max_compression, code_choice(code_mod.as_deref())?, progress)?
+            } else {
+                compression::copy_with_level(&file, &output, max_compression, progress)?
+            };
             println!("{}", report.message(&output));
         }
         Some(Command::Compact { file, output }) => {

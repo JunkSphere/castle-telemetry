@@ -125,13 +125,20 @@ impl Kind {
             Self::Gear => "Weapon stats",
             Self::Crit => "Critical hits",
             Self::Combat => "Damage, DPS and healing",
-            Self::Zero => "Damage at 0 HP",
+            Self::Zero => castle_telemetry_studio::analysis::script::OVERJUGGLE,
             Self::Carry => NAME,
             Self::Items => "Item drops",
             Self::Rng => "RNG coherence",
         }
     }
 }
+#[test]
+fn overjuggle_opens_the_existing_zero_hp_report_and_preset() {
+    use castle_telemetry_studio::analysis::script;
+    assert_eq!(Kind::Zero.title(), "Overjuggle");
+    assert!(script::PRESETS.contains(&(Kind::Zero.title(), script::ZERO)));
+}
+
 #[derive(Default)]
 pub(super) struct Window {
     kind: Kind,

@@ -6,6 +6,8 @@ Analyse a Castle Crashers play session tick by tick.
 
 ## Analysis
 
+**Analysis → Overjuggle** is the new name for **Damage at 0 HP**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit.
+
 ### Graphs and custom analysis
 
 Open **Analysis → Graphs** for health. Choose **Rolling DPS** for the trailing second of effective damage, or search for a recorded field under **Choose field**. Use the legend to hide individual series. Hover for the underlying values, click to seek and use **Copy values** for tab-separated data. For a single enemy, select its tag, choose whether to follow its ID or slot and click **Graph** beside a numeric field in **Inspect**. Analysis starts on **Entire recording**. Switch to **Tick range** for inclusive endpoints or **Current scene** for the visit under the playhead. The recording tab keeps that choice across reports. Graphs and custom analysis refresh when the range settles.
@@ -80,11 +82,21 @@ For a smaller playback copy, open a finished Log and choose **Export → Save as
 
 **Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-**Export selection → Save with linked code…** can store a reference for an unchanged gameplay script or just the differences for a modified one. Studio keeps the full script if it cannot verify the result or the link saves no space. Reading linked scripts requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Without the pack, you can still play the recording. Choose **Save selection** to include captured scripts in full.
+**Export → Save with linked code…** is an optional 1.0.0 feature for complete Logs with recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
+
+Choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
+
+Studio checks MAIN and level scripts against mod and Vanilla playback packs. It keeps the full block unless it can verify that a reference or patch saves space and restores the exact script.
+
+Use Studio 1.0.0 for mod links. Studio 0.9.9 supports Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log. Linked copies can still contain private mod code.
 
 ```powershell
 .\castle-telemetry-studio.exe compress "selection.cctlog" --max-compression -o "selection-small.cctlog"
+.\castle-telemetry-studio.exe compress "run.cctlog" --link-code --max-compression -o "run-linked.cctlog"
+.\castle-telemetry-studio.exe export-selection "run.cctlog" 2 100 500 --link-code -o "clip-linked.cctlog"
 ```
+
+The `compress` command also accepts `--link-code` without `--max-compression` for standard compression. For a selection, replace the context and tick range with your own. For either command, use `--link-code --mod "Troll Mod 5.1.2"` with the exact installed label, or omit `--mod` for automatic detection.
 
 When the playback packs supply all the artwork, send the original `.cctlog` to anyone with matching packs. The local artwork cache stays on your computer. If Studio used extra game files, share the copy it created after you checked the PAK hashes. See [loading artwork](../START_HERE.md#loading-artwork) for the available choices.
 
@@ -96,7 +108,7 @@ To split an already split session again, use the `join` command to reconstruct a
 
 ## Command-line tools
 
-On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v0.9.9.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
+On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v1.0.0.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
 
 ```bash
 ./castle-telemetry-studio recording.cctlog

@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.9 features
+# Castle Telemetry 1.0.0 features (in development)
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,16 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## What’s changing in 1.0.0
+
+**Analysis → Overjuggle** is the new name for **Damage at 0 HP**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit.
+
+**Export → Save with linked code…** is an optional 1.0.0 feature for complete Logs with recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
+
+Choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
+
+Studio checks MAIN and level scripts against mod and Vanilla playback packs. It keeps the full block unless it can verify that a reference or patch saves space and restores the exact script.
 
 ## What changed in 0.9.9
 
@@ -229,7 +239,8 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 
 | Tool | Question it helps answer |
 | --- | --- |
-| **Analysis** | How much damage, healing or DPS occurred in a scene or selected range? What happened at zero HP? |
+| **Analysis** | How much damage, healing or DPS occurred in a scene or selected range? |
+| **Analysis → Overjuggle** | Which hits landed on enemies already at zero HP? |
 | **Critical hits**, **Item drops** and **Weapon stats** | Which outcomes and equipment values were recorded? |
 | **Priority number**, **AI role** and **Current prey** | Which actor was the enemy targeting? How did its priority change? |
 | **Inputs** | Which buttons were held, and which ones did the game actually check? |
@@ -310,7 +321,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 | --- | --- |
 | Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. |
 | Compress a Log further | **Export → Save with maximum compression…** tries stronger lossless compression. Allow extra time and ask recipients to use Studio 0.9.9 or newer. |
-| Reduce the size of recorded scripts in a clip | **Export selection → Save with linked code…** can store verified differences. Recipients need the matching Vanilla playback pack to read linked scripts. |
+| Reduce the size of recorded scripts | Choose **Save with linked code…** under **Export** for a complete Log or **Export selection** for a clip. Recipients need the matching mod or Vanilla playback packs to read linked scripts. |
 | Share a run with people who have matching playback packs | Send the original `.cctlog`. The local cache stays on your PC. |
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |
@@ -318,6 +329,8 @@ From a terminal you can add up to seven extra fields. The optional range require
 | Meet a file size limit | **Export → Split for sharing** lets you edit the limit in MiB and preview the part count. The default is **20 MiB** (20,971,520 bytes) per part, including its 128-byte header. Updates and repairs preserve custom limits. The command-line `split --limit` option takes bytes. Keep every part together and open any one. |
 | Inspect the underlying data | **Export original streams** writes the recording streams to a new folder. **Compact copy** reduces redundant timing records in auxiliary contexts. |
 | Recover an interrupted run | Close the game. Use **File → Recover log** to save a separate copy through the last recoverable tick. |
+
+Use Studio 1.0.0 for mod links. Studio 0.9.9 supports Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log.
 
 A recording can include player names, text and private mod code. Check permissions before sharing. Compression and splitting preserve captured scripts. A Log selection keeps the recorded gameplay blocks for MAIN and the selected scenes, including multiple recorded versions. Demo exports omit the recorder’s script events, but artwork can still include scripts. Check **Session → SWF code** on the file you plan to send.
 

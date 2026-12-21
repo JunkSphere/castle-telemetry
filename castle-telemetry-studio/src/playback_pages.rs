@@ -97,6 +97,28 @@ pub(crate) fn supplement_key(item: &pack_info::Item) -> Option<String> {
     (meta.edition() == Some(item.id) && meta.key.starts_with("playback-")).then_some(meta.key)
 }
 
+// Regular packs and their playback companions have different index IDs.
+// Only pair them by exact key and version, never a display name or filename.
+fn companion(item: &pack_info::Item) -> Option<(String, String)> {
+    match item.id {
+        Edition::Vanilla0614 => return Some(("playback-vanilla".into(), "3.3".into())),
+        Edition::Troll512v0614 => return Some(("playback-troll".into(), "5.1.2".into())),
+        Edition::Mod(_) => (),
+    }
+    let meta = pack_info::Meta::open(&item.path).ok()??;
+    if meta.edition() != Some(item.id) || meta.version.is_empty() || meta.key.starts_with("custom-") {
+        return None;
+    }
+    let key = match meta.key.as_str() {
+        "troll-mod" => "playback-troll".into(),
+        key if key.starts_with("playback-") => key.to_owned(),
+        key => format!("playback-{key}"),
+    };
+    let version = meta.version.strip_prefix(['v', 'V'])
+        .filter(|s| s.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(&meta.version);
+    Some((key, version.to_owned()))
+}
+
 /// Playback-only supplements have no independent mod profile or sound bank.
 /// Display them with the installed packs but omit them from mod selection.
 pub fn supplements() -> Vec<pack_info::Item> {
@@ -172,6 +194,14 @@ impl Pages {
     /// A missing or corrupt directory does not invalidate other packs or
     /// prevent previously recorded exact-hash references from resolving.
     pub(crate) fn indexes(&mut self) -> Vec<(String, bool, MovieIndex)> {
+        self.indexed_files().into_iter().map(|(item, index)| {
+            let vanilla = item.id == Edition::Vanilla0614
+                || supplement_key(item).as_deref() == Some("playback-vanilla");
+            (item.label.clone(), vanilla, index)
+        }).collect()
+    }
+
+    fn indexed_files(&mut self) -> Vec<(&pack_info::Item, MovieIndex)> {
         let mut seen = BTreeSet::new();
         let mut indexes = Vec::new();
         for (i, item) in self.files.iter().enumerate() {
@@ -186,12 +216,36 @@ impl Pages {
             else {
                 continue;
             };
-            let vanilla = item.id == Edition::Vanilla0614
-                || supplement_key(item).as_deref() == Some("playback-vanilla");
             seen.insert(item.id);
-            indexes.push((item.label.clone(), vanilla, index));
+            indexes.push((item, index));
         }
         indexes
+    }
+
+    /// User-built packs contain their own movie index. Official releases
+    /// may ship a separate playback index with only their overrides.
+    pub(crate) fn selected_movies(&mut self, id: Edition) -> Option<BTreeMap<String, String>> {
+        let key = companion(self.files.iter().find(|f| f.id == id)?);
+        let files = self.indexed_files();
+        let matching = |id, key: Option<(String, String)>| {
+            let mut found = None;
+            for (item, index) in &files {
+                if item.id != id && !(key.is_some() && supplement_key(item).is_some() && companion(item) == key) {
+                    continue;
+                }
+                if found.is_some_and(|other| other != &index.movies) { return None; }
+                found = Some(&index.movies);
+            }
+            found
+        };
+        // Never substitute a base-only dictionary for a missing mod.
+        let selected = matching(id, key)?;
+        let mut movies = if id == Edition::Vanilla0614 { BTreeMap::new() } else {
+            matching(Edition::Vanilla0614, Some(("playback-vanilla".into(), "3.3".into())))
+                .cloned().unwrap_or_default()
+        };
+        movies.extend(selected.clone());
+        Some(movies)
     }
 
     // A missing optional page is normal when comparing a large shape library.
@@ -231,6 +285,44 @@ mod tests {
     use crate::container::hex;
     use std::{fs, path::Path};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn captured_script_paks_manual_choice_uses_only_its_version_and_inherited_movies() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let write = |key: &str, version: &str, entries: &[(&str, u8)]| -> Result<Edition> {
+            let page = if entries.is_empty() { b"CTREF001{}".to_vec() } else {
+                MovieIndex {
+                    movies: entries.iter().map(|&(k, id)| (k.into(), hex(&[id; 32]))).collect(),
+                    ..Default::default()
+                }.page()?
+            };
+            let mut bytes = b"CCTVAN01".to_vec();
+            bytes.extend(1u32.to_le_bytes());
+            bytes.extend(Sha256::digest(&page));
+            bytes.extend((page.len() as u32).to_le_bytes());
+            let id = Sha256::digest(&bytes);
+            bytes.extend(page);
+            pack_info::Meta {
+                key: key.into(), version: version.into(), name: "Same name".into(), index: hex(&id),
+            }.write(&mut bytes)?;
+            fs::write(root.path().join(format!("{}.cctpack", hex(&id))), bytes)?;
+            Ok(Edition::Mod(id.into()))
+        };
+        let selected = write("example", "v2", &[])?;
+        write("playback-vanilla", "3.3", &[("main", 1), ("level1", 2)])?;
+        write("playback-example", "1", &[("main", 3)])?;
+        let other = write("custom-renamed", "2", &[("main", 4)])?;
+        let pages = || Pages::new(scan([root.path().to_owned()]));
+        assert!(pages().selected_movies(selected).is_none());
+        write("playback-example", "2", &[("main", 5)])?;
+        let chosen = pages().selected_movies(selected).unwrap();
+        assert_eq!(chosen["main"], hex(&[5; 32]));
+        assert_eq!(chosen["level1"], hex(&[2; 32]));
+        assert_eq!(pages().selected_movies(other).unwrap()["main"], hex(&[4; 32]));
+        write("playback-example", "2", &[("main", 6)])?;
+        assert!(pages().selected_movies(selected).is_none());
+        Ok(())
+    }
 
     #[test]
     fn movie_index_rejects_paths_bad_hashes_and_unbounded_directories() {

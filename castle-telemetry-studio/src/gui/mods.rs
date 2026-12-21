@@ -1,4 +1,5 @@
-//! A reference changes analysis only. Rendering always resolves exact pages.
+//! A reference guides analysis and opt-in code linking. Rendering always resolves exact pages.
+pub(super) mod remember;
 use super::*;
 use castle_telemetry_studio::reference::{Choices, Select};
 
@@ -18,6 +19,21 @@ pub(super) fn weapon_notice(ui: &mut egui::Ui, refs: &Choices) {
 }
 
 impl App {
+    pub(super) fn can_link_code(&self) -> bool {
+        matches!(self.mod_choice, Select::Auto | Select::Installed(_))
+    }
+
+    pub(super) fn code_hint(&self, info: &Info) -> String {
+        let label = match self.mod_choice {
+            Select::Auto => i18n::tr("Auto-detect mod"),
+            Select::Installed(id) => info.references.packs.iter().find(|p| p.id == id)
+                .map_or(i18n::tr("Unavailable"), |p| p.label.as_str()),
+            _ => return i18n::tr("Choose a pack or Auto-detect mod in the Mod menu to link code.").to_owned(),
+        };
+        format!("{} · {label}\n{}", i18n::tr("Mod"),
+            i18n::tr("Store only verified script differences when smaller. Reading linked code requires the matching mod or Vanilla playback packs."))
+    }
+
     pub(super) fn mod_menu(&mut self, ui: &mut egui::Ui) {
         let Some(info) = self.info.as_ref() else {
             return;
@@ -32,7 +48,12 @@ impl App {
         };
         super::navigation::toolbar_menu(ui, crate::gui::i18n::tr("Mod"),|ui|{
             ui.set_max_width(408.);
-            ui.strong(crate::gui::i18n::tr("Analysis reference"));ui.label(&current);
+            ui.strong(i18n::tr("Analysis and linked code"));
+            ui.label(&current);
+            let remember_choice = remember::available(info);
+            if remember_choice {
+                ui.small(i18n::tr("Studio remembers the selected pack for Logs with the same PAK fingerprints. Auto-detect mod clears this choice."));
+            }
             // Auto sits above the scrolling packs, but they form a single list.
             let mut nav = dropdown::Cursor::new(ui);
             let mut option = |ui: &mut egui::Ui, choice: Select, label: &str| {
@@ -40,6 +61,10 @@ impl App {
                 let row = ui.selectable_label(selected, label);
                 if nav.activate(ui, &row, selected) {
                     self.mod_choice = choice;
+                    if remember_choice && let Err(err) = remember::save(info, choice) {
+                        self.status = format!("{} · {err}", i18n::tr("Could not save the mod preference."));
+                        self.error = true;
+                    }
                     ui.close();
                 }
             };
@@ -86,7 +111,7 @@ impl App {
                     });
                 }
             }
-            ui.small(crate::gui::i18n::tr("This choice applies to this recording. Changing packs never replaces recorded events, pictures or sounds."));
+
         }).on_hover_text(&current);
     }
 }

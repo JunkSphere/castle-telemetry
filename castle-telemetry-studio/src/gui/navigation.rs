@@ -76,6 +76,9 @@ impl App {
                 "save-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Standard.available(i)),
                 "save-reduced-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Reduced.available(i)),
                 "compress" | "compress-max" => self.info.as_ref().is_some_and(|s| s.closed && !s.incomplete_container),
+                "compress-linked" => self.info.as_ref().is_some_and(|s| {
+                    self.can_link_code() && s.closed && !s.incomplete_container && !s.demo() && !s.recorded_scripts.scripts.is_empty()
+                }),
                 "compact" => self.info.as_ref().is_some_and(|s| s.can_compact()),
                 _ => self.info.is_some(),
             };
@@ -92,7 +95,9 @@ impl App {
             }
         } else { hint };
         let hint = crate::gui::i18n::tr(hint);
-        let hint = if full_demo {
+        let hint = if cmd == "compress-linked" && let Some(info) = self.info.as_ref() {
+            self.code_hint(info)
+        } else if full_demo {
             format!("{hint}\n{}", crate::gui::i18n::tr("This Demo keeps the recorded range. Use Export selection first to trim it to fewer ticks."))
         } else { hint.to_owned() };
         let row = ui.add_enabled(ok, button)
@@ -162,9 +167,13 @@ impl App {
                                 self.work(Work::Demo { out, range: None, mode })
                             }
                         }
-                        "compress" | "compress-max" if info.closed && !info.incomplete_container => {
-                            let maximum = cmd == "compress-max";
-                            let (label, suffix) = if maximum {
+                        "compress" | "compress-max" | "compress-linked" if info.closed && !info.incomplete_container => {
+                            let link_code = cmd == "compress-linked";
+                            if link_code && (!self.can_link_code() || info.demo() || info.recorded_scripts.scripts.is_empty()) { return; }
+                            let maximum = link_code || cmd == "compress-max";
+                            let (label, suffix) = if link_code {
+                                ("Save with linked code…", "linked")
+                            } else if maximum {
                                 ("Save with maximum compression…", "max")
                             } else {
                                 ("Save compressed copy…", "compressed")
@@ -182,6 +191,7 @@ impl App {
                                 self.held = None;
                                 self.work(Work::Compress {
                                     maximum,
+                                    link_code: link_code.then_some(self.mod_choice),
                                     input: path,
                                     output,
                                     progress: i18n::tr("Compressing recording"),
@@ -311,6 +321,11 @@ impl App {
                             "compress-max",
                             "Save with maximum compression…",
                             "Try slower lossless compression. Keep all gameplay, RNG and embedded artwork. Opening a maximum-compression Log may require Studio 0.9.9 or newer.",
+                        ),
+                        (
+                            "compress-linked",
+                            "Save with linked code…",
+                            "Store only verified script differences when smaller. Reading linked code requires the matching mod or Vanilla playback packs.",
                         ),
                         (
                             "compact",
