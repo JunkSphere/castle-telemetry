@@ -2,32 +2,40 @@
 const BLUE: [u8; 3] = [99, 173, 246];
 const PANEL: [u8; 3] = [27; 3];
 
-// Work in units of helmet height. Fold along the centre line so the two
-// halves have exactly the same silhouette, even in the 16 px Windows icon.
-const HALF_WIDTH: f64 = 0.32;
-const SLOT: f64 = 0.11;
-const VISOR: f64 = 0.64;
-const JAW: f64 = 0.81;
-fn inside(x: f64, y: f64) -> bool {
-    if y < VISOR {
-        // A flat crown and parallel sides with a small radius at the top.
-        let r = 0.025;
-        x <= HALF_WIDTH
-            && (x <= HALF_WIDTH - r
-                || y >= r
-                || (x - HALF_WIDTH + r).powi(2) + (y - r).powi(2) <= r * r)
-    } else if y < JAW {
-        x <= HALF_WIDTH - 0.03 * ((y - VISOR) / (JAW - VISOR))
+// Centre the 64 × 80 tapered helmet in a 100-unit square. Use the same
+// mirrored contour for the welcome screen, shell icons and themed windows.
+fn half_width(y: f64) -> f64 {
+    if y < 0.9 {
+        // Slightly arched crown, then a rounded corner.
+        28.0 * (y / 0.9).sqrt()
+    } else if y < 4.0 {
+        let t = ((0.04 + 2.7 * (y - 0.9)).sqrt() - 0.2) / 2.7;
+        32.0 - 4.0 * (1.0 - t).powi(2)
+    } else if y < 47.5 {
+        32.0 - 0.5 * (y - 4.0) / 43.5
+    } else if y < 60.5 {
+        31.5 - 1.5 * (y - 47.5) / 13.0
+    } else if y < 67.0 {
+        30.0 - 1.6 * (y - 60.5) / 6.5
+    } else if y < 69.0 {
+        // A short quadratic curve joins the cheek to the jaw.
+        let t = (1.3 - (1.69 - 0.6 * (y - 67.0)).sqrt()) / 0.6;
+        28.4 - 0.6 * t - 1.2 * t * t
+    } else if y < 79.0 {
+        26.6 - 1.66 * (y - 69.0)
     } else {
-        x <= 0.29 - 0.16 * ((y - JAW) / (1.0 - JAW))
+        6.0 + 4.0 * (80.0 - y).sqrt()
     }
 }
 
 fn cross(x: f64, y: f64) -> bool {
-    if y < VISOR {
-        x <= SLOT && y >= 0.20 - x
+    // The two edges of the visor rise towards the outside of the helmet.
+    if y < 50.8 - (x - 8.5).max(0.0) * 3.3 / 23.0 {
+        x <= 9.5 - (y - 5.4) / 45.4 && y >= 12.5 - x * 7.1 / 9.5
+    } else if y < 63.5 - (x - 8.0).max(0.0) * 3.0 / 22.0 {
+        true
     } else {
-        y < JAW || (x <= SLOT && y < 0.93)
+        x <= 8.0 && y < 74.75 - 0.75 * (x / 8.0).powi(2)
     }
 }
 
@@ -42,10 +50,14 @@ pub fn mask(n: usize) -> Vec<u8> {
             let mut shell = 0usize;
             let mut blue = 0usize;
             for j in 0..S {
-                let v = ((y * S + j) as f64 + 0.5) / scale;
+                let v = ((y * S + j) as f64 + 0.5) * 100.0 / scale - 10.0;
+                if !(0.0..80.0).contains(&v) {
+                    continue;
+                }
+                let edge = half_width(v);
                 for i in 0..S {
-                    let u = ((x * S + i) as f64 + 0.5 - scale * 0.5).abs() / scale;
-                    if inside(u, v) {
+                    let u = ((x * S + i) as f64 + 0.5 - scale * 0.5).abs() * 100.0 / scale;
+                    if u <= edge {
                         shell += 1;
                         blue += usize::from(!cross(u, v));
                     }

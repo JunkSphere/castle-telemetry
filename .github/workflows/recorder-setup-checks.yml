@@ -91,6 +91,7 @@ jobs:
           (payload / 'resource_packs').mkdir()
           (payload / 'resource_packs/test.cctpack').write_bytes(b'setup test')
           shutil.copyfile(root / 'castle-telemetry/castle-telemetry.ini', payload / 'castle-telemetry.ini')
+          b.stage_icon(version, payload)
           b.language_file(payload)
           b.previous_plugins(version, payload / 'legacy-plugins.txt')
           subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',

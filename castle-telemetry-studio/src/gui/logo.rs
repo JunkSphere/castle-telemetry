@@ -250,6 +250,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tapered_helmet_has_clear_margins_and_an_angled_visor() {
+        let pixel = |x: usize, y: usize| &WINDOW[(y * 64 + x) * 2..][..2];
+        for y in 0..64 {
+            for x in 0..32 {
+                assert_eq!(pixel(x, y), pixel(63 - x, y));
+            }
+        }
+        // Ink weight, shell coverage. The cross remains opaque in Explorer.
+        assert_eq!(pixel(32, 3), [0, 0]);
+        assert_eq!(pixel(32, 60), [0, 0]);
+        assert_eq!(pixel(32, 10), [255, 255]);
+        assert_eq!(pixel(32, 25), [0, 255]);
+        assert_eq!(pixel(20, 24), [255, 255]);
+        assert_eq!(pixel(32, 56), [255, 255]);
+        assert!(pixel(14, 37)[0] < pixel(24, 37)[0]);
+    }
+
+    #[test]
     fn issue_006_012_saved_palette_supplies_distinct_reusable_shell_resources() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let mut paths = Vec::new();

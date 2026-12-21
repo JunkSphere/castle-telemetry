@@ -16,6 +16,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 LicenseFile=..\LICENSE
+SetupIconFile={#PayloadDir}\studio.ico
 UninstallDisplayIcon={app}\{#Studio}
 DisableProgramGroupPage=yes
 DisableDirPage=no
