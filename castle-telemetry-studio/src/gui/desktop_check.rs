@@ -13,6 +13,8 @@ enum Stage {
     Playing,
     SeekingEnd,
     SeekingBack,
+    PlaybackOnly,
+    Restored,
     ReadingFrame(mpsc::Receiver<Arc<egui::ColorImage>>),
 }
 
@@ -49,6 +51,14 @@ impl Check {
                 self.stage = Stage::SeekingBack;
             }
             Stage::SeekingBack if tick == Some(1) => {
+                ensure!(app.settings.player_inputs, "Fresh profile hid the input readout");
+                app.toggle_fullscreen(ctx, false);
+                self.stage = Stage::PlaybackOnly;
+            }
+            Stage::PlaybackOnly => {
+                ensure!(app.fullscreen.application, "Studio did not enter full screen");
+                app.toggle_fullscreen(ctx, true);
+                ensure!(app.fullscreen.playback(), "Playback view did not expand");
                 let (tx, rx) = mpsc::channel();
                 ctx.request_screenshot(move |image| {
                     let _ = tx.send(image);
@@ -64,8 +74,19 @@ impl Check {
                     );
                     println!("Verified {}x{} Studio frame after playback and seeks to ticks 300 and 1",
                         image.width(), image.height());
-                    return Ok(true);
+                    ensure!(app.fullscreen.playback(), "Full screen playback ended early");
+                    app.toggle_fullscreen(ctx, true);
+                    self.stage = Stage::Restored;
                 }
+            }
+            Stage::Restored => {
+                ensure!(!app.fullscreen.playback() && app.fullscreen.application,
+                    "Leaving playback did not restore Studio full screen");
+                app.toggle_fullscreen(ctx, false);
+                ensure!(!app.fullscreen.active() && tick == Some(1),
+                    "Full screen toggles changed the selected tick or window mode");
+                println!("Verified both full screen toggles and return to the previous view");
+                return Ok(true);
             }
             _ => {}
         }
