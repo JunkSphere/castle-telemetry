@@ -1,6 +1,6 @@
 //! Entropy coding is independent for each field. Store incompressible
 //! fields verbatim, including the range-coded parts of clock and write data.
-use super::{WINDOW, mix, number, put, take, LoadControl};
+use super::{Layout, WINDOW, matrices, mix, sorted, subcolumns, number, put, take, LoadControl};
 use anyhow::{Result, ensure};
 use liblzma::stream::{Action, Check, Filters, LzmaOptions, Status, Stream};
 use std::{io::Write, thread};
@@ -31,7 +31,7 @@ pub(super) fn pack(data: &[u8], index: usize) -> Result<Vec<u8>> {
     }
     let coded = !packed.is_empty() && packed.len() < data.len();
     let stored = if coded { &packed[..] } else { data };
-    if mix::eligible(index, data.len()) {
+    if index != 4 && mix::eligible(index, data.len()) {
         let alternate = mix::encode(data, index)?;
         if alternate.len() + 2 < stored.len() {
             put(&mut out, 1);
@@ -70,7 +70,7 @@ pub(super) fn unpack(src: &mut &[u8], n: usize, field: Option<usize>) -> Result<
 
 // Decode expensive context streams in parallel. Parse their framing here
 // so no worker can consume bytes belonging to the next field.
-pub(super) fn decode(src: &mut &[u8], sizes: &[usize], version: u8, control: &LoadControl)
+pub(super) fn decode(src: &mut &[u8], sizes: &[usize], layouts: &[Layout], version: u8, control: &LoadControl)
     -> Result<Vec<Vec<u8>>>
 {
     let mut result = vec![Vec::new(); sizes.len()];
@@ -79,12 +79,20 @@ pub(super) fn decode(src: &mut &[u8], sizes: &[usize], version: u8, control: &Lo
         let mut workers = Vec::new();
         for (i, &size) in sizes.iter().enumerate() {
             control.check()?;
-            if version >= 2 && src.first() == Some(&1) {
+            let tag = src.first().copied();
+            if version >= 4 && tag == Some(3) {
+                result[i] = restore_window(src, size, i, layouts)?;
+            } else if (version >= 2 && tag == Some(1)) || (version >= 4 && tag == Some(5)) {
                 take(src, 1)?;
                 let n = number(src)?;
                 let data = take(src, n)?;
+                ensure!(n < size, "Oversized entropy stream");
+                let sorted = tag == Some(5);
+                ensure!(if sorted { sorted::eligible(i, size) }
+                    else { (version >= 4 || i != 6) && mix::eligible(i, size) },
+                    "Unsupported entropy field");
                 workers.push((i, thread::Builder::new().spawn_scoped(scope, move || {
-                    mix::decode(data, size, i)
+                    if sorted { sorted::decode(data, size) } else { mix::decode(data, size, i) }
                 })?));
                 if workers.len() == lanes {
                     let (at, job) = workers.remove(0);
@@ -102,24 +110,86 @@ pub(super) fn decode(src: &mut &[u8], sizes: &[usize], version: u8, control: &Lo
     Ok(result)
 }
 
-pub(super) fn encode(columns: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+// Only XZ or literal payloads are valid inside tag 3. The intermediate
+// size is independent of the final field length and never recursive.
+fn restore_window(src: &mut &[u8], size: usize, index: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
+    ensure!(take(src, 1)? == [3], "Invalid window transform tag");
+    let len = number(src)?;
+    ensure!(matches!(index, 5 | 23 | 42) && len <= WINDOW, "Invalid window transform");
+    if index != 5 {
+        ensure!(len <= size + subcolumns::OVERHEAD, "Oversized row transform");
+    }
+    let bytes = unpack(src, len, None)?;
+    let data = if index == 5 {
+        let lengths: Vec<_> = layouts.iter().map(|g| g.encoded[index]).collect();
+        matrices::decode(index, &bytes, &lengths)?
+    } else {
+        subcolumns::decode(&bytes, index, size)?
+    };
+    ensure!(data.len() == size, "Wrong window field size");
+    Ok(data)
+}
+
+fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
+    let mut best = if i == 1 && layouts.iter().all(|g| g.flags & (1 << 52) != 0) {
+        let mut out = Vec::new();
+        put(&mut out, data.len() as u64 * 2);
+        out.extend_from_slice(data);
+        out
+    } else { pack(data, i)? };
+    if matches!(i, 5 | 23 | 42) && data.len() > 256 {
+        let candidate = if i == 5 {
+            let lengths: Vec<_> = layouts.iter().map(|g| g.encoded[i]).collect();
+            matrices::encode(i, data, &lengths)
+        } else { subcolumns::encode(data, i) };
+        if let Ok(transformed) = candidate && transformed.len() <= WINDOW {
+            let mut out = vec![3];
+            put(&mut out, transformed.len() as u64);
+            let packed = compress(&transformed, i)?;
+            if packed.len() < transformed.len() {
+                put(&mut out, packed.len() as u64 * 2 + 1);
+                out.extend_from_slice(&packed);
+                if out.len() < best.len() { best = out; }
+            }
+        }
+    }
+    if sorted::eligible(i, data.len()) && let Ok(bytes) = sorted::encode(data)
+        && bytes.len() + 6 < best.len() {
+        best = vec![5];
+        put(&mut best, bytes.len() as u64);
+        best.extend_from_slice(&bytes);
+    }
+    let mut src = best.as_slice();
+    let decoded = match src.first() {
+        Some(3) => restore_window(&mut src, data.len(), i, layouts)?,
+        Some(5) => {
+            take(&mut src, 1)?;
+            let n = number(&mut src)?;
+            sorted::decode(take(&mut src, n)?, data.len())?
+        }
+        _ => unpack(&mut src, data.len(), Some(i))?,
+    };
+    ensure!(decoded == data && src.is_empty(), "Column compression did not round-trip");
+    Ok(best)
+}
+
+pub(super) fn encode(columns: &[Vec<u8>], layouts: &[Layout]) -> Result<Vec<Vec<u8>>> {
     // Limit independent match finders to four. Schedule larger columns
     // first and write in field order regardless of completion order.
     let lanes = thread::available_parallelism().map_or(1, usize::from).min(4);
-    let mut order: Vec<_> = (0..columns.len()).collect();
+    // The large motion suffix array is the only trial that can need
+    // hundreds of MiB by itself. Do not overlap it with the match finders.
+    let mut order: Vec<_> = (0..columns.len()).filter(|&i| i != 9).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(columns[i].len()));
     let mut stored = vec![Vec::new(); columns.len()];
+    stored[9] = field(&columns[9], 9, layouts)?;
     thread::scope(|scope| -> Result<()> {
         let mut workers = Vec::new();
         for lane in 0..lanes {
             let jobs = order.iter().skip(lane).step_by(lanes);
             workers.push(thread::Builder::new().spawn_scoped(scope, move || -> Result<Vec<_>> {
                 jobs.map(|&i| {
-                    let compressed = pack(&columns[i], i)?;
-                    let mut input = compressed.as_slice();
-                    ensure!(unpack(&mut input, columns[i].len(), Some(i))? == columns[i] && input.is_empty(),
-                        "Column compression did not round-trip");
-                    Ok((i, compressed))
+                    Ok((i, field(&columns[i], i, layouts)?))
                 }).collect()
             })?);
         }
