@@ -7,7 +7,7 @@
 - **F11** toggles full screen for Studio. **F** expands playback and hides the surrounding controls. Press it again to return to your previous view. Both shortcuts can be reassigned.
 - **Display → Readouts → Player inputs** starts enabled on new profiles. Existing profiles keep their saved choice.
 - Frost King teleport playback follows the recorded animation while his AI is inactive. When one position coordinate is missing, Studio checks the same tick’s display tree for a unique matching actor and preserves the recorded property in Inspect.
-- Cultist has rose inactive timeline segments. King pairs royal purple and crown gold with his orange HUD colour. Edited presets retain their custom colours.
+- King has crown-yellow panels, purple accents and his orange HUD colour on the timeline. Cultist has rose inactive segments. The Open Face Gray Knight preset has its corrected name. Edited presets retain their custom colours.
 - Linux and macOS Studio previews share the playback changes. The Windows recorder and installer remain separate.
 
 ## 0.9.4

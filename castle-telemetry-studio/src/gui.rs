@@ -4214,7 +4214,7 @@ mod tests {
 
         for (name, panel, text) in [
             ("Green Knight", [0x19, 0x67, 0x3b], [0xf6, 0xff, 0xf7]),
-            ("Open Faced Gray Knight", [0xd9, 0xdb, 0xe2], [0; 3]),
+            ("Open Face Gray Knight", [0xd9, 0xdb, 0xe2], [0; 3]),
         ] {
             let index = choices.iter().position(|c| c.0 == name).unwrap();
             press(&mut app, ArrowUp, choices.len());

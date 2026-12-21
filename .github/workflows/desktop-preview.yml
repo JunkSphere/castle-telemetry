@@ -18,7 +18,7 @@ jobs:
           - runner: ubuntu-24.04
             platform: linux-x86_64
             arch: x86_64
-          - runner: macos-15
+          - runner: macos-26
             platform: macos-arm64
             arch: arm64
           - runner: macos-15-intel
@@ -184,7 +184,7 @@ jobs:
         include:
           - {runner: windows-2025, platform: windows, artifact: reference-reader}
           - {runner: ubuntu-24.04, platform: linux-x86_64, artifact: Studio-preview-linux-x86_64}
-          - {runner: macos-15, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
+          - {runner: macos-26, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
           - {runner: macos-15-intel, platform: macos-x86_64, artifact: Studio-preview-macos-x86_64}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
