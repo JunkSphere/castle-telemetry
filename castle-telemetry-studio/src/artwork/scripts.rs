@@ -10,7 +10,7 @@ use crate::{
     assets,
     container::{Container, hex},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, path::Path};
@@ -234,7 +234,13 @@ pub fn export(input: &Path, dir: &Path) -> Result<usize> {
         }
         Err(e) => return Err(e),
     };
-    let manifest = cat.as_ref().map(|cat| &cat.manifest);
+    export_archives(&recorded, cat.as_ref().map(|cat| &cat.manifest), dir)
+}
+
+/// Studio may be showing a linked or cached preview that is absent from
+/// the file. Use the same set of movies and gaps as the Session inspector.
+pub fn export_archives(recorded: &Recorded, manifest: Option<&assets::Manifest>, dir: &Path) -> Result<usize> {
+    ensure!(!dir.try_exists()?, "Choose a new output folder");
     let scripts = recorded.combined(manifest);
     ensure!(!scripts.is_empty(), "No SWF code archive in this recording. Try Auto artwork with the original game files.");
     let parent = dir

@@ -1,5 +1,6 @@
 //! Session summaries use only the archive index, never decoding or running a movie.
-use super::{Info, egui, i18n::tr};
+use super::{Info, dialogs::Operation, egui, i18n::tr};
+use std::path::{Path, PathBuf};
 
 fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
@@ -25,17 +26,32 @@ fn source(frame2: Option<usize>) -> String {
     }
 }
 
-pub(super) fn show(ui: &mut egui::Ui, info: &Info) {
+pub(super) fn destination(parent: &Path) -> std::io::Result<PathBuf> {
+    let mut out = parent.join("SWF-code");
+    for n in 2..=1000 {
+        if !out.try_exists()? { return Ok(out); }
+        out = parent.join(format!("SWF-code-{n}"));
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+pub(super) fn show(ui: &mut egui::Ui, info: &Info, busy: bool) -> Option<PathBuf> {
+    let mut export = None;
     let manifest = info.assets.as_deref().map(|c| &c.manifest);
     let scripts = info.recorded_scripts.combined(manifest);
     let issues = info.recorded_scripts.issues(manifest);
     if scripts.is_empty() && issues.is_empty() {
         ui.label(tr("No script archive embedded. Use Auto artwork on the full recording with the matching data folder."));
-        return;
+        return None;
     }
     let heading = format!("SWF code · {} · {}", count(scripts.len(), "movie"), count(issues.len(), "gap"));
     ui.collapsing(heading, |ui| {
         if !scripts.is_empty() {
+            if ui.add_enabled(!busy, egui::Button::new(format!("{} SWF code…", tr("Export")))).clicked() {
+                export = Operation::ScriptExport.dialog(info.path.parent())
+                    .set_title(format!("{} SWF code · {}", tr("Export"), tr("Choose folder…")))
+                    .pick_folder();
+            }
             ui.weak(tr("Standard logs include matching MAIN and scene DoAction blocks. Use export-code to save the unexecuted bytecode and index. Check mod permissions before sharing."));
         }
         let mut movies: Vec<_> = scripts.into_iter().collect();
@@ -58,6 +74,19 @@ pub(super) fn show(ui: &mut egui::Ui, info: &Info) {
             ui.colored_label(ui.visuals().warn_fg_color, gap);
         }
     });
+    export
+}
+
+#[test]
+fn repeated_script_exports_leave_existing_folders_alone() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let first = destination(root.path())?;
+    assert_eq!(first, root.path().join("SWF-code"));
+    std::fs::create_dir(&first)?;
+    std::fs::write(first.join("index.json"), b"existing")?;
+    assert_eq!(destination(root.path())?, root.path().join("SWF-code-2"));
+    assert_eq!(std::fs::read(first.join("index.json"))?, b"existing");
+    Ok(())
 }
 
 #[test]

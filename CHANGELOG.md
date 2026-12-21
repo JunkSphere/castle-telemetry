@@ -1,6 +1,14 @@
 # Castle Telemetry changelog
 
-[0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.7
+
+In development
+
+- Full Logs can capture MAIN and loaded level scripts from modified game files. Keep the matching recorder and helper together. Check mod permissions before sharing a Log.
+- **Session → SWF code** identifies which scripts came from the recording and counts their frame 2 DoAction blocks. **Export SWF code…** saves those blocks, complete archives and an index in a new folder.
+- **Unscoped / stats** shows startup stages, session details and applicable IDs. Missing fields no longer appear as `null` in row titles.
 
 ## 0.9.6
 

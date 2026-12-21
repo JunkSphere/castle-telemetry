@@ -518,6 +518,7 @@ enum Work {
     Global(usize),
     Split(PathBuf, PathBuf, u64),
     Selection(u32, u64, u64, PathBuf),
+    ScriptExport(Arc<Info>, PathBuf),
     Recover(PathBuf, PathBuf),
     PackMod(PathBuf,String),
     Vanilla(
@@ -694,6 +695,13 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                 );
                             }
                             Reply::Global(records)
+                        }
+                        Work::ScriptExport(info, parent) => {
+                            let out = scripts::destination(&parent)?;
+                            let manifest = info.assets.as_deref().map(|c| &c.manifest);
+                            let count = artwork::scripts::export_archives(&info.recorded_scripts, manifest, &out)?;
+                            Operation::ScriptExport.folder(&parent);
+                            Reply::Done(format!("SWF code · {count} · {}", out.display()))
                         }
                         Work::Selection(context, first, last, out) => {
                             let reader = session
@@ -2810,6 +2818,7 @@ impl App {
         }
         if self.tab == 7 { self.sounds(ui);return; }
         if self.tab == 4 {
+            let mut export = None;
             egui::ScrollArea::both().show(ui, |ui| {
                 if let Some(info) = &self.info {
                     recorder::capture_details(ui, info);
@@ -2820,7 +2829,9 @@ impl App {
                         if header["paranoid"]==true{
                             ui.colored_label(ui.visuals().warn_fg_color,crate::gui::i18n::tr("Paranoid capture. Check private text and embedded scripts before sharing."));
                         }
-                        scripts::show(ui, info);
+                        if let Some(folder) = scripts::show(ui, info, self.busy) {
+                            export = Some(Work::ScriptExport(Arc::clone(info), folder));
+                        }
                         if let Some(compacted)=header.get("compact_copy"){
                             ui.strong(crate::gui::i18n::tr("Compact copy"));
                             ui.label(format!("{} auxiliary RNG boundaries removed. Capture counters describe the original file.",compacted["removed_rng_markers"].as_u64().unwrap_or_default()));
@@ -2889,6 +2900,10 @@ impl App {
                     record_list(ui, "session-records", info.metadata.iter().enumerate(), &self.settings.hidden);
                 }
             });
+            if let Some(job) = export {
+                self.playing = false;
+                self.work(job);
+            }
             return;
         }
         if self.tab != 6 {
