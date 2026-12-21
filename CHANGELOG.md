@@ -1,6 +1,15 @@
 # Castle Telemetry changelog
 
-[0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.4
+
+[Released 21 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.4)
+
+- Studio updates installed and portable copies directly. Moving from 0.9.3 still runs Setup once. After that, **Check for updates** shows which files will change and how much to download. It can also restore missing official packs.
+- Studio verifies changed files before replacing them. If the server ignores partial requests, Studio verifies the full ZIP instead. You can skip game plugins or keep backups for manual recovery.
+- Setup gives Studio, the recorder and the artwork helper stable filenames so future updates keep shortcuts and file associations working.
+- Twelve presets have revised colours and matching helmet icons. They are Blacksmith, Blue Knight, Green Knight, Orange Knight, Pink Knight, Red Knight, Cultist, Lethal, Necromancer, Saracen, Snakey and Thief. Studio preserves edited colours.
 
 ## 0.9.3
 

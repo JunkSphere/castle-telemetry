@@ -426,7 +426,8 @@ impl App {
         }
         self.prefs.applied = Some(palette);
         let v = u.visuals();
-        self.home_icon.refresh(ctx, v.hyperlink_color, v.panel_fill);
+        let (shell, visor) = u.icon_colours();
+        self.home_icon.refresh(ctx, shell, visor);
         ctx.set_visuals(v);
         ctx.global_style_mut(|style| {
             style.spacing.item_spacing = if u.compact {
@@ -1445,11 +1446,27 @@ mod tests {
 }
 
 struct Scheme(&'static str, bool, [u32; 8]);
-// The Knights share the faceplate, ink and neutral playfield. Each
-// uses its helmet highlight, dark accent, name tag and secondary colour.
+// Light helmet presets share the faceplate, ink and neutral playfield.
 const fn knight(name: &'static str, panel: u32, accent: u32, tag: u32, aura: u32) -> Scheme {
     Scheme(name, true, [panel, 0xffffff, 0x000000, accent, 0x101010, 0x303030, tag, aura])
 }
+
+// Profiles store eight literal colours, even for unedited presets. Match
+// the original swatches exactly so one hand-edited colour keeps the whole set.
+const CHARACTER_PRESETS_093: &[Scheme] = &[
+    Scheme("Thief", false, [0x21150f, 0x462e20, 0xfff2df, 0xd9a34a, 0x0d0906, 0x38271c, 0xc5a252, 0x916747]),
+    Scheme("Snakey", true, [0x98c355, 0xe0f7af, 0x101a08, 0x1d3b13, 0x0d1608, 0x34411d, 0xa2ed54, 0x969431]),
+    Scheme("Saracen", true, [0xd8ae85, 0xf4dfc6, 0x211611, 0x573613, 0x1b1613, 0x453a31, 0x715226, 0xab937f]),
+    knight("Blacksmith", 0xb59ade, 0x381654, 0x683b61, 0xb36bce),
+    knight("Blue Knight", 0x98c0fe, 0x0e2856, 0x6599fe, 0xe5f2f9),
+    knight("Green Knight", 0x97e491, 0x143f1d, 0x67ce75, 0x99fd80),
+    knight("Orange Knight", 0xfdbb66, 0x593200, 0xfeac00, 0xf9cd63),
+    knight("Pink Knight", 0xffb4b2, 0x69263c, 0xef7a99, 0xffb7df),
+    knight("Red Knight", 0xfd7979, 0x640000, 0xfe0000, 0xfec2d0),
+    Scheme("Lethal", false, [0x31040d, 0x56041d, 0xffffff, 0xff544e, 0x080101, 0x3e0013, 0xcf0d0d, 0x6f0527]),
+    Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xffb9b7, 0x100e0d, 0x48343d, 0xf30101, 0x740e0e]),
+    Scheme("Necromancer", false, [0x171517, 0x322b30, 0xfff3f5, 0xff7771, 0x090709, 0x432135, 0xe41217, 0x6f1b4e]),
+];
 
 const SCHEMES: &[Scheme] = &[
     // Panel, window, text, accent, canvas, grid, timeline and inactive segments.
@@ -1531,14 +1548,14 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Peach", true, [0xffe6d6, 0xfff6ee, 0x472016, 0x8a3921, 0xfff0e7, 0xe2c2b1, 0x984528, 0x68463c]),
     Scheme("Afterglow", false, [0x332734, 0x473748, 0xfaecfc, 0xff8079, 0x221923, 0x4a3c4c, 0xc55049, 0x564357]),
     Scheme("Hominid", false, [0x271935, 0x382449, 0xf4edfd, 0x64fe68, 0x1a1023, 0x3c2c4b, 0x338734, 0x4c4157]),
-    knight("Blacksmith", 0xb59ade, 0x381654, 0x683b61, 0xb36bce),
-    knight("Blue Knight", 0x98c0fe, 0x0e2856, 0x6599fe, 0xe5f2f9),
+    Scheme("Blacksmith", false, [0x5b3487, 0x412561, 0xfdf9ff, 0xe9c9ff, 0x14131b, 0x383545, 0x9563cb, 0xedcffd]),
+    Scheme("Blue Knight", false, [0x20589f, 0x163f73, 0xf7fcff, 0xbce9ff, 0x101620, 0x2c3b50, 0x397ac7, 0xc3efff]),
     knight("Gray Knight", 0xc2c4c8, 0x30323c, 0x9d9d9d, 0xfdfdfd),
-    knight("Green Knight", 0x97e491, 0x143f1d, 0x67ce75, 0x99fd80),
+    Scheme("Green Knight", false, [0x19673b, 0x12492c, 0xf6fff7, 0xcff8a4, 0x101a16, 0x304239, 0x347e48, 0xd2f498]),
     knight("Open Faced Gray Knight", 0xd9dbe2, 0x793510, 0x9c9c9c, 0xeb9d73),
-    knight("Orange Knight", 0xfdbb66, 0x593200, 0xfeac00, 0xf9cd63),
-    knight("Pink Knight", 0xffb4b2, 0x69263c, 0xef7a99, 0xffb7df),
-    knight("Red Knight", 0xfd7979, 0x640000, 0xfe0000, 0xfec2d0),
+    Scheme("Orange Knight", false, [0xa5440e, 0x7d350c, 0xfffbf3, 0xffe7ac, 0x1b1510, 0x44362a, 0xc65d18, 0xffe094]),
+    Scheme("Pink Knight", true, [0xe6aec5, 0xf9e2e8, 0x371d2a, 0x762645, 0x1b1319, 0x45323d, 0xac406b, 0xf5cdd7]),
+    Scheme("Red Knight", false, [0xa52a39, 0x7b1e30, 0xfff9f8, 0xffcedb, 0x1c1216, 0x442e34, 0xc53a44, 0xeed7fc]),
     Scheme("Alien", false, [0x14111b, 0x321c52, 0xfdfdfd, 0xfefd33, 0x010101, 0x271b32, 0x4efb7f, 0x4c2a7e]),
     Scheme("Barbarian", false, [0x342412, 0x393923, 0xfff6d8, 0xe2a54a, 0x100e08, 0x443c27, 0xc4a252, 0x986633]),
     Scheme("Bear", true, [0xf2f0f0, 0xfefefe, 0x171417, 0xc0000a, 0xf9f7f7, 0xcccccc, 0xff0000, 0xfe9cc6]),
@@ -1546,7 +1563,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Brute", false, [0x20281f, 0x354331, 0xf5f4e8, 0xe4bc9a, 0x101410, 0x343a30, 0x52684e, 0x323433]),
     Scheme("Civilian", true, [0xc5a252, 0xffcc99, 0x1b1001, 0x4e240b, 0x231a0d, 0x48381d, 0x996633, 0xe8be8a]),
     Scheme("Conehead", true, [0xcbcbcb, 0xe7e7e7, 0x161616, 0x821550, 0x242424, 0x474747, 0x951c64, 0x555555]),
-    Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xffb9b7, 0x100e0d, 0x48343d, 0xf30101, 0x740e0e]),
+    Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xe5aa9e, 0x100e0d, 0x48343d, 0xa34a44, 0xd4d4a0]),
     Scheme("Fencer", false, [0x241c2b, 0x3d3047, 0xf6f3f8, 0xe4b4db, 0x110c19, 0x49374d, 0x999999, 0x683654]),
     Scheme("Fire Demon", false, [0x3a100b, 0x5f2222, 0xf4ead1, 0xfeff2b, 0x180905, 0x4b1d15, 0xb42103, 0x5a3325]),
     Scheme("Gold", false, [0x3b2a09, 0x513805, 0xfff9dc, 0xffda4a, 0x1d1506, 0x57400e, 0xf8b431, 0x89601b]),
@@ -1554,16 +1571,16 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Iceskimo", true, [0xa1e6fc, 0xe6f4fd, 0x082236, 0x005577, 0x0c2430, 0x204758, 0x32cafb, 0x2c8eb6]),
     Scheme("Industrialist", false, [0x12132f, 0x292b4e, 0xe6e6ff, 0x6ec5fa, 0x00002b, 0x292b4e, 0x999acc, 0x3e3148]),
     Scheme("King", false, [0x421965, 0x5b238e, 0xffffff, 0xffcc00, 0x150b1e, 0x46235c, 0xfe682b, 0x702db3]),
-    Scheme("Necromancer", false, [0x171517, 0x322b30, 0xfff3f5, 0xff7771, 0x090709, 0x432135, 0xe41217, 0x6f1b4e]),
+    Scheme("Necromancer", false, [0x171517, 0x322b30, 0xfff3f5, 0xe89398, 0x090709, 0x432135, 0xa84050, 0x54203f]),
     Scheme("Ninja", false, [0x1d2542, 0x303e67, 0xffffff, 0xbacbf8, 0x080b14, 0x253152, 0x506299, 0x252b51]),
     Scheme("Peasant", true, [0xffcd9a, 0xfae5c6, 0x241909, 0x773b17, 0x1f180c, 0x483b23, 0x856a3f, 0xbf944e]),
     Scheme("Royal Guard", false, [0x262423, 0x413b33, 0xfff4dc, 0xe6bc74, 0x131313, 0x383532, 0xab7b2b, 0x505050]),
-    Scheme("Saracen", true, [0xd8ae85, 0xf4dfc6, 0x211611, 0x573613, 0x1b1613, 0x453a31, 0x715226, 0xab937f]),
+    Scheme("Saracen", true, [0xefe3cb, 0xfff8ed, 0x302219, 0x70411e, 0x191615, 0x423833, 0x87522b, 0xe5bb7b]),
     Scheme("Skeleton", true, [0xdedede, 0xffffff, 0x000000, 0x47333e, 0x111011, 0x302a2e, 0x45343e, 0x9c9c9c]),
-    Scheme("Snakey", true, [0x98c355, 0xe0f7af, 0x101a08, 0x1d3b13, 0x0d1608, 0x34411d, 0xa2ed54, 0x969431]),
+    Scheme("Snakey", false, [0x455929, 0x303e20, 0xfbffeb, 0xdcf4a2, 0x10160d, 0x303c25, 0x96be61, 0x334622]),
     Scheme("Stove Face", false, [0x282828, 0x525152, 0xffffff, 0xffc4e6, 0x101010, 0x333333, 0x931c64, 0x4f4f4f]),
-    Scheme("Thief", false, [0x21150f, 0x462e20, 0xfff2df, 0xd9a34a, 0x0d0906, 0x38271c, 0xc5a252, 0x916747]),
-    Scheme("Lethal", false, [0x31040d, 0x56041d, 0xffffff, 0xff544e, 0x080101, 0x3e0013, 0xcf0d0d, 0x6f0527]),
+    Scheme("Thief", false, [0x5c392b, 0x402a24, 0xfff5e4, 0xffce88, 0x1a1411, 0x43332b, 0x9e6541, 0xeec68a]),
+    Scheme("Lethal", false, [0x31040d, 0x56041d, 0xffffff, 0xed8ba4, 0x080101, 0x3e0013, 0xc2355a, 0x6f0527]),
 ];
 
 pub(super) fn preset_choices(custom: Option<Swatches>) -> Vec<(&'static str, Swatches)> {
@@ -1661,6 +1678,32 @@ fn readable_palette(samples: Swatches) -> Swatches {
 }
 
 impl Layout {
+    // A link needs high contrast on a large panel. On the small helmet
+    // use the armour colour itself, with a separate dark visor.
+    pub(super) fn icon_colours(&self) -> (Color32, Color32) {
+        let custom = (rgb(self.accent), rgb(self.panel));
+        let Some(preset) = self.preset() else { return custom };
+        if self.panel != colours(preset.2[0]) || self.accent != colours(preset.2[3]) {
+            return custom;
+        }
+        let (shell, visor) = match preset.0 {
+            "Blue Knight" => (0x5bacff, 0x091e3a),
+            "Green Knight" => (0x64d57c, 0x102b1c),
+            "Orange Knight" => (0xffa335, 0x341d0c),
+            "Red Knight" => (0xff6261, 0x380f19),
+            "Blacksmith" => (0xb18ae8, 0x25132f),
+            "Pink Knight" => (0xba3469, 0xfff2f7),
+            "Lethal" => (0xd95b7d, 0x270713),
+            "Cultist" => (0xabae7d, 0x271a20),
+            "Necromancer" => (0xcb8893, 0x1e121b),
+            "Saracen" => (0x875834, 0xfff0d2),
+            "Snakey" => (0xabce6e, 0x202c11),
+            "Thief" => (0xcc9162, 0x261914),
+            _ => return custom,
+        };
+        (rgb(colours(shell)), rgb(colours(visor)))
+    }
+
     pub(super) fn timeline_colours(&self) -> [(Color32, Color32); 2] {
         [self.plot, self.inactive].map(|fill| {
             let ink = if contrast(self.text, fill) >= 4.5 {
@@ -1792,6 +1835,18 @@ impl Layout {
 
     fn normalize_colours(&mut self) {
         if self.custom {
+            if let Some(name) = self.colour_preset.as_deref()
+                && let Some(old) = CHARACTER_PRESETS_093.iter().find(|s| s.0 == name && s.1 == self.light)
+                && let Some(current) = SCHEMES.iter().find(|s| s.0 == name)
+            {
+                // Keep Revert linked to the same character even if its base
+                // switched from light to dark. Edited colours stay untouched.
+                if self.swatches() == old.2.map(colours) {
+                    self.apply_colours(current.1, true, current.2.map(colours));
+                } else {
+                    self.light = current.1;
+                }
+            }
             self.colour_preset = self.preset().map(|s| s.0.to_owned());
             return;
         }
@@ -1983,8 +2038,8 @@ fn lethal_keeps_white_text_on_the_interface_and_timeline() {
 #[test]
 fn all_presets_keep_both_text_and_accent_legible() {
     for (name, accent) in [
-        ("Afterglow", [255, 128, 121]), ("Green Knight", [20, 63, 29]),
-        ("Hominid", [100, 254, 104]), ("Lethal", [255, 84, 78]),
+        ("Afterglow", [255, 128, 121]), ("Green Knight", [207, 248, 164]),
+        ("Hominid", [100, 254, 104]), ("Lethal", [237, 139, 164]),
         ("Gold", [255, 218, 74]),
     ] {
         let mut layout = Layout::default();
@@ -2174,6 +2229,39 @@ fn edited_colours_keep_their_origin_after_randomising_switching_and_reopening() 
         assert_eq!(name, s.0);
         reopened.ui.edit_colours(base);
         assert_eq!(reopened.ui, original);
+    }
+}
+
+#[test]
+fn character_presets_update_without_overwriting_hand_edited_colours() {
+    for old in CHARACTER_PRESETS_093 {
+        let current = SCHEMES.iter().find(|s| s.0 == old.0).unwrap();
+        let mut profile = Settings::default();
+        profile.ui.scheme(old);
+        let reopen = |settings: &Settings| {
+            Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap().ui
+        };
+        let updated = reopen(&profile);
+        assert_eq!(updated.swatches(), current.2.map(colours), "{}", old.0);
+        assert_eq!(updated.preset().unwrap().0, old.0);
+        let (shell, visor) = updated.icon_colours();
+        let channels = |c: Color32| [c.r(), c.g(), c.b()];
+        assert!(contrast(channels(shell), channels(visor)) >= 4.5, "{}", old.0);
+        assert_ne!(shell, rgb(updated.accent), "{}", old.0);
+        assert!(contrast(updated.plot, updated.inactive) >= 2., "{}", old.0);
+        for (track, ink) in updated.timeline_colours() {
+            let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+            assert!(contrast(rgb(track), rgb(ink)) >= 4.5, "{}", old.0);
+        }
+
+        profile.ui.panel[0] ^= 1;
+        let mut edited = reopen(&profile);
+        assert_eq!(edited.swatches(), profile.ui.swatches(), "{}", old.0);
+        assert_eq!(edited.icon_colours(), (rgb(edited.accent), rgb(edited.panel)));
+        let (name, reset) = edited.preset_colours();
+        assert_eq!(name, old.0);
+        edited.edit_colours(reset);
+        assert_eq!(edited, updated);
     }
 }
 

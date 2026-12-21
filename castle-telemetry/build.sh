@@ -8,7 +8,7 @@ mkdir -p build bin plugins
 studio=../castle-telemetry-studio
 version=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' "$studio/Cargo.toml" | head -n 1)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version" >&2; exit 1; }
-printf '#define CT_ARTWORK_HELPER L"castle-telemetry-art-v%s.exe"\n' "$version" >build/ct_release.h
+printf '#define CT_RELEASE_VERSION L"%s"\n#define CT_ARTWORK_HELPER L"castle-telemetry-art-v" CT_RELEASE_VERSION L".exe"\n' "$version" >build/ct_release.h
 numbers=$(printf '%s' "$version" | tr . ,)
 sed -e "s/@NUMBERS@/$numbers,0/g" -e "s/@VERSION@/$version/g" \
     -e 's/@TYPE@/0x2L/g;s/@COMPONENT@/Plugin/g;s/@EXT@/dll/g;s/@STEM@/castle-telemetry/g' \
@@ -21,7 +21,7 @@ done
 for source in src/observer.cpp src/worker.cpp src/proxy.cpp src/rng.cpp src/shutdown.cpp src/log_sink.cpp src/artwork.cpp; do
     "$CXX" "${CFLAGS[@]}" -std=c++17 -c "$source" -o "build/$(basename "${source%.cpp}").o"
 done
-"$CXX" -shared -static -g build/{safe_read,buffer,hook,trampoline,hde32,observer,worker,proxy,rng,shutdown,log_sink,artwork,zstd,plugin-version}.o src/dinput8.def -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -Wl,-Map,bin/dinput8.map -lbcrypt -lole32 -o bin/dinput8.dll
+"$CXX" -shared -static -g build/{safe_read,buffer,hook,trampoline,hde32,observer,worker,proxy,rng,shutdown,log_sink,artwork,zstd,plugin-version}.o src/dinput8.def -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -Wl,-Map,bin/dinput8.map -lbcrypt -lole32 -lversion -o bin/dinput8.dll
 "$LLVM_MINGW/bin/llvm-objcopy" --only-keep-debug bin/dinput8.dll bin/dinput8.dll.debug
 "$LLVM_MINGW/bin/llvm-strip" --strip-debug bin/dinput8.dll
 cp bin/dinput8.dll "plugins/castle-telemetry-v$version.dll"

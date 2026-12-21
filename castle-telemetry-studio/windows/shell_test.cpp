@@ -1,5 +1,5 @@
-// Native smoke test. Keep the test executable unversioned, so it can never
-// match an existing managed Studio shortcut. No Studio preferences are opened.
+// Native smoke test. Use shell-test.exe so it can never match an installed
+// or portable Studio shortcut. No Studio preferences are opened.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>

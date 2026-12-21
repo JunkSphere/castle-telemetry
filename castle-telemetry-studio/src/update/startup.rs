@@ -24,6 +24,22 @@ fn studio_path(marker: &Path) -> PathBuf {
     marker.with_file_name("update-studio.json")
 }
 
+fn installed_name(exe: &Path) -> bool {
+    exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case(STUDIO_EXE))
+}
+
+// Setup keeps one filename across patches. Use the file version only to
+// select an index. prepare() still requires the exact published bytes.
+fn studio_version(exe: &Path) -> Result<Version> {
+    if installed_name(exe) {
+        let v = binary_version(exe)?;
+        ensure!(v >= FIRST_PATCH, "Unexpected installed Studio version");
+        Ok(v)
+    } else {
+        component(exe, "castle-telemetry-studio-v", ".exe").context("Invalid Studio name")
+    }
+}
+
 /// Only Studio writes this machine-specific setting. It is never exported.
 pub fn remember_studio(marker: &Path, exe: Option<&Path>) -> Result<()> {
     let file = studio_path(marker);
@@ -35,9 +51,10 @@ pub fn remember_studio(marker: &Path, exe: Option<&Path>) -> Result<()> {
         return Ok(());
     };
     real(marker, false)?;
-    ensure!(local_path(exe) && component(exe, "castle-telemetry-studio-v", ".exe").is_some_and(|v| version(PRODUCT).is_ok_and(|current| v >= current)),
-        "Open the original versioned Studio executable to enable the update shortcut.");
+    ensure!(local_path(exe), "Expected an absolute local Studio path");
     real(exe, false)?;
+    ensure!(studio_version(exe)? >= version(PRODUCT)?,
+        "Open the current Studio executable to enable the update shortcut.");
     let parent = file.parent().context("Missing settings folder")?;
     real(parent, true)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -120,7 +137,9 @@ pub(super) fn prepare(exe: PathBuf, helper: &Path, installed: &Release) -> Resul
     }
     let entry = installed.files.iter().find(|f| f.kind == Kind::Studio)
         .context("No Studio in the release")?;
-    ensure!(exe.file_name() == Some(std::ffi::OsStr::new(&entry.name)), "Unexpected Studio filename");
+    ensure!(exe.file_name() == Some(std::ffi::OsStr::new(&entry.name))
+        || (installed_name(&exe) && version(&installed.version)? >= FIRST_PATCH),
+        "Unexpected Studio filename");
     let studio = StartupStudio {
         exe, plugins, digest: entry.sha256.clone(), size: entry.size,
     };
@@ -132,7 +151,7 @@ pub fn startup_studio(net: &impl Source, latest: &Release) -> Result<StartupStud
     let marker = game_check_path().context("Missing local settings")?;
     let exe = recorded_exe(&marker)?;
     let helper = std::env::current_exe()?;
-    let v = component(&exe, "castle-telemetry-studio-v", ".exe").context("Invalid Studio name")?;
+    let v = studio_version(&exe)?;
     ensure!(v >= version(PRODUCT)? && v <= version(&latest.version)?, "Incompatible Studio");
     if v == version(&latest.version)? {
         return prepare(exe, &helper, latest);
@@ -150,6 +169,39 @@ pub fn startup_studio(net: &impl Source, latest: &Release) -> Result<StartupStud
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_name_requires_the_published_studio_and_rechecks_after_a_patch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let game = dir.path().join("game");
+        fs::create_dir_all(game.join("plugins"))?;
+        fs::create_dir(game.join("CastleTelemetry"))?;
+        fs::write(game.join("castle.exe"), [])?;
+        fs::write(game.join("plugins/castle-telemetry-v0.9.3.dll"), [])?;
+        let helper = game.join("CastleTelemetry/castle-telemetry-art-v0.9.3.exe");
+        fs::write(&helper, [])?;
+        let exe = dir.path().join(STUDIO_EXE);
+        let data = b"Studio A";
+        fs::write(&exe, data)?;
+        let mut release = Release {
+            schema: 1, version: "1.0.0".into(), zip_sha256: sha(data), zip_size: data.len() as u64,
+            files: vec![Entry {
+                name: "castle-telemetry-studio-v1.0.0.exe".into(), kind: Kind::Studio,
+                offset: 0, compressed: 1, size: data.len() as u64, sha256: sha(data), pack: None,
+            }],
+        };
+        let handoff = prepare(exe.clone(), &helper, &release)?;
+        handoff.open_update(|target, _, _| target == exe.as_path())?;
+        let other = dir.path().join("renamed.exe");
+        fs::write(&other, data)?;
+        assert!(prepare(other, &helper, &release).is_err());
+        release.version = "0.9.3".into();
+        release.files[0].name = "castle-telemetry-studio-v0.9.3.exe".into();
+        assert!(prepare(exe.clone(), &helper, &release).is_err());
+        fs::write(&exe, b"Studio B")?;
+        assert!(handoff.open_update(|_, _, _| panic!("stale handoff")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn opt_out_removes_the_shortcut_and_untrusted_paths_are_refused() {

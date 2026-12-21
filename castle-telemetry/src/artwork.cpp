@@ -1,6 +1,10 @@
 #include "artwork.hpp"
 #include "ct_release.h"
 #include <algorithm>
+#include <string_view>
+#ifdef _WIN32
+#include <winver.h>
+#endif
 
 namespace ct {
 static std::wstring folded(std::wstring s) {
@@ -13,27 +17,43 @@ static std::wstring as_name(const char* text) {
     while(*text)out.push_back(static_cast<unsigned char>(*text++));
     return folded(out);
 }
-// Setup keeps the helper out of the game loader's plugins directory.
-// Portable installations still keep the pair together. Neither path comes
-// from a preference, the process working directory or a script.
-static std::wstring matching_helper(const std::wstring& plugins) {
-    if(plugins.empty() || plugins.find_last_of(L"\\/")!=plugins.size()-1)return {};
-    auto regular=[](const std::wstring& file){
-        const DWORD a=GetFileAttributesW(file.c_str());
-        return a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
+// Setup installs a stable filename, but the version resource still contains
+// the exact helper name from the ZIP. Never mix releases after a partial update.
+static bool matching_version(const std::wstring& file) {
+    DWORD ignored=0;
+    const DWORD size=GetFileVersionInfoSizeW(file.c_str(),&ignored);
+    if(!size||size>1024*1024)return false;
+    std::vector<unsigned char> data(size);
+    if(!GetFileVersionInfoW(file.c_str(),0,size,data.data()))return false;
+    auto matches=[&](const wchar_t* key,std::wstring_view expected){
+        void* value=nullptr;
+        unsigned length=0;
+        if(!VerQueryValueW(data.data(),key,&value,&length)||!value||length<=expected.size())return false;
+        const auto* text=static_cast<const wchar_t*>(value);
+        return text[expected.size()]==0 && std::wstring_view(text,expected.size())==expected;
     };
-    const auto dir=plugins.substr(0,plugins.size()-1);
-    const auto slash=dir.find_last_of(L"\\/");
-    if(slash!=std::wstring::npos && folded(dir.substr(slash+1))==L"plugins"){
-        const auto folder=dir.substr(0,slash+1)+L"CastleTelemetry";
-        const DWORD a=GetFileAttributesW(folder.c_str());
-        if(a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_DIRECTORY)&&!(a&FILE_ATTRIBUTE_REPARSE_POINT)){
-            const auto installed=folder+L"\\"+CT_ARTWORK_HELPER;
-            if(regular(installed))return installed;
-        }
+    return matches(L"\\StringFileInfo\\040904B0\\OriginalFilename",CT_ARTWORK_HELPER)
+        && matches(L"\\StringFileInfo\\040904B0\\FileVersion",CT_RELEASE_VERSION);
+}
+
+// Only the loaded module selects a layout. Never fall back to the other
+// layout if its matching helper is missing.
+static std::wstring matching_helper(const std::wstring& module,bool& installed) {
+    const auto slash=module.find_last_of(L"\\/");
+    if(slash==std::wstring::npos)return {};
+    const auto name=folded(module.substr(slash+1));
+    const auto dir=module.substr(0,slash);
+    installed=name==L"castle-telemetry.dll";
+    if(!installed){
+        if(name!=L"castle-telemetry-v" CT_RELEASE_VERSION L".dll"&&name!=L"dinput8.dll")return {};
+        return dir+L"\\"+CT_ARTWORK_HELPER;
     }
-    const auto portable=plugins+CT_ARTWORK_HELPER;
-    return regular(portable)?portable:std::wstring{};
+    const auto parent=dir.find_last_of(L"\\/");
+    if(parent==std::wstring::npos||folded(dir.substr(parent+1))!=L"plugins")return {};
+    const auto folder=dir.substr(0,parent+1)+L"CastleTelemetry";
+    const DWORD a=GetFileAttributesW(folder.c_str());
+    if(a==INVALID_FILE_ATTRIBUTES||!(a&FILE_ATTRIBUTE_DIRECTORY)||(a&FILE_ATTRIBUTE_REPARSE_POINT))return {};
+    return folder+L"\\castle-telemetry-art.exe";
 }
 void Artwork::index(const std::wstring& dir,unsigned depth) {
     if(limited_)return;
@@ -140,10 +160,21 @@ static bool studio_preference(const wchar_t* name) {
     const DWORD attr=GetFileAttributesW(path.c_str());
     return attr!=INVALID_FILE_ATTRIBUTES&&!(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
 }
-static void launch_helper(const std::wstring& plugins,const std::wstring& args) {
-    if(!local_path(plugins))return;
-    const auto exe=matching_helper(plugins);
+static void launch_helper(const std::wstring& module,const std::wstring& args) {
+    if(!local_path(module))return;
+    bool installed=false;
+    const auto exe=matching_helper(module,installed);
     if(exe.empty())return;
+    // Hold the checked file against replacement until CreateProcess returns.
+    struct Guard {
+        HANDLE file;
+        ~Guard(){if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);}
+    } guard{CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(guard.file==INVALID_HANDLE_VALUE||!GetFileInformationByHandle(guard.file,&info)||
+       (info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||
+       (installed&&!matching_version(exe)))return;
     auto command=L"\""+exe+L"\" "+args;
     // No shell expansion, handle inheritance or wait for the helper.
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
@@ -153,11 +184,11 @@ static void launch_helper(const std::wstring& plugins,const std::wstring& args) 
                        nullptr,nullptr,&startup,&proc))return;
     CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
 }
-void check_updates_at_start(const std::wstring& plugins,const std::wstring& host) {
+void check_updates_at_start(const std::wstring& module,const std::wstring& host) {
     if(folded(host)==L"castle.exe"&&studio_preference(L"game-update-check.enabled"))
-        launch_helper(plugins,L"--check-updates");
+        launch_helper(module,L"--check-updates");
 }
-void cache_art_on_exit(const std::wstring& plugins,const std::wstring& host,const std::wstring& log) {
+void cache_art_on_exit(const std::wstring& module,const std::wstring& host,const std::wstring& log) {
     if(folded(host)!=L"castle.exe"||!studio_preference(L"cache-art-on-exit.json"))return;
     if(!local_path(log))return;
     const auto ext=log.find_last_of(L'.');
@@ -166,6 +197,6 @@ void cache_art_on_exit(const std::wstring& plugins,const std::wstring& host,cons
     if(suffix!=L".cctlog"&&suffix!=L".cctdemo")return;
     const DWORD attr=GetFileAttributesW(log.c_str());
     if(attr==INVALID_FILE_ATTRIBUTES||(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return;
-    launch_helper(plugins,L"--cache-on-exit \""+log+L"\"");
+    launch_helper(module,L"--cache-on-exit \""+log+L"\"");
 }
 }

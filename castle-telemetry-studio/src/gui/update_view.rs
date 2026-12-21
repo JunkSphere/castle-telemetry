@@ -331,7 +331,7 @@ impl Panel {
                 let release = match update::available(&Online)? {
                     InstalledUpdate::Current => return Ok(Event::Current),
                     InstalledUpdate::Installer(setup) => return Ok(Event::OfferSetup(setup)),
-                    InstalledUpdate::Portable(archive) => archive,
+                    InstalledUpdate::Patch(archive) => archive,
                 };
                 let _ = tx.send(Event::Progress(
                     "Comparing installed files on this computer…".into(),
@@ -515,9 +515,11 @@ impl Panel {
             defaults::checkbox(ui, &mut self.prefs.update_plugins, Preferences::default().update_plugins,
                 tr("Update game plugins"));
         });
-        if self.prefs.update_plugins {
+        if self.installer.is_none() && self.prefs.update_plugins {
+            ui.weak(tr("Includes the recorder DLL and helper in this folder. Close Castle Crashers before installing. Your INI, loader and other plugins stay in place."));
+        } else if self.prefs.update_plugins {
             ui.weak(tr("Setup updates the recorder and helper in this game folder. It keeps your INI, loader and other plugins."));
-        } else {
+        } else if self.installer.is_some() {
             ui.weak(tr("Only the Studio folder will be updated. The installed game plugins stay as they are. Studio remembers your folder and the startup check is unchanged."));
         }
         before != self.prefs.update_plugins
@@ -532,6 +534,7 @@ impl Panel {
     }
 
     fn details(&mut self, ui: &mut egui::Ui) -> bool {
+        use super::i18n::tr;
         if let Some(done) = &self.done {
             ui.heading(crate::gui::i18n::tr("Update installed"));
             ui.label(
@@ -573,15 +576,12 @@ impl Panel {
             return false;
         }
         if let Some(plan) = &self.plan {
-            ui.strong(format!(
-                "Castle Telemetry {PRODUCT} to {}",
-                plan.release.version
-            ));
+            ui.strong(format!("Castle Telemetry {PRODUCT} → {}", plan.release.version));
             ui.label(format!(
-                "{} file changes · {:.1} MB download · up to {:.1} MB",
+                "{}  {} · {:.1} MB",
+                tr("Files to update"),
                 plan.changes.len() + plan.obsolete_helpers.len(),
-                plan.download_bytes() as f64 / 1e6,
-                plan.release.zip_size as f64 / 1e6
+                plan.download_bytes() as f64 / 1e6
             ));
         } else {
             ui.strong(format!("Castle Telemetry {PRODUCT}"));
@@ -591,18 +591,26 @@ impl Panel {
         defaults::checkbox(ui, &mut self.prefs.startup, Preferences::default().startup,
             crate::gui::i18n::tr("Check when Studio starts and ask before updating"));
         ui.label(crate::gui::i18n::tr("Studio checks public releases on GitHub. The check sends no recordings, player names, local paths or settings. Only release information is fetched before you approve."));
-        ui.separator();
-        if self.prefs.plugins.is_some() {
-            self.game_startup_option(ui);
+        // Adding the recorder is a separate operation. Do not offer Setup
+        // alongside a viewer-only update awaiting approval.
+        let check = if self.prefs.plugins.is_some() || self.plan.is_none() {
             ui.separator();
-        }
-        let check = self.game_options(ui) && self.plan.is_some();
+            if self.prefs.plugins.is_some() {
+                self.game_startup_option(ui);
+                ui.separator();
+            }
+            self.game_options(ui) && self.plan.is_some()
+        } else {
+            false
+        };
         if check {
             self.plan = None;
         }
-        // Only portable ZIP updates offer optional backup retention.
-        if self.plan.is_none() {
-            Self::setup_backups(ui);
+        ui.separator();
+        ui.label(tr("After approval, Studio downloads the changed files and new official packs and checks their SHA-256 hashes. If partial downloads are unavailable it may fetch the entire ZIP."));
+        if let Some(plan) = &self.plan {
+            ui.weak(format!("ZIP · {:.1} MB", plan.release.zip_size as f64 / 1e6));
+        } else {
             self.record_edit(before);
             return check;
         }
@@ -619,7 +627,6 @@ impl Panel {
         } else {
             ui.weak(crate::gui::i18n::tr("If the update fails, Studio restores those files. After success, it removes the temporary backups and keeps any earlier backups."));
         }
-        ui.label(crate::gui::i18n::tr("After approval, Studio downloads the changed files and new official packs and checks their SHA-256 hashes. If partial downloads are unavailable it may fetch the entire ZIP."));
         ui.label(crate::gui::i18n::tr("Your recordings, custom packs and game data stay in place. Studio needs write access and never asks for administrator rights."));
         if let Some(plan) = &self.plan {
             ui.separator();
@@ -629,14 +636,14 @@ impl Panel {
                 ui.label(path.display().to_string());
             }
             for c in &plan.changes {
-                let verb = if c.old.is_some() { "Replace" } else { "Add" };
+                let verb = tr(if c.old.is_some() { "Replace" } else { "Add" });
                 ui.strong(format!("{verb}  {}", c.entry.title()));
                 if let Some(old) = &c.old
                     && old != &c.new
                 {
-                    ui.label(format!("From  {}", old.display()));
+                    ui.label(format!("{}  {}", tr("From"), old.display()));
                 }
-                ui.label(format!("To  {}", c.new.display()));
+                ui.label(format!("{}  {}", tr("To"), c.new.display()));
                 ui.add_space(3.);
             }
         }
@@ -694,7 +701,7 @@ impl Panel {
                     action = Some(Action::Install);
                 }
                 if ui
-                    .button(if has_plan { "Not now" } else { "Close" })
+                    .button(crate::gui::i18n::tr(if has_plan { "Not now" } else { "Close" }))
                     .clicked()
                 {
                     action = Some(Action::Later);
@@ -709,8 +716,9 @@ impl Panel {
                 if self.rx.is_some() {
                     ui.spinner();
                 }
-                ui.add(egui::Label::new(&self.note).truncate())
-                    .on_hover_text(&self.note);
+                let note = crate::gui::i18n::tr(&self.note);
+                ui.add(egui::Label::new(note).truncate())
+                    .on_hover_text(note);
             });
         }
         if busy && !self.working {
@@ -921,6 +929,57 @@ mod tests {
     }
 
     #[test]
+    fn patch_review_keeps_setup_separate_and_shows_both_download_sizes() {
+        let entry = update::Entry {
+            kind: update::Kind::Studio,
+            name: "castle-telemetry-studio-v1.0.1.exe".into(),
+            offset: 0,
+            compressed: 12_500_000,
+            size: 24_000_000,
+            sha256: String::new(),
+            pack: None,
+        };
+        let mut panel = Panel {
+            plan: Some(Plan {
+                release: update::Release {
+                    schema: 1,
+                    version: "1.0.1".into(),
+                    zip_size: 1_464_000_000,
+                    zip_sha256: String::new(),
+                    files: vec![entry.clone()],
+                },
+                changes: vec![update::Change {
+                    entry,
+                    new: "Studio/castle-telemetry-studio.exe".into(),
+                    old: Some("Studio/castle-telemetry-studio.exe".into()),
+                    backup_root: "Studio".into(),
+                }],
+                plugins: None,
+                obsolete_helpers: vec![],
+                root: "Studio".into(),
+            }),
+            ..Default::default()
+        };
+        for (game, enabled) in [(false, false), (true, false), (true, true)] {
+            panel.prefs.plugins = game.then(|| PathBuf::from("CastleCrashers/plugins"));
+            panel.prefs.update_plugins = enabled;
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                assert!(!panel.details(ui));
+            });
+            out.textures_delta.clear();
+            let labels = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            }).collect::<Vec<_>>().join("\n");
+            assert!(labels.contains("12.5 MB") && labels.contains("ZIP · 1464.0 MB"), "{labels}");
+            assert!(labels.contains("Keep backups after updating") && labels.contains("SHA-256"), "{labels}");
+            assert!(!labels.contains("Setup") && !labels.contains("Only the Studio folder"), "{labels}");
+            assert_eq!(labels.contains("Includes the recorder DLL"), enabled, "{labels}");
+            assert!(!panel.working && panel.rx.is_none());
+        }
+    }
+
+    #[test]
     fn update_responses_are_visible_without_scrolling_on_short_screens() {
         let entry = update::Entry {
             kind: update::Kind::Dll,
@@ -1037,7 +1096,8 @@ mod tests {
             }
             assert!(labels.contains("castle.exe") && labels.contains("dinput8.dll"), "{labels}");
             assert!(!labels.contains("No game folder found"));
-            assert!(labels.contains("temporarily renames its DLL") && labels.contains("settings in memory"), "{labels}");
+            assert!(labels.contains("downloads the changed files") && labels.contains("SHA-256"), "{labels}");
+            assert!(!labels.contains("temporarily renames its DLL") && !labels.contains("settings in memory"), "{labels}");
             assert!(!labels.contains("Keep backups after updating"));
             assert!(panel.prefs.update_target().is_none());
         }

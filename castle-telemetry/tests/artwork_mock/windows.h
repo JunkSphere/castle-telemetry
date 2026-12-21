@@ -29,6 +29,39 @@ inline std::wstring cache_marker,closed_log;
 inline DWORD cache_attr=INVALID_FILE_ATTRIBUTES,log_attr=FILE_ATTRIBUTE_NORMAL;
 inline bool launch_ok=true;
 inline unsigned handles_closed=0;
+constexpr DWORD GENERIC_READ=0x80000000u, FILE_SHARE_READ=1, OPEN_EXISTING=3, FILE_FLAG_OPEN_REPARSE_POINT=0x200000;
+struct BY_HANDLE_FILE_INFORMATION {DWORD dwFileAttributes;};
+inline bool helper_locked=false;
+inline std::wstring original_name,file_version;
+inline HANDLE CreateFileW(const wchar_t* path,DWORD access,DWORD share,void*,DWORD mode,DWORD flags,void*){
+    assert(!helper_locked&&access==GENERIC_READ&&share==FILE_SHARE_READ&&mode==OPEN_EXISTING);
+    assert(flags==FILE_FLAG_OPEN_REPARSE_POINT);
+    if(path!=helper||helper_attr==INVALID_FILE_ATTRIBUTES)return INVALID_HANDLE_VALUE;
+    helper_locked=true;
+    return &helper;
+}
+inline bool GetFileInformationByHandle(HANDLE h,BY_HANDLE_FILE_INFORMATION* info){
+    assert(h==&helper&&helper_locked);
+    info->dwFileAttributes=helper_attr;
+    return true;
+}
+inline DWORD GetFileVersionInfoSizeW(const wchar_t* file,DWORD*){
+    assert(helper==file&&helper_locked);
+    return original_name.empty()?0:512;
+}
+inline bool GetFileVersionInfoW(const wchar_t* file,DWORD,DWORD size,void*){
+    assert(helper==file&&helper_locked&&size==512);
+    return true;
+}
+inline bool VerQueryValueW(void*,const wchar_t* key,void** value,unsigned* count){
+    const std::wstring field=key;
+    auto* text=field==L"\\StringFileInfo\\040904B0\\OriginalFilename"?&original_name:
+               field==L"\\StringFileInfo\\040904B0\\FileVersion"?&file_version:nullptr;
+    if(!text)return false;
+    *value=text->data();
+    *count=text->size()+1;
+    return true;
+}
 inline DWORD GetEnvironmentVariableW(const wchar_t* name,wchar_t* buf,DWORD size){
     assert(std::wcscmp(name,L"LOCALAPPDATA")==0);
     if(local_app_data.empty())return 0;
@@ -65,11 +98,14 @@ inline bool GetFileAttributesExW(const wchar_t*,int,WIN32_FILE_ATTRIBUTE_DATA* d
 inline int CompareFileTime(const FILETIME* a,const FILETIME* b){return a->tick!=b->tick;}
 inline bool CreateProcessW(const wchar_t* file,const wchar_t* line,void*,void*,int inherit,DWORD flags,
                     void*,void*,STARTUPINFOW*,PROCESS_INFORMATION*) {
-    assert(helper==file&&inherit==0&&flags==(CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS));
+    assert(helper_locked&&helper==file&&inherit==0&&flags==(CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS));
     assert(line==L"\""+helper+L"\" --check-updates" ||
            line==L"\""+helper+L"\" --cache-on-exit \""+closed_log+L"\"");
     if(!launch_ok)return false;
     launched=line;++launched_count;return true;
 }
-inline void CloseHandle(HANDLE){++handles_closed;}
+inline void CloseHandle(HANDLE h){
+    if(h==&helper){assert(helper_locked);helper_locked=false;}
+    else ++handles_closed;
+}
 

@@ -9,7 +9,10 @@ $manifest = Get-Content (Join-Path $studio 'Cargo.toml') -Raw
 if ($manifest -notmatch '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$') { throw "Invalid release version" }
 $version = $Matches[1]
 $numbers = $version.Replace('.', ',') + ',0'
-$helper = '#define CT_ARTWORK_HELPER L"castle-telemetry-art-v' + $version + '.exe"'
+$helper = @(
+    ('#define CT_RELEASE_VERSION L"' + $version + '"')
+    '#define CT_ARTWORK_HELPER L"castle-telemetry-art-v" CT_RELEASE_VERSION L".exe"'
+)
 Set-Content -Path build/ct_release.h -Value $helper -Encoding ASCII
 $resource = Get-Content (Join-Path $studio 'windows/version.rc.in') -Raw
 $resource = $resource.Replace('@NUMBERS@',$numbers).Replace('@VERSION@',$version).Replace('@TYPE@','0x2L')
@@ -30,7 +33,7 @@ foreach ($s in @('src/observer.cpp','src/worker.cpp','src/proxy.cpp','src/rng.cp
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed: $s" }
 }
 $objects = @('safe_read','buffer','hook','trampoline','hde32','observer','worker','proxy','rng','shutdown','log_sink','artwork','zstd','plugin-version') | ForEach-Object { 'build/' + $_ + '.o' }
-& $cxx -shared -static -g @objects src/dinput8.def '-Wl,--kill-at' '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,-Map,bin/dinput8.map' -lbcrypt -lole32 -o bin/dinput8.dll
+& $cxx -shared -static -g @objects src/dinput8.def '-Wl,--kill-at' '-Wl,--dynamicbase' '-Wl,--nxcompat' '-Wl,-Map,bin/dinput8.map' -lbcrypt -lole32 -lversion -o bin/dinput8.dll
 if ($LASTEXITCODE -ne 0) { throw 'Link failed' }
 & (Join-Path $LlvmMingw 'bin/llvm-objcopy.exe') --only-keep-debug bin/dinput8.dll bin/dinput8.dll.debug
 if ($LASTEXITCODE -ne 0) { throw 'Debug extraction failed' }
