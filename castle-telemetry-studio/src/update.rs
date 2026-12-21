@@ -19,6 +19,8 @@ use std::{
 mod windows;
 mod startup;
 mod setup;
+mod installed;
+pub use installed::binary_version;
 pub use setup::{InstalledUpdate, Setup, VerifiedSetup, available};
 pub use startup::{game_check_path, remember_studio, startup_studio, StartupStudio};
 pub const OWNER: &str = "JunkSphere/castle-telemetry";
@@ -29,6 +31,14 @@ pub const MANIFEST: &str = "castle-telemetry-update.json";
 // An installer release never advertises a legacy in-place patch index.
 const INSTALLED_MANIFEST: &str = "castle-telemetry-installed.json";
 const FIRST_SETUP: Version = [0, 9, 0];
+pub const FIRST_PATCH: Version = [0, 9, 4];
+pub const STUDIO_EXE: &str = "castle-telemetry-studio.exe";
+const RECORDER_DLL: &str = "castle-telemetry.dll";
+const HELPER_EXE: &str = "castle-telemetry-art.exe";
+
+fn stable_name(path: &Path, name: &str) -> bool {
+    path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
+}
 fn index_name(tag: &str) -> Result<&'static str> {
     let v = version(tag.strip_prefix('v').context("Invalid release tag")?)?;
     Ok(if v >= FIRST_SETUP { INSTALLED_MANIFEST } else { MANIFEST })
@@ -352,6 +362,19 @@ pub fn plugin_pair(path: &Path) -> Result<(PathBuf, PathBuf)> {
             helper.push((v, p))
         }
     }
+    let fixed = path.join(RECORDER_DLL);
+    if present(&fixed)? {
+        ensure!(dll.is_empty(), "Multiple Castle Telemetry recorders in plugins.");
+        let home = parent.join("CastleTelemetry");
+        real(&home, true)?;
+        let art = home.join(HELPER_EXE);
+        real(&fixed, false)?;
+        real(&art, false)?;
+        let v = binary_version(&fixed)?;
+        ensure!(v >= FIRST_PATCH && binary_version(&art)? == v,
+            "The installed recorder and artwork helper must match. Run Setup to repair them.");
+        return Ok((fixed, art));
+    }
     ensure!(dll.len() == 1, "Expected one Castle Telemetry recorder DLL in plugins.");
     let (active, recorder) = dll.remove(0);
     // Older copies do not take part in the handoff. Installing 0.9 places
@@ -375,6 +398,17 @@ pub fn plugin_pair(path: &Path) -> Result<(PathBuf, PathBuf)> {
 }
 impl Plan {
     pub fn make(release: Release, install: Install) -> Result<Self> {
+        let managed = if stable_name(&install.studio, STUDIO_EXE) {
+            let root = install.studio.parent().context("Missing Studio folder")?;
+            ensure!(binary_version(&install.studio)? == version(PRODUCT)?,
+                    "The installed Studio changed. Restart and check again.");
+            Some(installed::layout(root, install.plugins.as_deref())?)
+        } else {
+            None
+        };
+        Self::plan(release, install, managed)
+    }
+    fn plan(release: Release, install: Install, managed_packs: Option<PathBuf>) -> Result<Self> {
         release.check()?;
         let v = version(&release.version)?;
         ensure!(v >= version(PRODUCT)?, "Refusing a downgrade");
@@ -382,31 +416,33 @@ impl Plan {
         real(&exe, false)?;
         let root = exe.parent().context("No Studio directory")?.to_owned();
         real(&root, true)?;
+        let managed = managed_packs.is_some();
         ensure!(
-            component(&exe, "castle-telemetry-studio-v", ".exe") == Some(version(PRODUCT)?),
+            if managed { stable_name(&exe, STUDIO_EXE) && v >= FIRST_PATCH }
+            else { component(&exe, "castle-telemetry-studio-v", ".exe") == Some(version(PRODUCT)?) },
             "Use Studio's original versioned filename in an extracted, writable folder."
         );
         let plugins = root.join("plugins");
-        let packs = root.join("resource_packs");
-        for p in [&plugins, &packs] {
-            if present(p)? {
-                real(p, true)?
-            }
-        }
+        let packs = managed_packs.unwrap_or_else(|| root.join("resource_packs"));
+        if present(&packs)? { real(&packs, true)?; }
         let mut installed = Vec::new();
         // Never treat a real game directory as a portable plugin bundle.
         // A game installation is touched only when selected explicitly.
-        if !present(&root.join("castle.exe"))? {
+        if !managed && !present(&root.join("castle.exe"))? {
+            if present(&plugins)? { real(&plugins, true)?; }
             let dll = plugins.join(format!("castle-telemetry-v{PRODUCT}.dll"));
             let helper = plugins.join(format!("castle-telemetry-art-v{PRODUCT}.exe"));
             installed.push((plugins.clone(), dll, helper, root.clone()));
         }
         if let Some(game) = &install.plugins {
             let (a, b) = plugin_pair(game)?;
-            ensure!(
-                component(&a, "castle-telemetry-v", ".dll").unwrap() <= v,
-                "A newer game plugin is installed"
-            );
+            let active = if stable_name(&a, RECORDER_DLL) {
+                binary_version(&a)?
+            } else {
+                ensure!(!managed, "Run Setup to migrate the older recorder before updating it.");
+                component(&a, "castle-telemetry-v", ".dll").context("Unexpected recorder name")?
+            };
+            ensure!(active <= v, "A newer game plugin is installed");
             if installed.is_empty()
                 || !plugins.is_dir()
                 || game.canonicalize()? != plugins.canonicalize()?
@@ -437,7 +473,14 @@ impl Plan {
         }
         for f in &release.files {
             let mut add = |folder: &Path, before: PathBuf, backup: &Path| -> Result<()> {
-                let new = folder.join(&f.name);
+                // ZIP entries stay versioned for portable users. Setup owns
+                // fixed paths so shell links and uninstall entries survive.
+                let new = match f.kind {
+                    Kind::Studio if managed => before.clone(),
+                    Kind::Dll if stable_name(&before, RECORDER_DLL) => before.clone(),
+                    Kind::Helper if stable_name(&before, HELPER_EXE) => before.clone(),
+                    _ => folder.join(&f.name),
+                };
                 let before = present(&before)?.then_some(before);
                 if let Some(old) = &before {
                     real(old, false)?
@@ -452,7 +495,7 @@ impl Plan {
                     if new.metadata()?.len() == f.size && file_hash(&new)? == f.sha256 {
                         return Ok(());
                     }
-                    if f.kind == Kind::Studio {
+                    if f.kind == Kind::Studio && !managed {
                         bail!(
                             "Existing Studio build has the same version. Use the next release or a fresh folder."
                         )
@@ -475,11 +518,9 @@ impl Plan {
                 Kind::Notices => add(&root, root.join(&f.name), &root)?,
                 Kind::Dll | Kind::Helper => {
                     for (dir, dll, helper, base) in &installed {
-                        add(
-                            dir,
-                            if f.kind == Kind::Dll { dll } else { helper }.clone(),
-                            base,
-                        )?
+                        let old = if f.kind == Kind::Dll { dll } else { helper };
+                        // The installed helper lives outside plugins.
+                        add(old.parent().unwrap_or(dir), old.clone(), base)?
                     }
                 }
                 Kind::Pack => {
@@ -508,12 +549,13 @@ impl Plan {
                             )
                         }
                     }
-                    add(&packs, old, &root)?
+                    add(&packs, old, if managed { &packs } else { &root })?
                 }
             }
         }
         let mut obsolete_helpers = Vec::new();
         for (dir, _, current, _) in &installed {
+            if managed { continue; }
             let entries = obsolete(dir, current, v, include_str!("update/legacy-helpers.txt"))?;
             obsolete_helpers.extend(entries);
         }
@@ -730,7 +772,7 @@ impl Plan {
         if let Some(dir) = &self.plugins {
             let (d, h) = plugin_pair(dir)?;
             for c in &self.changes {
-                if c.new.parent() == Some(dir)
+                if (c.new.parent() == Some(dir) || c.new.parent() == h.parent())
                     && c.old.as_ref() != Some(&d)
                     && c.old.as_ref() != Some(&h)
                 {
@@ -740,6 +782,11 @@ impl Plan {
         }
         progress("Installing verified files. Please keep Studio open.".to_string());
         let mut done = commit(staged, keep_backups)?;
+        if let Some(exe) = &done.restart && stable_name(exe, STUDIO_EXE) {
+            // The executable's own version is authoritative. Windows Apps is
+            // only a display hint and must never invalidate a completed patch.
+            let _ = installed::record_version(&self.root, &self.release.version);
+        }
         // No obsolete helper is touched if an update failed or rolled back.
         for (path, hash) in &self.obsolete_helpers {
             match retire_helper(path, hash, keep_backups) {
@@ -831,8 +878,11 @@ struct Receipt {
 }
 
 fn defer_studio_cleanup(dir: &Path, new: &Path) -> Result<()> {
-    let [a, b, c] = component(new, "castle-telemetry-studio-v", ".exe")
-        .context("Unexpected Studio filename")?;
+    let [a, b, c] = if stable_name(new, STUDIO_EXE) {
+        binary_version(new)?
+    } else {
+        component(new, "castle-telemetry-studio-v", ".exe").context("Unexpected Studio filename")?
+    };
     real(dir, true)?;
     let old = dir.join(STUDIO_BACKUP);
     real(&old, false)?;
@@ -882,7 +932,8 @@ pub fn cleanup_after_restart() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    if component(&exe, "castle-telemetry-studio-v", ".exe") != version(PRODUCT).ok() {
+    if !stable_name(&exe, STUDIO_EXE)
+        && component(&exe, "castle-telemetry-studio-v", ".exe") != version(PRODUCT).ok() {
         return;
     }
     let Some(root) = exe.parent() else { return };

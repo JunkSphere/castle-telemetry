@@ -1,5 +1,5 @@
-//! Starting with 0.9 the Windows installer owns the installation. Never pass
-//! this release to the portable ZIP patcher, including on download failure.
+//! Setup handles the original migration. From 0.9.4 Studio uses verified
+//! file ranges again, with the installed or portable layout selected locally.
 use super::*;
 use std::{ffi::OsString, process::Command};
 
@@ -8,7 +8,7 @@ const MAX_SETUP: u64 = 2 * 1024 * 1024 * 1024;
 
 pub enum InstalledUpdate {
     Current,
-    Portable(Release),
+    Patch(Release),
     Installer(Setup),
 }
 
@@ -20,12 +20,18 @@ pub struct Setup {
 }
 
 pub fn available(net: &impl Source) -> Result<InstalledUpdate> {
+    available_for(net, version(PRODUCT)?)
+}
+
+fn available_for(net: &impl Source, current: Version) -> Result<InstalledUpdate> {
     let (g, v) = latest_info(net)?;
-    if v < FIRST_SETUP {
-        // Portable versions also check for missing packs on the same release.
-        return Ok(InstalledUpdate::Portable(archive(net, &g)?));
+    ensure!(v >= current, "Refusing a downgrade");
+    if v < FIRST_SETUP || current >= FIRST_PATCH {
+        // Checking the same release can restore missing packs and catch up
+        // a recorder that was previously left on an older version.
+        return Ok(InstalledUpdate::Patch(archive(net, &g)?));
     }
-    if v == version(PRODUCT)? {
+    if v == current {
         return Ok(InstalledUpdate::Current);
     }
     Ok(InstalledUpdate::Installer(Setup::from_release(&g)?))
@@ -236,7 +242,7 @@ mod tests {
         assert_eq!(index_name("v0.8.99").unwrap(), MANIFEST);
         assert_eq!(index_name("v0.9.0").unwrap(), INSTALLED_MANIFEST);
         let mut net = GithubFixture::default();
-        let InstalledUpdate::Installer(setup) = available(&net).unwrap() else { panic!() };
+        let InstalledUpdate::Installer(setup) = available_for(&net, [0,9,3]).unwrap() else { panic!() };
         assert_eq!(setup.version(), "9.1.0");
         assert_eq!(setup.resets_preferences(), version(PRODUCT).unwrap() < FIRST_SETUP);
         let valid = net.metadata.clone();
@@ -246,7 +252,7 @@ mod tests {
         ] {
             net.metadata = valid.clone();
             net.metadata[field] = bad;
-            assert!(available(&net).is_err());
+            assert!(available_for(&net, [0,9,3]).is_err());
         }
         for (field, bad) in [
             ("name", json!(ZIP)), ("name", json!("../../run.exe")), ("digest", json!("sha256:no")),
@@ -254,7 +260,7 @@ mod tests {
         ] {
             net.metadata = valid.clone();
             net.metadata["assets"][0][field] = bad;
-            assert!(available(&net).is_err());
+            assert!(available_for(&net, [0,9,3]).is_err());
         }
         assert_eq!(net.downloads.get(), 0);
     }
@@ -262,7 +268,7 @@ mod tests {
     #[test]
     fn setup_is_verified_before_replacement_and_rechecked_when_reused() {
         let mut net = GithubFixture::default();
-        let InstalledUpdate::Installer(setup) = available(&net).unwrap() else { panic!() };
+        let InstalledUpdate::Installer(setup) = available_for(&net, [0,9,3]).unwrap() else { panic!() };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("CastleTelemetrySetup").join(SETUP);
         let previous = dir.path().join("Studio & recordings").join("old version.exe");

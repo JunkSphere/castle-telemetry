@@ -1,7 +1,7 @@
 """Build a single Windows setup executable from the checked portable payload.
 
 Run on Windows with Python 3.11+ and Inno Setup 6, e.g.
-    python build-dependencies/build_installer.py 0.9.0 releases/0.9.0
+    python build-dependencies/build_installer.py 0.9.4 releases/0.9.4
 """
 import argparse
 import hashlib
@@ -239,6 +239,13 @@ def smoke_test(version, exe, payload, verify_choices=False):
         raise RuntimeError("Use --smoke-test only on a disposable GitHub-hosted Windows runner")
     if executable_icon(exe, setup=True) != (payload / "studio.ico").read_bytes():
         raise ValueError("Setup and Studio must contain the same icon images at every size")
+    actual_version = subprocess.check_output([
+        "pwsh", "-NoProfile", "-Command",
+        "$v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($env:CT_SETUP); "
+        "($v.FileMajorPart, $v.FileMinorPart, $v.FileBuildPart, $v.FilePrivatePart) -join '.'",
+    ], env={**os.environ, "CT_SETUP": str(exe.resolve())}, text=True).strip()
+    if actual_version != f"{version}.0":
+        raise ValueError(f"Incorrect Windows installer version {actual_version}, expected {version}.0")
     small_package = Path(exe).stat().st_size < 128 * 1024 * 1024
     folder = payload.parent / "Setup test"
     app = folder / "Studio"
@@ -260,14 +267,16 @@ def smoke_test(version, exe, payload, verify_choices=False):
     # Exercise the actual defaults. No /TASKS means a fresh game must get
     # the loader, recorder, matching helper and file associations.
     install = fresh_install(app, game, None)
-    studio = f"castle-telemetry-studio-v{version}.exe"
-    plugin = f"castle-telemetry-v{version}.dll"
-    helper = f"castle-telemetry-art-v{version}.exe"
+    studio = "castle-telemetry-studio.exe"
+    plugin = "castle-telemetry.dll"
+    helper = "castle-telemetry-art.exe"
+    source_plugin = payload / "plugins" / f"castle-telemetry-v{version}.dll"
+    source_helper = payload / "plugins" / f"castle-telemetry-art-v{version}.exe"
     loader = game / "dinput8.dll"
     managed = {
-        app / studio: payload / studio,
-        game / "CastleTelemetry" / helper: payload / "plugins" / helper,
-        plugins / plugin: payload / "plugins" / plugin,
+        app / studio: payload / f"castle-telemetry-studio-v{version}.exe",
+        game / "CastleTelemetry" / helper: source_helper,
+        plugins / plugin: source_plugin,
         **{packs / p.name: p for p in (payload / "resource_packs").glob("*.cctpack")},
     }
 
@@ -316,11 +325,29 @@ def smoke_test(version, exe, payload, verify_choices=False):
         if missing := expected.difference(settings):
             raise ValueError(f"Incorrect {mode} profile in {ini}. Missing {sorted(missing)}")
 
+    if small_package:
+        # A matching name alone does not make a pre-existing file ours.
+        plugins.mkdir()
+        foreign = plugins / plugin
+        foreign.write_bytes(b"Unrelated DLL")
+        result = subprocess.run(install, timeout=600)
+        if not result.returncode or foreign.read_bytes() != b"Unrelated DLL" or (app / studio).exists():
+            raise ValueError("Setup did not stop before replacing an unowned game component")
+        foreign.unlink()
+        plugins.rmdir()
+
     first_log = folder / "first install.log"
     result = subprocess.run([*install, f"/LOG={first_log}"], timeout=600)
     if result.returncode:
         raise ValueError(f"Setup exited with {result.returncode}: {configuration_log(first_log)}")
     check_install()
+    if small_package and (probe := os.environ.get("CT_PATCH_LAYOUT_TEST")):
+        result = subprocess.run([probe, "--ignored", "--exact", "update::tests::installed_windows_layout"],
+                                env={**os.environ, "CT_TEST_INSTALL": str(folder)},
+                                check=True, timeout=120, stdout=subprocess.PIPE, text=True)
+        print(result.stdout)
+        if "1 passed" not in result.stdout:
+            raise ValueError("The installed update layout was not tested")
     if verify_choices:
         config = plugins / "castle-telemetry.ini"
         check_mode(config, "log")
@@ -341,6 +368,20 @@ def smoke_test(version, exe, payload, verify_choices=False):
     for path in keep:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"Keep this file")
+    if small_package:
+        # Simulate a subsequent patch with a newer file version. Setup must
+        # refuse to overwrite it even though its own saved version is unchanged.
+        major, minor, patch = map(int, version.split("."))
+        header = struct.pack("<4I", 0xFEEF04BD, 0x10000, (major << 16) | minor, patch << 16)
+        newer = struct.pack("<4I", 0xFEEF04BD, 0x10000, (major << 16) | minor, (patch + 1) << 16)
+        original = (app / studio).read_bytes()
+        if original.count(header) != 1:
+            raise ValueError("Expected one Studio VS_FIXEDFILEINFO record")
+        updated = original.replace(header, newer)
+        (app / studio).write_bytes(updated)
+        result = subprocess.run([*install, "/CTRepair"], timeout=600)
+        if not result.returncode or (app / studio).read_bytes() != updated:
+            raise ValueError("Old Setup did not protect a more recent Studio patch")
     (app / studio).write_bytes(b"Damaged application")
     (plugins / plugin).unlink()
     subprocess.run([*install, "/CTRepair"], check=True, timeout=600)
@@ -421,8 +462,8 @@ def smoke_test(version, exe, payload, verify_choices=False):
     recorder = stock / "plugins" / plugin
     ini = stock / "plugins/castle-telemetry.ini"
     check_mode(ini, "reduced-demo")
-    if (sha256(recorder) != sha256(payload / "plugins" / plugin)
-            or sha256(stock / "CastleTelemetry" / helper) != sha256(payload / "plugins" / helper)
+    if (sha256(recorder) != sha256(source_plugin)
+            or sha256(stock / "CastleTelemetry" / helper) != sha256(source_helper)
             or shared.read_bytes() != b"Existing game loader"):
         raise ValueError("Could not add the recorder and keep the existing loader")
     if small_package:
@@ -430,7 +471,7 @@ def smoke_test(version, exe, payload, verify_choices=False):
         ini.write_bytes(ini.read_bytes() + b"\r\n; user preference\r\n")
         before = ini.read_bytes()
         subprocess.run(repair_viewer, check=True, timeout=600)
-        if sha256(recorder) != sha256(payload / "plugins" / plugin) or ini.read_bytes() != before:
+        if sha256(recorder) != sha256(source_plugin) or ini.read_bytes() != before:
             raise ValueError("Maintenance did not remember the added recorder and preserve its settings")
     subprocess.run([viewer / "unins000.exe", *quiet], check=True, timeout=300)
     if shared.read_bytes() != b"Existing game loader" or recorder.exists():

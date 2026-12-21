@@ -155,6 +155,92 @@ fn install(dir: &Path) -> Install {
     }
 }
 #[test]
+fn current_clients_fetch_the_index_without_downloading_or_launching_setup() -> Result<()> {
+    struct Index(Vec<u8>, String, u64);
+    impl Source for Index {
+        fn fetch(&self, host: &str, path: &str, range: Option<(u64, u64)>, _: u64,
+                 write: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<u32> {
+            assert!(range.is_none());
+            if host == "api.github.com" {
+                assert_eq!(path, format!("/repos/{OWNER}/releases/latest"));
+                write(&serde_json::to_vec(&serde_json::json!({
+                    "tag_name":"v9.1.0","draft":false,"prerelease":false,
+                    "assets":[
+                        {"name":INSTALLED_MANIFEST,"state":"uploaded","size":self.0.len(),
+                         "digest":format!("sha256:{}",sha(&self.0))},
+                        {"name":ZIP,"state":"uploaded","size":self.2,"digest":format!("sha256:{}",self.1)}
+                    ]
+                }))?)?;
+            } else {
+                assert_eq!(host, "github.com");
+                assert_eq!(path, asset("v9.1.0", INSTALLED_MANIFEST));
+                write(&self.0)?;
+            }
+            Ok(200)
+        }
+    }
+    let (release, _) = fixture();
+    let net = Index(serde_json::to_vec(&release)?, release.zip_sha256, release.zip_size);
+    assert!(matches!(available(&net)?, InstalledUpdate::Patch(_)));
+    Ok(())
+}
+
+#[test]
+fn installed_viewer_updates_in_place_and_uses_the_setup_pack_folder() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut local = install(tmp.path());
+    let root = local.studio.parent().unwrap().to_owned();
+    let packs = tmp.path().join("My packs");
+    fs::rename(root.join("resource_packs"), &packs)?;
+    let stable = root.join(STUDIO_EXE);
+    fs::rename(&local.studio, &stable)?;
+    local.studio = stable.clone();
+    local.plugins = None;
+    let (r, net) = fixture();
+    let plan = Plan::plan(r, local, Some(packs.clone()))?;
+    assert!(plan.changes.iter().all(|c| match c.entry.kind {
+        Kind::Studio => c.new == stable && c.old.as_ref() == Some(&stable),
+        Kind::Pack => c.new.parent() == Some(&packs) && c.backup_root == packs
+            && !c.entry.name.contains("vanilla"),
+        Kind::Notices => c.new == root.join("NOTICES.txt"),
+        _ => false,
+    }));
+    assert!(plan.download_bytes() < plan.release.zip_size);
+    let result = plan.apply(&net, &AtomicBool::new(false), |_| {})?;
+    assert_eq!(result.restart.as_ref(), Some(&stable));
+    assert_eq!(net.calls.get(), 4);
+    assert_eq!(fs::read(stable)?, b"updated studio");
+    assert!(!root.join("resource_packs").exists());
+    assert!(packs.join("castle-personal.cctpack").exists());
+    assert!(packs.join("castle-extra-3.3.cctpack").exists());
+    assert!(!root.join("plugins/castle-telemetry-v9.1.0.dll").exists());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Read-only check of the disposable Setup smoke-test installation"]
+fn installed_windows_layout() -> Result<()> {
+    let base = PathBuf::from(std::env::var_os("CT_TEST_INSTALL").unwrap());
+    let root = base.join("Studio");
+    let game = base.join("CastleCrashers");
+    let studio = root.join(STUDIO_EXE);
+    let plugins = game.join("plugins");
+    let (r, _) = fixture();
+    let install = Install { studio: studio.clone(), plugins: Some(plugins.clone()) };
+    let plan = Plan::make(r.clone(), install)?;
+    let path = |kind| plan.changes.iter().find(|c| c.entry.kind == kind).unwrap().new.clone();
+    assert_eq!(path(Kind::Studio), studio);
+    assert_eq!(path(Kind::Dll), plugins.join(RECORDER_DLL));
+    assert_eq!(path(Kind::Helper), game.join("CastleTelemetry").join(HELPER_EXE));
+    assert!(path(Kind::Pack).starts_with(base.join("Custom packs")));
+    let viewer = Plan::make(r, Install { studio, plugins: None })?;
+    assert!(viewer.changes.iter().all(|c| !matches!(c.entry.kind, Kind::Dll | Kind::Helper)));
+    installed::record_version(&root, PRODUCT)?;
+    Ok(())
+}
+
+#[test]
 fn both_download_modes_update_only_selected_files() {
     for full in [false, true] {
         let tmp = tempfile::tempdir().unwrap();

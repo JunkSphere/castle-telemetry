@@ -33,6 +33,7 @@ fn command(mut args: impl Iterator<Item = OsString>) -> Option<Command> {
 }
 
 const HELPER: &str = concat!("castle-telemetry-art-v", env!("CARGO_PKG_VERSION"), ".exe");
+const INSTALLED_HELPER: &str = "castle-telemetry-art.exe";
 
 // Only the recorder's original filename. Do not accept art copies, split
 // parts, user-supplied extensions, alternate streams or renamed files.
@@ -71,9 +72,15 @@ fn plain(path: &Path, directory: bool) -> bool {
     if directory { meta.is_dir() } else { meta.is_file() }
 }
 
-fn helper_directory(path: &Path) -> bool {
-    path.file_name().is_some_and(|name|
-        name.eq_ignore_ascii_case("plugins") || name.eq_ignore_ascii_case("CastleTelemetry"))
+fn expected_helper(home: &Path) -> Option<&'static str> {
+    let folder = home.file_name()?;
+    if folder.eq_ignore_ascii_case("CastleTelemetry") {
+        Some(INSTALLED_HELPER)
+    } else if folder.eq_ignore_ascii_case("plugins") {
+        Some(HELPER)
+    } else {
+        None
+    }
 }
 
 fn local_folder(path: &Path) -> bool {
@@ -136,8 +143,7 @@ fn exit_log_at(helper: &Path, log: &Path, marker: Option<&Path>) -> Option<File>
     let home = helper.parent()?;
     let game = home.parent()?;
     let name = log.file_name()?.to_str()?;
-    if !helper.file_name()?.eq_ignore_ascii_case(HELPER)
-        || !helper_directory(home)
+    if !helper.file_name()?.eq_ignore_ascii_case(expected_helper(home)?)
         || !recording_name(name)
         || !plain_tree(home) || !plain(helper, false)
         || !plain(&game.join("castle.exe"), false)
@@ -193,7 +199,8 @@ fn matches_game(helper: &std::path::Path, image: &std::path::Path) -> bool {
     };
     helper.is_absolute()
         && image.is_absolute()
-        && helper_directory(home)
+        && helper.file_name().zip(expected_helper(home))
+            .is_some_and(|(name, expected)| name.eq_ignore_ascii_case(expected))
         && image.file_name().is_some_and(|n| n.eq_ignore_ascii_case("castle.exe"))
         && root.join("castle.exe").canonicalize().is_ok_and(|expected| {
             image.canonicalize().is_ok_and(|actual| actual == expected)
@@ -379,7 +386,7 @@ mod tests {
             fs::create_dir_all(dir).unwrap();
         }
         let marker = temp.path().join("recorder-folders.txt");
-        let helper = home.join(HELPER);
+        let helper = home.join(INSTALLED_HELPER);
         fs::write(&helper, b"helper").unwrap();
         fs::write(game.join("castle.exe"), b"game").unwrap();
         for dir in [&normal, &custom] {
@@ -394,6 +401,10 @@ mod tests {
             log
         };
         assert!(accepts(&normal) && !accepts(&custom));
+        for wrong in [home.join(HELPER), plugins.join(INSTALLED_HELPER)] {
+            fs::write(&wrong, b"misplaced helper").unwrap();
+            assert!(exit_log_at(&wrong, &normal.join(LOG), Some(&marker)).is_none());
+        }
         let setting = format!("{}\r\n{}\r\n", plugins.display(), custom.display());
         fs::write(&marker, &setting).unwrap();
         assert!(!accepts(&normal) && accepts(&custom));
@@ -438,13 +449,14 @@ mod tests {
     fn startup_only_recognises_the_game_beside_its_own_plugins_folder() {
         let root = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
-        let helper = root.path().join("plugins/helper.exe");
+        let helper = root.path().join("plugins").join(HELPER);
         let game = root.path().join("castle.exe");
         let another = other.path().join("castle.exe");
         assert!(!matches_game(&helper, &game));
         std::fs::write(&game, b"").unwrap();
         std::fs::write(&another, b"").unwrap();
         assert!(matches_game(&helper, &game));
+        assert!(!matches_game(&root.path().join("plugins").join(INSTALLED_HELPER), &game));
         assert!(!matches_game(&helper, &another));
         assert!(!matches_game(&root.path().join("other/helper.exe"), &game));
     }

@@ -352,7 +352,8 @@ begin
     if not FileExists(OldUninstaller) then Break;
     Sleep(50);
   end;
-  PreviousExe := OldDir + '\castle-telemetry-studio-v' + OldVersion + '.exe';
+  if StableStudio then PreviousExe := OldDir + '\{#Studio}'
+  else PreviousExe := OldDir + '\castle-telemetry-studio-v' + OldVersion + '.exe';
   if FileExists(OldUninstaller) or FileExists(PreviousExe) then begin
     MsgBox(CustomMessage('RemovalFailed'), mbError, MB_OK);
     Exit;

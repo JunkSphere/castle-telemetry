@@ -137,9 +137,22 @@ fn checked(path: &Path, max: usize) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn version(path: &Path) -> Option<[u32; 3]> {
+fn versioned_name(path: &Path) -> Option<[u32; 3]> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     update::version(name.strip_prefix("castle-telemetry-studio-v")?.strip_suffix(".exe")?).ok()
+}
+
+fn replaces_target(previous: &Path, exe: &Path) -> bool {
+    if previous.parent() != exe.parent() {
+        return false;
+    }
+    // Migrate a pre-0.9.4 target once. Patches keep the same installed
+    // executable path, so later repairs need not rewrite the handoff.
+    let Some(old) = versioned_name(previous) else { return false };
+    if exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case(update::STUDIO_EXE)) {
+        return old < update::FIRST_PATCH;
+    }
+    versioned_name(exe).is_some_and(|next| old < next)
 }
 
 // The game helper can be associated with a different Studio copy. Its
@@ -162,9 +175,7 @@ fn maintain(exe: &Path, marker: &Path, uninstall: bool) -> Result<()> {
             set_marker(&local.join("cache-art-on-exit.json"), false)?;
         }
     } else if let Some(previous) = previous
-        && previous.parent() == exe.parent()
-        && let Some((old, next)) = version(&previous).zip(version(exe))
-        && old < next
+        && replaces_target(&previous, exe)
         && saved(marker)?.is_some()
     {
         update::remember_studio(marker, Some(exe))?;
@@ -496,6 +507,19 @@ mod tests {
         assert!(Command::try_parse_from(["setup", "--language", "unknown"]).is_err());
         assert!(Command::try_parse_from(["setup", "--check-game"]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn stable_setup_retargets_only_older_same_folder_handoffs() {
+        let old = Path::new("Studio/castle-telemetry-studio-v0.9.3.exe");
+        let installed = Path::new("Studio").join(update::STUDIO_EXE);
+        let portable = Path::new("Studio/castle-telemetry-studio-v1.0.1.exe");
+        assert!(replaces_target(old, &installed));
+        assert!(!replaces_target(old, &Path::new("Other").join(update::STUDIO_EXE)));
+        assert!(!replaces_target(&installed, &installed));
+        assert!(!replaces_target(&installed, portable));
+        assert!(!replaces_target(portable, &installed));
+        assert!(!replaces_target(Path::new("Studio/other.exe"), &installed));
     }
 
     #[test]
