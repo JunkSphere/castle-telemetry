@@ -53,6 +53,12 @@ enum Event {
     Checked(Result<Plan, String>),
     Installed(Result<Applied, String>),
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StartupStatus {
+    Checking,
+    Current,
+    Failed,
+}
 #[derive(Default)]
 pub(super) struct Panel {
     prefs: Preferences,
@@ -63,6 +69,7 @@ pub(super) struct Panel {
     note: String,
     error: String,
     config_error: String,
+    load_error: Option<String>,
     game_check: bool,
     game_check_error: String,
     plan: Option<Plan>,
@@ -182,18 +189,35 @@ impl Panel {
             let _ = std::thread::Builder::new()
                 .name("update-cleanup".into())
                 .spawn(update::cleanup_after_restart);
-            let saved: Option<Preferences> = location()
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| serde_json::from_slice(&b).ok());
-            // A saved viewer-only installation is an explicit choice. Do not
-            // attach another game's recorder just because Steam can find one.
-            view.prefs = saved.unwrap_or_else(|| Preferences {
-                plugins: recording_folder::game_plugins().and_then(|p| plugin_folder(p).ok()),
-                ..Preferences::default()
-            });
+            view.load_preferences(location().as_deref());
             view.read_game_check();
         }
         view
+    }
+
+    fn load_preferences(&mut self, path: Option<&Path>) {
+        let read = || -> anyhow::Result<Preferences> {
+            let path = path.ok_or_else(|| anyhow::anyhow!("Settings folder unavailable"))?;
+            match std::fs::read(path) {
+                Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+                // Only discover a recorder for a new profile. A saved viewer-only
+                // choice, or a file we cannot read, must not select another game.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Preferences {
+                    plugins: recording_folder::game_plugins().and_then(|p| plugin_folder(p).ok()),
+                    ..Preferences::default()
+                }),
+                Err(e) => Err(e.into()),
+            }
+        };
+        match read() {
+            Ok(prefs) => self.prefs = prefs,
+            Err(e) => self.load_error = Some(format!("updates.json · {e}")),
+        }
+    }
+
+    fn settings_warning(&self) -> Option<String> {
+        self.load_error.as_ref().map(|reason| format!("{} {reason}",
+            i18n::tr("Could not read update settings. Studio startup checks are off.")))
     }
 
     pub(super) fn on_launch(&mut self, ctx: &egui::Context, from_game: Option<PathBuf>) {
@@ -234,6 +258,7 @@ impl Panel {
         match Self::save(&self.prefs) {
             Ok(()) => {
                 self.config_error.clear();
+                self.load_error = None;
                 self.undo.push_back(Change(Edit::Options { before, after: self.prefs.clone() }));
             }
             Err(reason) => {
@@ -307,21 +332,27 @@ impl Panel {
         ctx.request_repaint();
         Ok(())
     }
-    pub(super) fn check(&mut self, ctx: &egui::Context, manual: bool) {
+    fn begin_check(&mut self, manual: bool) -> Option<mpsc::Sender<Event>> {
         if !cfg!(any(windows, test)) {
-            return;
+            return None;
         }
         if manual {
+            // First show the failed check. Only an explicit retry inside the
+            // window should replace its diagnostic with a new request.
+            let review_failure = self.startup_status() == Some(StartupStatus::Failed);
             // Reopening the restart prompt must not register the old executable
             // in place of the updated Studio.
             if self.done.is_none() && !self.working {
                 self.read_game_check();
             }
             self.open = true;
-            self.automatic = false
+            self.automatic = false;
+            if review_failure {
+                return None;
+            }
         }
         if self.rx.is_some() || self.done.is_some() {
-            return;
+            return None;
         }
         self.automatic = !manual;
         self.plan = None;
@@ -330,6 +361,10 @@ impl Panel {
         self.note = "Checking the latest stable GitHub release…".into();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
+        Some(tx)
+    }
+    pub(super) fn check(&mut self, ctx: &egui::Context, manual: bool) {
+        let Some(tx) = self.begin_check(manual) else { return };
         let plugins = self.prefs.update_target();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -389,7 +424,7 @@ impl Panel {
             ctx.request_repaint()
         });
     }
-    fn poll(&mut self) {
+    pub(super) fn poll(&mut self) {
         while let Some(rx) = &self.rx {
             let ev = match rx.try_recv() {
                 Ok(e) => e,
@@ -474,6 +509,46 @@ impl Panel {
             }
         }
     }
+    fn startup_status(&self) -> Option<StartupStatus> {
+        if self.visible() {
+            None
+        } else if self.load_error.is_some() {
+            Some(StartupStatus::Failed)
+        } else if !self.automatic {
+            None
+        } else if self.rx.is_some() {
+            Some(StartupStatus::Checking)
+        } else if !self.error.is_empty() {
+            Some(StartupStatus::Failed)
+        } else if !self.note.is_empty() {
+            Some(StartupStatus::Current)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn toolbar_button(&self, ui: &mut egui::Ui, compact: bool) -> bool {
+        use super::i18n::tr;
+        let Some(status) = self.startup_status() else {
+            // In a compact toolbar the regular command lives in More.
+            return !compact && ui.button(tr("Check for updates"))
+                .on_hover_text(tr("Check GitHub releases and configure startup checks."))
+                .clicked();
+        };
+        let warning = self.settings_warning();
+        let (mark, detail) = match status {
+            StartupStatus::Checking => ("…", tr(&self.note)),
+            StartupStatus::Current => ("✓", tr(&self.note)),
+            StartupStatus::Failed => ("!", warning.as_deref().unwrap_or_else(|| tr(&self.error))),
+        };
+        let title = tr("Studio updates");
+        let mut label = egui::RichText::new(if compact { mark.to_owned() } else { format!("{title}  {mark}") });
+        if status == StartupStatus::Failed {
+            label = label.strong().color(ui.visuals().warn_fg_color);
+        }
+        ui.button(label).on_hover_text(format!("{title}\n{detail}")).clicked()
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.open || self.working
     }
@@ -730,8 +805,10 @@ impl Panel {
         if busy && !self.working {
             ui.label(crate::gui::i18n::tr("Pause playback and finish any file operations to update."));
         }
-        for issue in [&self.error, &self.config_error] {
+        let warning = self.settings_warning();
+        for issue in [&self.error, &self.config_error].into_iter().chain(warning.as_ref()) {
             if !issue.is_empty() {
+                let issue = i18n::tr(issue);
                 let warning = egui::RichText::new(issue).color(ui.visuals().warn_fg_color);
                 ui.add(egui::Label::new(warning).truncate())
                     .on_hover_text(issue);
@@ -741,7 +818,6 @@ impl Panel {
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context, busy: bool, current: Option<&Path>) {
-        self.poll();
         if let Some(ready) = self.ready.take() {
             if busy {
                 self.error = "Finish the current operation and choose Setup again to use the verified download.".into();
@@ -839,6 +915,82 @@ mod tests {
         panel.on_launch(&ctx, Some(PathBuf::from("plugins")));
         assert!(panel.rx.is_none() && !panel.visible());
         assert!(panel.game_plugins().is_none());
+    }
+
+    #[test]
+    fn unreadable_settings_warn_without_enabling_either_startup_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("updates.json");
+        std::fs::write(&path, r#"{"startup":true}"#).unwrap();
+        let mut saved = Panel::default();
+        saved.load_preferences(Some(&path));
+        assert!(saved.prefs.startup && saved.load_error.is_none());
+        assert!(saved.game_plugins().is_none());
+
+        std::fs::write(&path, r#"{"startup":true,"plugins":"#).unwrap();
+        for source in [Some(path.as_path()), Some(tmp.path()), None] {
+            let mut panel = Panel::default();
+            panel.load_preferences(source);
+            panel.on_launch(&egui::Context::default(), None);
+            assert!(!panel.prefs.startup && !panel.game_check && panel.rx.is_none());
+            assert_eq!(panel.startup_status(), Some(StartupStatus::Failed));
+            assert!(panel.settings_warning().unwrap().contains("updates.json"));
+            assert!(panel.begin_check(true).is_none() && panel.visible());
+            let before = panel.prefs.clone();
+            panel.prefs.startup = true;
+            panel.record_edit(before);
+            assert!(panel.settings_warning().is_none());
+        }
+    }
+
+    #[test]
+    fn startup_failures_survive_opening_the_window_until_retry() {
+        for disconnect in [false, true] {
+            let mut panel = Panel::default();
+            let tx = panel.begin_check(false).unwrap();
+            tx.send(Event::Progress("Comparing installed files on this computer…".into())).unwrap();
+            panel.poll();
+            assert_eq!(panel.startup_status(), Some(StartupStatus::Checking));
+            if !disconnect {
+                tx.send(Event::Checked(Err("GitHub returned HTTP 503.".into()))).unwrap();
+            }
+            drop(tx);
+            panel.poll();
+            assert!(!panel.visible() && panel.rx.is_none() && panel.note.is_empty());
+            assert_eq!(panel.startup_status(), Some(StartupStatus::Failed));
+            let reason = panel.error.clone();
+            assert!(reason.contains(if disconnect { "worker stopped" } else { "503" }));
+            assert!(panel.begin_check(true).is_none());
+            assert!(panel.visible() && panel.rx.is_none());
+            assert_eq!(panel.error, reason);
+            let retry = panel.begin_check(true).unwrap();
+            assert!(panel.error.is_empty());
+            retry.send(Event::Checked(Ok(studio_patch()))).unwrap();
+            panel.poll();
+            assert!(panel.visible() && panel.plan.is_some() && !panel.working());
+        }
+    }
+
+    #[test]
+    fn startup_status_is_quiet_when_current_and_opens_an_available_patch_for_review() {
+        let mut empty = studio_patch();
+        empty.changes.clear();
+        for current in [Event::Current, Event::Checked(Ok(empty))] {
+            let mut panel = Panel::default();
+            assert_eq!(panel.startup_status(), None);
+            let tx = panel.begin_check(false).unwrap();
+            tx.send(current).unwrap();
+            panel.poll();
+            assert!(!panel.visible() && panel.note.contains("up to date"));
+            assert_eq!(panel.startup_status(), Some(StartupStatus::Current));
+            assert!(panel.begin_check(true).is_some() && panel.visible());
+        }
+        let mut panel = Panel::default();
+        let tx = panel.begin_check(false).unwrap();
+        tx.send(Event::Checked(Ok(studio_patch()))).unwrap();
+        panel.poll();
+        assert!(panel.visible() && panel.plan.is_some() && !panel.working());
+        assert_eq!(panel.startup_status(), None);
     }
 
     #[test]
@@ -946,8 +1098,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn patch_review_keeps_setup_separate_and_shows_both_download_sizes() {
+    fn studio_patch() -> Plan {
         let entry = update::Entry {
             kind: update::Kind::Studio,
             name: "castle-telemetry-studio-v1.0.1.exe".into(),
@@ -957,25 +1108,30 @@ mod tests {
             sha256: String::new(),
             pack: None,
         };
+        Plan {
+            release: update::Release {
+                schema: 1,
+                version: "1.0.1".into(),
+                zip_size: 1_464_000_000,
+                zip_sha256: String::new(),
+                files: vec![entry.clone()],
+            },
+            changes: vec![update::Change {
+                entry,
+                new: "Studio/castle-telemetry-studio.exe".into(),
+                old: Some("Studio/castle-telemetry-studio.exe".into()),
+                backup_root: "Studio".into(),
+            }],
+            plugins: None,
+            obsolete_helpers: vec![],
+            root: "Studio".into(),
+        }
+    }
+
+    #[test]
+    fn patch_review_keeps_setup_separate_and_shows_both_download_sizes() {
         let mut panel = Panel {
-            plan: Some(Plan {
-                release: update::Release {
-                    schema: 1,
-                    version: "1.0.1".into(),
-                    zip_size: 1_464_000_000,
-                    zip_sha256: String::new(),
-                    files: vec![entry.clone()],
-                },
-                changes: vec![update::Change {
-                    entry,
-                    new: "Studio/castle-telemetry-studio.exe".into(),
-                    old: Some("Studio/castle-telemetry-studio.exe".into()),
-                    backup_root: "Studio".into(),
-                }],
-                plugins: None,
-                obsolete_helpers: vec![],
-                root: "Studio".into(),
-            }),
+            plan: Some(studio_patch()),
             ..Default::default()
         };
         for (game, enabled) in [(false, false), (true, false), (true, true)] {

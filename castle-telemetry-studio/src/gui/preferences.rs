@@ -103,13 +103,14 @@ impl Default for Layout {
             colour_preset: None,
             saved_preset: None,
             saved_colours: None,
-            shortcut_version: 1,
+            shortcut_version: SHORTCUT_VERSION,
             bindings: defaults(),
         }
     }
 }
+const SHORTCUT_VERSION: u8 = 2;
 const FULLSCREEN_KEYS: [(&str, &str); 2] = [
-    ("fullscreen", "F11"),
+    ("fullscreen", "G"),
     ("fullscreen_playback", "F"),
 ];
 
@@ -393,8 +394,17 @@ impl Settings {
                     bindings.insert(action.into(), key.into());
                 }
             }
-            self.ui.shortcut_version = 1;
+        } else if self.ui.shortcut_version == 1 {
+            // Only migrate the 0.9.5 default. A customised or cleared shortcut
+            // and a G assigned to another action both take precedence.
+            let bindings = &mut self.ui.bindings;
+            if bindings.get("fullscreen").is_some_and(|v| v == "F11")
+                && !bindings.values().any(|v| v == "G")
+            {
+                bindings.insert("fullscreen".into(), "G".into());
+            }
         }
+        self.ui.shortcut_version = self.ui.shortcut_version.max(SHORTCUT_VERSION);
         let mut used = BTreeSet::new();
         for (k, v) in &self.ui.bindings {
             ensure!(
@@ -1480,12 +1490,38 @@ mod tests {
         ).unwrap();
         settings.sanitize().unwrap();
         assert_eq!(settings.ui.bindings["fit"], "F");
-        assert_eq!(settings.ui.bindings["fullscreen"], "F11");
+        assert_eq!(settings.ui.bindings["fullscreen"], "G");
         assert!(!settings.ui.bindings.contains_key("fullscreen_playback"));
         settings.ui.bindings.remove("fullscreen");
         settings.ui.bindings.remove("fit");
         let restored = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
         assert_eq!(restored.ui.bindings, settings.ui.bindings);
+    }
+
+    #[test]
+    fn laptop_fullscreen_key_migrates_the_old_default_only_once() {
+        for (old, occupied, expected) in [
+            (Some("F11"), false, Some("G")),
+            (Some("F11"), true, Some("F11")),
+            (Some("F9"), false, Some("F9")),
+            (None, false, None),
+        ] {
+            let mut settings = Settings::default();
+            settings.ui.shortcut_version = 1;
+            let keys = &mut settings.ui.bindings;
+            keys.remove("fullscreen");
+            if let Some(key) = old { keys.insert("fullscreen".into(), key.into()); }
+            if occupied { keys.insert("fit".into(), "G".into()); }
+            let mut restored = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
+            let keys = &mut restored.ui.bindings;
+            assert_eq!(keys.get("fullscreen").map(String::as_str), expected);
+            assert_eq!(keys["fullscreen_playback"], "F");
+            if occupied { assert_eq!(keys["fit"], "G"); }
+            keys.remove("fit");
+            keys.insert("fullscreen".into(), "F11".into());
+            restored.sanitize().unwrap();
+            assert_eq!(restored.ui.bindings["fullscreen"], "F11");
+        }
     }
 
     #[test]

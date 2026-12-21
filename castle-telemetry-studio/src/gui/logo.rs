@@ -3,6 +3,9 @@ use super::*;
 
 #[cfg(any(windows, test))]
 mod associations;
+#[cfg(any(windows, test))]
+#[path = "../../windows/ico.rs"]
+mod ico;
 
 const HOME: &[u8; 112 * 112 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/studio-home.mask"));
 const WINDOW: &[u8; 64 * 64 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/studio.mask"));
@@ -34,19 +37,16 @@ pub(super) fn startup_icon(settings: &Settings) -> egui::IconData {
     window_icon(shell, visor)
 }
 
-// 006/012. Explorer caches by resource name and index. Give each distinct
-// PNG-backed ICO a stable name instead of replacing bytes under a stale key.
+// Explorer caches by resource name and index. Give each palette its own
+// file and provide each shell size without resampling the 64px window icon.
 #[cfg(any(windows, test))]
-fn encode_icon(icon: &egui::IconData) -> anyhow::Result<Vec<u8>> {
-    use image::{ImageEncoder, codecs::png::PngEncoder};
-    // ICONDIR + one ICONDIRENTRY, followed by the 64px image at byte 22.
-    let mut bytes = vec![0, 0, 1, 0, 1, 0, 64, 64, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0];
-    PngEncoder::new(&mut bytes).write_image(
-        &icon.rgba, icon.width, icon.height, image::ExtendedColorType::Rgba8,
-    )?;
-    let length = (bytes.len() - 22) as u32;
-    bytes[14..18].copy_from_slice(&length.to_le_bytes());
-    Ok(bytes)
+fn encode_icon((shell, visor): (Color32, Color32)) -> Vec<u8> {
+    let mut masks = include_bytes!(concat!(env!("OUT_DIR"), "/studio-shell.mask")).as_slice();
+    ico::encode(ico::SHELL_SIZES, |n| {
+        let (mask, rest) = masks.split_at(n * n * 2);
+        masks = rest;
+        tint(mask, shell, visor)
+    })
 }
 
 #[cfg(any(windows, test))]
@@ -58,8 +58,8 @@ pub(super) fn icon_name(bytes: &[u8]) -> String {
 }
 
 #[cfg(any(windows, test))]
-fn save_icon(dir: &std::path::Path, icon: &egui::IconData) -> anyhow::Result<(PathBuf, bool)> {
-    let bytes = encode_icon(icon)?;
+fn save_icon(dir: &std::path::Path, colours: (Color32, Color32)) -> anyhow::Result<(PathBuf, bool)> {
+    let bytes = encode_icon(colours);
     std::fs::create_dir_all(dir)?;
     let folder = dir.symlink_metadata()?;
     anyhow::ensure!(folder.is_dir(), "Invalid Studio icon directory");
@@ -114,39 +114,42 @@ static CURRENT_ICON: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(N
 
 #[cfg(windows)]
 pub(super) fn icon_path() -> Option<PathBuf> {
-    if let Some(path) = CURRENT_ICON.lock().ok()?.as_ref() {
+    if let Some(path) = CURRENT_ICON.lock().ok()?.as_ref()
+        && path.is_file()
+    {
         return Some(path.clone());
     }
-    let bytes = encode_icon(&startup_icon(&Settings::load())).ok()?;
-    Some(settings_path()?.with_file_name("studio-icons").join(icon_name(&bytes)))
+    // Setup and repair can create the link before Studio has a window.
+    let dir = settings_path()?.with_file_name("studio-icons");
+    save_icon(&dir, Settings::load().ui.icon_colours()).ok().map(|(path, _)| path)
 }
 
 #[cfg(windows)]
-fn shell_icon(window: &winit::window::Window, icon: Option<&egui::IconData>) {
+fn shell_icon(window: &winit::window::Window, colours: Option<(Color32, Color32)>) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     unsafe extern "C" {
-        fn ct_studio_taskbar(hwnd: HWND, icon: *const u16, changed: i32);
+        fn ct_studio_taskbar(hwnd: HWND, icon: *const u16, changed: i32) -> i32;
     }
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::Win32(win) = handle.as_raw() else { return };
+    let Ok(handle) = window.window_handle() else { return false };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else { return false };
     let hwnd = win.hwnd.get() as HWND;
     // The window and UTF-16 strings remain live throughout these synchronous calls.
-    let Some(icon) = icon else {
-        unsafe { ct_studio_taskbar(hwnd, std::ptr::null(), 0) };
-        return;
+    let Some(colours) = colours else {
+        return unsafe { ct_studio_taskbar(hwnd, std::ptr::null(), 0) != 0 };
     };
-    let Some(dir) = settings_path().map(|p| p.with_file_name("studio-icons")) else { return };
-    let Ok((path, created)) = save_icon(&dir, icon) else { return };
+    let Some(dir) = settings_path().map(|p| p.with_file_name("studio-icons")) else { return false };
+    let Ok((path, created)) = save_icon(&dir, colours) else { return false };
     let previous = CURRENT_ICON.lock().ok().and_then(|mut p| p.replace(path.clone()));
     let changed = created || previous.is_some_and(|p| p != path);
     let associations_changed = associations::refresh(&path);
     let resource: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     // The bridge sends a separate SHCNE_ASSOCCHANGED only after a real write.
     let flags = i32::from(changed) | (i32::from(associations_changed) << 1);
-    unsafe { ct_studio_taskbar(hwnd, resource.as_ptr(), flags) };
-    if created { prune_icons(&path); }
+    let refreshed = unsafe { ct_studio_taskbar(hwnd, resource.as_ptr(), flags) != 0 };
+    if refreshed && created { prune_icons(&path); }
+    refreshed
 }
 
 pub(super) struct StudioIcon {
@@ -157,7 +160,7 @@ pub(super) struct StudioIcon {
     #[cfg(windows)]
     window: std::sync::Weak<winit::window::Window>,
     #[cfg(windows)]
-    pending: Option<(Instant, Arc<egui::IconData>)>,
+    pending: Option<(Instant, bool)>, // deadline and whether this is a retry
 }
 
 impl StudioIcon {
@@ -223,14 +226,19 @@ impl StudioIcon {
                 window.set_taskbar_icon(Some(native));
             }
             let delay = if first { Duration::ZERO } else { Duration::from_millis(250) };
-            self.pending = Some((now + delay, icon));
+            self.pending = Some((now + delay, false));
         }
-        if let Some((due, icon)) = &self.pending {
-            if *due <= now {
-                shell_icon(window, Some(icon));
+        if let Some((due, retry)) = self.pending {
+            if due > now {
+                ctx.request_repaint_after(due - now);
+            } else if shell_icon(window, self.colours) || retry {
                 self.pending = None;
             } else {
-                ctx.request_repaint_after(*due - now);
+                // A shell reader can briefly prevent replacing the link.
+                // A newer colour change supersedes this single deferred retry.
+                let delay = Duration::from_secs(1);
+                self.pending = Some((now + delay, true));
+                ctx.request_repaint_after(delay);
             }
         }
     }
@@ -238,8 +246,8 @@ impl StudioIcon {
     #[cfg(windows)]
     pub(super) fn close_taskbar(&mut self) {
         if let Some(window) = self.window.upgrade() {
-            if let Some((_, icon)) = self.pending.take() {
-                shell_icon(&window, Some(&icon));
+            if self.pending.take().is_some() || self.taskbar.is_some() {
+                shell_icon(&window, self.colours);
             }
             shell_icon(&window, None);
         }
@@ -279,25 +287,39 @@ mod tests {
             settings.ui.accent = accent;
             let icon = startup_icon(&settings);
             assert_eq!(icon.rgba, tint(WINDOW, preferences::rgb(accent), preferences::rgb(settings.ui.panel)));
-            let (path, changed) = save_icon(dir.path(), &icon)?;
+            let (path, changed) = save_icon(dir.path(), settings.ui.icon_colours())?;
             assert!(changed);
-            assert_eq!(save_icon(dir.path(), &icon)?, (path.clone(), false));
+            assert_eq!(save_icon(dir.path(), settings.ui.icon_colours())?, (path.clone(), false));
             assert!(associations::managed_name(&path));
             paths.push(path.clone());
             let bytes = std::fs::read(&path)?;
-            assert_eq!(&bytes[..8], &[0, 0, 1, 0, 1, 0, 64, 64]);
-            let length = u32::from_le_bytes(bytes[14..18].try_into()?) as usize;
-            let offset = u32::from_le_bytes(bytes[18..22].try_into()?) as usize;
-            assert_eq!(length + offset, bytes.len());
-            let png = image::load_from_memory(&bytes[offset..])?.into_rgba8();
-            assert_eq!(png.dimensions(), (64, 64));
-            assert_eq!(png.as_raw(), &icon.rgba);
+            assert_eq!(&bytes[..6], &[0, 0, 1, 0, 7, 0]);
+            assert!(bytes.len() <= 64 * 1024); // eligible for managed cleanup
+            let mut end = 6 + 16 * ico::SHELL_SIZES.len();
+            for (entry, &n) in bytes[6..end].chunks_exact(16).zip(ico::SHELL_SIZES) {
+                assert_eq!(&entry[..2], &[n as u8, n as u8]);
+                let length = u32::from_le_bytes(entry[8..12].try_into()?) as usize;
+                let offset = u32::from_le_bytes(entry[12..16].try_into()?) as usize;
+                assert_eq!(offset, end);
+                end += length;
+                let bgra = &bytes[offset + 40..][..n * n * 4];
+                for rgb in [accent, settings.ui.panel] {
+                    assert!(bgra.chunks_exact(4).any(|p| p == [rgb[2], rgb[1], rgb[0], 255]));
+                }
+                if n == 64 {
+                    let rgba: Vec<u8> = bgra.chunks_exact(n * 4).rev()
+                        .flat_map(|row| row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]))
+                        .collect();
+                    assert_eq!(rgba, icon.rgba);
+                }
+            }
+            assert_eq!(end, bytes.len());
         }
         assert_ne!(paths[0], paths[1]);
         settings.ui.accent = [84, 12, 52];
-        assert_eq!(save_icon(dir.path(), &startup_icon(&settings))?, (paths[0].clone(), false));
+        assert_eq!(save_icon(dir.path(), settings.ui.icon_colours())?, (paths[0].clone(), false));
         settings.ui.panel[1] ^= 1;
-        assert_ne!(save_icon(dir.path(), &startup_icon(&settings))?.0, paths[0]);
+        assert_ne!(save_icon(dir.path(), settings.ui.icon_colours())?.0, paths[0]);
         Ok(())
     }
 
@@ -306,10 +328,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let keep = dir.path().join("studio-012345abcdef.ico");
         std::fs::write(&keep, b"unrelated")?;
-        let current = save_icon(dir.path(), &startup_icon(&Settings::default()))?.0;
+        let current = save_icon(dir.path(), Settings::default().ui.icon_colours())?.0;
         for n in 0..70u8 {
-            let icon = window_icon(Color32::from_rgb(n, 117, 34), Color32::BLACK);
-            save_icon(dir.path(), &icon)?;
+            save_icon(dir.path(), (Color32::from_rgb(n, 117, 34), Color32::BLACK))?;
         }
         prune_icons(&current);
         assert!(current.is_file() && keep.is_file());

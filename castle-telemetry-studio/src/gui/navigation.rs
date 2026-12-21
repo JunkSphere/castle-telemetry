@@ -357,13 +357,7 @@ impl App {
                     });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.windows_integration
-                        && !compact_menu
-                        && ui
-                            .button(crate::gui::i18n::tr("Check for updates"))
-                            .on_hover_text(crate::gui::i18n::tr("Check GitHub releases and configure startup checks."))
-                            .clicked()
-                    {
+                    if self.windows_integration && self.updates.toolbar_button(ui, compact_menu) {
                         self.updates.check(ui.ctx(), true)
                     }
                     if loaded && self.settings.ui.file_tools && ui.available_width() > actions_min {

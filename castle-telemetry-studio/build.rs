@@ -2,13 +2,19 @@
 //! remain stable for local development. Distribution names are set at packaging.
 use std::{env, fs, path::PathBuf, process::Command};
 
+#[path = "windows/ico.rs"]
+mod ico;
 #[path = "windows/icon.rs"]
 mod studio_icon;
 
 fn main() {
     println!("cargo:rerun-if-changed=windows/icon.rs");
+    println!("cargo:rerun-if-changed=windows/ico.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     if env::var_os("CARGO_FEATURE_GUI").is_some() {
+        // Rasterise each shell size directly from the helmet contour.
+        let masks: Vec<u8> = ico::SHELL_SIZES.iter().copied().flat_map(studio_icon::mask).collect();
+        fs::write(out.join("studio-shell.mask"), masks).unwrap();
         // The native window needs an icon before the first theme is applied.
         for (stem, side) in [("studio", 64), ("studio-home", 112)] {
             fs::write(out.join(format!("{stem}.rgba")), studio_icon::rgba(side)).unwrap();
@@ -22,7 +28,9 @@ fn main() {
         return;
     }
     let icon = out.join("studio.ico");
-    fs::write(&icon, studio_icon::ico()).unwrap();
+    let mut sizes = ico::SHELL_SIZES.to_vec();
+    sizes.extend([96, 128, 256]);
+    fs::write(&icon, ico::encode(&sizes, studio_icon::rgba)).unwrap();
     let version = env!("CARGO_PKG_VERSION");
     let fields: Vec<u16> = version
         .split('.')

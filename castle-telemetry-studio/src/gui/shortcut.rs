@@ -13,7 +13,10 @@ fn shortcut(path: &Path, action: Action) -> Result<bool, String> {
         fn ct_studio_shortcut(target: *const u16, action: i32, icon: *const u16) -> i32;
     }
     let target = path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    let icon = logo::icon_path().filter(|p| p.is_file())
+    let icon = match action {
+        Action::Create | Action::Refresh => logo::icon_path(),
+        _ => None,
+    }
         .map(|p| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>());
     let location = icon.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
     // Both strings remain allocated throughout this synchronous Shell operation.

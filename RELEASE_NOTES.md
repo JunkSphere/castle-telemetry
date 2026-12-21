@@ -29,7 +29,7 @@ Uninstall keeps your recordings by default. Check the displayed folder and hold 
 ## Features
 
 - **Recording** — Record gameplay at 30 simulation ticks per second. Choose Log for detailed analysis, Demo for playback with event timestamps or Reduced Demo for smaller files.
-- **Playback** — Timeline, scene selection, single-tick stepping, reverse playback and adjustable speed. Press **F11** to toggle full screen for Studio or **F** to expand playback.
+- **Playback** — Timeline, scene selection, single-tick stepping, reverse playback and adjustable speed. Press **G** to toggle full screen for Studio or **F** to expand playback.
 - **Display** — Level artwork, character animations, projectiles, effects, camera bounds, BSP lines, waypoints and hitboxes.
 - **Inspection** — Tracking by entity ID or slot, changes within a tick, live values and graphs.
 - **Analysis** — Damage, DPS, healing, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.

@@ -43,6 +43,8 @@ The recorder DLL and INI go in `CastleCrashers\plugins`. Setup puts the helper i
 
 In **Check for updates**, you can independently enable checks when Studio or Castle Crashers starts. Both are off by default. Checks request public release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). They send no recordings, player names, local paths or preferences.
 
+When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
+
 **Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.5. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
@@ -109,7 +111,7 @@ Studio and the helper share a **512 MiB** cache. When enabling caching on exit, 
 
 ## Playback controls
 
-Press **F11** to toggle full screen for Studio or **F** to expand playback. Press **F** again or **Esc** to return to your previous view. New profiles show **Player inputs** above Positions. Change this under **Display → Readouts**.
+Press **G** to toggle full screen for Studio or **F** to expand playback. Press **F** again or **Esc** to return to your previous view. New profiles show **Player inputs** above Positions. Change this under **Display → Readouts**.
 
 In the **Sounds** panel, select a sound and use **Up** or **Down** to preview neighbouring sounds while paused. Untick a sound to mute it during playback. **All** changes every sound in the filtered list. Clear the search and filters first to change the whole list.
 
@@ -135,7 +137,7 @@ In **Art → HUD → Screen**, click the visible item wheel in the scene to sele
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
-After installation, tick **Show Studio in Windows Search** under **Settings → Shortcuts**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
+After installation, tick **Show Studio in Windows Search** under **Settings → Shortcuts**. Search for **Castle Telemetry Studio** from Start. The shortcut keeps your selected theme’s helmet colours when Studio closes and points to the new version after an in-app update. Untick it to remove the shortcut.
 
 Drag the edge or corner of the settings window to resize it.
 

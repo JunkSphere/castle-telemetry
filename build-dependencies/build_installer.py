@@ -300,6 +300,28 @@ def smoke_test(version, exe, payload, verify_choices=False):
             assert read(fr"Software\Classes\{prog}\shell\open\command") == (
                 f'"{app / studio}" "%1"' if installed else None)
 
+    def check_search_icon(settings, colours):
+        # Read the persisted Start entry after configure-install has exited.
+        script = r"""
+        $ErrorActionPreference = 'Stop'
+        $file = Join-Path ([Environment]::GetFolderPath('Programs')) 'Castle Telemetry Studio.lnk'
+        if (!(Test-Path -LiteralPath $file)) { throw 'Missing Studio Start menu entry' }
+        (New-Object -ComObject WScript.Shell).CreateShortcut($file).IconLocation
+        """
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, check=True, timeout=30)
+        location, index = result.stdout.strip().rsplit(",", 1)
+        icon = Path(location.strip('"'))
+        assert int(index) == 0 and icon.parent.samefile(settings.parent / "studio-icons")
+        assert icon.name == f"studio-{sha256(icon)[:12]}.ico"
+        data = icon.read_bytes()
+        for n in range(struct.unpack_from("<H", data, 4)[0]):
+            side, offset = struct.unpack_from("<B11xI", data, 6 + n * 16)
+            pixels = data[offset + 40:offset + 40 + side * side * 4]
+            for rgb in colours:
+                assert bytes([*reversed(rgb), 255]) in pixels, "Wrong Windows Search icon colours"
+        return icon
+
     def check_install():
         check_associations(True)
         for path, expected in managed.items():
@@ -359,6 +381,9 @@ def smoke_test(version, exe, payload, verify_choices=False):
             raise ValueError("Fresh installation hid player inputs")
         preferences["player_inputs"] = False
         preferences["limit"] = 19_000_000
+        ui = preferences["ui"]
+        initial_icon = check_search_icon(settings, [ui["accent"], ui["panel"]])
+        ui.update(custom=True, accent=[229, 122, 49], panel=[42, 18, 72])
         settings.write_text(json.dumps(preferences), encoding="utf-8")
         config.write_bytes(config.read_bytes() + b"\r\n; user preference\r\n")
         before = config.read_bytes()
@@ -390,6 +415,8 @@ def smoke_test(version, exe, payload, verify_choices=False):
     subprocess.run([*install, "/CTRepair"], check=True, timeout=600)
     check_install()
     if verify_choices:
+        assert check_search_icon(settings, [ui["accent"], ui["panel"]]) != initial_icon
+        print("Verified Windows Search uses the saved palette after Studio exits")
         # The updater can leave all previously installed game components alone.
         installed = plugins / plugin
         original_dll = installed.read_bytes()

@@ -180,7 +180,7 @@ In **Art → HUD → Screen**, click the visible item wheel in the scene to sele
 
 Select **Hitbox targets** to find the previous or next tick with an attack check. An area describes where a check occurred. It does not prove that the target took damage. When a Refracted geyser check lacks the target’s range, Studio draws only the recorded width.
 
-In **Settings → Shortcuts**, tick **Show Studio in Windows Search**. Search for **Castle Telemetry Studio** from Start. Studio keeps this shortcut pointed at the new version after an in-app update. Untick it to remove the shortcut.
+In **Settings → Shortcuts**, tick **Show Studio in Windows Search**. Search for **Castle Telemetry Studio** from Start. The shortcut keeps your selected theme’s helmet colours when Studio closes and points to the new version after an in-app update. Untick it to remove the shortcut.
 
 Drag the edge or corner of the settings window to resize it.
 
@@ -205,7 +205,7 @@ Above the Positions view, **Gameplay only** hides Studio annotations while keepi
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
-| Toggle full screen for Studio | F11 |
+| Toggle full screen for Studio | G |
 | Toggle full screen playback | F |
 | Leave full screen playback or Studio full screen | Esc |
 | Step back or forward | Left or Right |
