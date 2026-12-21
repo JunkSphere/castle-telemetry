@@ -1,0 +1,312 @@
+name: Publish the tested 0.9.4 installer
+on:
+  push:
+    branches: [release/publish-0.9.4]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+jobs:
+  upgrade:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/publish-0.9.4'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Read the published 0.9.3 release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v0.9.3" > previous.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50765750693
+          name: windows-setup
+          path: candidate
+      - name: Get the verified recording test and synthetic example art
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 09a7307e2071ca696070a5b43d4e56f221d1f4a4
+          path: fixtures
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /build-dependencies/check_portability.py
+            /castle-telemetry-studio/examples/art/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50749934621
+          pattern: corpus-*
+          path: recordings
+      - name: Verify both installers and upgrade a Reduced Demo installation with existing recordings
+        shell: python
+        run: |
+          import hashlib, json, os, subprocess, sys, winreg
+          from pathlib import Path
+          if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.name != "nt" or not __debug__:
+              raise RuntimeError("Requires a disposable GitHub-hosted Windows runner with assertions enabled")
+          def sha(path):
+              with path.open("rb") as f:
+                  return hashlib.file_digest(f, "sha256").hexdigest()
+
+          name = "castle-telemetry-setup.exe"
+          old, new = Path("previous") / name, Path("candidate") / name
+          release = json.loads(Path("previous.json").read_bytes())
+          assert release["tag_name"] == "v0.9.3" and not release["draft"] and not release["prerelease"]
+          asset, = [a for a in release["assets"] if a["name"] == name]
+          url = f"https://github.com/JunkSphere/castle-telemetry/releases/download/v0.9.3/{name}"
+          assert asset["state"] == "uploaded" and asset["browser_download_url"] == url
+          assert asset["digest"] == "sha256:341e4dccc38011edc8fe82bab6c55a4800e81a089761ec0222eb2aa1ae3bcf49"
+          old.parent.mkdir()
+          subprocess.run(["curl.exe", "-fsSL", "--retry", "3", "--proto", "=https", "-o", old, url], check=True)
+          assert old.stat().st_size == asset["size"] > 0 and "sha256:" + sha(old) == asset["digest"]
+          expected = "cc8175a55f0ddb0cd3796973cf733c070968a07160584f154d5945e400d5e72f"
+          assert sha(new) == expected
+          assert new.with_name("SETUP_SHA256").read_text().split() == [expected, name]
+
+          check = Path("fixtures/build-dependencies/check_portability.py")
+          assert hashlib.sha256(check.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == "5e4f2fd22d19e2ecf08a03f9c0024f67947f8f0cc7f111177ac824a6173548a8"
+          def verify(action, studio, folder):
+              subprocess.run([sys.executable, check, action, studio, folder], check=True, timeout=300)
+
+          def reg(key, value=""):
+              with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                  return winreg.QueryValueEx(k, value)[0]
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "Setup upgrade"
+          app, game, logs = root / "Studio", root / "CastleCrashers", root / "My recordings"
+          packs = root / "My packs"
+          local = Path(os.environ["LOCALAPPDATA"]) / "CastleTelemetryStudio"
+          game.mkdir(parents=True)
+          (game / "castle.exe").write_bytes(b"Game placeholder")
+          plugins = game / "plugins"
+          def install(exe, version, *args):
+              log = root / f"{version}.log"
+              result = subprocess.run([exe.resolve(), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                                       "/LANG=enGB", f"/LOG={log}", *args], timeout=600)
+              if result.returncode and log.exists():
+                  print(log.read_text(encoding="utf-8-sig", errors="replace")[-4000:])
+              result.check_returncode()
+              suffix = "-v0.9.3" if version == "0.9.3" else ""
+              studio = app / f"castle-telemetry-studio{suffix}.exe"
+              dll = plugins / f"castle-telemetry{suffix}.dll"
+              helper = game / "CastleTelemetry" / f"castle-telemetry-art{suffix}.exe"
+              assert list(plugins.glob("castle-telemetry*.dll")) == [dll]
+              assert list(game.rglob("castle-telemetry-art*.exe")) == [helper]
+              assert not list(game.rglob("*.ct-setup-rollback"))
+              for path in (studio, dll, helper):
+                  info = subprocess.check_output(["pwsh", "-NoProfile", "-Command",
+                      "(Get-Item -LiteralPath $env:CT_BINARY).VersionInfo.FileVersion"],
+                      env={**os.environ, "CT_BINARY": str(path)}, text=True).strip()
+                  assert info == version, (path, info)
+              assert (local / "game-update-check.enabled").is_file()
+              assert Path(json.loads((local / "update-studio.json").read_bytes())).samefile(studio)
+              caps = r"Software\CastleTelemetryStudio\Capabilities"
+              assert reg(r"Software\RegisteredApplications", "CastleTelemetryStudio") == caps
+              for ext, kind in ((".cctlog", "Log"), (".cctdemo", "Demo"), (".cctpart", "Part")):
+                  prog = f"CastleTelemetryStudio.{kind}"
+                  assert reg(caps + r"\FileAssociations", ext) == prog
+                  assert reg(fr"Software\Classes\{ext}\OpenWithProgids", prog) == ""
+                  assert reg(fr"Software\Classes\{prog}\shell\open\command") == f'"{studio}" "%1"'
+                  assert reg(fr"Software\Classes\{prog}\DefaultIcon") == f'"{studio}",0'
+              for folder in ("Programs", "DesktopDirectory"):
+                  target = subprocess.check_output(["pwsh", "-NoProfile", "-Command",
+                      "$dir = [Environment]::GetFolderPath($env:CT_FOLDER); "
+                      "$path = Join-Path $dir 'Castle Telemetry Studio.lnk'; "
+                      "(New-Object -ComObject WScript.Shell).CreateShortcut($path).TargetPath"],
+                      env={**os.environ, "CT_FOLDER": folder}, text=True).strip()
+                  assert target and Path(target).samefile(studio), (folder, target, studio)
+              print("Verified Studio, recorder, helper, update target, shortcuts and associations", version, flush=True)
+              return studio
+
+          prior = install(old, "0.9.3", f"/DIR={app}", f"/CTGame={game}", f"/CTRecordings={logs}",
+                          f"/CTPacks={packs}", "/CTMode=reduced-demo",
+                          r"/TASKS=startmenu,desktop,associations,reopen,cachedart,recorder,recorder\loader,recorder\check,recorder\updates")
+          ini = plugins / "castle-telemetry.ini"
+          assert {"demo=1", "compact_timing=1", "rng_enabled=0"}.issubset(ini.read_text(encoding="utf-8-sig").splitlines())
+          ini.write_bytes(ini.read_bytes() + b"\r\n; custom user preference\r\n")
+          profile = Path(os.environ["APPDATA"]) / "CastleCrashersCommunity/CastleTelemetryStudio/config"
+          settings = profile / "settings.json"
+          prefs = json.loads(settings.read_bytes())
+          assert prefs["limit"] == 20_000_000
+          prefs["limit"] = 19_900_000
+          settings.write_text(json.dumps(prefs), encoding="utf-8")
+          redirect = local / "recorder-folders.txt"
+          assert list(map(Path, redirect.read_text(encoding="utf-8-sig").splitlines())) == [plugins, logs]
+          previous = logs / "windows-0.9.3"
+          verify("write", prior, previous)
+          verify("read", prior, previous)
+          extra = [packs / "custom.cctpack", plugins / "another.dll"]
+          for p in extra:
+              p.write_bytes(b"Player-owned file")
+          keep = [ini, settings, profile / "updates.json", profile / "recording-folders.json", redirect,
+                  local / "installation.json", game / "dinput8.dll", *extra,
+                  *(p for p in previous.rglob("*") if p.is_file())]
+          before = {p: sha(p) for p in keep}
+          current = install(new, "0.9.4")
+          for p, digest in before.items():
+              assert sha(p) == digest, p
+          print("Upgrade preserved the Reduced Demo INI, custom split limit, folders, loader, unrelated plugin, custom pack and recordings", flush=True)
+          verify("read", current, previous)
+          sample = logs / "windows-0.9.4"
+          verify("write", current, sample)
+          verify("read", current, sample)
+          for platform in ("windows", "linux-x86_64", "macos-arm64", "macos-x86_64"):
+              verify("read", current, Path("recordings") / ("corpus-" + platform))
+
+  publish:
+    needs: upgrade
+    permissions:
+      contents: write
+      actions: read
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/publish-0.9.4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TARGET: e37d7b5562f5951f7b4d98697f9ae8dfeecf8ebd
+      RELEASE_RUN: '50765750693'
+    steps:
+      - name: Require the tested release job and an unchanged main branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$RELEASE_RUN" | jq -e --arg sha "$TARGET" '
+            .head_sha == $sha and .head_branch == "main" and .event == "push" and
+            .path == ".github/workflows/windows-release.yml" and .conclusion == "success"'
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v0.9.3"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-build
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          path: assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-setup
+          run-id: ${{ env.RELEASE_RUN }}
+          github-token: ${{ github.token }}
+          path: assets
+      - name: Match the draft to the tested installer, ZIP, index and release notes
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          sha256sum -c SETUP_SHA256
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases?per_page=100" > releases.json
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          path = pathlib.Path
+          if not __debug__: raise RuntimeError("Release verification needs Python assertions")
+          tag = "v0.9.4"
+          [release] = [x for x in json.loads(path("releases.json").read_text()) if x["tag_name"] == tag]
+          assert release["id"] == 490966664 and release["draft"] and not release["prerelease"]
+          assert release["target_commitish"] == os.environ["TARGET"]
+          assert release["name"] == "Castle Telemetry 0.9.4"
+          notes = path("RELEASE_NOTES.md").read_text().strip()
+          assert release["body"].replace("\r\n", "\n").strip() == notes
+          assert "/releases/download/v0.9.4/castle-telemetry-setup.exe" in notes
+          assert "Both Demo modes are a work in progress." in notes and "unreleased" not in notes
+          assert "Studio updates installed and portable copies directly." in notes
+          files = {a["name"]:a for a in release["assets"]}
+          setup = "castle-telemetry-setup.exe"
+          archive = "castle-telemetry-windows.zip"
+          index = "castle-telemetry-installed.json"
+          assert len(release["assets"]) == 3 and set(files) == {setup, archive, index}
+          assert files[setup]["digest"] == "sha256:cc8175a55f0ddb0cd3796973cf733c070968a07160584f154d5945e400d5e72f"
+          for name, asset in files.items():
+              with open(name, "rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              assert asset["state"] == "uploaded" and asset["size"] == path(name).stat().st_size > 0
+              assert asset["digest"] == "sha256:" + digest
+              print(name, digest)
+          manifest = json.loads(path(index).read_text())
+          assert manifest["version"] == "0.9.4" and manifest["schema"] == 1
+          assert manifest["zip_size"] == files[archive]["size"]
+          assert "sha256:" + manifest["zip_sha256"] == files[archive]["digest"]
+          assert sorted(item["kind"] for item in manifest["files"]) == sorted(["studio", "helper", "dll", "notices"] + 18 * ["pack"])
+          assert all("0.9.4" in item["name"] for item in manifest["files"] if item["kind"] in {"studio", "helper", "dll"})
+          assert hashlib.sha256(path("RELEASE_NOTES.md").read_bytes()).hexdigest() == "54816075be3068a6269bfdcf31437bf4c295b9f5c0a4dee68fc37209c75f0d8f"
+          for item in manifest["files"]:
+              if item["kind"] != "pack": print(item["kind"], item["sha256"], item["name"])
+          path("draft-id").write_text(str(int(release["id"])))
+          PY
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v0.9.3"
+          test "$(gh api "$repo/releases/$(cat draft-id)" --jq .draft)" = "true"
+          gh api --method PATCH "$repo/releases/$(cat draft-id)" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v0.9.4"
+          test "$(gh api "$repo/commits/v0.9.4" --jq .sha)" = "$TARGET"
+
+      - name: Confirm public release and Windows update discovery without a sign-in
+        working-directory: assets
+        shell: python
+        run: |
+          import json, urllib.request, time, hashlib
+          from pathlib import Path
+          releases=json.loads(Path("releases.json").read_text())
+          expected=next(r for r in releases if r["tag_name"]=="v0.9.4")
+          assets={a["name"]:(a["size"],a["digest"]) for a in expected["assets"]}
+          for attempt in range(16):
+              try:
+                  req=urllib.request.Request("https://api.github.com/repos/JunkSphere/castle-telemetry/releases/latest", headers={"User-Agent":"CastleTelemetry-Release-Check","Cache-Control":"no-cache"})
+                  with urllib.request.urlopen(req,timeout=12) as res:
+                      release=json.load(res)
+                  if release["id"]==expected["id"] and not release["draft"] and not release["prerelease"]:
+                      break
+              except OSError:
+                  pass
+              time.sleep(5)
+          else:
+              raise RuntimeError("Check public release visibility")
+          assert release["tag_name"]=="v0.9.4"
+          assert {a["name"]:(a["size"],a["digest"]) for a in release["assets"]}==assets
+          for a in release["assets"]:
+              name=a["name"]
+              url=f"https://github.com/JunkSphere/castle-telemetry/releases/download/v0.9.4/{name}"
+              assert a["browser_download_url"]==url
+              with urllib.request.urlopen(url,timeout=60) as r:
+                  if name.endswith(".json"):
+                      assert r.read(a["size"]+1)==Path(name).read_bytes()
+                  else:
+                      assert r.read(64)==Path(name).open("rb").read(64)
+              print("Verified public download",name,a["size"],a["digest"])
+
+          # Exercise Studio's partial download using the public ZIP and verified index.
+          import zlib
+          manifest=json.loads(Path("castle-telemetry-installed.json").read_bytes())
+          archive="castle-telemetry-windows.zip"
+          url=next(a["browser_download_url"] for a in release["assets"] if a["name"] == archive)
+          item=next(i for i in manifest["files"] if i["kind"]=="dll")
+          start,count=item["offset"],item["compressed"]
+          end=start+count-1
+          req=urllib.request.Request(url,headers={"Range":f"bytes={start}-{end}", "Accept-Encoding":"identity"})
+          with urllib.request.urlopen(req,timeout=120) as r:
+              if r.status == 206:
+                  assert r.headers["Content-Range"]==f"bytes {start}-{end}/{manifest['zip_size']}"
+                  data=r.read(count+1)
+                  assert len(data)==count
+                  dll=zlib.decompress(data,-15)
+                  assert len(dll)==item["size"] and hashlib.sha256(dll).hexdigest()==item["sha256"]
+                  print("Verified recorder ZIP range",len(data),item["sha256"])
+              elif r.status == 200:
+                  digest=hashlib.sha256()
+                  total=0
+                  while block:=r.read(1024*1024):
+                      total+=len(block)
+                      assert total<=manifest["zip_size"]
+                      digest.update(block)
+                  assert total==manifest["zip_size"] and digest.hexdigest()==manifest["zip_sha256"]
+                  print("Verified full ZIP fallback",total)
+              else:
+                  raise RuntimeError("Unexpected archive response")
