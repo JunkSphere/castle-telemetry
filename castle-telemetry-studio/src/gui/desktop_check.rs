@@ -2,14 +2,14 @@
 //! renderer and asynchronous reader. Closing the window early must fail the job.
 use super::{App, Settings, egui, native_options};
 use anyhow::{Result, ensure};
-use std::{path::PathBuf, sync::mpsc, time::{Duration, Instant}};
+use std::{path::PathBuf, sync::{Arc, mpsc}, time::{Duration, Instant}};
 
 enum Stage {
     Opening,
     Playing,
     SeekingEnd,
     SeekingBack,
-    ReadingFrame,
+    ReadingFrame(mpsc::Receiver<Arc<egui::ColorImage>>),
 }
 
 struct Check {
@@ -26,7 +26,7 @@ impl Check {
         ensure!(self.start.elapsed() < Duration::from_secs(60),
             "Timed out at cursor {} ({})", app.cursor, app.status);
         let tick = app.detail.as_ref().map(|d| d.tick);
-        match self.stage {
+        match &self.stage {
             Stage::Opening if tick == Some(1) => {
                 ensure!(app.indices.len() == 300 && app.context == 1, "Wrong sample timeline");
                 ensure!(app.info.as_ref().is_some_and(|i| i.assets.is_some()), "No sample artwork");
@@ -45,15 +45,14 @@ impl Check {
                 self.stage = Stage::SeekingBack;
             }
             Stage::SeekingBack if tick == Some(1) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-                self.stage = Stage::ReadingFrame;
+                let (tx, rx) = mpsc::channel();
+                ctx.request_screenshot(move |image| {
+                    let _ = tx.send(image);
+                });
+                self.stage = Stage::ReadingFrame(rx);
             }
-            Stage::ReadingFrame => {
-                let frame = ctx.input(|i| i.events.iter().find_map(|event| match event {
-                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                    _ => None,
-                }));
-                if let Some(image) = frame {
+            Stage::ReadingFrame(rx) => {
+                if let Ok(image) = rx.try_recv() {
                     ensure!(image.width() >= 640 && image.height() >= 360
                         && image.pixels.windows(2).filter(|p| p[0] != p[1]).take(1000).count() == 1000,
                         "Empty or undersized OpenGL frame");
