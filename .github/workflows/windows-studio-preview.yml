@@ -1,0 +1,99 @@
+name: Windows Studio 1.0.0 preview
+on:
+  push:
+    branches: [testing/windows-studio-1.0.0-88f11bf]
+permissions:
+  contents: read
+jobs:
+  windows-preview:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 88f11bf63eaedc39e4b353e76628657324241c81
+          persist-credentials: false
+      - name: Build and test the separate Windows Studio preview
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, os, shutil, subprocess, sys
+          vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+          vs = subprocess.check_output([vswhere, '-latest', '-products', '*', '-requires',
+               'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], text=True)
+          vcvars = Path(vs.strip()) / 'VC/Auxiliary/Build/vcvars64.bat'
+          variables = subprocess.check_output(f'call "{vcvars}" >nul && set', shell=True, text=True)
+          for line in variables.splitlines():
+              key, _, value = line.partition('=')
+              if key.upper() in {'PATH', 'INCLUDE', 'LIB', 'LIBPATH'}:
+                  os.environ[key] = value
+          def run(*cmd):
+              subprocess.run(cmd, check=True)
+          run('rustup', 'toolchain', 'install', os.environ['RUSTUP_TOOLCHAIN'], '--profile', 'minimal')
+          studio = Path('castle-telemetry-studio')
+          manifest = studio / 'Cargo.toml'
+          run('cargo', 'build', '--release', '--locked', '--manifest-path', manifest, '--bin', 'castle-telemetry-studio')
+          out = Path('preview')
+          out.mkdir()
+          exe = out / 'castle-telemetry-studio-1.0.0-preview.exe'
+          shutil.copyfile(studio / 'target/release/castle-telemetry-studio.exe', exe)
+          assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == '88f11bf63eaedc39e4b353e76628657324241c81'
+          version = subprocess.check_output([exe, '--version'], text=True).strip()
+          print(version)
+          assert version.endswith(' 1.0.0')
+          assert b'Overjuggle' in exe.read_bytes()
+          assert b'Depth unknown' not in exe.read_bytes()
+          deps = subprocess.check_output(['dumpbin', '/dependents', exe], text=True)
+          print(deps)
+          assert 'lzma.dll' not in deps.lower()
+          run(sys.executable, 'build-dependencies/make_examples.py', exe.resolve(), '--cxx', 'cl')
+          samples = sorted((studio / 'examples').glob('synthetic-*.cctlog'))
+          assert samples
+          print('Test recordings:', len(samples))
+          for log in samples:
+              dest = Path(os.environ['RUNNER_TEMP']) / log.name
+              run(exe, 'compress', log, '--max-compression', '-o', dest)
+              assert dest.stat().st_size <= log.stat().st_size
+              assert subprocess.check_output([exe, 'inspect', dest]) == subprocess.check_output([exe, 'inspect', log])
+          sys.path.insert(0, 'build-dependencies')
+          import package_desktop
+          package_desktop.write_notices(out / 'PREVIEW-NOTICES.txt')
+          print(hashlib.sha256(exe.read_bytes()).hexdigest(), exe)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Castle-Telemetry-Studio-1.0.0-Windows-x64-Preview
+          path: preview
+          retention-days: 30
+          if-no-files-found: error
+      - name: Check the preview window on the Windows desktop
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'preview/castle-telemetry-studio-1.0.0-preview.exe').Path
+          $version = (Get-Item $exe).VersionInfo.FileVersion
+          if ($version -ne '1.0.0') { throw "Unexpected EXE version $version" }
+          $sample = (Get-ChildItem 'castle-telemetry-studio/examples/synthetic-*.cctlog' | Select-Object -First 1).FullName
+          $p = Start-Process -FilePath $exe -ArgumentList ('"' + $sample + '"') -PassThru
+          try {
+            foreach ($n in 1..60) {
+              Start-Sleep -Milliseconds 500
+              $p.Refresh()
+              if ($p.HasExited) { throw "Studio exited with code $($p.ExitCode)" }
+              if ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -like '*Castle Telemetry Studio*') { break }
+            }
+            Start-Sleep -Seconds 3
+            $p.Refresh()
+            if ($p.HasExited -or !$p.Responding -or $p.MainWindowTitle -notlike '*Castle Telemetry Studio*') {
+              throw "No responsive Studio window. $($p.MainWindowTitle)"
+            }
+            Write-Output "Responsive preview window. $($p.MainWindowTitle)"
+          } finally {
+            if (!$p.HasExited) {
+              [void]$p.CloseMainWindow()
+              if (!$p.WaitForExit(10000)) { $p.Kill() }
+            }
+          }
