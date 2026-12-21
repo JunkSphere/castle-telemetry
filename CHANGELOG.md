@@ -1,14 +1,16 @@
 # Castle Telemetry changelog
 
-[0.9.5 (unreleased)](#095-unreleased) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## 0.9.5 (unreleased)
+## 0.9.5
+
+[Released 21 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.5)
 
 - **F11** toggles full screen for Studio. **F** expands playback and hides the surrounding controls. Press it again to return to your previous view. Both shortcuts can be reassigned.
 - **Display → Readouts → Player inputs** starts enabled on new profiles. Existing profiles keep their saved choice.
 - Frost King teleport playback follows the recorded animation while his AI is inactive. When one position coordinate is missing, Studio checks the same tick’s display tree for a unique matching actor and preserves the recorded property in Inspect.
-- King has crown-yellow panels, purple accents and his orange HUD colour on the timeline. Cultist has rose inactive segments. The Open Face Gray Knight preset has its corrected name. Edited presets retain their custom colours.
-- Linux and macOS Studio previews share the playback changes. The Windows recorder and installer remain separate.
+- King has crown-yellow panels, gold windows, purple text and his orange HUD colour on the timeline. Cultist has rose inactive segments. The Open Face Gray Knight preset has its corrected name. Edited presets retain their custom colours.
+- Linux and macOS Studio previews are available separately from the Windows release. They open the same Logs, Demos and split files.
 
 ## 0.9.4
 

@@ -1579,6 +1579,7 @@ const fn knight(name: &'static str, panel: u32, accent: u32, tag: u32, aura: u32
 // Profiles store eight literal colours, even for unedited presets. Match
 // the original swatches exactly so one hand-edited colour keeps the whole set.
 const PREVIOUS_CHARACTER_PRESETS: &[Scheme] = &[
+    Scheme("King", true, [0xffda54, 0xfff5d5, 0x2f153e, 0x58228d, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
     Scheme("King", false, [0x421965, 0x5b238e, 0xffffff, 0xffcc00, 0x150b1e, 0x46235c, 0xfe682b, 0x702db3]),
     Scheme("King", false, [0x632b95, 0x411b66, 0xf8f6f4, 0xffda4a, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
     Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xe5aa9e, 0x100e0d, 0x48343d, 0xa34a44, 0xd4d4a0]),
@@ -1698,7 +1699,7 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Hatty", false, [0x232323, 0x404040, 0xfefefe, 0xf4c165, 0x0d0d0e, 0x363638, 0x910611, 0x86bcce]),
     Scheme("Iceskimo", true, [0xa1e6fc, 0xe6f4fd, 0x082236, 0x005577, 0x0c2430, 0x204758, 0x32cafb, 0x2c8eb6]),
     Scheme("Industrialist", false, [0x12132f, 0x292b4e, 0xe6e6ff, 0x6ec5fa, 0x00002b, 0x292b4e, 0x999acc, 0x3e3148]),
-    Scheme("King", true, [0xffda54, 0xfff5d5, 0x2f153e, 0x58228d, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
+    Scheme("King", true, [0xffda54, 0xf4b929, 0x2f153e, 0x58228d, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
     Scheme("Necromancer", false, [0x171517, 0x322b30, 0xfff3f5, 0xe89398, 0x090709, 0x432135, 0xa84050, 0x54203f]),
     Scheme("Ninja", false, [0x1d2542, 0x303e67, 0xffffff, 0xbacbf8, 0x080b14, 0x253152, 0x506299, 0x252b51]),
     Scheme("Peasant", true, [0xffcd9a, 0xfae5c6, 0x241909, 0x773b17, 0x1f180c, 0x483b23, 0x856a3f, 0xbf944e]),
@@ -2394,6 +2395,7 @@ fn character_presets_update_without_overwriting_hand_edited_colours() {
         }
         if old.0 == "King" {
             assert_eq!(updated.panel, colours(0xffda54));
+            assert_eq!(updated.window, colours(0xf4b929));
             assert_eq!(updated.plot, colours(0xfe682b));
             assert_eq!((channels(shell), channels(visor)), (colours(0xffce18), colours(0x512080)));
         }

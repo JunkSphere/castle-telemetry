@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.5 features (unreleased)
+# Castle Telemetry 0.9.5 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -20,7 +20,7 @@ You can inspect a single simulation tick or compare several recordings without i
 
 **View → Full screen** (**F11**) toggles the Studio window. **View → Full screen playback** (**F**) expands Positions with your chosen overlays. Press **F** again or **Esc** to return to your previous tab and window mode. You can change both keys under **Settings → Shortcuts**.
 
-New profiles show player inputs above Positions. The King and Cultist themes have updated colours. The Frost King's teleport follows the recorded animation even when the game disables his AI. Studio can recover a missing coordinate from a matching drawing on the same tick.
+New profiles show player inputs above Positions. King uses crown yellow, gold and purple with an orange timeline. Cultist uses rose for inactive segments. The Open Face Gray Knight preset keeps your saved edits under its corrected name. The Frost King's teleport follows the recorded animation even when the game disables his AI. Studio can recover a missing coordinate from a matching drawing on the same tick.
 
 The [Linux and macOS previews](docs/desktop-preview.md) open the same Logs, Demos and split files as Windows.
 
@@ -233,7 +233,7 @@ Open **File → Recording settings (INI)** with or without a log. Check the sele
 
 **Reduced Demo** records the same events and actor fields as Demo. It can omit individual timestamps for drawing updates, function calls, camera samples and player names. It preserves the tick timeline, timestamps for inputs, sounds and actors, and call durations. Use Demo or Log if you need to inspect the exact timing of those events.
 
-**New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
+**New Demos and new compressed copies of Logs require Studio 0.9.2 or newer.** Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still reads older compressed copies. When compressing a Log or Demo, Studio can reuse earlier drawings and store just the changes in animation and placement. It checks the reconstructed bytes. The recording supplies the placement data and matching packs supply the artwork.
 
 If you have a Demo with embedded artwork, **Export → Compact copy** can replace matching artwork with references to verified pack resources. Recipients need the same packs. Studio leaves the original file in place.
 
@@ -262,7 +262,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 
 | Goal | What to use |
 | --- | --- |
-| Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use Studio 0.9.2 or newer to open the copy. |
+| Reduce a file while keeping every recorded value | **Export → Save compressed copy…** saves a separate Log or Demo with all gameplay records, exact timings, RNG draws and embedded artwork. Use Studio 0.9.2 or newer, or 0.9.5 for pack-linked copies with the new Frost King teleport frames. |
 | Share a run with people who have matching playback packs | Send the original `.cctlog`. The local cache stays on your PC. |
 | Share with someone who lacks your art packs | **Resource packs → Save self-contained copy** embeds the art. Sounds still require regular packs. |
 | Reduce an older art copy | **Resource packs → Save smaller copy** replaces identical resources with pack links. Share the list of required packs. |
@@ -300,6 +300,6 @@ With both game plugins on version 0.7.9 or later, the helper can offer to close 
 
 If you installed Studio alone, run Setup for your current version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update Studio and its official packs while keeping your current game plugins and saved game path.
 
-In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.4. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
+In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.5. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
 
 In Studio 0.9.4 and later, choose **Download and install** for [in-app updates](START_HERE.md#windows-updates). Both installed and portable copies verify the changed files from the release ZIP. If partial downloads are unavailable, Studio checks the entire ZIP. You can keep backups for manual recovery and check again to restore missing official packs.
