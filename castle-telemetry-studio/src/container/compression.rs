@@ -3,6 +3,7 @@
 use super::{COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, Writer, delta, scene};
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::VecDeque,
     io::{BufWriter, Seek, SeekFrom, Write},
     path::Path,
     thread,
@@ -42,17 +43,27 @@ fn archive(bytes: &[u8]) -> Result<Vec<u8>> {
 
 // Return only independently decodable frames that pass an exact round trip.
 // The source may split an integer or a UTF-8 sequence at either edge.
-fn pack(raw: &[u8]) -> Result<Option<(u32, Vec<u8>)>> {
+fn pack(raw: &[u8], parallel: bool) -> Result<Option<(u32, Vec<u8>)>> {
     let Some(columns) = delta::encode(raw) else { return Ok(None) };
-    let (mut codec, mut stored) = (3, archive(&columns)?);
-    // Compare actual stored sizes. Keep the clock-only codec on a tie or
-    // when a recording contains no tree pages worth transforming.
-    if let Some(pages) = scene::encode(&columns) {
-        let candidate = archive(&pages)?;
-        if candidate.len() < stored.len() {
-            codec = 4;
-            stored = candidate;
-        }
+    // Run the two independent trials together when a core is free. Always
+    // compare both encodings, with the same parameters and tie breaker.
+    let drawings = || scene::encode(&columns).map(|pages| archive(&pages)).transpose();
+    let (mut stored, candidate) = if parallel && columns.len() >= MAX_FRAME
+        && memchr::memmem::find(&columns, b",\"nodes\":\"").is_some()
+    {
+        thread::scope(|scope| -> Result<_> {
+            let job = thread::Builder::new().spawn_scoped(scope, || archive(&columns))?;
+            let candidate = drawings();
+            let original = job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))??;
+            Ok((original, candidate?))
+        })?
+    } else {
+        (archive(&columns)?, drawings()?)
+    };
+    let mut codec = 3;
+    if let Some(candidate) = candidate && candidate.len() < stored.len() {
+        codec = 4;
+        stored = candidate;
     }
     if stored.len() >= raw.len() || stored.len() > MAX_FRAME + 65536 {
         return Ok(None);
@@ -71,7 +82,8 @@ impl<W: Write> Writer<W> {
     pub(crate) fn compressed_frame(&mut self, raw: &[u8]) -> Result<()> {
         ensure!(!raw.is_empty() && raw.len() <= COMPRESSED_BLOCK, "Invalid gameplay block");
         // Save as Demo has already projected these rows onto the Demo schema.
-        if let Some((codec, stored)) = pack(raw)? {
+        let parallel = raw.len() > MAX_FRAME && thread::available_parallelism().is_ok_and(|n| n.get() >= 3);
+        if let Some((codec, stored)) = pack(raw, parallel)? {
             self.emit(1, codec, raw, &stored)
         } else {
             // High-entropy data or no metadata. Keep the original frame bounds.
@@ -101,7 +113,7 @@ enum Group {
     Original(Vec<Packet>, Vec<u8>),
 }
 
-fn compress(packets: Vec<Packet>, stream: usize) -> Result<Group> {
+fn compress(packets: Vec<Packet>, stream: usize, parallel: bool) -> Result<Group> {
     // An older Studio may already have grouped the input. Revisit even a
     // single block, keeping its original payload on a tie or expansion.
     let mut raw = Vec::with_capacity(packets.iter().map(|p| p.frame.raw).sum());
@@ -111,7 +123,7 @@ fn compress(packets: Vec<Packet>, stream: usize) -> Result<Group> {
         raw.extend_from_slice(&p.clone().decode()?);
     }
     if stream == 0 {
-        if let Some((codec, stored)) = pack(&raw)? && 32 + stored.len() < original {
+        if let Some((codec, stored)) = pack(&raw, parallel)? && 32 + stored.len() < original {
             return Ok(Group::Encoded(codec, raw, stored));
         }
     } else {
@@ -153,7 +165,8 @@ fn transcode(
 ) -> Result<()> {
     // Order is significant within a logical stream only. Bounded batches avoid
     // loading a long recording into RAM and keep output order deterministic.
-    let lanes = thread::available_parallelism().map_or(1, usize::from).clamp(1, 3);
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let lanes = cores.clamp(1, 3);
     let total = source.frames.len();
     let mut last = None;
     let mut update = |done: usize| {
@@ -166,37 +179,43 @@ fn transcode(
     let mut done = 0;
     update(done);
     for stream in 0..2 {
-        let mut cursor = 0;
-        while cursor < source.stream_frames(stream).len() {
-            let start = cursor;
-            thread::scope(|scope| -> Result<()> {
-                let mut jobs = Vec::new();
-                for _ in 0..lanes {
+        // Keep at most three input groups alive. Refill each slot as soon
+        // as its ordered result is written, even if a later job is busy.
+        let count = source.stream_frames(stream).len();
+        let id = stream as u32 + 1;
+        thread::scope(|scope| -> Result<()> {
+            let mut cursor = 0;
+            let mut jobs = VecDeque::new();
+            let mut slot = 0;
+            while cursor < count || !jobs.is_empty() {
+                while jobs.len() < lanes && cursor < count {
                     let packets = next_group(source, stream, &mut cursor)?;
-                    if packets.is_empty() { break; }
-                    jobs.push(thread::Builder::new()
-                        .spawn_scoped(scope, move || compress(packets, stream))?);
+                    ensure!(!packets.is_empty(), "Invalid compression group");
+                    let size = packets.len();
+                    let parallel = slot < cores - lanes;
+                    slot = (slot + 1) % lanes;
+                    let job = thread::Builder::new()
+                        .spawn_scoped(scope, move || compress(packets, stream, parallel))?;
+                    jobs.push_back((size, job));
                 }
-                let id = stream as u32 + 1;
-                for job in jobs {
-                    match job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?? {
-                        Group::Encoded(codec, raw, stored) => writer.emit(id, codec, &raw, &stored)?,
-                        Group::Original(packets, raw) => {
-                            // The worker has already decoded and checked each CRC.
-                            let mut rest = raw.as_slice();
-                            for packet in packets {
-                                let (bytes, tail) = rest.split_at(packet.frame.raw);
-                                writer.emit(id, packet.frame.codec, bytes, &packet.packed)?;
-                                rest = tail;
-                            }
+                let (size, job) = jobs.pop_front().context("Missing compression group")?;
+                match job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?? {
+                    Group::Encoded(codec, raw, stored) => writer.emit(id, codec, &raw, &stored)?,
+                    Group::Original(packets, raw) => {
+                        // The worker has already decoded and checked each CRC.
+                        let mut rest = raw.as_slice();
+                        for packet in packets {
+                            let (bytes, tail) = rest.split_at(packet.frame.raw);
+                            writer.emit(id, packet.frame.codec, bytes, &packet.packed)?;
+                            rest = tail;
                         }
                     }
                 }
-                Ok(())
-            })?;
-            done += cursor - start;
-            update(done);
-        }
+                done += size;
+                update(done);
+            }
+            Ok(())
+        })?;
     }
     for id in source.stream_frames(2).to_vec() {
         writer.preserve(3, source.packet(id)?)?;
@@ -506,13 +525,23 @@ mod tests {
     }
 
     #[test]
+    fn parallel_trials_choose_identical_gameplay_bytes() -> Result<()> {
+        let raw = tree_recording(true, 150)?;
+        let rows = raw.repeat((3 * MAX_FRAME).div_ceil(raw.len()));
+        ensure!(rows.len() <= COMPRESSED_BLOCK && delta::encode(&rows).unwrap().len() >= MAX_FRAME);
+        let serial = pack(&rows, false)?;
+        ensure!(serial.is_some() && serial == pack(&rows, true)?);
+        Ok(())
+    }
+
+    #[test]
     fn grouped_demo_copy_keeps_the_layout_and_validates_late_artwork() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let dst = dir.path().join("again.cctdemo");
         let raw = tree_recording(true, 150)?;
         let header = raw.iter().position(|&b| b == b'\n').unwrap() + 1;
         let rows = raw[header..].strip_suffix(b"{\"event\":\"stopped\"}\n").unwrap();
-        let (codec, packed) = pack(rows)?.unwrap();
+        let (codec, packed) = pack(rows, false)?.unwrap();
         assert_eq!(codec, 4);
         let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
         let mut w = Writer::with_assets(file.as_file_mut())?;

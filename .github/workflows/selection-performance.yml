@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: 1.100.1
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -39,12 +39,20 @@ jobs:
           import os, re, shutil, subprocess
           from pathlib import Path
           if os.name == 'nt':
-              sdk = Path(os.environ['ProgramFiles(x86)']) / 'Windows Kits/10/bin'
-              os.environ['RC'] = str(max(sdk.glob('10.*/x64/rc.exe')))
+              vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+              vs = subprocess.check_output([vswhere, '-latest', '-products', '*', '-requires',
+                   'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], text=True)
+              vcvars = Path(vs.strip()) / 'VC/Auxiliary/Build/vcvars64.bat'
+              variables = subprocess.check_output(f'call "{vcvars}" >nul && set', shell=True, text=True)
+              for variable in variables.splitlines():
+                  key, _, value = variable.partition('=')
+                  if key.upper() in {'PATH', 'INCLUDE', 'LIB', 'LIBPATH'}:
+                      os.environ[key] = value
           subprocess.run(['rustup', 'toolchain', 'install', os.environ['RUSTUP_TOOLCHAIN'], '--profile', 'minimal'], check=True)
           test = Path('castle-telemetry-studio/tests/selection_perf.rs')
           shutil.copyfile('current' / test, 'baseline' / test)
           hashes = {}
+          compressed = {}
           for revision in ['baseline', 'current']:
               print('::group::' + revision, flush=True)
               command = ['cargo', 'test', '--release', '--locked', '--no-default-features',
@@ -54,8 +62,11 @@ jobs:
               result.check_returncode()
               print('::endgroup::')
               hashes[revision] = re.findall(r'(cct\w+ ticks=\S+ run=\d+).*?(gameplay_sha256=\w+ rng_sha256=\w+)', result.stdout)
+              compressed[revision] = re.findall(r'(compress maximum=\w+ run=\d+).*?(bytes=\d+ sha256=\w+)', result.stdout)
               for line in result.stdout.splitlines():
                   if 'median_ms=' in line:
                       print(revision, line)
           if len(hashes['current']) != 12 or hashes['baseline'] != hashes['current']:
               raise RuntimeError('Selection data differs from 0.9.7 or results are missing')
+          if len(compressed['current']) != 6 or compressed['baseline'] != compressed['current']:
+              raise RuntimeError('Compressed files differ from 0.9.7 or results are missing')

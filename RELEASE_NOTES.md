@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**Updating from 0.9.4–0.9.6** — Close Castle Crashers and choose **Check for updates** in Studio. Leave **Update game plugins** ticked for script capture and automatic helper shutdown, then choose **Download and install**. Studio verifies the files and keeps your settings and recordings.
+**Updating from 0.9.4–0.9.7** — Close Castle Crashers and choose **Check for updates** in Studio. Leave **Update game plugins** ticked for script capture and automatic helper shutdown, then choose **Download and install**. Studio verifies the files and keeps your settings and recordings.
 
 When upgrading from 0.9.4–0.9.6, check for a **Castle Telemetry updates** window and let any artwork jobs finish. If Castle Crashers is closed and an older artwork helper is stuck, you may need to end that helper once in **Task Manager → Details** and retry.
 

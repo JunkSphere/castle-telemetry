@@ -77,7 +77,7 @@ To test an upgrade of a mock plugin pair and restore a missing Troll Mod pack, a
 On Windows, install Inno Setup 6 with its language files and make `ISCC.exe` available on `PATH` or in the standard installation directory. Use Python 3.11 or later. For a cross-build, copy the full ZIP and matching index to the Windows machine and check out the same source revision. From the repository root, run the command with the version from Cargo.
 
 ```powershell
-python build-dependencies/build_installer.py 0.9.7 releases/0.9.7
+python build-dependencies/build_installer.py 0.9.8 releases/0.9.8
 ```
 
 The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned additional language files and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.
@@ -112,6 +112,16 @@ The Python comparison estimates the cost of intermediate writes using the same c
 For a byte comparison, the Studio checks and the release workflow feed generated data through the actual C++ writer and decode it in Rust. The checks exercise span prediction, counter columns and drawing data. They compare the restored gameplay and RNG bytes with the original streams, including when reading frames in reverse order. To repeat that test without intermediate writes, add `--no-writes` to the `--emit-demo --multi-page` command. Keep the clock, inputs, actor count and number of display pages the same. Use the gameplay stream alone when reporting sizes, as the fixture adds a second stream of test bytes to check decoder isolation.
 
 The pack test builds a Demo with embedded artwork and a second copy that uses verified pack references. It compares the original compressed recording frames and the full reconstructed artwork signature. Keep the matching resource packs installed when opening a linked copy.
+
+### Selection export and compression benchmarks
+
+Run the benchmark from the repository root. It generates a recording locally and times short and long selections from an already open session. It checks the saved gameplay and RNG data separately from the export timings.
+
+```powershell
+cargo test --release --locked --manifest-path castle-telemetry-studio/Cargo.toml --no-default-features --test selection_perf -- --include-ignored --nocapture --test-threads=1
+```
+
+For a comparison, use the same test file, machine, Rust toolchain and release profile on both revisions. Check output sizes and hashes alongside the median times.
 
 ### Playback checks
 

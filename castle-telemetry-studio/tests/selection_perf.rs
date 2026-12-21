@@ -1,8 +1,8 @@
 //! Run on both revisions with the same toolchain and machine.
-//! cargo test --release --locked --no-default-features --test selection_perf -- --ignored --nocapture
+//! cargo test --release --locked --no-default-features --test selection_perf -- --ignored --nocapture --test-threads=1
 use anyhow::Result;
 use castle_telemetry_studio::{
-    container::{CHUNK, Writer, hex},
+    container::{CHUNK, Container, Writer, compression, hex},
     demo,
     rng::State,
     session::Session,
@@ -263,6 +263,58 @@ fn selection_export_timings() -> Result<()> {
             times.sort_by(f64::total_cmp);
             println!("{mode} ticks=3..={last} median_ms={:.3}", times[1]);
         }
+    }
+    Ok(())
+}
+
+// A full compressed copy must preserve even whitespace and JSON key order.
+// Compare the decoded bytes independently of frame boundaries and codecs.
+fn verify_compression(source: &mut Container, path: &Path) -> Result<()> {
+    let mut output = Container::open(path)?;
+    assert!(output.clean);
+    assert_eq!(output.lengths, source.lengths);
+    for (stream, length) in source.lengths.into_iter().enumerate() {
+        let mut offset = 0;
+        while offset < length {
+            let size = (length - offset).min(CHUNK as u64) as usize;
+            let original = source.read_stream(stream, offset, size)?;
+            let decoded = output.read_stream(stream, offset, size)?;
+            assert!(original == decoded, "Stream {stream} differs in chunk at {offset}");
+            offset += size as u64;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Release benchmark for regular and maximum full-file compression"]
+fn full_file_compression_timings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input.cctlog");
+    let mut source = fixture(&input, 3600)?.container;
+    let input_bytes = input.metadata()?.len();
+    println!("Timing copy_with_level only. Fixture generation, stream comparisons and hashing excluded.");
+    for maximum in [false, true] {
+        let mut times = [0.0; 3];
+        let mut expected = None;
+        for (i, elapsed) in times.iter_mut().enumerate() {
+            let run = i + 1;
+            let path = dir.path().join(format!("compressed-{maximum}-{run}.cctlog"));
+            let start = Instant::now();
+            let report = compression::copy_with_level(&input, &path, maximum, |_| {})?;
+            *elapsed = start.elapsed().as_secs_f64() * 1000.;
+
+            verify_compression(&mut source, &path)?;
+            let physical = std::fs::read(&path)?;
+            let bytes = physical.len() as u64;
+            assert_eq!((report.before, report.after), (input_bytes, bytes));
+            let sha256 = hex(&Sha256::digest(&physical));
+            println!("compress maximum={maximum} run={run} ms={elapsed:.3} bytes={bytes} sha256={sha256}");
+            assert_eq!(expected.get_or_insert_with(|| (bytes, sha256.clone())), &(bytes, sha256));
+        }
+        times.sort_by(f64::total_cmp);
+        let (bytes, _) = expected.unwrap();
+        println!("compress maximum={maximum} median_ms={:.3} bytes={bytes}", times[1]);
     }
     Ok(())
 }

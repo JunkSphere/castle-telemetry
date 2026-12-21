@@ -158,11 +158,11 @@ In **Positions → Art library → Art**, choose **Level** for scenery and skies
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
 - To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
-**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 accepts identical copies of a part. If copies disagree, move one complete set into a fresh folder and open a part there.
+**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 and later accept identical copies of a part. If copies disagree, move one complete set into a fresh folder and open a part there.
 
 For older recordings with embedded artwork, **Resource packs → Save smaller copy** can replace matching resources with links to the listed packs. Keep the full recording.
 
-With the 0.9.7 recorder and helper, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks. Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork.
+With a matching recorder and helper from version 0.9.7 or later, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks. Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork.
 
 Even a short Log selection can include complete mod scripts. Check names, private text and the mod author’s permissions before sharing. Embedded artwork can also contain scripts.
 

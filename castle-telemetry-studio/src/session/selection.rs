@@ -88,6 +88,10 @@ impl Used {
             && let Some(end) = memchr::memchr(b'"', rest)
             && !rest[..end].contains(&b'\\')
             && &rest[..end] != b"entity"
+            // Converted input may repeat the event key, even with escapes.
+            // Match the indexer's last-key semantics on ambiguous records.
+            && memchr::memchr(b'\\', &rest[end + 1..]).is_none()
+            && memchr::memmem::find(&rest[end + 1..], b"\"event\"").is_none()
         {
             return true;
         }
@@ -646,6 +650,18 @@ impl Session {
         file.persist_noclobber(output)
             .context("Could not save selection")?;
         Ok(len)
+    }
+}
+
+#[test]
+fn unusual_event_keys_do_not_bypass_attribute_rebasing() {
+    let mut used = Used::default();
+    for line in [
+        br#"{"event":"test","event":"entity","uid":12,"attrs":{"count":1}}"#.as_slice(),
+        br#"{"event":"test","ev\u0065nt":"entity","uid":12,"attrs":{"count":1}}"#,
+        br#"{"event":"ent\u0069ty","uid":12,"attrs":{"count":1}}"#,
+    ] {
+        assert!(!used.unchanged(line, false, false));
     }
 }
 

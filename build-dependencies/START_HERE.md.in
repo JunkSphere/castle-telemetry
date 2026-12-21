@@ -125,7 +125,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 
-**MAIN and level scripts in 0.9.7** — With the matching recorder and helper, a new **Log** can save one gameplay block per version of MAIN and each visited level, including modified PAKs. Open **Session → SWF code** below **Contexts** to see the original frames and any capture gaps. MAIN normally uses frame 2. Levels usually use frame 1, though some mods use frame 2. **AS calls** shows functions observed on a selected tick.
+**MAIN and level scripts since 0.9.7** — With the matching recorder and helper, a new **Log** can save one gameplay block per version of MAIN and each visited level, including modified PAKs. Open **Session → SWF code** below **Contexts** to see the original frames and any capture gaps. MAIN normally uses frame 2. Levels usually use frame 1, though some mods use frame 2. **AS calls** shows functions observed on a selected tick.
 
 Select **Export SWF code…** and choose a destination. In the new `SWF-code` folder, open `index.json` and find the movie’s `gameplay_doaction` filename. The `.bin` file contains the original bytecode. You can also run `.\castle-telemetry-studio.exe export-code "run.cctlog" -o "run-code"` from the Studio folder with a new output folder.
 
@@ -244,7 +244,7 @@ In **Positions → Art library → Art**, choose **Level** for scenery and skies
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
 - To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
-**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 accepts identical copies. If two copies disagree, place one complete set from a trusted source in a fresh folder and open a part there.
+**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 and later accept identical copies. If two copies disagree, place one complete set from a trusted source in a fresh folder and open a part there.
 
 For older recordings with embedded artwork, **Resource packs → Save smaller copy** can replace matching resources with links to the listed packs. Keep the full recording.
 

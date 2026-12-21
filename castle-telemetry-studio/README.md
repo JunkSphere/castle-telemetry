@@ -82,13 +82,13 @@ When the playback packs supply all the artwork, send the original `.cctlog` to a
 
 Open a complete Log or Demo and choose **Export → Split for sharing…**. Type or paste the maximum MB per part, such as `20` or `25.5`. Studio shows the number of parts before you choose a folder. Each part includes its header within the limit. The default is **20 MB**. Studio remembers the limit and saves the parts in a new `telemetry-parts-…` folder. The command-line `--limit` still takes bytes.
 
-Send **all** `.cctpart` files. The recipient puts them together in one folder and opens any part. The viewer validates each payload and the reconstructed file hash, then reads across the parts without making a second full-size copy. Names must retain the `.cctpart` extension. Studio 0.9.7 accepts identical copies of a part. Missing, conflicting or damaged parts produce an error. Parts are not independently playable.
+Send **all** `.cctpart` files. The recipient puts them together in one folder and opens any part. The viewer validates each payload and the reconstructed file hash, then reads across the parts without making a second full-size copy. Names must retain the `.cctpart` extension. Studio 0.9.7 and later accept identical copies of a part. Missing, conflicting or damaged parts produce an error. Parts are not independently playable.
 
 To split an already split session again, use the `join` command to reconstruct a `.cctlog` first. The GUI's **Export original streams…** writes lossless JSONL/RNG streams into a new directory for existing diagnostic tools. It does not overwrite files. Keep source recordings if a share/export operation fails.
 
 ## Command-line tools
 
-On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v0.9.7.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
+On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v0.9.8.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
 
 ```bash
 ./castle-telemetry-studio recording.cctlog
