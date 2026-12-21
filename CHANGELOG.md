@@ -1,6 +1,12 @@
 # Castle Telemetry changelog
 
-[0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.8](#098-unreleased) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.8 (unreleased)
+
+- Studio exports Log selections faster by copying unchanged records and compressing large selections across multiple CPU cores.
+- Demo selections without embedded artwork go straight to the Demo writer. Studio skips the temporary Log and keeps the final playback checks.
+- Compact copies also use parallel compression. Compact copies and Demo conversions reuse verified artwork packets when keeping embedded artwork.
 
 ## 0.9.7
 

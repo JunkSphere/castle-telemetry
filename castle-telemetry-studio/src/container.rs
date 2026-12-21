@@ -27,6 +27,8 @@ pub const MAX_FRAME: usize = 1024 * 1024;
 // Codecs 3 through 6 can group several pages. Never raise the limits for a single record,
 // an ordinary frame, an on-disk payload or a caller's logical range read.
 pub(crate) const COMPRESSED_BLOCK: usize = 8 * MAX_FRAME;
+// The byte budget alone permits millions of tiny entries and long LRU scans.
+const MAX_CACHED_FRAMES: usize = 256;
 pub trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 pub fn u32le(b: &[u8], n: usize) -> u32 {
@@ -99,7 +101,9 @@ pub struct Container {
     pub frames: Vec<Frame>,
     streams: [Vec<usize>; 3],
     pub lengths: [u64; 3],
-    cache: VecDeque<(usize, Arc<Vec<u8>>)>,
+    // Positions in each stream's frame list, independent of LRU eviction.
+    last_positions: [usize; 3],
+    cache: VecDeque<(usize, Vec<u8>)>,
     group: Option<group::Cache>,
     metadata: VecDeque<(u64, Vec<u8>)>,
     metadata_bytes: usize,
@@ -178,6 +182,7 @@ impl Container {
             frames: vec![],
             streams: [vec![], vec![], vec![]],
             lengths: [0; 3],
+            last_positions: [0; 3],
             cache: VecDeque::new(),
             group: None,
             metadata: VecDeque::new(),
@@ -310,25 +315,23 @@ impl Container {
     pub(crate) fn stream_frames(&self, index: usize) -> &[usize] {
         &self.streams[index]
     }
-    fn frame(&mut self, id: usize) -> Result<Arc<Vec<u8>>> {
-        if let Some(i) = self.cache.iter().position(|(k, _)| *k == id) {
-            let entry = self.cache.remove(i).unwrap();
-            let data = entry.1.clone();
-            self.cache.push_back(entry);
-            return Ok(data);
-        }
-        let data = self.packet(id)?.decode()?;
-        while self.cache_bytes + data.len() > self.cache_limit {
-            if let Some((_, old)) = self.cache.pop_front() {
-                self.cache_bytes -= old.len();
-            } else {
-                break;
+    fn frame(&mut self, id: usize) -> Result<&[u8]> {
+        // Adjacent ticks generally share the most recent gameplay and RNG frames.
+        if let Some(i) = self.cache.iter().rposition(|(k, _)| *k == id) {
+            if i + 1 != self.cache.len() {
+                let entry = self.cache.remove(i).unwrap();
+                self.cache.push_back(entry);
             }
+        } else {
+            let data = self.packet(id)?.decode()?;
+            while self.cache.len() >= MAX_CACHED_FRAMES || self.cache_bytes + data.len() > self.cache_limit {
+                let Some((_, old)) = self.cache.pop_front() else { break };
+                self.cache_bytes -= old.len();
+            }
+            self.cache_bytes += data.len();
+            self.cache.push_back((id, data));
         }
-        self.cache_bytes += data.len();
-        let data = Arc::new(data);
-        self.cache.push_back((id, data.clone()));
-        Ok(data)
+        Ok(&self.cache.back().unwrap().1)
     }
     // Actor appearance, equipment and player names can be many minutes
     // older than the tick on screen. Keep just the requested rows so that
@@ -355,6 +358,21 @@ impl Container {
         self.append_stream(stream, offset, len, &mut out)?;
         Ok(out)
     }
+    fn stream_position(&self, stream: usize, offset: u64) -> Result<usize> {
+        let ids = &self.streams[stream];
+        let last = self.last_positions[stream];
+        for pos in [last, last + 1] {
+            if let Some(&id) = ids.get(pos) {
+                let frame = &self.frames[id];
+                if offset >= frame.logical && offset - frame.logical < frame.raw as u64 {
+                    return Ok(pos);
+                }
+            }
+        }
+        ids.partition_point(|&id| self.frames[id].logical <= offset)
+            .checked_sub(1)
+            .context("Missing stream frame")
+    }
     pub(crate) fn append_stream(
         &mut self,
         stream: usize,
@@ -370,20 +388,21 @@ impl Container {
                     .is_some_and(|end| end <= self.lengths[stream]),
             "Logical stream read out of range"
         );
+        if len == 0 { return Ok(()); }
         out.try_reserve(len)
             .context("Unable to allocate stream range")?;
         let end = out.len() + len;
-        let mut at = offset;
+        let mut pos = self.stream_position(stream, offset)?;
+        let mut start = (offset - self.frames[self.streams[stream][pos]].logical) as usize;
         while out.len() < end {
-            let pos = self.streams[stream].partition_point(|id| self.frames[*id].logical <= at);
-            ensure!(pos > 0, "Missing stream frame");
-            let id = self.streams[stream][pos - 1];
-            let start = (at - self.frames[id].logical) as usize;
+            let id = self.streams[stream][pos];
+            self.last_positions[stream] = pos;
             let data = self.frame(id)?;
             let n = (end - out.len()).min(data.len() - start);
             ensure!(n > 0, "Empty stream segment");
             out.extend_from_slice(&data[start..start + n]);
-            at += n as u64;
+            pos += 1;
+            start = 0;
         }
         Ok(())
     }
@@ -403,10 +422,11 @@ impl Container {
     ) -> Result<()> {
         let mut pending = Vec::new();
         let mut logical = 0u64;
-        for id in self.streams[0].clone() {
+        for pos in 0..self.streams[0].len() {
+            let id = self.streams[0][pos];
             let data = self.frame(id)?;
             let mut start = 0;
-            for end in memchr::memchr_iter(b'\n', &data) {
+            for end in memchr::memchr_iter(b'\n', data) {
                 let segment = &data[start..=end];
                 let size = pending.len() + segment.len();
                 ensure!(size <= MAX_FRAME, "JSON record exceeds 1 MiB limit");
@@ -439,8 +459,9 @@ impl Container {
             .write(true)
             .create_new(true)
             .open(output)?;
-        for id in self.streams[stream].clone() {
-            out.write_all(&self.frame(id)?)?;
+        for pos in 0..self.streams[stream].len() {
+            let id = self.streams[stream][pos];
+            out.write_all(self.frame(id)?)?;
         }
         out.flush()?;
         Ok(())
@@ -501,14 +522,24 @@ impl<W: Write> Writer<W> {
         self.emit(1, codec, raw, best)
     }
 
-    pub(crate) fn frame_at_level(&mut self, stream: u32, raw: &[u8], level: i32) -> Result<()> {
+    fn check_frame(&self, stream: u32, raw: &[u8]) -> Result<()> {
         ensure!(
             (1..=self.max_stream).contains(&stream) && !raw.is_empty() && raw.len() <= MAX_FRAME,
             "Invalid writer frame"
         );
+        Ok(())
+    }
+    pub(crate) fn frame_at_level(&mut self, stream: u32, raw: &[u8], level: i32) -> Result<()> {
+        self.check_frame(stream, raw)?;
         let packed = zstd::bulk::compress(raw, level)?;
+        self.write_compressed(stream, raw, &packed)
+    }
+    /// Accept the Zstandard output for this exact frame from a compression worker.
+    pub(crate) fn write_compressed(&mut self, stream: u32, raw: &[u8], packed: &[u8]) -> Result<()> {
+        self.check_frame(stream, raw)?;
+        ensure!(!packed.is_empty(), "Empty compressed frame");
         let codec = u32::from(packed.len() < raw.len());
-        let data = if codec == 1 { &packed[..] } else { raw };
+        let data = if codec == 1 { packed } else { raw };
         self.emit(stream, codec, raw, data)
     }
     fn emit(&mut self, stream: u32, codec: u32, raw: &[u8], data: &[u8]) -> Result<()> {
@@ -881,11 +912,11 @@ mod demo_tests {
         assert!(file.frames[0].stored < zstd::bulk::compress(&gameplay, 2)?.len());
         assert_eq!(file.frames[2].codec, 0);
         assert_eq!(file.frames[3].codec, 1);
-        assert_eq!(file.frame(0)?.as_slice(), gameplay.as_slice());
-        assert_eq!(file.frame(1)?.as_slice(), b"\0\xff");
-        assert_eq!(file.frame(2)?.as_slice(), &[0xff]);
-        assert_eq!(file.frame(3)?.as_slice(), vec![b'x'; MAX_FRAME]);
-        assert_eq!(file.frame(4)?.as_slice(), b"art");
+        assert_eq!(file.frame(0)?, gameplay.as_slice());
+        assert_eq!(file.frame(1)?, b"\0\xff");
+        assert_eq!(file.frame(2)?, &[0xff]);
+        assert_eq!(file.frame(3)?, vec![b'x'; MAX_FRAME]);
+        assert_eq!(file.frame(4)?, b"art");
         Ok(())
     }
 
@@ -932,7 +963,7 @@ mod demo_tests {
         ).unwrap();
         assert!(!recovered.clean);
         assert_eq!(recovered.lengths, [RAW.len() as u64, 0, 0]);
-        assert_eq!(recovered.frame(0).unwrap().as_slice(), RAW);
+        assert_eq!(recovered.frame(0).unwrap(), RAW);
     }
 
     #[test]
@@ -952,7 +983,7 @@ mod demo_tests {
         }
         let columns = zstd::bulk::decompress(&clocks.packet(0)?.packed, rows.len())?;
         assert_eq!(columns, delta::encode(&rows).unwrap());
-        assert_eq!(clocks.frame(0)?.as_slice(), rows.as_slice());
+        assert_eq!(clocks.frame(0)?, rows.as_slice());
         let mut classic = Container::open(Path::new(&format!("{path}.classic")))?;
         let mut demo = Container::open(Path::new(&format!("{path}.cctlog")))?;
         assert!(classic.clean && demo.clean);
@@ -992,7 +1023,7 @@ mod demo_tests {
                     let f = &file.frames[id];
                     let at = f.logical as usize;
                     let expected = &raw[at..at + f.raw];
-                    assert_eq!(file.frame(id)?.as_slice(), expected);
+                    assert_eq!(file.frame(id)?, expected);
                 }
             }
         }
@@ -1001,6 +1032,81 @@ mod demo_tests {
     }
 }
 
+
+#[cfg(test)]
+#[test]
+fn range_reads_follow_interleaved_streams_across_seeks_and_eviction() -> Result<()> {
+    let streams: [&[u8]; 3] = [b"abcdefghijklmnop", b"0123456789", b"ABCDEF"];
+    let mut writer = Writer::with_assets(Vec::new())?;
+    for pos in 0..6 {
+        for (stream, bytes) in streams.iter().enumerate() {
+            if let Some(part) = bytes.chunks(3 - stream).nth(pos) {
+                writer.frame(1 + stream as u32, part)?;
+            }
+        }
+    }
+    let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+    c.cache_limit = 5;
+    let mut out = Vec::new();
+    for start in [0usize, 1, 2, 4, 0, 3, 1, 5] {
+        for (stream, bytes) in streams.iter().enumerate() {
+            let end = (start + 7).min(bytes.len());
+            out.clear();
+            out.push(b'!');
+            c.append_stream(stream, start as u64, end - start, &mut out)?;
+            assert_eq!(&out[1..], &bytes[start..end]);
+            assert_eq!(out[0], b'!');
+            assert!(c.cache_bytes <= c.cache_limit);
+        }
+    }
+    assert!(c.read_stream(0, 16, 0)?.is_empty());
+    assert!(c.read_stream(0, 16, 1).is_err());
+    assert!(c.read_stream(1, u64::MAX, 1).is_err());
+    assert!(c.read_stream(3, 0, 0).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn tiny_frames_bound_the_lru_and_check_new_segments_before_caching() -> Result<()> {
+    let mut writer = Writer::new(Vec::new())?;
+    for _ in 0..MAX_CACHED_FRAMES + 2 {
+        writer.emit(1, 0, b"x", b"x")?;
+    }
+    let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+    let count = MAX_CACHED_FRAMES;
+    assert_eq!(c.read_stream(0, 0, count)?, vec![b'x'; count]);
+    assert_eq!(c.read_stream(0, 0, 1)?, b"x");
+    c.frames[count + 1].crc ^= 1;
+    assert!(c.read_stream(0, count as u64, 2).is_err());
+    assert_eq!(c.cache.len(), count);
+    assert_eq!(c.cache_bytes, count);
+    assert_eq!(c.cache.front().unwrap().0, 2);
+    assert_eq!(c.cache.back().unwrap().0, count);
+    assert!(c.read_stream(0, (count + 1) as u64, 1).is_err());
+    assert_eq!(c.read_stream(0, 0, 1)?, b"x");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn precompressed_frames_preserve_bounds_order_and_raw_fallback() -> Result<()> {
+    let mut writer = Writer::new(Vec::new())?;
+    let raw = vec![b'x'; MAX_FRAME];
+    let packed = zstd::bulk::compress(&raw, 1)?;
+    assert!(writer.write_compressed(3, &raw, &packed).is_err());
+    assert!(writer.write_compressed(1, &[], &packed).is_err());
+    assert!(writer.write_compressed(1, &vec![0; MAX_FRAME + 1], &packed).is_err());
+    assert!(writer.write_compressed(1, &raw, &[]).is_err());
+    writer.write_compressed(1, &raw, &packed)?;
+    writer.write_compressed(2, b"rng", b"tie")?;
+    let mut c = Container::from_source(Box::new(std::io::Cursor::new(writer.finish()?)))?;
+    assert_eq!(c.frames[0].codec, 1);
+    assert_eq!(c.frames[1].codec, 0);
+    assert_eq!(c.read_stream(0, 0, raw.len())?, raw);
+    assert_eq!(c.read_stream(1, 0, 3)?, b"rng");
+    Ok(())
+}
 
 #[cfg(test)]
 #[test]

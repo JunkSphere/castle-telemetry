@@ -23,25 +23,107 @@ struct Used {
     names: BTreeSet<u32>,
     rebased: BTreeSet<u64>,
 }
-fn row(dest: &mut Blocks<'_, impl Write>, event: &Value) -> Result<()> {
-    let bytes = serde_json::to_vec(event)?;
-    ensure!(
-        bytes.len() < MAX_FRAME,
-        "Selected record is too large to encode safely"
-    );
-    dest.append(&bytes)?;
-    dest.append(b"\n")
+
+// Both paths use the same rebasing logic. A Log can copy entire indexed
+// ranges. The direct Demo projector consumes owned rows without a JSON
+// encode/decode cycle or an intermediate recording.
+enum Selected<'a> {
+    Original(&'a [u8]),
+    Row(Value),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Log,
+    StagedDemo,
+    Demo,
+}
+
+#[derive(serde::Deserialize)]
+struct Entity<'a> {
+    event: &'a str,
+    uid: Option<u64>,
+    role: Option<&'a str>,
+    frame: Option<u64>,
+    frames: Option<u64>,
+    body_frame: Option<u64>,
+    child_frame: Option<u64>,
+    attrs: Option<Delta>,
+}
+
+#[derive(serde::Deserialize)]
+struct Delta {
+    names: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    changes: Vec<ChangeId>,
+}
+
+// Only the first element of an indexed attribute tuple is its dictionary ID.
+// Removal, numeric and string/reference changes have 1, 4 and 6 elements.
+#[derive(serde::Deserialize)]
+struct ChangeId(
+    u32,
+    #[serde(default)] serde::de::IgnoredAny,
+    #[serde(default)] serde::de::IgnoredAny,
+    #[serde(default)] serde::de::IgnoredAny,
+    #[serde(default)] serde::de::IgnoredAny,
+    #[serde(default)] serde::de::IgnoredAny,
+);
+
+impl Used {
+    fn pose(&mut self, role: Option<&str>, root: Option<(u64, u64)>, step: Option<u64>) {
+        if let Some(role) = role && !self.roles.contains(role) {
+            self.roles.insert(role.into());
+        }
+        if let Some(pair) = root {
+            self.roots.entry(pair).or_default().insert(step.unwrap_or(1));
+        }
+    }
+
+    // Location spans contain only complete lines accepted during indexing.
+    // Native rows keep event first. Converted rows, escaped keys and unusual
+    // field types still work via serde or the full-value path below.
+    fn unchanged(&mut self, line: &[u8], artwork: bool, metadata: bool) -> bool {
+        if let Some(rest) = line.strip_prefix(b"{\"event\":\"")
+            && let Some(end) = memchr::memchr(b'"', rest)
+            && !rest[..end].contains(&b'\\')
+            && &rest[..end] != b"entity"
+        {
+            return true;
+        }
+        let Ok(e) = serde_json::from_slice::<Entity<'_>>(line) else { return false };
+        if e.event != "entity" { return true; }
+        let uid = e.uid.unwrap_or_default();
+        if metadata && uid != 0 && !self.actors.contains(&uid) {
+            return false;
+        }
+        if let Some(a) = e.attrs {
+            // The first sample needs a baseline. A later change may still
+            // reference an ID named before the cut and unused until now.
+            if !self.rebased.contains(&uid) || a.names.is_some()
+                || a.changes.iter().any(|id| !self.names.contains(&id.0))
+            {
+                return false;
+            }
+        }
+        if artwork {
+            if uid != 0 { self.actors.insert(uid); }
+            self.pose(e.role, e.frames.zip(e.frame), e.body_frame.or(e.child_frame));
+        }
+        true
+    }
 }
 
 fn events(
     c: &mut Container,
     info: &Info,
     ticks: &[Tick],
-    writer: &mut Writer<impl Write>,
+    target: Target,
+    artwork: bool,
     progress: &mut impl FnMut(&str),
+    mut emit: impl FnMut(Selected<'_>) -> Result<()>,
 ) -> Result<Used> {
     let mut used = Used::default();
-    let mut dest = Blocks::new(writer, 1);
     let ctx = ticks[0].context;
     let mut header = info
         .metadata
@@ -60,7 +142,11 @@ fn events(
     if !equipment.is_empty() {
         header["selection"]["equipment"] = Value::Array(equipment);
     }
-    row(&mut dest, &header)?;
+    emit(Selected::Row(header))?;
+    let metadata = !info.entity_metadata.is_empty();
+    let plain = !artwork && !metadata && info.attributes.samples == 0;
+    let mut spans = Vec::new();
+    let mut bytes = Vec::new();
     for (i, t) in ticks.iter().enumerate() {
         if i.is_multiple_of(300) {
             progress(&format!("Exporting tick {} of {}…", i + 1, ticks.len()));
@@ -69,38 +155,40 @@ fn events(
             used.scenes.insert(t.scene().to_string());
         }
         let mut budget = usize::MAX;
-        let spans = t.locations.json.runs(&info.extra_ranges, &mut budget)?;
-        for span in spans {
-            let bytes = c.read_stream(0, span.offset, span.length as usize)?;
-            for line in bytes.split_inclusive(|b| *b == b'\n') {
-                #[derive(serde::Deserialize)]
-                struct Head<'a> {
-                    #[serde(borrow)]
-                    event: std::borrow::Cow<'a, str>,
-                }
-                let h: Head = serde_json::from_slice(line)?;
-                if h.event != "entity" {
-                    dest.append(line)?;
-                    if !line.ends_with(b"\n") {
-                        dest.append(b"\n")?;
-                    }
+        t.locations.json.runs_into(&info.extra_ranges, &mut budget, &mut spans)?;
+        for span in &spans {
+            bytes.clear();
+            c.append_stream(0, span.offset, span.length as usize, &mut bytes)?;
+            if target != Target::Demo && (plain || t.entities == 0) {
+                emit(Selected::Original(&bytes))?;
+                continue;
+            }
+            let mut start = 0;
+            let mut pending = 0;
+            for end in memchr::memchr_iter(b'\n', &bytes) {
+                let line = &bytes[start..=end];
+                let at = start;
+                start = end + 1;
+                if target != Target::Demo && used.unchanged(line, artwork, metadata) {
                     continue;
                 }
+                // Coalesce adjacent original rows, but always emit them
+                // before the baseline or rewritten row that follows.
+                if pending < at { emit(Selected::Original(&bytes[pending..at]))?; }
+                pending = start;
                 let mut v: Value = serde_json::from_slice(line)?;
+                if v["event"] != "entity" {
+                    if target == Target::Demo { emit(Selected::Row(v))?; }
+                    else { emit(Selected::Original(line))?; }
+                    continue;
+                }
                 let uid = v["uid"].as_u64().unwrap_or_default();
-                if let Some(role) = v["role"].as_str()
-                    && !used.roles.contains(role)
-                {
-                    used.roles.insert(role.into());
+                if artwork {
+                    used.pose(v["role"].as_str(), v["frames"].as_u64().zip(v["frame"].as_u64()),
+                        v["body_frame"].as_u64().or_else(|| v["child_frame"].as_u64()));
                 }
-                if let (Some(n), Some(f)) = (v["frames"].as_u64(), v["frame"].as_u64()) {
-                    let step = v["body_frame"]
-                        .as_u64()
-                        .or_else(|| v["child_frame"].as_u64())
-                        .unwrap_or(1);
-                    used.roots.entry((n, f)).or_default().insert(step);
-                }
-                if uid != 0 && used.actors.insert(uid) {
+                let first_actor = (metadata || artwork) && uid != 0 && used.actors.insert(uid);
+                if first_actor && metadata {
                     // The game sends appearance and input mappings on change only.
                     // Carry exactly the current value, never an earlier timeline.
                     for part in 0..3 {
@@ -111,18 +199,15 @@ fn events(
                         if let Some(&(source, loc)) = pos.checked_sub(1).map(|j| &history[j])
                             && source < t.tick
                         {
-                            let mut seed: Value = serde_json::from_slice(&c.read_stream(
-                                0,
-                                loc.offset,
-                                loc.length as usize,
-                            )?)?;
+                            let mut seed: Value = serde_json::from_slice(
+                                c.metadata(loc.offset, loc.length as usize)?)?;
                             seed["selection_baseline"] = true.into();
                             seed["tick"] = t.tick.into();
                             seed["qpc"] = v["qpc"].clone();
                             if let Some(map) = seed.as_object_mut() {
                                 map.remove("seq");
                             }
-                            row(&mut dest, &seed)?;
+                            emit(Selected::Row(seed))?;
                         }
                     }
                 }
@@ -132,14 +217,14 @@ fn events(
                         &mut used.names,
                         used.rebased.insert(uid),
                     )?;
-                    row(&mut dest, &v)?;
-                } else {
-                    dest.append(line)?;
-                    if !line.ends_with(b"\n") {
-                        dest.append(b"\n")?;
-                    }
+                } else if target != Target::Demo {
+                    emit(Selected::Original(line))?;
+                    continue;
                 }
+                emit(Selected::Row(v))?;
             }
+            ensure!(start == bytes.len(), "Incomplete selected gameplay row");
+            if pending < start { emit(Selected::Original(&bytes[pending..]))?; }
         }
     }
     // Retain only source identifiers needed by this selection. Never attach
@@ -170,25 +255,27 @@ fn events(
         {
             let mut source = json!({"event":event,"sha256":hash});
             source[key] = item[key].clone();
-            row(&mut dest, &source)?;
+            emit(Selected::Row(source))?;
         }
     }
-    for (key, archive) in &info.recorded_scripts.scripts {
-        let stem = key.strip_suffix(&format!("@{}", archive.pak_sha256)).unwrap_or(key);
-        if stem == "main" || scenes.contains(stem) {
-            for part in crate::artwork::scripts::rows(key, archive) {
-                row(&mut dest, &part)?;
+    // Both Demo formats omit recorded script events. Never materialize
+    // megabytes of hex only to discard them in the Demo filter.
+    if target == Target::Log {
+        for (key, archive) in &info.recorded_scripts.scripts {
+            let stem = key.strip_suffix(&format!("@{}", archive.pak_sha256)).unwrap_or(key);
+            if stem == "main" || scenes.contains(stem) {
+                for part in crate::artwork::scripts::rows(key, archive) {
+                    emit(Selected::Row(part))?;
+                }
             }
         }
+        for gap in info.recorded_scripts.gap_rows(&scenes) {
+            emit(Selected::Row(gap))?;
+        }
     }
-    for gap in info.recorded_scripts.gap_rows(&scenes) {
-        row(&mut dest, &gap)?;
-    }
-    row(
-        &mut dest,
-        &json!({"event":"stopped","stop_reason":"selection_export","selection_ticks":ticks.len()}),
-    )?;
-    dest.flush()?;
+    emit(Selected::Row(json!({
+        "event":"stopped", "stop_reason":"selection_export", "selection_ticks":ticks.len()
+    })))?;
     Ok(used)
 }
 
@@ -266,9 +353,11 @@ fn rng(
     }
     let mut start = u64::MAX;
     let mut end = 0;
+    let mut spans = Vec::new();
     for t in ticks {
         let mut budget = usize::MAX;
-        for span in t.locations.rng.runs(&info.extra_ranges, &mut budget)? {
+        t.locations.rng.runs_into(&info.extra_ranges, &mut budget, &mut spans)?;
+        for span in &spans {
             start = start.min(span.offset);
             end = end.max(span.offset + u64::from(span.length));
         }
@@ -444,7 +533,31 @@ fn artwork(
     dest.flush()
 }
 
+fn selected_ticks(info: &Info, ctx: u32, first: u64, last: u64) -> Result<&[Tick]> {
+    ensure!(first <= last, "Left endpoint must precede or equal the right endpoint");
+    let locate = |tick| {
+        info.ticks.binary_search_by_key(&(ctx, tick), |t| (t.context, t.tick))
+            .map_err(|_| anyhow::anyhow!("Tick {tick} is absent from context {ctx}"))
+    };
+    Ok(&info.ticks[locate(first)?..=locate(last)?])
+}
+
 impl Session {
+    pub(crate) fn visit_demo_selection(
+        &mut self, ctx: u32, first: u64, last: u64,
+        progress: &mut impl FnMut(&str),
+        mut emit: impl FnMut(Value) -> Result<()>,
+    ) -> Result<()> {
+        let ticks = selected_ticks(&self.info, ctx, first, last)?;
+        events(&mut self.container, &self.info, ticks, Target::Demo, false, progress, |row| {
+            match row {
+                Selected::Row(v) => emit(v),
+                Selected::Original(_) => unreachable!("Demo projection requires parsed rows"),
+            }
+        })?;
+        Ok(())
+    }
+
     pub fn export_selection(
         &mut self,
         ctx: u32,
@@ -480,17 +593,8 @@ impl Session {
             !output.exists(),
             "Choose a new filename. An existing recording cannot be replaced"
         );
-        ensure!(
-            first <= last,
-            "Left endpoint must precede or equal the right endpoint"
-        );
         let info = &self.info;
-        let locate = |tick| {
-            info.ticks
-                .binary_search_by_key(&(ctx, tick), |t| (t.context, t.tick))
-                .map_err(|_| anyhow::anyhow!("Tick {tick} is absent from context {ctx}"))
-        };
-        let ticks = &info.ticks[locate(first)?..=locate(last)?];
+        let ticks = selected_ticks(info, ctx, first, last)?;
         let folder = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -511,7 +615,24 @@ impl Session {
         } else {
             Writer::new(stream)?
         };
-        let used = events(&mut self.container, info, ticks, &mut writer, &mut progress)?;
+        let target = if for_demo { Target::StagedDemo } else { Target::Log };
+        let used = {
+            let mut dest = Blocks::new(&mut writer, 1);
+            let mut line = Vec::new();
+            let used = events(&mut self.container, info, ticks, target, shareable.is_some(),
+                &mut progress, |event| match event {
+                    Selected::Original(bytes) => dest.append(bytes),
+                    Selected::Row(v) => {
+                        line.clear();
+                        serde_json::to_writer(&mut line, &v)?;
+                        ensure!(line.len() < MAX_FRAME, "Selected record is too large to encode safely");
+                        line.push(b'\n');
+                        dest.append(&line)
+                    }
+                })?;
+            dest.flush()?;
+            used
+        };
         if !for_demo {
             progress("Saving selected RNG calls and initial state…");
             rng(&mut self.container, info, ticks, &mut writer)?;

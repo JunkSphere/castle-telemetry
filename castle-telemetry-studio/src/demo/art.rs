@@ -4,7 +4,7 @@
 use crate::{
     artwork::Playback,
     assets,
-    container::{CHUNK, Container, MAX_FRAME, Writer},
+    container::{Container, MAX_FRAME, Writer},
 };
 use anyhow::{Result, ensure};
 use std::io::Write;
@@ -14,8 +14,7 @@ pub(super) fn copy(
     w: &mut Writer<impl Write>,
     progress: &mut impl FnMut(&str),
 ) -> Result<bool> {
-    let length = c.lengths[2];
-    if length == 0 {
+    if c.lengths[2] == 0 {
         return Ok(false);
     }
     c.load.check()?;
@@ -34,12 +33,11 @@ pub(super) fn copy(
         .ok()
         .flatten()
         .is_some_and(|art| !art.linked.packs.is_empty());
-    let mut pos = 0;
-    while pos < length {
-        c.load.check()?;
-        let size = (length - pos).min(CHUNK as u64) as usize;
-        w.frame(3, &c.read_stream(2, pos, size)?)?;
-        pos += size as u64;
+    // Artwork frames are independent. Check each one and reuse its stored
+    // bytes, even when gameplay and RNG frames were interleaved with them.
+    for i in 0..c.stream_frames(2).len() {
+        let id = c.stream_frames(2)[i];
+        w.preserve(3, c.packet(id)?)?;
     }
     Ok(linked)
 }
@@ -69,7 +67,7 @@ fn write_recipe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::container::hex;
+    use crate::container::{CHUNK, hex, u32le};
     use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
@@ -109,17 +107,54 @@ mod tests {
         let mut raw = Writer::with_assets(Cursor::new(Vec::new()))?;
         raw.frame(1, b"{\"event\":\"session\"}\n")?;
         raw.manifest(&manifest)?;
-        raw.stream(3, image.as_slice())?;
-        let mut input = source(raw.finish()?.into_inner())?;
+        raw.frame_at_level(3, &image[..MAX_FRAME], 6)?;
+        raw.frame(2, b"interleaved RNG")?;
+        raw.frame(3, &image[MAX_FRAME..])?;
+        let original = raw.finish()?.into_inner();
+        let mut input = source(original.clone())?;
         let mut w = Writer::with_assets(Vec::new())?;
         w.frame(1, b"{\"event\":\"session\",\"demo\":true}\n")?;
         assert!(!copy(&mut input, &mut w, &mut |_| {})?);
-        let mut out = source(w.finish()?)?;
+        let converted = w.finish()?;
+        let mut out = source(converted.clone())?;
+        // Preserve boundaries, codecs, CRCs and exact payloads. Only the
+        // sequence field changes when the interleaved RNG frame disappears.
+        assert_eq!(out.lengths[1], 0);
+        assert_eq!(out.stream_frames(2).len(), input.stream_frames(2).len());
+        for (&a, &b) in input.stream_frames(2).iter().zip(out.stream_frames(2)) {
+            let src = input.frames[a].offset as usize - 32;
+            let dst = out.frames[b].offset as usize - 32;
+            let len = 32 + u32le(&original, src + 12) as usize;
+            assert_eq!(&original[src..src + 16], &converted[dst..dst + 16]);
+            assert_eq!(&original[src + 24..src + len], &converted[dst + 24..dst + len]);
+        }
         assert_eq!(out.lengths[2], input.lengths[2]);
         let n = out.lengths[2] as usize;
         assert_eq!(assets::read_asset(&mut out, 0, n)?, assets::read_asset(&mut input, 0, n)?);
         let catalog = assets::catalog(&mut out)?.unwrap();
         assert_eq!(catalog.load(&mut out, &digest)?, image);
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_rejects_bad_checksums_in_raw_and_compressed_artwork() -> Result<()> {
+        let mut raw = Writer::with_assets(Cursor::new(Vec::new()))?;
+        raw.frame(1, b"{\"event\":\"session\"}\n")?;
+        raw.manifest(&assets::Manifest { version: 1, ..Default::default() })?;
+        raw.frame(3, &[42; 4096])?;
+        let original = raw.finish()?.into_inner();
+        let input = source(original.clone())?;
+        let frames = input.stream_frames(2);
+        for (&id, codec) in [(frames.first().unwrap(), 0), (frames.last().unwrap(), 1)] {
+            let header = input.frames[id].offset as usize - 32;
+            assert_eq!(u32le(&original, header + 4), codec);
+            let mut corrupt = original.clone();
+            corrupt[header + 24] ^= 1;
+            let mut broken = source(corrupt)?;
+            let mut w = Writer::with_assets(Vec::new())?;
+            let err = copy(&mut broken, &mut w, &mut |_| {}).unwrap_err();
+            assert!(err.to_string().contains("checksum"));
+        }
         Ok(())
     }
 

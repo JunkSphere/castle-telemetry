@@ -109,17 +109,13 @@ fn write_blocks(
     })
 }
 
-fn convert(
-    c: &mut Container, dest: &mut Writer<impl Write + Send>, properties: &BTreeSet<String>,
-    options: Options, progress: &mut impl FnMut(&str),
-) -> Result<u64> {
-    let parallel = c.lengths[0] > COMPRESSED_BLOCK as u64
-        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
-    write_blocks(dest, parallel, |flush| project(c, properties, options, progress, flush))
+enum Source<'a> {
+    Recording(Box<Container>),
+    Selection { session: &'a mut crate::session::Session, ctx: u32, first: u64, last: u64 },
 }
 
 fn project(
-    c: &mut Container, properties: &BTreeSet<String>,
+    source: &mut Source<'_>, properties: &BTreeSet<String>,
     options: Options, progress: &mut impl FnMut(&str),
     flush: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
 ) -> Result<u64> {
@@ -129,13 +125,7 @@ fn project(
     let (mut ticks, mut seq) = (0u64, 0u64);
     let mut block = Vec::with_capacity(COMPRESSED_BLOCK);
     let mut line = Vec::new();
-    let total = c.lengths[0].max(1);
-    let mut next = 0;
-    c.visit_json(|offset, len, mut row| {
-        if offset >= next {
-            progress(&format!("Converting gameplay to Demo · {}%", offset.saturating_mul(100) / total));
-            next = offset.saturating_add((total / 100).max(1));
-        }
+    let mut emit = |mut row: Value, final_offset: Option<u64>| -> Result<()> {
         let kind = row["event"].as_str().context("Missing event type")?;
         if kind == "session" {
             ensure!(!started && row["schema"] == 1 && row["qpc_frequency"].as_u64().unwrap_or(0) > 0,
@@ -153,8 +143,7 @@ fn project(
             // byte boundary and keep the report, including the interrupted
             // tick. Never invent a normal stop event in the exported Demo.
             stopped |= kind == "stopped" || (kind == "recovery"
-                && offset.checked_add(u64::from(len)) == Some(total)
-                && row["gameplay_bytes"].as_u64() == Some(offset)
+                && final_offset.is_some_and(|offset| row["gameplay_bytes"].as_u64() == Some(offset))
                 && row["last_context"].as_u64().is_some()
                 && row["last_tick"].as_u64().is_some()
                 && row["original_stopped"].is_boolean()
@@ -180,8 +169,28 @@ fn project(
         }
         block.extend_from_slice(&line);
         Ok(())
-    })?;
-    ensure!(ticks > 0 && stopped && c.warnings.is_empty(),
+    };
+    let clean = match source {
+        Source::Recording(c) => {
+            let total = c.lengths[0].max(1);
+            let mut next = 0;
+            c.visit_json(|offset, len, row| {
+                if offset >= next {
+                    progress(&format!("Converting gameplay to Demo · {}%", offset.saturating_mul(100) / total));
+                    next = offset.saturating_add((total / 100).max(1));
+                }
+                let last = offset.checked_add(u64::from(len)) == Some(total);
+                emit(row, last.then_some(offset))
+            })?;
+            c.warnings.is_empty()
+        }
+        Source::Selection { session, ctx, first, last } => {
+            // A selection writes its own stop event and has no recovery byte offset.
+            session.visit_demo_selection(*ctx, *first, *last, progress, |row| emit(row, None))?;
+            true
+        }
+    };
+    ensure!(ticks > 0 && stopped && clean,
         "Expected a completed recording with gameplay. Recover unfinished recordings first.");
     if !block.is_empty() { flush(&mut block)?; }
     Ok(ticks)
@@ -199,6 +208,14 @@ pub fn copy_with_options(
     input: &Path, output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
 ) -> Result<Report> {
     check_output(output)?;
+    let props = properties(extra)?;
+    progress("Checking source recording…");
+    let c = Container::open(input)?;
+    ensure!(c.clean, "Wait for the recording to close or recover the unfinished file first.");
+    save(Source::Recording(Box::new(c)), output, &props, options, progress)
+}
+
+fn properties(extra: &[String]) -> Result<BTreeSet<String>> {
     let mut props: BTreeSet<_> = DEFAULT_PROPERTIES.split(',').map(str::to_owned).collect();
     for key in extra {
         let key = key.trim();
@@ -207,18 +224,32 @@ pub fn copy_with_options(
         props.insert(key.to_owned());
     }
     ensure!(props.len() <= 24, "Select up to seven extra actor fields");
-    progress("Checking source recording…");
-    let mut c = Container::open(input)?;
-    ensure!(c.clean, "Wait for the recording to close or recover the unfinished file first.");
+    Ok(props)
+}
+
+fn save(
+    mut source: Source<'_>, output: &Path, props: &BTreeSet<String>, options: Options,
+    mut progress: impl FnMut(&str),
+) -> Result<Report> {
+    let lengths = match &source {
+        Source::Recording(c) => c.lengths,
+        Source::Selection { session, .. } => session.container.lengths,
+    };
+    let parallel = lengths[0] > COMPRESSED_BLOCK as u64
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
     let mut file = tempfile::Builder::new().prefix(".cct-demo-").tempfile_in(folder(output))?;
     let sink = BufWriter::new(file.as_file_mut());
-    let mut writer = if c.lengths[2] > 0 { Writer::with_assets(sink)? } else { Writer::new(sink)? };
-    let ticks = convert(&mut c, &mut writer, &props, options, &mut progress)?;
-    let linked = art::copy(&mut c, &mut writer, &mut progress)?;
+    let mut writer = if lengths[2] > 0 { Writer::with_assets(sink)? } else { Writer::new(sink)? };
+    let ticks = write_blocks(&mut writer, parallel, |flush| {
+        project(&mut source, props, options, &mut progress, flush)
+    })?;
+    // Release the recording's decoded group, recent text chunk and frame
+    // cache before allocating the destination columns.
+    let linked = match source {
+        Source::Recording(mut c) => art::copy(&mut c, &mut writer, &mut progress)?,
+        Source::Selection { .. } => false,
+    };
     writer.finish()?.flush()?;
-    // No further reads of the recording. Release its decoded group, recent
-    // text chunk and frame cache before allocating the destination columns.
-    drop(c);
     crate::container::group::optimise(&mut file, folder(output), &mut progress)?;
     if options.max_compression {
         crate::container::group::strong::repack(&mut file, folder(output), &mut progress)?;
@@ -253,10 +284,16 @@ pub fn selection_with_options(
     output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
 ) -> Result<Report> {
     check_output(output)?;
+    // With no embedded artwork, feed the rebased rows directly to the Demo
+    // filter. Local preview and cached artwork stay on this machine.
+    if source.container.lengths[2] == 0 {
+        let selection = Source::Selection { session: source, ctx, first, last };
+        return save(selection, output, &properties(extra)?, options, progress);
+    }
+    // The artwork converter needs a complete recording of just this range
+    // to verify playback against installed packs.
     let staging = tempfile::Builder::new().prefix(".cct-range-").tempdir_in(folder(output))?;
     let range = staging.path().join("selected.cctlog");
-    // Use Studio's existing cut logic so delta attributes, names, input mappings
-    // and equipment are rebased at the left endpoint before any filtering.
     source.stage_demo_selection(ctx, first, last, &range, &mut progress)?;
     copy_with_options(&range, output, extra, options, progress)
 }
@@ -375,6 +412,72 @@ mod tests {
         assert!(copy(&src,&src,&[],|_|{}).is_err());
         assert!(copy(&src,&out,&[],|_|{}).is_err());
         assert_eq!(original,fs::read(src)?);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_selection_matches_staged_demo_after_rebasing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("run.cctlog");
+        let staged = dir.path().join("selected.cctlog");
+        let mut writer = Writer::new(fs::File::create(&src)?)?;
+        let mut rows = Vec::new();
+        for row in [
+            json!({"event":"session","schema":1,"qpc_frequency":1000,"all_attributes":true}),
+            json!({"event":"actor_source","pak":"main","sha256":"a".repeat(64)}),
+            json!({"event":"appearance","context":2,"tick":7,"qpc":100,"seq":1,"uid":30,"helmet":3}),
+            json!({"event":"entity","context":2,"tick":7,"qpc":101,"seq":2,"role":"enemy","uid":30,
+                "attrs":{"reset":true,"count":3,"names":[[3,"health"],[7,"private"],[12,"agility"]],
+                    "changes":[[3,1,4,100],[7,1,4,999],[12,1,4,41]]}}),
+            json!({"event":"tick_end","context":2,"tick":7,"qpc":102,"seq":3,"scene":"map"}),
+            json!({"event":"tick_begin","context":2,"tick":8,"qpc":103,"seq":4}),
+            json!({"event":"player_name","context":2,"tick":8,"qpc":104,"seq":5,"uid":30,"name":"A"}),
+            json!({"event":"entity","context":2,"tick":8,"qpc":105,"seq":6,"role":"enemy","uid":30,
+                "attrs":{"count":3,"changes":[[12,1,4,42]]}}),
+            json!({"event":"tick_end","context":2,"tick":8,"qpc":106,"seq":7,"scene":"map"}),
+            json!({"event":"stopped"}),
+        ] {
+            serde_json::to_writer(&mut rows, &row)?;
+            rows.push(b'\n');
+        }
+        writer.frame(1, &rows)?;
+        drop(writer.finish()?);
+        let mut session = Session::open(&src, |_| {})?;
+        session.stage_demo_selection(2, 8, 8, &staged, |_| {})?;
+        let extra = ["agility".to_owned()];
+        for compact in [false, true] {
+            let options = Options { compact_timing: compact, max_compression: compact };
+            let expected = dir.path().join(format!("staged-{compact}.cctdemo"));
+            let actual = dir.path().join(format!("direct-{compact}.cctdemo"));
+            copy_with_options(&staged, &expected, &extra, options, |_| {})?;
+            let report = selection_with_options(&mut session, 2, 8, 8, &actual, &extra, options, |_| {})?;
+            assert_eq!(report.ticks, 1);
+            assert!(!report.linked);
+            assert_eq!(fs::read(expected)?, fs::read(&actual)?);
+            let mut cut = Vec::new();
+            Container::open(&actual)?.visit_json(|_, _, row| { cut.push(row); Ok(()) })?;
+            let event = |name: &str| cut.iter().find(|row| row["event"] == name).unwrap();
+            assert_eq!(event("appearance")["selection_baseline"], true);
+            assert_eq!(event("player_name").get("qpc").is_none(), compact);
+            assert_eq!(event("entity")["attrs"]["changes"], json!([[3,1,4,100],[12,1,4,42]]));
+            assert_eq!(event("actor_source")["sha256"], "a".repeat(64));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_selection_rejects_bad_fields_or_range_and_never_overwrites() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("run.cctlog");
+        let out = dir.path().join("clip.cctdemo");
+        fixture(&src, true)?;
+        let mut session = Session::open(&src, |_| {})?;
+        assert!(selection(&mut session, 2, 7, 8, &out, &["".into()], |_| {}).is_err());
+        assert!(selection(&mut session, 2, 7, 9, &out, &[], |_| {}).is_err());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        fs::write(&out, b"original")?;
+        assert!(selection(&mut session, 2, 7, 8, &out, &[], |_| {}).is_err());
+        assert_eq!(fs::read(out)?, b"original");
         Ok(())
     }
 

@@ -3,6 +3,9 @@
 //! from any context that ever produced a gameplay or other meaningful event.
 //! Demo copies preserve all gameplay and RNG frames, including codec 2.
 //! Their only saving comes from replacing reproducible embedded artwork.
+mod encoder;
+pub(crate) use encoder::Blocks;
+
 use crate::{
     container::{Container, MAX_FRAME, Writer, u32le},
     rng::{Model, Record},
@@ -107,38 +110,7 @@ fn tracks(c: &mut Container) -> Result<(BTreeMap<u32, Track>, bool)> {
     }
     Ok((map, demo))
 }
-pub(crate) struct Blocks<'a, W: Write> {
-    out: &'a mut Writer<W>,
-    stream: u32,
-    buf: Vec<u8>,
-}
-impl<'a, W: Write> Blocks<'a, W> {
-    pub(crate) fn new(out: &'a mut Writer<W>, stream: u32) -> Self {
-        Self {
-            out,
-            stream,
-            buf: Vec::with_capacity(MAX_FRAME),
-        }
-    }
-    pub(crate) fn append(&mut self, mut data: &[u8]) -> Result<()> {
-        while !data.is_empty() {
-            let n = data.len().min(MAX_FRAME - self.buf.len());
-            self.buf.extend_from_slice(&data[..n]);
-            data = &data[n..];
-            if self.buf.len() == MAX_FRAME {
-                self.flush()?;
-            }
-        }
-        Ok(())
-    }
-    pub(crate) fn flush(&mut self) -> Result<()> {
-        if !self.buf.is_empty() {
-            self.out.frame_at_level(self.stream, &self.buf, 6)?;
-            self.buf.clear();
-        }
-        Ok(())
-    }
-}
+
 // Only adjacent, scoped begin/end records with identical state can vanish.
 // Keep all unusual flags, intervening calls, seeds and checkpoint records.
 fn identical_pair(a: &Record, b: &Record) -> bool {
@@ -347,11 +319,9 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
         let skipped = events(&mut c, &map, &mut w, rng_markers)?;
         if c.lengths[2] > 0 {
             progress("Copying embedded artwork…");
-            let mut pos = 0;
-            while pos < c.lengths[2] {
-                let n = (c.lengths[2] - pos).min(MAX_FRAME as u64) as usize;
-                w.frame(3, &c.read_stream(2, pos, n)?)?;
-                pos += n as u64;
+            for i in 0..c.stream_frames(2).len() {
+                let id = c.stream_frames(2)[i];
+                w.preserve(3, c.packet(id)?)?;
             }
         }
         (skipped, rng_markers)
@@ -374,6 +344,36 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn compact_log_preserves_interleaved_artwork_and_checks_its_crc() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("original.cctlog");
+        let output = dir.path().join("compact.cctlog");
+        let mut writer = Writer::with_assets(Vec::new())?;
+        writer.frame(1, b"{\"event\":\"session\",\"schema\":1}\n")?;
+        writer.frame(3, b"art")?;
+        writer.frame(1, b"{\"event\":\"stopped\"}\n")?;
+        writer.frame_at_level(3, &[77; 4096], 6)?;
+        let mut original = writer.finish()?;
+        fs::write(&input, &original)?;
+        copy(&input, &output, |_| {})?;
+        let mut saved = Container::open(&output)?;
+        assert_eq!(saved.stream_frames(2).len(), 2);
+        assert_eq!(saved.read_stream(2, 0, 3)?, b"art");
+        assert_eq!(saved.read_stream(2, 3, 4096)?, vec![77; 4096]);
+
+        let source = Container::open(&input)?;
+        let id = *source.stream_frames(2).last().unwrap();
+        let crc = source.frames[id].offset as usize - 8;
+        drop(source);
+        original[crc] ^= 1;
+        fs::write(&input, original)?;
+        let damaged = dir.path().join("damaged.cctlog");
+        assert!(copy(&input, &damaged, |_| {}).is_err());
+        assert!(!damaged.exists());
+        Ok(())
+    }
 
     #[test]
     fn demo_keeps_auxiliary_markers_and_does_not_publish_unverified_or_duplicate_copies() -> Result<()> {

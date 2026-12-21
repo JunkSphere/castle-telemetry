@@ -155,10 +155,12 @@ fn visit_rng(
     mut visit: impl FnMut(u64, Record) -> Result<()>,
 ) -> Result<()> {
     const BLOCK: u64 = crate::container::CHUNK as u64 / 128;
+    let mut bytes = Vec::new();
     for batch in (0..count).step_by(BLOCK as usize) {
         let offset = start + batch * 128;
         let len = (count - batch).min(BLOCK) as usize * 128;
-        let bytes = container.read_stream(1, offset, len)?;
+        bytes.clear();
+        container.append_stream(1, offset, len, &mut bytes)?;
         for (i, raw) in bytes.as_chunks::<128>().0.iter().enumerate() {
             visit(offset + i as u64 * 128, Record::parse(raw)?)?;
         }

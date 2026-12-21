@@ -82,9 +82,15 @@ impl<W: Write> Writer<W> {
         }
     }
 
-    // Retain the original payload and CRC. Physical frame numbers can change.
-    fn preserve(&mut self, stream: u32, packet: Packet) -> Result<()> {
+    // Validate the original payload and CRC. Physical frame numbers can change.
+    pub(crate) fn preserve(&mut self, stream: u32, packet: Packet) -> Result<()> {
         let codec = packet.frame.codec;
+        ensure!((1..=self.max_stream).contains(&stream) && codec <= 1, "Expected a raw or Zstandard frame");
+        if codec == 0 {
+            // For uncompressed artwork the verified bytes are the stored payload.
+            let raw = packet.decode()?;
+            return self.emit(stream, codec, &raw, &raw);
+        }
         let raw = packet.clone().decode()?;
         self.emit(stream, codec, &raw, &packet.packed)
     }
@@ -355,7 +361,7 @@ mod tests {
         assert!(report.after < report.before);
         let mut reader = Container::open(&dst)?;
         assert_eq!(reader.frames.len(), 1);
-        assert_eq!(reader.frame(0)?.as_slice(), raw.as_slice());
+        assert_eq!(reader.frame(0)?, raw.as_slice());
 
         let again = dir.path().join("again.cctdemo");
         let report = copy(&dst, &again, |_| {})?;
@@ -442,7 +448,7 @@ mod tests {
         assert!(report.after < report.before);
         let mut c = Container::open(&dst)?;
         assert_eq!(c.frames[0].codec, 4);
-        assert_eq!(c.frame(0)?.as_slice(), raw.as_slice());
+        assert_eq!(c.frame(0)?, raw.as_slice());
         drop(c);
         let second = copy(&dst, &again, |_| {})?;
         assert_eq!(second.after, second.before);
