@@ -1,0 +1,156 @@
+name: Build the 0.9.5 update test for 0.9.6
+on:
+  push:
+    branches: [release/publish-0.9.6]
+permissions:
+  contents: read
+jobs:
+  updater:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/publish-0.9.6'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Get the original Studio 0.9.5 updater
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 785fbf22e1ae233969ea9e9bfd2ad5f6d5d64e1a
+          path: previous-source
+          persist-credentials: false
+      - name: Prepare the direct update test for the 0.9.6 release archive
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          path = pathlib.Path
+          assert __debug__ and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+          assert subprocess.check_output(["git","-C","previous-source","rev-parse","HEAD"], text=True).strip() == "785fbf22e1ae233969ea9e9bfd2ad5f6d5d64e1a"
+          with path("previous-source/castle-telemetry-studio/src/update/tests.rs").open("a", encoding="utf-8") as f:
+              f.write(r"""
+          #[test]
+          fn patch_windows_candidate_from_095() -> Result<()> {
+              assert_eq!(PRODUCT, "0.9.5");
+              assert_eq!(std::env::var("RUNNER_ENVIRONMENT")?, "github-hosted");
+              let base = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap()).join("Setup upgrade");
+              let dist = PathBuf::from(std::env::var_os("CT_CANDIDATE").unwrap());
+              let profile = PathBuf::from(std::env::var_os("APPDATA").unwrap())
+                  .join("CastleCrashersCommunity/CastleTelemetryStudio/config");
+              let keep = [
+                  profile.join("settings.json"),
+                  profile.join("updates.json"),
+                  profile.join("recording-folders.json"),
+                  base.join("CastleCrashers/plugins/castle-telemetry.ini"),
+              ];
+              let before = keep.iter().map(fs::read).collect::<io::Result<Vec<_>>>()?;
+              let settings: serde_json::Value = serde_json::from_slice(&before[0])?;
+              let preferences: serde_json::Value = serde_json::from_slice(&before[1])?;
+              assert_eq!(settings["limit"], 19_900_000);
+              assert_eq!(settings["player_inputs"], false);
+              assert!(preferences["startup"].is_boolean());
+              assert_eq!(preferences["update_plugins"], true);
+              let index = fs::read(dist.join(INSTALLED_MANIFEST))?;
+              let meta: Release = serde_json::from_slice(&index)?;
+              assert_eq!(meta.version, "0.9.6");
+              let zip = dist.join(ZIP);
+              assert_eq!(fs::metadata(&zip)?.len(), meta.zip_size);
+              assert_eq!(file_hash(&zip)?, meta.zip_sha256);
+              // Feed the candidate bytes to 0.9.5's updater before the release is public.
+              struct Candidate { index: Vec<u8>, info: Vec<u8>, file: PathBuf, sent: Cell<u64> }
+              impl Source for Candidate {
+                  fn fetch(&self, host: &str, path: &str, range: Option<(u64, u64)>, _: u64,
+                           write: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<u32> {
+                      if let Some((first, last)) = range {
+                          assert_eq!(host, "github.com");
+                          assert_eq!(path, asset("v0.9.6", ZIP));
+                          let mut file = File::open(&self.file)?;
+                          file.seek(SeekFrom::Start(first))?;
+                          let mut slice = file.take(last - first + 1);
+                          let mut chunk = [0;65536];
+                          loop {
+                              let n = slice.read(&mut chunk)?;
+                              if n == 0 { break; }
+                              write(&chunk[..n])?;
+                          }
+                          assert_eq!(slice.limit(), 0);
+                          self.sent.set(self.sent.get() + last - first + 1);
+                          return Ok(206);
+                      }
+                      if host == "api.github.com" {
+                          assert_eq!(path, format!("/repos/{OWNER}/releases/latest"));
+                          write(&self.info)?;
+                      } else {
+                          assert_eq!(host, "github.com");
+                          assert_eq!(path, asset("v0.9.6", INSTALLED_MANIFEST));
+                          write(&self.index)?;
+                      }
+                      Ok(200)
+                  }
+              }
+              let info = serde_json::to_vec(&serde_json::json!({
+                  "tag_name":"v0.9.6","draft":false,"prerelease":false,
+                  "assets":[
+                      {"name":INSTALLED_MANIFEST,"state":"uploaded","size":index.len(),"digest":format!("sha256:{}",sha(&index))},
+                      {"name":ZIP,"state":"uploaded","size":meta.zip_size,"digest":format!("sha256:{}",meta.zip_sha256)}
+                  ]
+              }))?;
+              let net = Candidate { index, info, file: zip, sent: Cell::new(0) };
+              let InstalledUpdate::Patch(release) = available(&net)? else { panic!("Expected a direct patch") };
+              let studio = base.join("Studio").join(STUDIO_EXE);
+              let plugins = PathBuf::from(preferences["plugins"].as_str().unwrap());
+              assert_eq!(plugins.canonicalize()?, base.join("CastleCrashers/plugins").canonicalize()?);
+              assert_eq!(binary_version(&studio)?, [0, 9, 5]);
+              let viewer = Plan::make(release.clone(), Install { studio: studio.clone(), plugins: None })?;
+              assert!(viewer.changes.iter().all(|c| !matches!(c.entry.kind, Kind::Dll | Kind::Helper | Kind::Pack)));
+              let plan = Plan::make(release, Install { studio: studio.clone(), plugins: Some(plugins) })?;
+              for kind in [Kind::Studio, Kind::Dll, Kind::Helper] {
+                  assert!(plan.changes.iter().any(|c| c.entry.kind == kind));
+              }
+              assert!(plan.changes.iter().all(|c| c.entry.kind != Kind::Pack));
+              assert!(plan.download_bytes() < plan.release.zip_size);
+              assert_eq!(net.sent.get(), 0);
+              let result = plan.apply(&net, &AtomicBool::new(false), |_| {})?;
+              assert_eq!(net.sent.get(), plan.download_bytes());
+              assert_eq!(result.restart.as_ref(), Some(&studio));
+              for (path, expected) in keep.iter().zip(before) {
+                  assert_eq!(fs::read(path)?, expected, "Changed user file {}", path.display());
+              }
+              for change in &plan.changes {
+                  assert_eq!(file_hash(&change.new)?, change.entry.sha256);
+                  if matches!(change.entry.kind, Kind::Studio | Kind::Dll | Kind::Helper) {
+                      assert_eq!(binary_version(&change.new)?, [0,9,6]);
+                  }
+              }
+              println!("Verified the 0.9.5 direct updater using {} ZIP bytes and preserved preferences, recorder settings and all installed packs", plan.download_bytes());
+              Ok(())
+          }
+          """)
+      - name: Build the 0.9.5 update test on Windows
+        working-directory: previous-source/castle-telemetry-studio
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          rustup toolchain install 1.100.1 --profile minimal || exit /b 1
+          cargo +1.100.1 test --no-default-features --lib --locked --no-run --message-format=json-render-diagnostics > "%RUNNER_TEMP%\tests.jsonl" || exit /b 1
+      - name: Check the test executable and its entry point
+        shell: python
+        run: |
+          import hashlib, json, os, shutil, subprocess
+          from pathlib import Path
+          with (Path(os.environ["RUNNER_TEMP"]) / "tests.jsonl").open(encoding="utf-8") as f:
+              test, = [m["executable"] for m in map(json.loads, f) if m["reason"]=="compiler-artifact" and m["profile"]["test"] and m.get("executable")]
+          path = Path("test-095-update.exe")
+          shutil.copyfile(test, path)
+          assert "patch_windows_candidate_from_095: test" in subprocess.check_output([path.resolve(),"--list"], text=True)
+          for case in ("current_clients_fetch_the_index_without_downloading_or_launching_setup",
+                       "both_download_modes_update_only_selected_files"):
+              result = subprocess.run([path.resolve(), case], check=True, capture_output=True, text=True)
+              print(result.stdout)
+              assert "1 passed; 0 failed" in result.stdout
+          print("Update test SHA256", hashlib.sha256(path.read_bytes()).hexdigest())
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: direct-update-test
+          path: test-095-update.exe
+          retention-days: 1
+          if-no-files-found: error
