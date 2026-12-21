@@ -118,8 +118,10 @@ jobs:
           retention-days: 30
           compression-level: 0
           if-no-files-found: error
-      - name: Generate synthetic recordings with packaged Studio
-        run: python3 build-dependencies/check_portability.py write "$BINARY" corpus
+      - name: Generate and verify synthetic recordings with packaged Studio
+        run: |
+          python3 build-dependencies/check_portability.py write "$BINARY" corpus
+          python3 build-dependencies/check_portability.py read "$BINARY" corpus
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: corpus-${{ matrix.platform }}
@@ -157,6 +159,7 @@ jobs:
                   shutil.copyfileobj(src, out)
           print('Reference reader', release['tag_name'])
       - run: python build-dependencies/check_portability.py write studio.exe corpus
+      - run: python build-dependencies/check_portability.py read studio.exe corpus
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: corpus-windows
@@ -210,5 +213,7 @@ jobs:
                   subprocess.run(['tar','-xzf',archive,'-C','reader'], check=True)
               binary, = Path('reader').rglob('castle-telemetry-studio')
           for platform in ['windows','linux-x86_64','macos-arm64','macos-x86_64']:
+              if platform == '${{ matrix.platform }}':
+                  continue  # Already verified on the producing runner.
               subprocess.run([sys.executable, 'build-dependencies/check_portability.py', 'read',
                               binary, 'recordings/corpus-' + platform], check=True)
