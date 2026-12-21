@@ -11,6 +11,8 @@ on:
       - castle-telemetry-studio/src/gui/setup/**
       - castle-telemetry-studio/src/gui/setup.rs
       - castle-telemetry-studio/src/gui/update_view.rs
+      - castle-telemetry-studio/src/update.rs
+      - castle-telemetry-studio/src/update/**
       - castle-telemetry/castle-telemetry.ini
       - .github/workflows/recorder-setup-checks.yml
 permissions:

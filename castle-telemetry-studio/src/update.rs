@@ -439,7 +439,11 @@ impl Plan {
             let active = if stable_name(&a, RECORDER_DLL) {
                 binary_version(&a)?
             } else {
-                ensure!(!managed, "Run Setup to migrate the older recorder before updating it.");
+                // Before 0.9.4 Setup separated a versioned pair across two
+                // folders. A portable DLL looks only beside itself, so a
+                // portable Studio must not patch that older install either.
+                ensure!(!managed && b.parent() == Some(game.as_path()),
+                    "Run Setup to migrate the older recorder, or untick Update game plugins.");
                 component(&a, "castle-telemetry-v", ".dll").context("Unexpected recorder name")?
             };
             ensure!(active <= v, "A newer game plugin is installed");
