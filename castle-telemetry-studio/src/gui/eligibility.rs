@@ -380,8 +380,10 @@ impl App {
                             focus = None;
                         }
                     }
-                    let depth = egui::RichText::new(hitboxes::depth_note(c, reference)).small();
-                    ui.add(egui::Label::new(depth).extend());
+                    let depth = hitboxes::depth_note(c, reference);
+                    if !depth.is_empty() {
+                        ui.add(egui::Label::new(egui::RichText::new(depth).small()).extend());
+                    }
                     ui.label(reason);
                     if c["name"]=="f_ProjectileHit" && vanilla{
                         ui.small(crate::gui::i18n::tr("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch."));

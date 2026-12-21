@@ -4,6 +4,7 @@
 
 ## 1.0.0 (unreleased)
 
+- Hitboxes keep their attack names and verified ranges. Studio omits the “Depth unknown” label.
 - **Analysis → Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculations are unchanged.
 - **Export → Save with linked code…** can now shrink a complete Log. Studio uses maximum compression and keeps the linked copy only when it is smaller. You can also run `compress --link-code` with or without `--max-compression`.
 - The **Mod** menu controls Analysis and optional linked exports. Studio remembers an installed mod locally for Logs with matching movie and PAK fingerprints. Choose **Auto-detect mod** to forget it.
