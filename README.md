@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[0.9.5 changes (unreleased)](CHANGELOG.md#095-unreleased)** · [Linux and macOS Studio previews](docs/desktop-preview.md) · [Download the 0.9.4 Windows installer](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.9.4/castle-telemetry-setup.exe)
+**[What changed in 0.9.5](CHANGELOG.md#095)** · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.5) · [Linux and macOS Studio previews](docs/desktop-preview.md)
 
 [Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml?query=branch%3Adevelopment%2F0.9.5)
 
@@ -43,7 +43,7 @@ The recorder DLL and INI go in `CastleCrashers\plugins`. Setup puts the helper i
 
 In **Check for updates**, you can independently enable checks when Studio or Castle Crashers starts. Both are off by default. Checks request public release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). They send no recordings, player names, local paths or preferences.
 
-**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.4. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
+**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.5. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
 
@@ -109,6 +109,8 @@ Studio and the helper share a **512 MiB** cache. When enabling caching on exit, 
 
 ## Playback controls
 
+Press **F11** to toggle full screen for Studio or **F** to expand playback. Press **F** again or **Esc** to return to your previous view. New profiles show **Player inputs** above Positions. Change this under **Display → Readouts**.
+
 In the **Sounds** panel, select a sound and use **Up** or **Down** to preview neighbouring sounds while paused. Untick a sound to mute it during playback. **All** changes every sound in the filtered list. Clear the search and filters first to change the whole list.
 
 Enable **Sound playback** and **Match speed and pitch** to play music and effects at the timeline speed. Slow playback lowers the pitch and fast playback raises it. This option is off by default. Previews always play at 1×. To replay an earlier loop when resuming partway through a level, enable **Restart music mid-level** in **Sounds**.
@@ -165,7 +167,7 @@ Click the recording type beside the viewer tabs to open **Session**. If an actor
 
 **Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-**Sharing recordings** — Use **Studio 0.9.2 or newer** for Logs and Demos compressed with 0.9.2 through 0.9.4 and for Demos recorded or exported with those versions. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
+**Sharing recordings** — Use **Studio 0.9.2 or newer** for Logs and Demos compressed with 0.9.2 through 0.9.5 and for Demos recorded or exported with those versions. Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
 
