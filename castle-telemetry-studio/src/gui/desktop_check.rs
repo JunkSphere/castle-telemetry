@@ -2,7 +2,11 @@
 //! renderer and asynchronous reader. Closing the window early must fail the job.
 use super::{App, Settings, egui, native_options};
 use anyhow::{Result, ensure};
-use std::{path::PathBuf, sync::{Arc, mpsc}, time::{Duration, Instant}};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
 
 enum Stage {
     Opening,
@@ -53,9 +57,11 @@ impl Check {
             }
             Stage::ReadingFrame(rx) => {
                 if let Ok(image) = rx.try_recv() {
-                    ensure!(image.width() >= 640 && image.height() >= 360
-                        && image.pixels.windows(2).filter(|p| p[0] != p[1]).take(1000).count() == 1000,
-                        "Empty or undersized OpenGL frame");
+                    let edges = image.pixels().windows(2).filter(|p| p[0] != p[1]);
+                    ensure!(
+                        image.width() >= 640 && image.height() >= 360 && edges.take(1000).count() == 1000,
+                        "Empty or undersized OpenGL frame"
+                    );
                     println!("Verified {}x{} Studio frame after playback and seeks to ticks 300 and 1",
                         image.width(), image.height());
                     return Ok(true);
