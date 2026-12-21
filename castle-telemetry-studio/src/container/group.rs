@@ -4,6 +4,7 @@
 mod adaptive;
 mod artopt;
 mod density;
+pub(crate) mod dense;
 mod refs;
 mod chains;
 pub(crate) mod strong;
@@ -72,6 +73,17 @@ fn section(src: &mut &[u8], limit: usize) -> Result<Vec<u8>> {
 
 impl Cache {
     fn read(c: &mut Container, id: usize) -> Result<Self> {
+        if c.frames[id].codec == 8 {
+            let (first, count, columns) = dense::read(c, id)?;
+            let mut sections = columns.into_iter();
+            let group = Self::from_sections(first, count, &c.load, 6, |limit| {
+                let bytes = sections.next().context("Missing dense column")?;
+                ensure!(bytes.len() <= limit, "Oversized dense column");
+                Ok(bytes)
+            })?;
+            ensure!(sections.next().is_none(), "Extra dense columns");
+            return Ok(group);
+        }
         let mut tag = [0u8; 2];
         c.source.seek(SeekFrom::Start(c.frames[id].offset))?;
         c.source.read_exact(&mut tag)?;
@@ -96,7 +108,14 @@ impl Cache {
     }
 
     fn parse(mut src: &[u8], first: usize, count: usize, load: &super::LoadControl, codec: u32) -> Result<Self> {
-        let directory = section(&mut src, DIRECTORY + if codec == 6 { count + 1 } else { 0 })?;
+        let group = Self::from_sections(first, count, load, codec, |n| section(&mut src, n))?;
+        ensure!(src.is_empty(), "Trailing Demo group data");
+        Ok(group)
+    }
+
+    fn from_sections(first: usize, count: usize, load: &super::LoadControl, codec: u32,
+                     mut next: impl FnMut(usize) -> Result<Vec<u8>>) -> Result<Self> {
+        let directory = next(DIRECTORY + if codec == 6 { count + 1 } else { 0 })?;
         let mut dir = directory.as_slice();
         let plain = [0u8; MEMBERS + 1];
         let modes = if codec == 6 { take(&mut dir, count + 1)? } else { &plain[..count+1] };
@@ -127,7 +146,7 @@ impl Cache {
         let mut columns = Vec::with_capacity(COLUMNS);
         for (i, n) in offsets.into_iter().enumerate() {
             load.check()?;
-            let mut bytes = section(&mut src, n)?;
+            let mut bytes = next(n)?;
             if i == 0 && modes[0] & 2 != 0 {
                 let layout: Vec<_> = rows.iter().map(|row| (row.flags, row.parts[0].len())).collect();
                 bytes = super::qpc::decode(&bytes, &layout)?;
@@ -140,7 +159,6 @@ impl Cache {
             ensure!((i == 9 && modes[0] & 1 != 0) || bytes.len() == n, "Wrong Demo column length");
             columns.push(bytes);
         }
-        ensure!(src.is_empty(), "Trailing Demo group data");
         let chunks = if modes[0] & 1 != 0 {
             Some(adaptive::Chunks::read(&columns[9], count)?)
         } else { None };
@@ -348,6 +366,8 @@ pub(crate) fn optimise(
     let mut start = 0;
     let mut last = None;
     let mut rng_begin = 0;
+    // The window pass can compress all aligned RNG residuals together.
+    let max_rng = maximum && !c.frames.iter().any(|f| f.codec == 8);
     while start < c.frames.len() {
         let percent = start * 100 / c.frames.len();
         if last != Some(percent) {
@@ -356,14 +376,14 @@ pub(crate) fn optimise(
         }
         if let Ok(i) = c.stream_frames(1).binary_search(&start) {
             if i == 0 { rng_begin = sink.stream_position()?; }
-            if !compress_rng(&mut c, start, &mut sink, maximum)? {
+            if !compress_rng(&mut c, start, &mut sink, max_rng)? {
                 let f = &c.frames[start];
                 c.source.seek(SeekFrom::Start(f.offset - 32))?;
                 let n = 32 + f.stored as u64;
                 ensure!(std::io::copy(&mut c.source.by_ref().take(n), &mut sink)? == n, "Short RNG copy");
             }
             if i + 1 == c.stream_frames(1).len() {
-                align_rng(&mut c, &mut sink, dir, rng_begin, maximum)?;
+                align_rng(&mut c, &mut sink, dir, rng_begin, max_rng)?;
             }
             start += 1;
             continue;

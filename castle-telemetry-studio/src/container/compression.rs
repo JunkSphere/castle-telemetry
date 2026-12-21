@@ -250,7 +250,9 @@ pub fn copy_with_level(
 
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut file = tempfile::Builder::new().prefix(".cct-compress-").tempfile_in(dir)?;
-    if source.frames.iter().any(|frame| matches!(frame.codec, 5 | 6)) {
+    let dense = source.frames.iter().any(|frame| matches!(frame.codec, 8 | 9));
+    let grouped = source.frames.iter().any(|frame| matches!(frame.codec, 5 | 6));
+    if grouped || dense {
         // Grouped packets share data. Validate every stream, then keep the
         // original packet layout, including any interleaved RNG or artwork.
         progress("Checking compressed recording…");
@@ -262,7 +264,14 @@ pub fn copy_with_level(
         let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
         ensure!(copied == before, "Recording changed while copying");
         source.group = None;
-        super::group::optimise(&mut file, dir, maximum, &mut progress)?;
+        source.dense = None;
+        source.rng_group = None;
+        if !dense {
+            if maximum && !demo {
+                super::group::dense::repack(&mut file, dir, true, false, &mut progress)?;
+            }
+            super::group::optimise(&mut file, dir, maximum, &mut progress)?;
+        }
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
@@ -270,8 +279,11 @@ pub fn copy_with_level(
         writer.finish()?.flush()?;
         super::group::optimise(&mut file, dir, maximum, &mut progress)?;
     }
-    if maximum {
+    if maximum && !dense {
         source.group = None;
+        if !demo {
+            super::group::dense::repack(&mut file, dir, !grouped, true, &mut progress)?;
+        }
         super::group::strong::repack(&mut file, dir, &mut progress)?;
     }
     file.as_file().sync_all()?;

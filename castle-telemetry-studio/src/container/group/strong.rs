@@ -170,7 +170,7 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
     if out.len() < data.len() { Ok(out) } else { Ok(data.to_vec()) }
 }
 
-fn read_group(
+pub(super) fn read_group(
     src: &mut impl Read, mut header: [u8; 32], codec: u32,
 ) -> Result<(Vec<[u8; 32]>, Vec<u8>)> {
     let mut headers = Vec::new();
@@ -198,7 +198,7 @@ fn read_group(
 
 // Copy untouched intervals verbatim, including non-grouped gameplay, RNG,
 // embedded artwork, the recording header, and its final end marker.
-fn copy(src: &mut (impl Read + Seek), dst: &mut impl Write, start: u64, end: u64) -> Result<()> {
+pub(super) fn copy(src: &mut (impl Read + Seek), dst: &mut impl Write, start: u64, end: u64) -> Result<()> {
     if end > start {
         src.seek(SeekFrom::Start(start))?;
         let n = end - start;
