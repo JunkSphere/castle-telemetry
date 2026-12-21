@@ -1,4 +1,4 @@
-//! Manual artwork copies, optional exit caching and game startup updates.
+//! Script capture, manual artwork copies, optional exit caching and game startup updates.
 //! Startup never accepts paths or process IDs from command-line arguments.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use castle_telemetry_studio::{artwork, demo, update};
@@ -13,6 +13,7 @@ mod startup;
 #[derive(Debug, PartialEq)]
 enum Command {
     Check,
+    CaptureScripts,
     Finish(PathBuf),
     CacheOnExit(PathBuf),
 }
@@ -20,6 +21,7 @@ enum Command {
 fn command(mut args: impl Iterator<Item = OsString>) -> Option<Command> {
     match (args.next(), args.next(), args.next()) {
         (Some(mode), None, None) if mode == "--check-updates" => Some(Command::Check),
+        (Some(mode), None, None) if mode == "--capture-scripts" => Some(Command::CaptureScripts),
         (Some(mode), Some(path), None) if mode == "--finish" && !path.is_empty() => {
             Some(Command::Finish(path.into()))
         }
@@ -231,6 +233,14 @@ fn handoff(
 
 fn main() -> ExitCode {
     let path = match command(env::args_os().skip(1)) {
+        Some(Command::CaptureScripts) => {
+            // The recorder supplies an open PAK and a private output pipe.
+            // Keep diagnostics, paths and dialogs out of this protocol.
+            return match artwork::capture_scripts(std::io::stdin().lock(), std::io::stdout().lock()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
         Some(Command::Check) => {
             // Only a verified, newer stable release can offer an update.
             if let Ok(release) = update::latest(&update::Online)
@@ -272,6 +282,15 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_only_accepts_the_inherited_handles() {
+        let parse = |args: &[&str]| command(args.iter().map(OsString::from));
+        assert_eq!(parse(&["--capture-scripts"]), Some(Command::CaptureScripts));
+        for extra in ["", "main.pak", "--check-updates", "--finish", "--cache-on-exit"] {
+            assert_eq!(parse(&["--capture-scripts", extra]), None);
+        }
+    }
 
     #[test]
     fn update_check_never_accepts_a_recording_or_extra_options() {

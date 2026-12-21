@@ -1,3 +1,16 @@
+## 0.9.7 recorded SWF code
+
+In the 0.9.7 development build, the Windows recorder sets `"script_capture":true` in a Log’s session header when it enables capture. It requests MAIN and each loaded scene from the recorder’s PAK index. The helper reads the observed file and returns its SHA-256 for comparison with the recorder’s fingerprint. This works for modified PAKs independently of installed resource packs. The archive preserves every DoAction (12) and DoInitAction (59) payload on all frames, including nested sprites. These are static file contents. Use recorded calls for evidence of execution.
+
+Gameplay stream 1 carries two optional JSON events outside the tick sequence. Group them by `movie` (PAK stem) and `sha256` (PAK digest). For multiple recorded versions of a movie, Studio uses `stem@sha256` in the index.
+
+- `script_archive` carries a zero-based `part`, total `parts` and lowercase hex `data`. Each chunk has 65,536 characters except the last, which may be shorter. Concatenate chunks in order. The first three 64-character fields are the SHA-256 digests of the PAK, decoded SWF and uncompressed CTACT001 archive. The remaining hex encodes one Zstandard frame with its decoded size.
+- `script_gap` carries a `reason` and may have an empty digest when the source was unavailable. Missing or ambiguous PAKs, a changed digest, helper errors, timeouts and incomplete captures can leave gaps. Studio also reports invalid or incomplete archives while keeping gameplay readable.
+
+Capture accepts PAKs up to 32 MiB and tracks up to 512 versions. The hex envelopes, including hashes, are limited to 16 MiB per version and 64 MiB per Log. Studio accepts up to 262,144 tags and 128 MiB of decoded data per archive, with a 512 MiB total decoding budget per Log.
+
+Recorded code takes priority over the [artwork archive](#swf-code-archive), even during a pack preview. Older Logs may need **Auto artwork** with the exact original PAKs. A digest alone cannot recover missing code. Compression and splitting retain the records. Log selections keep complete captured archives for MAIN and the selected scene names, including all recorded versions. Both Demo modes omit the new records. Copied artwork can still contain scripts. Check permissions before sharing.
+
 ## 0.7.5 placement colours and transforms
 
 The `display_tree`, `visual_tree`, `screen_tree` and `attack_tree` pages retain the 44-byte node layout. Each new page includes a hex string named `colours`. An empty string means that every node in this page uses the identity transform. An absent field means the recorder did not sample colours.
@@ -41,15 +54,17 @@ Paranoid mode still has a 20 ms VM scan target, a maximum of 16,384 reachable ob
 
 ### SWF code archive
 
-The 0.6.18 default is a verified MAIN and visited scene subset. Scope “DoAction + DoInitAction” stores tags 12 and 59 at any sprite depth. An archive keeps its CTACT001 structure and includes a scope string. Older entries without a scope use the original full tag set. The raw, pre-helper file has no script data. The export index includes byte offsets from the beginning of each numbered archive, sprite and frame identifiers, tag types, sizes and payload hashes. A selection copies MAIN and only scenes in the selected interval.
+From 0.6.18, Auto artwork normally attaches matching MAIN and visited scene movies under the scope “DoAction + DoInitAction”. Older entries without a scope use the original full tag set. Before 0.9.7, raw Logs depended on a separate artwork pass for this data.
 
 Resource packs may carry a first page beginning with CTREF001 and a JSON object. The sources map indexes lowercase PAK stems and sets of SHA-256 hashes. The mains map indexes known MAIN digests and selected function fingerprints and weapon tables. Pack page and index verification cover this metadata too. No script runs on pack discovery.
 
 When the original session has `paranoid=true`, Auto artwork looks up available scene and actor PAKs with their recorded SHA-256 digests, observed SWF argument names, MAIN, actor bindings and matching stage candidates. The helper reads the active game data directory offline. Digest mismatches are rejected. Candidate matches are labelled and can include a stage that was available but never shown. Missing, ambiguous and unsupported movies can leave gaps. Dynamically loaded movies without any observed name or binding can be absent. This is a static archive of matching movies and cannot prove that individual scripts executed.
 
-The optional `scripts` map in the asset manifest stores Zstandard-compressed hexadecimal blocks. Each entry records its movie, PAK and action digests, the basis for matching, byte count and tag count. `script_gaps` lists extraction errors. A full-session split preserves the archive. Selection exports omit it to avoid silently sharing code from outside the chosen section.
+The optional `scripts` map in the asset manifest stores Zstandard-compressed hexadecimal blocks. Each entry records its movie, PAK and action digests, the basis for matching, byte count and tag count. `script_gaps` lists extraction errors. Log selections retain MAIN and selected scenes.
 
-`export-code FILE -o NEW_FOLDER` checks every decoded action digest and creates `index.json` plus numbered files. A filename is never taken from a recording. Each `.ctactions` begins with ASCII `CTACT001` and one byte for the SWF version. Repeated little-endian `<HIIHI` headers give the enclosing sprite ID (0 for stage), one-based frame, one-based tag ordinal within that timeline, SWF tag code and payload length. Exactly that many original payload bytes follow each header. The archive includes DoAction, DoInitAction, button records, ABC tags and clip-action-bearing placements, including nested sprites. Button and placement payloads include their binding context. It preserves the on-disk bytecode inside those tags, including any obfuscation. It does not contain decompiled source, arbitrary custom tag formats or the whole SWF. Studio does not execute this data.
+`export-code FILE -o NEW_FOLDER` checks the decoded action digests and creates `index.json` plus numbered files. Each `.ctactions` begins with ASCII `CTACT001` and one byte for the SWF version. Repeated little-endian `<HIIHI` headers give the enclosing sprite ID (0 for stage), one-based frame, one-based tag ordinal within that timeline, SWF tag code and payload length. Exactly that many original payload bytes follow each header. Full artwork archives can also include button records, ABC tags and clip-action-bearing placements.
+
+The index lists DoAction and DoInitAction payload offsets from the start of each archive, sizes and hashes. In 0.9.7, each frame 2 DoAction gets a separate `.bin` named in the movie’s `frame2_doactions` list and the matching `blocks[].file`. The separate `largest_doaction` can come from any frame. Export allows up to 16,384 frame 2 files. Studio neither executes nor decompiles the bytecode.
 
 ### Recovery and compression
 

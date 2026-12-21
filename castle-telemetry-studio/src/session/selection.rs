@@ -173,6 +173,14 @@ fn events(
             row(&mut dest, &source)?;
         }
     }
+    for (key, archive) in &info.recorded_scripts.scripts {
+        let stem = key.strip_suffix(&format!("@{}", archive.pak_sha256)).unwrap_or(key);
+        if stem == "main" || scenes.contains(stem) {
+            for part in crate::artwork::scripts::rows(key, archive) {
+                row(&mut dest, &part)?;
+            }
+        }
+    }
     row(
         &mut dest,
         &json!({"event":"stopped","stop_reason":"selection_export","selection_ticks":ticks.len()}),

@@ -4,6 +4,8 @@
 #include <string_view>
 #ifdef _WIN32
 #include <winver.h>
+#include "json_quote.hpp"
+#include <new>
 #endif
 
 namespace ct {
@@ -77,19 +79,26 @@ void Artwork::index(const std::wstring& dir,unsigned depth) {
     } while(FindNextFileW(h,&data));
     FindClose(h);
 }
-std::string Artwork::observe(const char* scene,const char* level_path,bool (*digest)(const wchar_t*,char*)) {
+std::string Artwork::observe(const char* scene,const char* level_path,bool (*digest)(const wchar_t*,char*),bool capture) {
     if(!scene[0])return {};
     const auto key=as_name(scene);
     if(!indexed_){index(root_,0);indexed_=true;}
     const auto found=files_.find(key);
+    const std::wstring* selected=nullptr;
     auto report=[&](const std::string& v){
+#ifdef _WIN32
+        // Source metadata may already have been emitted for the same name
+        // as an actor. Script capture has separate per-version deduplication.
+        if(scripts_&&capture)scripts_->request(key,selected,v);
+#else
+        (void)capture;
+#endif
         auto& last=reported_[key];if(v==last)return std::string{};
         last=v;return v;
     };
     if(limited_)return report("unreadable");
     if(found==files_.end())return report("missing");
     const auto& choices=found->second;
-    const std::wstring* selected=nullptr;
     if(choices.size()==1)selected=&choices.front();
     else{
         // Match a script folder as a complete component only. Script paths
@@ -128,7 +137,9 @@ std::string Artwork::observe(const char* scene,const char* level_path,bool (*dig
        meta.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT) ||
        meta.nFileSizeHigh||meta.nFileSizeLow>32u*1024*1024)return report("unreadable");
     auto& old=stamps_[*selected];
-    if(old.hash.empty()||old.size!=meta.nFileSizeLow||CompareFileTime(&old.time,&meta.ftLastWriteTime)){
+    // Mod packages can be replaced with a same-size file that preserves the
+    // write time. Recheck at movie loads. Ordinary artwork keeps its cache.
+    if((capture&&scripts_)||old.hash.empty()||old.size!=meta.nFileSizeLow||CompareFileTime(&old.time,&meta.ftLastWriteTime)){
         char hash[65]{};
         if(!digest(selected->c_str(),hash))return report("unreadable");
         old={meta.ftLastWriteTime,meta.nFileSizeLow,hash};
@@ -160,11 +171,12 @@ static bool studio_preference(const wchar_t* name) {
     const DWORD attr=GetFileAttributesW(path.c_str());
     return attr!=INVALID_FILE_ATTRIBUTES&&!(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
 }
-static void launch_helper(const std::wstring& module,const std::wstring& args) {
-    if(!local_path(module))return;
+static bool start_helper(const std::wstring& module,const std::wstring& args,
+                         STARTUPINFOW& startup,PROCESS_INFORMATION& proc,DWORD extra=0) {
+    if(!local_path(module))return false;
     bool installed=false;
     const auto exe=matching_helper(module,installed);
-    if(exe.empty())return;
+    if(exe.empty())return false;
     // Hold the checked file against replacement until CreateProcess returns.
     struct Guard {
         HANDLE file;
@@ -174,16 +186,22 @@ static void launch_helper(const std::wstring& module,const std::wstring& args) {
     BY_HANDLE_FILE_INFORMATION info{};
     if(guard.file==INVALID_HANDLE_VALUE||!GetFileInformationByHandle(guard.file,&info)||
        (info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||
-       (installed&&!matching_version(exe)))return;
+       (installed&&!matching_version(exe)))return false;
     auto command=L"\""+exe+L"\" "+args;
-    // No shell expansion, handle inheritance or wait for the helper.
+    return CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,extra!=0,
+                          CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS|extra,
+                          nullptr,nullptr,&startup,&proc);
+}
+static void launch_helper(const std::wstring& module,const std::wstring& args) {
+    // Neither of these detached modes inherits handles from the game.
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
     PROCESS_INFORMATION proc{};
-    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,
-                       CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,
-                       nullptr,nullptr,&startup,&proc))return;
+    if(!start_helper(module,args,startup,proc))return;
     CloseHandle(proc.hThread);CloseHandle(proc.hProcess);
 }
+#ifdef _WIN32
+#include "script_capture.inc"
+#endif
 void check_updates_at_start(const std::wstring& module,const std::wstring& host) {
     if(folded(host)==L"castle.exe"&&studio_preference(L"game-update-check.enabled"))
         launch_helper(module,L"--check-updates");

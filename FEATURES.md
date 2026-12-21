@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.6 features
+# Castle Telemetry 0.9.7 features (in development)
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,10 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## In development for 0.9.7
+
+The recorder and helper can save [MAIN and level scripts](#main-and-level-scripts) directly in a Log, including frame 2 blocks from modified PAKs. You can inspect them without the original game installation.
 
 ## What changed in 0.9.6
 
@@ -222,7 +226,11 @@ Use **Inspect details** on the timeline to pause and read the capture flags. A m
 
 ### MAIN and level scripts
 
-Open a Log and select **Session** (under **More views** in narrow windows). Below **Contexts**, expand **SWF code** to see which movies are present, their sizes and any gaps. If the recording has no embedded script archive, try **File → Auto artwork** on the full Log with the matching game data.
+Open a Log and select **Session** (under **More views** in narrow windows). Below **Contexts**, expand **SWF code**. In 0.9.7, **Recording** shows how many frame 2 DoAction blocks came from each recorded movie, including nested sprites. **Artwork** identifies archives supplied by artwork. Expand a movie to compare its hashes. **AS calls** shows which functions Studio observed on a particular tick.
+
+The 0.9.7 recorder uses the matching helper to read MAIN and each loaded scene from the game files. It saves DoAction and DoInitAction blocks across all frames, even for modified movies. Recorded versions take priority over preview artwork. Unreadable or ambiguous files, a missing helper, timeouts and size limits can leave gaps. A count of zero means the captured movie had no frame 2 DoAction block.
+
+For an older Log or a missing archive, try **File → Auto artwork** on the full Log with the exact PAKs used when recording. A hash alone cannot restore missing bytecode. If the code is only in an artwork copy, use that file as the input below.
 
 To save the embedded bytecode, run this command from the installed Studio folder. Choose a new output folder.
 
@@ -230,7 +238,7 @@ To save the embedded bytecode, run this command from the installed Studio folder
 .\castle-telemetry-studio.exe export-code "run.cctlog" --output "run-code"
 ```
 
-Open `index.json` to match each movie to its numbered `.ctactions` archive and largest DoAction block. Studio doesn’t decompile the bytecode into ActionScript source.
+In `index.json`, find the movie and open the `.bin` files listed in `frame2_doactions`. In `blocks`, `sprite` 0 identifies the main timeline of that movie. Other IDs identify nested sprites. Each numbered `.ctactions` file holds the complete captured archive. The separate largest DoAction block may belong to a different frame. Studio never runs or decompiles these blocks.
 
 ## Music and sound effects
 
@@ -289,7 +297,7 @@ From a terminal you can add up to seven extra fields. The optional range require
 | Inspect the underlying data | **Export original streams** writes the recording streams to a new folder. **Compact copy** reduces redundant timing records in auxiliary contexts. |
 | Recover an interrupted run | Close the game. Use **File → Recover log** to save a separate copy through the last recoverable tick. |
 
-A recording can include player names, text and scripts. Review what you are sending before sharing it.
+A recording can include player names, text and private mod code. Check permissions before sharing. Compression and splitting preserve captured scripts. A Log selection can include complete scripts for MAIN and the selected scenes, including multiple recorded versions. Both Demo formats omit the new capture records, but copied artwork can still contain scripts. Check **Session → SWF code** on the file you plan to send.
 
 ## Settings and storage
 

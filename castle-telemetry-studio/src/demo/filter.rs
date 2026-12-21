@@ -52,6 +52,9 @@ fn header(row: &mut Value, properties: &BTreeSet<String>) -> Result<()> {
     // Preserve the source's paranoid flag: it determines whether the
     // original artwork includes script data. The copy omits the VM audit.
     row["demo_conversion"]["vm_audit"] = false.into();
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("script_capture");
+    }
     if let Some(fields) = row.get_mut("properties") {
         fields.as_array_mut().context("Invalid session property list")?
             .retain(|v| v.as_str().is_some_and(|s| keep(s, properties)));
@@ -118,6 +121,8 @@ impl Filter {
                     })
                 }));
             }
+            // A playback export must not quietly share embedded mod code.
+            "script_archive" | "script_gap" => return Ok(false),
             "attribute_writes" | "property" | "rng" => return Ok(false),
             kind if kind.starts_with("vm_") || kind.starts_with("rng_") => return Ok(false),
             // call_exit, attack_tree and nested callers reference call_enter.
@@ -303,7 +308,7 @@ mod tests {
     #[test]
     fn removes_write_pages_and_vm_audit_but_preserves_gameplay_and_movie_references() -> Result<()> {
         let mut filter = Filter::default();
-        let mut header = json!({"event":"session","demo":true,"combat":true,"role_evidence":true,
+        let mut header = json!({"event":"session","demo":true,"script_capture":true,"combat":true,"role_evidence":true,
             "properties":["x","unselected"],"intra_tick":true,"rng_enabled":true,
             "rng_stream":2,"all_attributes":true,"stat_arrays":true,
             "selection":{"equipment":[{"uid":5,"applied":3}]}});
@@ -316,7 +321,8 @@ mod tests {
         assert_eq!(header["intra_tick"], false);
         assert_eq!(header["rng_enabled"], false);
         assert!(header.get("rng_stream").is_none());
-        for event in ["attribute_writes", "property", "vm_tree", "vm_set", "vm_name", "vm_fields",
+        assert!(header.get("script_capture").is_none());
+        for event in ["script_archive", "script_gap", "attribute_writes", "property", "vm_tree", "vm_set", "vm_name", "vm_fields",
                       "vm_snapshot", "vm_args", "rng_draw"] {
             assert!(!filter.filter(&mut json!({"event":event}), &props())?);
         }

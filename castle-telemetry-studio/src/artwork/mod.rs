@@ -6,6 +6,8 @@ pub(crate) mod locale;
 mod playback;
 mod installed;
 pub mod cache;
+mod capture;
+pub use capture::capture_scripts;
 pub use installed::{PackPreview, from_packs, preview as preview_from_packs};
 mod folder_check;
 pub use folder_check::{FolderCheck, check_folder, embed_checked};

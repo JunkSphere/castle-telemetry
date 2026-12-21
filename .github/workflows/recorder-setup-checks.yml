@@ -1,11 +1,16 @@
 name: Windows recorder setup checks
 on:
   push:
-    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6]
+    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6, development/0.9.7]
     paths:
       - installer/**
       - castle-telemetry-studio/src/gui/external.rs
       - castle-telemetry/src/**
+      - castle-telemetry/tests/script_capture.cpp
+      - castle-telemetry-studio/src/artwork/capture.rs
+      - castle-telemetry-studio/src/artwork/scripts.rs
+      - castle-telemetry-studio/src/artwork/scripts/**
+      - castle-telemetry-studio/src/bin/castle-telemetry-art.rs
       - build-dependencies/build_installer.py
       - castle-telemetry-studio/windows/**
       - castle-telemetry-studio/build.rs
@@ -95,6 +100,9 @@ jobs:
           import build_installer as b
           version = tomllib.loads((root / 'castle-telemetry-studio/Cargo.toml').read_text())['package']['version']
           work = Path(os.environ['RUNNER_TEMP']) / 'Installer checks'
+          (work.parent / 'ct_release.h').write_text(
+              f'#define CT_RELEASE_VERSION L"{version}"\n#define CT_ARTWORK_HELPER L"castle-telemetry-art-v{version}.exe"\n',
+              encoding='ascii')
           payload = work / 'payload'
           with zipfile.ZipFile(next((root / 'test-build').rglob('*-without-packs.zip'))) as z:
               z.extractall(payload)
@@ -124,3 +132,25 @@ jobs:
           open-test.exe || exit /b 1
           cl /nologo /std:c++17 /EHsc /DCT_SHELL_TEST shell_test.cpp shortcut.cpp /Fe:shell-test.exe /link user32.lib gdi32.lib ole32.lib oleaut32.lib shell32.lib uuid.lib propsys.lib || exit /b 1
           shell-test.exe || exit /b 1
+
+      - name: Exercise the 32-bit recorder's script capture pipe
+        shell: cmd
+        working-directory: castle-telemetry
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars32.bat"
+          cl /nologo /std:c++17 /EHsc /D_WIN32_WINNT=0x0602 /DNOMINMAX /I"%RUNNER_TEMP%" tests\script_capture.cpp src\artwork.cpp /Fe:script-capture.exe /link version.lib || exit /b 1
+          script-capture.exe || exit /b 1
+
+      - name: Round trip script archives through the packaged Windows helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release download --pattern castle-telemetry-windows.zip --dir "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python build-dependencies/restore_packs.py "$env:RUNNER_TEMP/castle-telemetry-windows.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CT_PACK_DIR = "$pwd/resource_packs"
+          $env:CT_SCRIPT_BRIDGE = "$pwd/castle-telemetry/script-capture.exe"
+          $env:CT_SCRIPT_PLUGINS = "$env:RUNNER_TEMP/Installer checks/payload/plugins"
+          & .\test-build\installed-layout-test.exe captured_script_paks --ignored --nocapture --test-threads=1
