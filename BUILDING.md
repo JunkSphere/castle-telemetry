@@ -58,13 +58,13 @@ Setup uses [installer/messages.isi](installer/messages.isi) for custom messages 
 
 ## Prepare a release
 
-The packager checks the supplied cc-plugins loader against its pinned SHA-256. The ZIP includes the loader and instructions under `cc-plugins`. The archive digest covers both files. Setup can install `dinput8.dll` beside `castle.exe` only when missing. The ZIP stores the versioned helper under `plugins` for compatibility. Setup installs it in `CastleCrashers\CastleTelemetry`, separate from the recorder DLL and INI in `CastleCrashers\plugins`.
+The packager checks the supplied cc-plugins loader against its pinned SHA-256. The ZIP includes the loader and instructions under `cc-plugins`. The archive digest covers both files. Setup can install `dinput8.dll` beside `castle.exe` only when missing. Keep the versioned Studio, recorder and helper names in the ZIP and its index. From 0.9.4, Setup maps those entries to `castle-telemetry-studio.exe` in the application folder, `plugins\castle-telemetry.dll` and `CastleTelemetry\castle-telemetry-art.exe` in the game folder. The ZIP keeps both game components under `plugins`.
 
 To reuse existing packs locally, run `python3 build-dependencies/restore_packs.py path/to/castle-telemetry-windows.zip` from the repository root. This requires an empty destination path. It checks each SHA-256 against `packs.json`. The Windows release workflow performs this step automatically.
 
 For a release with packs, put the exact `.cctpack` files listed in [packs.json](build-dependencies/packs.json) in an untracked `resource_packs` directory at the repository root. You can also pass `--resource-packs PATH`. Run the packaging command above with `--without-packs` removed. On Linux the optional `--max-compression` switch uses the system libdeflate shared library to write a smaller, standard Deflate ZIP.
 
-The standard command writes `castle-telemetry-windows.zip`, `castle-telemetry-update.json` and a community source backup under `releases/<version>`. Only the full build produces an update index. Keep its local name until after the ZIP tests. Run `--essentials-only` to omit the source backup. For an independent archive test, set `CT_RELEASE_DIR` to the absolute path of that release directory and run the following from the repository root.
+The standard command writes `castle-telemetry-windows.zip`, `castle-telemetry-update.json` and a community source backup under `releases/<version>`. Only the full build produces an update index. Keep its local name for ZIP tests. For 0.9 and later publish that same file only as `castle-telemetry-installed.json`, which Studio 0.9.4 and later uses for in-app updates. Run `--essentials-only` to omit the source backup. For an independent archive test, set `CT_RELEASE_DIR` to the absolute path of that release directory and run the following from the repository root.
 
 ```powershell
 cargo test --manifest-path castle-telemetry-studio/Cargo.toml --locked --lib --no-default-features -- --ignored release_zip_ranges --nocapture
@@ -77,7 +77,7 @@ To test an upgrade of a mock plugin pair and restore a missing Troll Mod pack, a
 On Windows, install Inno Setup 6 with its language files and make `ISCC.exe` available on `PATH` or in the standard installation directory. Use Python 3.11 or later. For a cross-build, copy the full ZIP and matching index to the Windows machine and check out the same source revision. From the repository root, run the command with the version from Cargo.
 
 ```powershell
-python build-dependencies/build_installer.py 0.9.3 releases/0.9.3
+python build-dependencies/build_installer.py 0.9.4 releases/0.9.4
 ```
 
 The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned additional language files and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.
@@ -113,7 +113,7 @@ For a byte comparison, the Studio checks and the release workflow feed generated
 
 The pack test builds a Demo with embedded artwork and a second copy that uses verified pack references. It compares the original compressed recording frames and the full reconstructed artwork signature. Keep the matching resource packs installed when opening a linked copy.
 
-### Playback checks for 0.9.3
+### Playback checks
 
 Run `castle-telemetry-studio audit-render recording.cctlog --output report --context 10 --jobs 1 --ticks 120,121,122,120` with a new output folder. The command also accepts Demos. Omit the tick list to inspect a full recording. Use one reader to check normal and repeated seeks in order. Compare the counts in `ticks-000.tsv` and the selected movie and actor branches in `details-000.tsv` against the source. A nonempty branch alone cannot confirm that a texture is correct.
 

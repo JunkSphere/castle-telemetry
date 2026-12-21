@@ -30,7 +30,8 @@ fn window_icon(accent: Color32, panel: Color32) -> egui::IconData {
 }
 
 pub(super) fn startup_icon(settings: &Settings) -> egui::IconData {
-    window_icon(preferences::rgb(settings.ui.accent), preferences::rgb(settings.ui.panel))
+    let (shell, visor) = settings.ui.icon_colours();
+    window_icon(shell, visor)
 }
 
 // 006/012. Explorer caches by resource name and index. Give each distinct

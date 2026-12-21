@@ -54,9 +54,11 @@ int main(){
     assert(a.observe("../c_level5","",digest)=="missing");
     assert(launched_count==0);
     const auto game=L"castle.exe";
+    const auto portable=plugins+L"castle-telemetry-v" CT_RELEASE_VERSION L".dll";
+    auto module=portable;
     auto check=[&](const wchar_t* host,unsigned expected){
-        ct::check_updates_at_start(plugins,host);
-        assert(launched_count==expected);
+        ct::check_updates_at_start(module,host);
+        assert(!helper_locked&&launched_count==expected);
     };
     // Only the Studio preference opts in to a startup update check.
     helper=plugins+CT_ARTWORK_HELPER;
@@ -95,8 +97,8 @@ int main(){
     // Startup notifications alone must never opt anyone into exit caching.
     closed_log=root+L"telemetry-logs\\telemetry-20261216T104500-1-2.cctlog";
     auto cache=[&](const wchar_t* host,unsigned expected){
-        ct::cache_art_on_exit(plugins,host,closed_log);
-        assert(launched_count==expected&&handles_closed==expected*2);
+        ct::cache_art_on_exit(module,host,closed_log);
+        assert(!helper_locked&&launched_count==expected&&handles_closed==expected*2);
     };
     cache(game,2);
     // Removing the marker stops checks on the next game launch.
@@ -134,6 +136,32 @@ int main(){
     assert(launched==L"\""+helper+L"\" --cache-on-exit \""+good+L"\"");
     cache_attr=INVALID_FILE_ATTRIBUTES;
     cache(game,3);
+    // Setup and portable copies can coexist only with their own helper.
+    marker_attr=cache_attr=FILE_ATTRIBUTE_NORMAL;
+    module=plugins+L"castle-telemetry.dll";
+    check(game,3); // no fallback to the versioned helper in plugins
+    const auto home=root+L"CastleTelemetry";
+    helper=home+L"\\castle-telemetry-art.exe";
+    check(game,3); // missing parent
+    tree[home]={};
+    check(game,3); // missing version resource
+    original_name=CT_ARTWORK_HELPER;
+    file_version=L"0.0.1";
+    check(game,3);
+    file_version=CT_RELEASE_VERSION;
+    original_name=L"another-program.exe";
+    cache(game,3);
+    original_name=CT_ARTWORK_HELPER;
+    helper_attr=FILE_ATTRIBUTE_REPARSE_POINT;
+    check(game,3);
+    helper_attr=FILE_ATTRIBUTE_NORMAL;
+    check(game,4);
+    cache(game,5);
+    module=portable;
+    check(game,5);
+    module=plugins+L"castle-telemetry-v0.0.1.dll";
+    helper=plugins+CT_ARTWORK_HELPER;
+    cache(game,5);
     std::cout<<"Native fingerprint, startup update and opt-in cache checks passed.\n";
 }
 

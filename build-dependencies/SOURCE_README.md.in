@@ -75,7 +75,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 - **Demo** (`.cctdemo`) keeps combat events, selected actor values and the individual timestamps of the events it records. It skips random number draws and the sequence of property changes within a tick.
 - **Reduced Demo** (`.cctdemo`) saves more space by omitting some timestamps for drawing updates, function calls, camera samples and player names. It keeps tick timing, input, sound and actor timestamps, and call durations. Choose it for playback if you won’t need the exact time of each event.
 
-**Both Demo modes are a work in progress in 0.9.3.** Some characters, animations or effects may be missing or look wrong. Choose a preset, review its changes, then select **Apply to draft** and **Save INI**. The recorder reads your settings the next time the game starts.
+**Both Demo modes are a work in progress.** Some characters, animations or effects may be missing or look wrong. Choose a preset, review its changes, then select **Apply to draft** and **Save INI**. The recorder reads your settings the next time the game starts.
 
 - **Standard rules** lists the available settings. Search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.

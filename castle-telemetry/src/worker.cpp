@@ -538,7 +538,8 @@ static FILE* new_recording(const std::wstring& directory,bool demo,std::wstring&
 DWORD WINAPI worker(void*) {
     LARGE_INTEGER freq;QueryPerformanceFrequency(&freq);qpc_frequency=uint64_t(freq.QuadPart);
     wchar_t path[32768];DWORD len=GetModuleFileNameW(self_module,path,32768);if(!len||len>=32768)return 1;
-    std::wstring dir(path);auto slash=dir.find_last_of(L"\\/");dir=dir.substr(0,slash+1);
+    const std::wstring module(path);
+    const auto dir=module.substr(0,module.find_last_of(L"\\/")+1);
     // Resolve the host executable, not this DLL: a plugin can live in a subfolder.
     len=GetModuleFileNameW(nullptr,path,32768);
     if(!len||len>=32768){OutputDebugStringW(L"CastleTelemetry: cannot resolve executable path\n");return 1;}
@@ -547,7 +548,7 @@ DWORD WINAPI worker(void*) {
     // start_worker admits one worker per plugin. The startup update check is
     // independent of capture and available log space.
     const auto host=exe_path.substr(exe_slash+1);
-    check_updates_at_start(dir,host);
+    check_updates_at_start(module,host);
     std::wstring ini=dir+L"castle-telemetry.ini";read_config(ini.c_str());
     if(!GetPrivateProfileIntW(L"telemetry",L"enabled",1,ini.c_str()))return 0;
     audio_data=exe_path.substr(0,exe_slash+1)+L"data/";
@@ -696,7 +697,7 @@ DWORD WINAPI worker(void*) {
     if(!f->close())++file_errors;
     else if(recorded_tick&&clean_exit&&drained&&space_ok&&!space.stopped&&
             !file_errors.load()&&!rng_counters.file_errors.load())
-        cache_art_on_exit(dir,host,logpath);
+        cache_art_on_exit(module,host,logpath);
     return 0;
 }
 }
