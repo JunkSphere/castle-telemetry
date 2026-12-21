@@ -1,6 +1,7 @@
 //! Predict logged decimal properties from snapshot values, motion and
-//! related components in the same row. Keep sign and precision verbatim in
-//! columns 36 and 40. The original decimal and attribute histories are
+//! related components in the same row. A compact variant omits columns 36
+//! and 40 only when every sign and precision can be reconstructed exactly.
+//! The original decimal and attribute histories are
 //! independent, and all of them restart at every entity chunk.
 use crate::container::{delta::{get, put}, group::{LIMIT, take}};
 use anyhow::{Context, Result, ensure};
@@ -48,6 +49,26 @@ fn predict(value: i128) -> u32 {
     sign | (((width + 69) << 23) + mantissa as u32)
 }
 
+// The recorder normally prints up to nine significant decimal digits
+// with trailing fractional zeroes removed. Infer the point from the
+// binary32 magnitude, using the same ties-to-even rule as the decoder.
+// The sign comes from the original bits so negative zero survives too.
+fn format_flag(bits: u32, value: i128) -> u8 {
+    let n = value.unsigned_abs();
+    let mut places = 9u8;
+    let mut boundary = 1u128 << FRACTION;
+    while places != 0 && n >= boundary {
+        places -= 1;
+        boundary *= 10;
+    }
+    let mut digits = rounded(n * 10u128.pow(u32::from(places)), FRACTION);
+    while places != 0 && digits % 10 == 0 {
+        digits /= 10;
+        places -= 1;
+    }
+    places | ((bits >> 24) as u8 & 128)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Sample {
     bits: u32,
@@ -60,21 +81,27 @@ struct Lane<'a> {
     values: &'a [u8],
     history: [Sample; 256],
     output: Vec<u8>,
+    compact: bool,
+    restored_flags: Vec<u8>,
 }
 
 impl<'a> Lane<'a> {
     fn new(flags: &'a [u8], values: &'a [u8]) -> Result<Self> {
         ensure!(flags.len() <= MAX_VALUES, "Too many decimal properties");
-        Ok(Self { flags, values, history: [Sample::default(); 256], output: Vec::new() })
+        Ok(Self {
+            flags, values, history: [Sample::default(); 256], output: Vec::new(),
+            compact: false, restored_flags: Vec::new(),
+        })
     }
 
     fn row(&mut self, count: usize, sorted: bool, attrs: &[u32; 512], inverse: bool) -> Result<()> {
-        ensure!(count <= self.history.len() && count <= self.flags.len(), "Invalid property count");
+        let restore_flags = self.compact && inverse;
+        ensure!(count <= self.history.len(), "Invalid property count");
+        ensure!(self.restored_flags.len() + count <= MAX_VALUES, "Too many coordinate flags");
         let mut first = [0i128; 2];
-        for (j, &flag) in take(&mut self.flags, count)?.iter().enumerate() {
+        for j in 0..count {
+            let mut flag = if restore_flags { 0 } else { take(&mut self.flags, 1)?[0] };
             ensure!(flag & 127 <= 9, "Invalid coordinate precision");
-            let scale = 10u32.pow(u32::from(flag & 127));
-            let sign = u32::from(flag >> 7) << 31;
             let code = get(&mut self.values)?;
             let sample = &mut self.history[j];
             let prior = fixed(sample.bits)?;
@@ -106,9 +133,22 @@ impl<'a> Lane<'a> {
                 }
             } else {
                 let mag = sample.magnitude.wrapping_add(unzig(u32::try_from(code)?));
+                let scale = 10u32.pow(u32::from(flag & 127));
+                let sign = u32::from(flag >> 7) << 31;
                 ((f64::from(mag) / f64::from(scale)) as f32).to_bits() | sign
             };
             let value = fixed(bits)?;
+            if self.compact {
+                let inferred = format_flag(bits, value);
+                if inverse {
+                    flag = inferred;
+                    self.restored_flags.push(flag);
+                } else {
+                    ensure!(flag == inferred, "Noncanonical coordinate precision");
+                }
+            }
+            let scale = 10u32.pow(u32::from(flag & 127));
+            let sign = u32::from(flag >> 7) << 31;
             let raw = rounded(value.unsigned_abs() * u128::from(scale), FRACTION);
             let magnitude = u32::try_from(raw)?;
             let original = zig(magnitude.wrapping_sub(sample.magnitude));
@@ -147,26 +187,39 @@ impl<'a> Lane<'a> {
     }
 }
 
-fn transform(cols: &[Vec<u8>], expected: Option<[usize; 2]>) -> Result<(Vec<u8>, Vec<u8>)> {
+fn transform(
+    cols: &[Vec<u8>], expected: Option<[usize; 4]>, compact: bool,
+) -> Result<[Vec<u8>; 4]> {
     ensure!(cols.len() == 43, "Wrong coordinate layout");
     let mut space = LIMIT;
     for col in cols {
         space = space.checked_sub(col.len()).context("Oversized coordinate group")?;
     }
     space += cols[37].len() + cols[41].len();
-    let [max_sorted, max_native] = expected.unwrap_or([space, space]);
-    ensure!(max_sorted <= space && max_native <= space
-        && (expected.is_none() || max_sorted + max_native <= space), "Oversized coordinate data");
+    let restore_flags = compact && expected.is_some();
+    if restore_flags {
+        ensure!(cols[36].is_empty() && cols[40].is_empty(), "Unexpected coordinate flags");
+    }
+    if let Some(sizes) = expected {
+        let mut budget = space;
+        for n in sizes {
+            budget = budget.checked_sub(n).context("Oversized coordinate data")?;
+        }
+    }
+    let limits = expected.unwrap_or([space; 4]);
     let mut streams = [36, 37, 38, 39, 40, 41, 42].map(|i| cols[i].as_slice());
-    let (mut sorted, mut native) = (Vec::new(), Vec::new());
+    let mut out: [Vec<u8>; 4] = std::array::from_fn(|_| Vec::new());
     let mut chunks = 0;
     while !streams[6].is_empty() {
         chunks += 1;
         ensure!(chunks <= 8, "Too many coordinate chunks");
         let mut parts = [&[] as &[u8]; 7];
-        for (part, stream) in parts.iter_mut().zip(&mut streams) { *part = chunk(stream)?; }
+        for (i, stream) in streams.iter_mut().enumerate() {
+            if !restore_flags || !matches!(i, 0 | 4) { parts[i] = chunk(stream)?; }
+        }
         let [a, b, mut ids, mut changes, c, d, mut text] = parts;
         let mut lanes = [Lane::new(a, b)?, Lane::new(c, d)?];
+        for lane in &mut lanes { lane.compact = compact; }
         let mut attrs = [0u32; 512];
         let mut counts = [0usize; 2];
         // Visit the same tags as entity::logged_properties. Scene operands
@@ -192,24 +245,42 @@ fn transform(cols: &[Vec<u8>], expected: Option<[usize; 2]>) -> Result<(Vec<u8>,
             }
         }
         ensure!(ids.is_empty() && changes.is_empty(), "Extra coordinate attributes");
-        let [first, second] = lanes;
-        first.finish(&mut sorted, max_sorted)?;
-        second.finish(&mut native, max_native)?;
-        ensure!(sorted.len() + native.len() <= space, "Oversized coordinate columns");
+        for (i, lane) in lanes.into_iter().enumerate() {
+            let k = i * 2;
+            if restore_flags {
+                put(&mut out[k], lane.restored_flags.len() as u64);
+                ensure!(out[k].len() + lane.restored_flags.len() <= limits[k],
+                    "Oversized coordinate flags");
+                out[k].extend_from_slice(&lane.restored_flags);
+            }
+            lane.finish(&mut out[k + 1], limits[k + 1])?;
+        }
+        ensure!(out.iter().map(Vec::len).sum::<usize>() <= space, "Oversized coordinate columns");
     }
     ensure!(chunks > 0 && streams.iter().all(|s| s.is_empty()), "Mismatched coordinate chunks");
     if let Some(sizes) = expected {
-        ensure!(sizes == [sorted.len(), native.len()], "Wrong coordinate output length");
+        ensure!(out.iter().map(Vec::len).eq(sizes), "Wrong coordinate output length");
     }
-    Ok((sorted, native))
+    Ok(out)
 }
 
 pub(super) fn encode(cols: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u8>)> {
-    transform(cols, None)
+    let [_, a, _, b] = transform(cols, None, false)?;
+    Ok((a, b))
 }
 
 pub(super) fn decode(cols: &[Vec<u8>], sizes: [usize; 2]) -> Result<(Vec<u8>, Vec<u8>)> {
-    transform(cols, Some(sizes))
+    let [_, a, _, b] = transform(cols, Some([0, sizes[0], 0, sizes[1]]), false)?;
+    Ok((a, b))
+}
+
+pub(super) fn encode_compact(cols: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let [_, a, _, b] = transform(cols, None, true)?;
+    Ok((a, b))
+}
+
+pub(super) fn decode_compact(cols: &[Vec<u8>], sizes: [usize; 4]) -> Result<[Vec<u8>; 4]> {
+    transform(cols, Some(sizes), true)
 }
 
 #[cfg(test)]
@@ -259,6 +330,41 @@ mod tests {
         assert!(decode(&cols, [sizes[0], sizes[1] + 1]).is_err());
         cols[39].truncate(1);
         assert!(decode(&cols, sizes).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn compact_precision_restores_all_four_columns() -> Result<()> {
+        let mut cols = sample();
+        let originals = [36, 37, 40, 41].map(|k| cols[k].clone());
+        let sizes = originals.each_ref().map(Vec::len);
+        let encoded = encode_compact(&cols)?;
+        assert_eq!(encoded, encode(&cols)?);
+        (cols[37], cols[41]) = encoded;
+        cols[36].clear();
+        cols[40].clear();
+        assert_eq!(decode_compact(&cols, sizes)?, originals);
+        let mut wrong = sizes;
+        wrong[2] -= 1;
+        assert!(decode_compact(&cols, wrong).is_err());
+        cols[36].push(0);
+        assert!(decode_compact(&cols, sizes).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_omits_recoverable_precision() -> Result<()> {
+        for (x, flag) in [(-0.0f32, 128), (-3.5, 129), (0.125, 3), (1000.5, 1)] {
+            assert_eq!(format_flag(x.to_bits(), fixed(x.to_bits())?), flag);
+        }
+        // The trailing zero in 1.0 is significant to byte-for-byte export.
+        let mut cols = vec![Vec::new(); 43];
+        for k in 36..=39 { cols[k] = vec![0]; }
+        cols[40] = vec![1, 1];
+        cols[41] = vec![1, 20];
+        cols[42] = vec![1, 31];
+        assert!(encode_compact(&cols).is_err());
+        assert!(encode(&cols).is_ok());
         Ok(())
     }
 

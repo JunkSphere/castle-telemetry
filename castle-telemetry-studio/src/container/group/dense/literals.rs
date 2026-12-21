@@ -28,8 +28,8 @@ fn unsigned(n: u64) -> u64 {
 
 // Zero is a singleton. A one consumes a dictionary entry, either the next
 // unseen row or a delta from the last miss. Hits move to the front.
-fn encode_refs(src: &[u8], extra: bool) -> Result<Vec<u8>> {
-    let packed = if extra { text::encode_lines(src, true, true)? } else { text::encode(42, src)? };
+fn encode_refs(src: &[u8], extra: bool, attrs: bool) -> Result<Vec<u8>> {
+    let packed = if extra { text::encode_lines(src, true, true, attrs)? } else { text::encode(42, src)? };
     let mut input = packed.as_slice();
     let layout = field(&mut input)?;
     let mut ids = field(&mut input)?;
@@ -65,7 +65,7 @@ fn encode_refs(src: &[u8], extra: bool) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn decode_refs(mut input: &[u8], expected: usize, extra: bool) -> Result<Vec<u8>> {
+fn decode_refs(mut input: &[u8], expected: usize, extra: bool, attrs: bool) -> Result<Vec<u8>> {
     let layout = field(&mut input)?;
     let hits = field(&mut input)?;
     let mut misses = field(&mut input)?;
@@ -103,10 +103,11 @@ fn decode_refs(mut input: &[u8], expected: usize, extra: bool) -> Result<Vec<u8>
     append(&mut restored, layout);
     append(&mut restored, &ids);
     restored.extend_from_slice(input);
-    if extra { text::decode_lines(&restored, expected, true, true) }
+    if extra { text::decode_lines(&restored, expected, true, true, attrs) }
     else { text::decode(42, &restored, expected) }
 }
 
+#[derive(Clone, Copy)]
 struct Member<'a> {
     length: usize,
     clock: &'a [u8],
@@ -128,6 +129,26 @@ fn members(cols: &[Vec<u8>], count: usize) -> Result<Vec<Member<'_>>> {
         members.push(Member { length, clock: take(&mut clocks, n)? });
     }
     ensure!(dir.is_empty() && clocks.is_empty(), "Trailing member clock or directory");
+    if flags[0] & 4 == 0 && !cols[11].is_empty() {
+        // In a mixed group only logged chunks contribute to column 23.
+        // Their clocks still occupy the original member positions.
+        let mut head = cols[10].as_slice();
+        number(&mut head)?;
+        ensure!(number(&mut head)? == 0, "Missing mixed header");
+        let mut selected = Vec::new();
+        for chunk in members.chunks(8) {
+            let tag = number(&mut head)?;
+            if tag == 0 {
+                number(&mut head)?;
+                number(&mut head)?;
+                selected.extend_from_slice(chunk);
+            } else {
+                take(&mut head, tag >> 1)?;
+            }
+        }
+        ensure!(head.is_empty() && !selected.is_empty(), "Invalid mixed header");
+        return Ok(selected);
+    }
     Ok(members)
 }
 
@@ -286,7 +307,7 @@ pub(super) fn encode(index: usize, columns: &[Vec<u8>], count: usize) -> Result<
     ensure!((1..=LIMIT).contains(&data.len()), "Invalid literal input size");
     let encoded = match index {
         23 => encode_literals(columns, count, data)?,
-        42 => encode_refs(data, false)?,
+        42 => encode_refs(data, false, false)?,
         _ => bail!("Unsupported literal column"),
     };
     ensure!(encoded.len() <= LIMIT, "Oversized literal output");
@@ -301,7 +322,7 @@ pub(super) fn decode(index: usize, columns: &[Vec<u8>], count: usize, expected: 
         "Invalid literal column size");
     match index {
         23 => decode_literals(columns, count, expected, data),
-        42 => decode_refs(data, expected, false),
+        42 => decode_refs(data, expected, false, false),
         _ => bail!("Unsupported literal column"),
     }
 }
@@ -330,8 +351,8 @@ mod tests {
         for i in 0..100 { rows.push_str(&format!("{i}\n")); }
         append(&mut cols[42], rows.as_bytes());
         round_trip(42, cols, 2)?;
-        assert!(decode_refs(&[1, 0, 1, 2, 0], 1, false).is_err());
-        assert!(decode_refs(&[1, 0, 1, 1, 0], 1, false).is_err());
+        assert!(decode_refs(&[1, 0, 1, 2, 0], 1, false, false).is_err());
+        assert!(decode_refs(&[1, 0, 1, 1, 0], 1, false, false).is_err());
         Ok(())
     }
 
@@ -398,7 +419,14 @@ fn hex(data: &[u8]) -> Option<u32> {
     u32::from_str_radix(std::str::from_utf8(bytes).ok()?, 16).ok()
 }
 
-pub(super) fn compact_rows(lines: &[&[u8]], dst: &mut Vec<u8>) -> Result<Vec<Vec<u8>>> {
+// Template counts never exceed 65536, so the block transposer can
+// distinguish this variant without looking at the group directory.
+pub(super) const ATTR_PREFIX: u64 = 65537;
+const ATTR_KEY: &[u8] = b",\"attrs\":{";
+
+pub(super) fn compact_rows(lines: &[&[u8]], dst: &mut Vec<u8>, attrs: bool) -> Result<Vec<Vec<u8>>> {
+    let mut tails = Vec::new();
+    let attr_key = memchr::memmem::Finder::new(ATTR_KEY);
     let mut cols = [Vec::new(), Vec::new(), Vec::new()];
     let mut last = [0u64; 3];
     let mut rows = Vec::new();
@@ -441,9 +469,21 @@ pub(super) fn compact_rows(lines: &[&[u8]], dst: &mut Vec<u8>) -> Result<Vec<Vec
             }
         }
         row.extend_from_slice(&line[pos..]);
+        // Varying lists of attributes otherwise split identical entity
+        // shapes into thousands of unrelated row templates.
+        if attrs && let Some(at) = attr_key.find(&row) {
+            append(&mut tails, &row[at + ATTR_KEY.len()..]);
+            row.truncate(at);
+            row.extend([ESC, b'F']);
+        }
         rows.push(row);
     }
     for col in cols { append(dst, &col); }
+    if attrs {
+        ensure!(!tails.is_empty(), "No entity attribute tails");
+        put(dst, ATTR_PREFIX);
+        append(dst, &tails);
+    }
     Ok(rows)
 }
 
@@ -507,7 +547,7 @@ pub(super) fn encode_extra(index: usize, columns: &[Vec<u8>], count: usize) -> R
     let src = columns.get(index).context("Missing text")?;
     ensure!((1..=LIMIT).contains(&src.len()), "Invalid text size");
     match index {
-        42 => encode_refs(src, true),
+        42 => encode_refs(src, true, false),
         23 => {
             let reduced = commas(src, &columns[14], false, src.len())?;
             ensure!(reduced.len() < src.len(), "No write separators");
@@ -526,7 +566,7 @@ pub(super) fn decode_extra(index: usize, columns: &[Vec<u8>], count: usize, expe
     let mut src = columns.get(index).context("Missing text")?.as_slice();
     ensure!((1..=LIMIT).contains(&expected) && src.len() <= LIMIT, "Invalid text size");
     match index {
-        42 => decode_refs(src, expected, true),
+        42 => decode_refs(src, expected, true, false),
         23 => {
             let n = number(&mut src)?;
             ensure!(n < expected, "Bad reduced text size");
@@ -569,4 +609,48 @@ mod extra_tests {
         assert!(commas(&packed, gaps, true, raw.len() - 1).is_err());
         Ok(())
     }
+}
+
+pub(super) fn encode_attrs(columns: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let src = columns.get(42).context("Missing entity codes")?;
+    ensure!((1..=LIMIT).contains(&src.len()), "Invalid entity codes");
+    let encoded = encode_refs(src, true, true)?;
+    ensure!(encoded.len() <= LIMIT, "Oversized entity codes");
+    Ok(encoded)
+}
+
+pub(super) fn decode_attrs(columns: &[Vec<u8>], expected: usize) -> Result<Vec<u8>> {
+    let src = columns.get(42).context("Missing entity codes")?;
+    ensure!((1..=LIMIT).contains(&src.len()) && (1..=LIMIT).contains(&expected),
+        "Invalid entity sizes");
+    decode_refs(src, expected, true, true)
+}
+
+pub(super) fn restore_attrs(row: &mut Vec<u8>, tails: &mut &[u8], limit: usize) -> Result<()> {
+    if row.ends_with(&[ESC, b'F']) {
+        let tail = field(tails)?;
+        row.truncate(row.len() - 2);
+        ensure!(row.len() + ATTR_KEY.len() + tail.len() <= limit, "Attribute tail exceeds row");
+        row.extend_from_slice(ATTR_KEY);
+        row.extend_from_slice(tail);
+    }
+    Ok(())
+}
+
+#[test]
+fn attribute_tails_keep_dictionary_and_numeric_markers() -> Result<()> {
+    let mut raw = Vec::new();
+    for i in 0..24 {
+        let n = i % 12;
+        let row = format!("{{\"object\":\"0x{n:08x}\",\"attrs\":{{\"count\":{n},\"changes\":[{n}]}}}}\n");
+        append(&mut raw, row.as_bytes());
+    }
+    let mut cols = vec![Vec::new(); 43];
+    cols[42] = raw.clone();
+    cols[42] = encode_attrs(&cols)?;
+    assert_eq!(decode_attrs(&cols, raw.len())?, raw);
+    assert!(decode_extra(42, &cols, 2, raw.len()).is_err());
+    cols[42].pop();
+    assert!(decode_attrs(&cols, raw.len()).is_err());
+    Ok(())
 }

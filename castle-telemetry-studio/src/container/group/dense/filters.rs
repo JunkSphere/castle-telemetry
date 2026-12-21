@@ -1,5 +1,6 @@
 //! Keep group boundaries while exposing related fields to one compressor.
 //! Predictions have separate histories for each original group.
+use super::{depth, gaps, mixed, tempo, tints, write_fields};
 use super::{clock, coordinates, graphics, literals, patches, ranks, write_clock};
 use super::{Layout, FIELDS, MEMBERS, LIMIT, number, take, attributes, drawing, decimal, text};
 use super::super::{artopt, density, refs, Cache, COLUMNS, DIRECTORY, section};
@@ -32,9 +33,9 @@ fn prepare_text(old: Vec<u8>, count: usize, limit: usize, mode: &mut u8,
                 cols: &mut Vec<Vec<u8>>) -> Result<()> {
     let rotated = *mode & 4 != 0;
     let mut candidate = density::regroup(&old, count, limit, rotated)?;
-    if !rotated && candidate.is_none() {
-        candidate = density::text(&old, count, limit)?
-            .and_then(|(bytes, flag)| (flag == 4).then_some(bytes));
+    let mut old = old;
+    if !rotated && candidate.is_none() && let Some((bytes, flag)) = density::text(&old, count, limit)? {
+        if flag == 4 { candidate = Some(bytes); } else { old = bytes; }
     }
     if let Some(bytes) = candidate.as_deref().or_else(|| rotated.then_some(old.as_slice())) {
         let mut input = bytes;
@@ -105,6 +106,16 @@ const PATCH: u64 = 1 << 50;
 const DRAW_PAIR: u64 = (1 << 8) | (1 << 9);
 pub(super) const V3: u64 = RANK | EXTRA_23 | EXTRA_42 | PATCH | (1 << 9);
 
+const ENTITIES: u64 = 1 << 51;
+const TEMPO: u64 = 1 << 52;
+const TINTS: u64 = 1 << 53;
+const DEPTH: u64 = 1 << 54;
+const PRECISION: u64 = (1 << 36) | (1 << 40);
+const MIXED: u64 = 1 << 10;
+const GAP: u64 = 1 << 11;
+const WRITES: u64 = (1 << 14) | (1 << 15) | (1 << 17) | (1 << 20) | (1 << 21);
+pub(super) const V4: u64 = MIXED | PRECISION | ENTITIES | TEMPO | TINTS | DEPTH | GAP | WRITES;
+
 fn extra(index: usize) -> u64 {
     match index { 23 => EXTRA_23, 42 => EXTRA_42, _ => 0 }
 }
@@ -115,13 +126,24 @@ fn mode(index: usize) -> u64 {
 
 pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)> {
     let mut cols = prepare(src, count)?;
-    let original = std::array::from_fn(|i| cols[i].len());
     let mut flags = 0u64;
     let mut check = crc32fast::Hasher::new();
     for col in &cols { check.update(col); }
+    if mixed::split(&mut cols, count).is_ok() { flags |= MIXED; }
+    let original = std::array::from_fn(|i| cols[i].len());
     if !cols[11].is_empty() {
+        if let Ok(data) = gaps::encode(&cols) {
+            cols[11] = data;
+            flags |= GAP;
+        }
         // Predict from the unmodified actor attributes and scene references.
-        if let Ok((a, b)) = coordinates::encode(&cols) {
+        if let Ok((a, b)) = coordinates::encode_compact(&cols) {
+            cols[36].clear();
+            cols[37] = a;
+            cols[40].clear();
+            cols[41] = b;
+            flags |= COORD | PAIR | PRECISION;
+        } else if let Ok((a, b)) = coordinates::encode(&cols) {
             cols[37] = a;
             cols[41] = b;
             flags |= COORD | PAIR;
@@ -140,6 +162,16 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
     }
     for i in OPTIONAL {
         if flags & (1 << i) != 0 || cols[i].is_empty() { continue; }
+        if i == 6 && let Ok(data) = tints::encode(&cols[i], &cols[0], count) {
+            cols[i] = data;
+            flags |= TINTS | (1 << i);
+            continue;
+        }
+        if i == 42 && let Ok(data) = literals::encode_attrs(&cols) {
+            cols[i] = data;
+            flags |= ENTITIES | EXTRA_42 | (1 << i);
+            continue;
+        }
         if extra(i) != 0 && let Ok(data) = literals::encode_extra(i, &cols, count) {
             cols[i] = data;
             flags |= extra(i) | (1 << i);
@@ -156,6 +188,12 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
             _ => text::encode(i, &cols[i]),
         };
         if let Ok(mut data) = result {
+            if i == 5 && flags & (1 << 4) != 0
+                && let Ok(value) = depth::encode(&cols[4], &data, &cols[0], count)
+            {
+                cols[4] = value;
+                flags |= DEPTH;
+            }
             if matches!(i, 5 | 8) && let Ok(filtered) = graphics::encode(i, &data) {
                 flags |= mode(i);
                 data = filtered;
@@ -169,9 +207,15 @@ pub(super) fn encode(src: &[u8], count: usize) -> Result<(Layout, Vec<Vec<u8>>)>
         flags |= RANK;
     }
     let (rows, _, _) = density::layout(&cols[0], count)?;
-    if let Some(coded) = clock::encode(&cols[1], &rows) && coded.len() < cols[1].len() {
+    if let Some(coded) = tempo::encode(&cols[1], &rows) && coded.len() < cols[1].len() {
+        cols[1] = coded;
+        flags |= CLOCK | TEMPO;
+    } else if let Some(coded) = clock::encode(&cols[1], &rows) && coded.len() < cols[1].len() {
         cols[1] = coded;
         flags |= CLOCK;
+    }
+    if flags & ATTR != 0 && write_fields::transform(&mut cols, false).is_ok() {
+        flags |= WRITES;
     }
     let encoded = std::array::from_fn(|i| cols[i].len());
     let layout = Layout { count, flags, original, encoded };
@@ -187,10 +231,13 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
     layout.validate()?;
     let Layout { flags, count, original, .. } = *layout;
     ensure!(cols.len() == FIELDS, "Invalid Log column count");
+    if flags & WRITES != 0 { write_fields::transform(&mut cols, true)?; }
     if flags & CLOCK != 0 {
         let (rows, _, _) = density::layout(&cols[0], count)?;
         ensure!(cols[0][0] & 2 == 0, "Nested clock prediction");
-        cols[1] = clock::decode(&cols[1], &rows)?;
+        cols[1] = if flags & TEMPO != 0 {
+            tempo::decode(&cols[1], &rows)?
+        } else { clock::decode(&cols[1], &rows)? };
         ensure!(cols[1].len() == original[1], "Wrong clock size");
     }
     if flags & WRITE != 0 {
@@ -204,7 +251,17 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
         cols[8] = masks;
         cols[9] = deltas;
     }
+    if flags & mode(5) != 0 { cols[5] = graphics::decode(5, &cols[5])?; }
+    if flags & DEPTH != 0 { cols[4] = depth::decode(&cols[4], &cols[5], &cols[0], count)?; }
     for i in OPTIONAL {
+        if i == 6 && flags & TINTS != 0 {
+            cols[i] = tints::decode(&cols[i], original[i], &cols[0], count)?;
+            continue;
+        }
+        if i == 42 && flags & ENTITIES != 0 {
+            cols[i] = literals::decode_attrs(&cols, original[i])?;
+            continue;
+        }
         if i == 8 && flags & PATCH != 0 { continue; }
         if flags & extra(i) != 0 {
             cols[i] = literals::decode_extra(i, &cols, count, original[i])?;
@@ -212,7 +269,7 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
         }
         if flags & COORD != 0 && matches!(i, 37 | 41) { continue; }
         if flags & (1 << i) != 0 {
-            if flags & mode(i) != 0 {
+            if i != 5 && flags & mode(i) != 0 {
                 if matches!(i, 23 | 42) {
                     cols[i] = literals::decode(i, &cols, count, original[i])?;
                     continue;
@@ -227,12 +284,21 @@ pub(super) fn decode(layout: &Layout, mut cols: Vec<Vec<u8>>) -> Result<Vec<Vec<
         }
     }
     if flags & ATTR != 0 { attributes::transform(&mut cols, true)?; }
-    if flags & COORD != 0 {
+    if flags & PRECISION != 0 {
+        let [a, b, c, d] = coordinates::decode_compact(&cols,
+            [original[36], original[37], original[40], original[41]])?;
+        cols[36] = a;
+        cols[37] = b;
+        cols[40] = c;
+        cols[41] = d;
+    } else if flags & COORD != 0 {
         let (a, b) = coordinates::decode(&cols, [original[37], original[41]])?;
         cols[37] = a;
         cols[41] = b;
     }
+    if flags & GAP != 0 { cols[11] = gaps::decode(&cols, original[11])?; }
     ensure!(cols.iter().map(Vec::len).eq(original), "Wrong decoded Log column lengths");
+    if flags & MIXED != 0 { mixed::join(&mut cols, count)?; }
     let tail = cols.split_off(10);
     let mut text = Vec::with_capacity(tail.iter().map(Vec::len).sum());
     for part in tail { text.extend_from_slice(&part); }
@@ -254,7 +320,14 @@ impl Layout {
             ensure!(self.flags & extra(i) == 0
                 || self.flags & (mode(i) | (1 << i)) == 1 << i, "Invalid row layout");
         }
-        let allowed = OPTIONAL.iter().fold(ATTR | V2 | V3, |acc, &i| acc | (1 << i));
+        for (flag, required) in [
+            (PRECISION, PRECISION | COORD), (TEMPO, CLOCK), (ENTITIES, EXTRA_42), (TINTS, 1 << 6),
+            (DEPTH, (1 << 4) | (1 << 5)), (WRITES, WRITES | ATTR),
+        ] {
+            ensure!(self.flags & flag == 0 || self.flags & required == required,
+                "Incomplete Log predictor dependencies");
+        }
+        let allowed = OPTIONAL.iter().fold(ATTR | V2 | V3 | V4, |acc, &i| acc | (1 << i));
         ensure!((2..=MEMBERS).contains(&self.count) && self.flags & !allowed == 0,
             "Invalid dense group flags");
         for lengths in [&self.original, &self.encoded] {

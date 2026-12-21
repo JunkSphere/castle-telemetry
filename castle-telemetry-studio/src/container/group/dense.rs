@@ -5,6 +5,16 @@
 //! group's predictors. The original frame CRCs and logical offsets remain
 //! the final authority, including for partial reads and recovery.
 mod attributes;
+mod bwt;
+mod depth;
+mod gaps;
+mod matrices;
+mod mixed;
+mod sorted;
+mod subcolumns;
+mod tempo;
+mod tints;
+mod write_fields;
 mod blocks;
 mod clock;
 mod coordinates;
@@ -80,7 +90,7 @@ pub(crate) struct Window {
 impl Window {
     fn parse(mut src: &[u8], first: usize, count: usize, control: &LoadControl) -> Result<Self> {
         let version = take(&mut src, 1)?[0];
-        ensure!(matches!(version, 1..=3), "Unsupported dense Log format");
+        ensure!(matches!(version, 1..=4), "Unsupported dense Log format");
         let n = number(&mut src)?;
         ensure!((1..=GROUPS).contains(&n), "Invalid dense group count");
         let mut layouts = Vec::with_capacity(n);
@@ -101,12 +111,13 @@ impl Window {
             }
             ensure!(version >= 2 || layout.flags & filters::V2 == 0, "Unexpected predictor version");
             ensure!(version >= 3 || layout.flags & filters::V3 == 0, "Unexpected predictor extension");
+            ensure!(version >= 4 || layout.flags & filters::V4 == 0, "Unexpected lossless extension");
             layout.validate()?;
             frames += layout.count;
             layouts.push(layout);
         }
         ensure!(frames == count, "Wrong dense member count");
-        let columns = blocks::decode(&mut src, &sizes, version, control)?;
+        let columns = blocks::decode(&mut src, &sizes, &layouts, version, control)?;
         ensure!(src.is_empty(), "Trailing dense payload");
         Ok(Self { first, end: first + count, layouts, columns })
     }

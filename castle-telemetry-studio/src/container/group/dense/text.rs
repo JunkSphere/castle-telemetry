@@ -17,7 +17,7 @@ pub(super) fn encode(index: usize, src: &[u8]) -> Result<Vec<u8>> {
     ensure!((1..=LIMIT).contains(&src.len()), "Invalid text column size");
     let output = match index {
         12 => encode_ranks(src)?,
-        23 | 42 => encode_lines(src, index == 42, false)?,
+        23 | 42 => encode_lines(src, index == 42, false, false)?,
         _ => bail!("Unsupported text column"),
     };
     ensure!(output.len() <= LIMIT, "Text filter output too large");
@@ -29,7 +29,7 @@ pub(super) fn decode(index: usize, src: &[u8], expected: usize) -> Result<Vec<u8
         "Invalid text column size");
     match index {
         12 => decode_ranks(src, expected),
-        23 | 42 => decode_lines(src, expected, index == 42, false),
+        23 | 42 => decode_lines(src, expected, index == 42, false, false),
         _ => bail!("Unsupported text column"),
     }
 }
@@ -259,12 +259,12 @@ fn collect_lines<'a>(mut src: &'a [u8], shared: bool, out: &mut Vec<u8>) -> Resu
     Ok(lines)
 }
 
-pub(super) fn encode_lines(src: &[u8], shared: bool, extra: bool) -> Result<Vec<u8>> {
+pub(super) fn encode_lines(src: &[u8], shared: bool, extra: bool, attrs: bool) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let lines = collect_lines(src, shared, &mut out)?;
     let compact;
     let lines = if extra {
-        compact = super::literals::compact_rows(&lines, &mut out)?;
+        compact = super::literals::compact_rows(&lines, &mut out, attrs)?;
         compact.iter().map(Vec::as_slice).collect()
     } else { lines };
     let mut keys = HashMap::new();
@@ -387,7 +387,7 @@ impl<'a> Template<'a> {
     }
 }
 
-pub(super) fn decode_lines(mut src: &[u8], expected: usize, shared: bool, extra: bool) -> Result<Vec<u8>> {
+pub(super) fn decode_lines(mut src: &[u8], expected: usize, shared: bool, extra: bool, attrs: bool) -> Result<Vec<u8>> {
     let mut layout = sized(&mut src)?;
     let mut indices = sized(&mut src)?;
     ensure!(layout.len() <= expected && indices.is_empty() != shared, "Invalid text layout");
@@ -402,6 +402,10 @@ pub(super) fn decode_lines(mut src: &[u8], expected: usize, shared: bool, extra:
     let mut side = [&[][..]; 3];
     let mut last = [0u64; 3];
     if extra { for column in &mut side { *column = sized(&mut src)?; } }
+    let mut tails = if attrs {
+        ensure!(get(&mut src)? == super::literals::ATTR_PREFIX, "Missing entity attributes");
+        sized(&mut src)?
+    } else { &[] };
     let count = number(&mut src)?;
     ensure!(count <= MAX_TEMPLATES && count <= src.len() / 2 && count <= expected,
         "Invalid text template count");
@@ -446,7 +450,10 @@ pub(super) fn decode_lines(mut src: &[u8], expected: usize, shared: bool, extra:
                 }
                 pos = end - dest.len();
                 if extra && out[start..pos].contains(&127) {
-                    let row = out[start..pos].to_vec();
+                    let mut row = out[start..pos].to_vec();
+                    if attrs {
+                        super::literals::restore_attrs(&mut row, &mut tails, end - start)?;
+                    }
                     pos = start + super::literals::restore_row(&row, &mut out[start..end],
                         &mut side, &mut last)?;
                 }
@@ -457,7 +464,7 @@ pub(super) fn decode_lines(mut src: &[u8], expected: usize, shared: bool, extra:
             pos += 1;
         }
     }
-    ensure!(side.iter().all(|s| s.is_empty()), "Trailing extra text fields");
+    ensure!(tails.is_empty() && side.iter().all(|s| s.is_empty()), "Trailing extra text fields");
     ensure!(tags.is_empty() && indices.is_empty() && src.is_empty() && pos == expected,
         "Trailing text data");
     ensure!(templates.iter().all(|t| t.fields.iter().all(|f| f.input.is_empty())),
