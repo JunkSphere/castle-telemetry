@@ -131,7 +131,7 @@ Starting or resuming mid-song waits for the next recorded music cue by default. 
 | Action | Default control |
 | --- | --- |
 | Play or pause | Space |
-| Toggle full screen for Studio | F11 |
+| Toggle full screen for Studio | G |
 | Toggle full screen playback | F |
 | Leave full screen playback or Studio full screen | Esc |
 | Step back or forward | Left or Right |
@@ -166,7 +166,7 @@ Recordings can include player names, text and script data. Check the contents be
 
 In Studio, open **Check for updates**. The Studio and Castle Crashers startup checks are independent and both are off by default.
 
-- **Check when Studio starts and ask before updating** looks for a release when you open Studio.
+- **Check when Studio starts and ask before updating** looks for a release when you open Studio. Hover over **Studio updates** to see the result. Select **!** to review a failed check and retry.
 - **Check when Castle Crashers starts** lets the helper check in the background even if Studio is closed or recording is disabled. Open the original versioned Studio executable once with this setting enabled to register its location.
 
 With both game plugins on version 0.7.9 or later, the helper verifies the registered Studio executable against its GitHub release before offering to open it. Choose **No** to keep playing. **Yes** asks Castle Crashers to close normally and waits for it to exit before opening Studio. **Unsaved progress may be lost.** Older helpers can only show a notice. If the helper can’t verify Studio or the game stays open, close the game yourself when ready and open **Check for updates** manually.

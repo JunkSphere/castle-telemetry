@@ -16,6 +16,7 @@ namespace {
 constexpr wchar_t Name[] = L"\\Castle Telemetry Studio.lnk";
 constexpr wchar_t Marker[] = L"Open Castle Telemetry Studio (managed by Castle Telemetry)";
 enum Action { Query, Install, Remove, Refresh, RemoveInstalled, RefreshIcon };
+constexpr int Unmanaged = -2;
 
 constexpr wchar_t AppID[] = L"CastleCrashersCommunity.CastleTelemetryStudio";
 // System.AppUserModel property IDs. Use the same explicit ID for the window
@@ -81,14 +82,14 @@ int inspect(const wchar_t* path, wchar_t* old, wchar_t* folder,
     DWORD flags = GetFileAttributesW(path);
     if (flags == INVALID_FILE_ATTRIBUTES)
         return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
-    if (flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return -1;
+    if (flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return Unmanaged;
     Link link;
     wchar_t description[MAX_PATH] = {}, args[MAX_PATH] = {};
-    if (!link.create() || FAILED(link.file->Load(path, STGM_READ | STGM_SHARE_DENY_WRITE)) ||
-        link.shell->GetDescription(description, MAX_PATH) != S_OK || wcscmp(description, Marker) ||
+    if (!link.create() || FAILED(link.file->Load(path, STGM_READ | STGM_SHARE_DENY_WRITE))) return -1;
+    if (link.shell->GetDescription(description, MAX_PATH) != S_OK || wcscmp(description, Marker) ||
         FAILED(link.shell->GetArguments(args, MAX_PATH)) || args[0] ||
         link.shell->GetPath(old, MAX_PATH, nullptr, SLGP_RAWPATH) != S_OK ||
-        wcslen(old) == MAX_PATH - 1 || !studio(old, folder)) return -1;
+        wcslen(old) == MAX_PATH - 1 || !studio(old, folder)) return Unmanaged;
     if (matches && icon) {
         wchar_t existing[MAX_PATH] = {};
         int index = 0;
@@ -98,50 +99,63 @@ int inspect(const wchar_t* path, wchar_t* old, wchar_t* folder,
     return 1;
 }
 
+// The shell can expand DOS aliases (e.g. RUNNER~1) when it saves a link.
+// Only expand paths supplied by Studio, never those read from a shortcut.
+const wchar_t* shell_path(const wchar_t* path, wchar_t (&expanded)[MAX_PATH]) {
+    if (path && !wcsncmp(path, L"\\\\?\\", 4)) path += 4;
+    if (path && wcschr(path, L'~')) {
+        const DWORD n = GetLongPathNameW(path, expanded, ARRAYSIZE(expanded));
+        if (n && n < ARRAYSIZE(expanded)) return expanded;
+    }
+    return path;
+}
+
+void notify_link(const wchar_t* programs, const wchar_t* path, LONG event) {
+    SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path, nullptr);
+    SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, programs, nullptr);
+}
+
+bool regular_file(const wchar_t* path) {
+    const DWORD flags = GetFileAttributesW(path);
+    return flags != INVALID_FILE_ATTRIBUTES && !(flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+}
+
 int manage(const wchar_t* programs, const wchar_t* target, int action, const wchar_t* icon) {
     wchar_t path[MAX_PATH], old[MAX_PATH] = {}, owner[MAX_PATH] = {};
     if (wcslen(programs) + ARRAYSIZE(Name) > MAX_PATH) return -1;
     lstrcpyW(path, programs);
     lstrcatW(path, Name);
     bool currentIcon = false;
-    if (icon && wcslen(icon) >= MAX_PATH) icon = nullptr;
+    wchar_t expandedIcon[MAX_PATH], expandedTarget[MAX_PATH];
+    icon = shell_path(icon, expandedIcon);
     int state = inspect(path, old, owner, icon, &currentIcon);
     if (action == RemoveInstalled && state != 1) return 0;
+    if (state == Unmanaged) return action == RefreshIcon || action == Refresh ? 0 : -1;
     if (state < 0 || action == Query || (!state && action != Install)) return state;
-    if (target && !wcsncmp(target, L"\\\\?\\", 4)) target += 4;
-    // The process image can contain DOS aliases (e.g. RUNNER~1) while
-    // IShellLink returns the long path after saving. Expand only our own
-    // executable, never a path read from an existing shortcut.
-    wchar_t expanded[MAX_PATH];
-    if (target && wcschr(target, L'~')) {
-        const DWORD n = GetLongPathNameW(target, expanded, ARRAYSIZE(expanded));
-        if (n && n < ARRAYSIZE(expanded)) target = expanded;
-    }
+    target = shell_path(target, expandedTarget);
     if (action == RemoveInstalled && (!target || _wcsicmp(target, old))) return 0;
     if (action == Remove || action == RemoveInstalled) {
         if (!DeleteFileW(path)) return -1;
-        SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW, path, nullptr);
+        notify_link(programs, path, SHCNE_DELETE);
         return 0;
     }
+    // A theme change can refresh only this executable's managed entry.
+    if (action == RefreshIcon && (!target || _wcsicmp(old, target))) return 0;
     wchar_t folder[MAX_PATH] = {};
     if (!studio(target, folder)) return -1;
     if (action == Refresh && CompareStringOrdinal(owner, -1, folder, -1, TRUE) != CSTR_EQUAL) return 0;
-    DWORD flags = GetFileAttributesW(target);
-    if (flags == INVALID_FILE_ATTRIBUTES ||
-        flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return -1;
-    // A theme change can refresh only this executable's managed entry.
-    // Never create a link here or retarget a newer Studio installation.
-    if (action == RefreshIcon && _wcsicmp(old, target)) return 0;
+    if (!regular_file(target) || (icon && (wcslen(icon) >= MAX_PATH || !regular_file(icon)))) return -1;
     if (state && !_wcsicmp(old, target) && (!icon || currentIcon)) {
         if (action == RefreshIcon)
             SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path, nullptr);
         return 1;
     }
 
+    const wchar_t* resource = icon ? icon : target;
     Link link;
     if (!link.create() || FAILED(link.shell->SetPath(target)) ||
         FAILED(link.shell->SetWorkingDirectory(folder)) ||
-        FAILED(link.shell->SetIconLocation(icon ? icon : target, 0)) ||
+        FAILED(link.shell->SetIconLocation(resource, 0)) ||
         FAILED(link.shell->SetDescription(Marker))) return -1;
     IPropertyStore* store = nullptr;
     if (SUCCEEDED(link.shell->QueryInterface(IID_PPV_ARGS(&store)))) {
@@ -158,8 +172,10 @@ int manage(const wchar_t* programs, const wchar_t* target, int action, const wch
         return -1;
     }
     wchar_t check[MAX_PATH] = {}, checkFolder[MAX_PATH] = {};
+    bool savedIcon = false;
     bool saved = SUCCEEDED(link.file->Save(tmp, FALSE)) &&
-        inspect(tmp, check, checkFolder) == 1 && !_wcsicmp(target, check);
+        inspect(tmp, check, checkFolder, resource, &savedIcon) == 1 &&
+        savedIcon && !_wcsicmp(target, check);
     // A new shortcut is never allowed to replace anything. For retargeting,
     // repeat ownership and target checks after the shell has finished saving.
     if (!saved || (state && (inspect(path, check, checkFolder) != 1 || _wcsicmp(old, check))) ||
@@ -167,20 +183,37 @@ int manage(const wchar_t* programs, const wchar_t* target, int action, const wch
         DeleteFileW(tmp);
         return -1;
     }
-    SHChangeNotify(state ? SHCNE_UPDATEITEM : SHCNE_CREATE, SHCNF_PATHW, path, nullptr);
+    notify_link(programs, path, state ? SHCNE_UPDATEITEM : SHCNE_CREATE);
     return 1;
 }
 } // namespace
 
-extern "C" int ct_studio_shortcut(const wchar_t* target, int action, const wchar_t* icon) {
-    if (action < Query || action > RemoveInstalled) return -1;
-    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
+#ifdef CT_SHELL_TEST
+static const wchar_t *testPrograms, *testExe;
+void ct_studio_test_paths(const wchar_t* programs, const wchar_t* exe) {
+    testPrograms = programs;
+    testExe = exe;
+}
+#endif
+
+static int in_programs(const wchar_t* target, int action, const wchar_t* icon) {
+#ifdef CT_SHELL_TEST
+    return testPrograms ? manage(testPrograms, action == RefreshIcon ? testExe : target, action, icon) : -1;
+#else
     PWSTR programs = nullptr;
     int result = -1;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, KF_FLAG_DEFAULT, nullptr, &programs)))
         result = manage(programs, target, action, icon);
     CoTaskMemFree(programs);
+    return result;
+#endif
+}
+
+extern "C" int ct_studio_shortcut(const wchar_t* target, int action, const wchar_t* icon) {
+    if (action < Query || action > RemoveInstalled) return -1;
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
+    int result = in_programs(target, action, icon);
     if (SUCCEEDED(init)) CoUninitialize();
     return result;
 }
@@ -188,14 +221,15 @@ extern "C" int ct_studio_shortcut(const wchar_t* target, int action, const wchar
 // 006/012. Explorer can show the taskbar group's relaunch resource instead
 // of the window icon. A null icon clears the properties on exit. Notify the
 // association cache only after an actual change to Studio's own ProgIDs.
-extern "C" void ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int flags) {
+// Return zero on a refresh failure so Studio can retry a busy shortcut.
+extern "C" int ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int flags) {
     const bool changed = (flags & 1) != 0;
     if (flags & 2)
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, nullptr, nullptr);
     wchar_t exe[MAX_PATH] = {}, command[MAX_PATH + 3] = {}, resource[MAX_PATH + 3] = {};
     if (icon) {
         DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        if (!n || n >= MAX_PATH || wcslen(icon) >= MAX_PATH) return;
+        if (!n || n >= MAX_PATH || wcslen(icon) >= MAX_PATH) return 0;
         lstrcpyW(command, L"\"");
         lstrcatW(command, exe);
         lstrcatW(command, L"\"");
@@ -203,14 +237,12 @@ extern "C" void ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int flags) {
         lstrcatW(resource, L",0");
     }
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return;
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return 0;
+    bool refreshed = true;
     if (icon) {
         if (changed)
             SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, icon, nullptr);
-        PWSTR programs = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, KF_FLAG_DEFAULT, nullptr, &programs)))
-            manage(programs, exe, RefreshIcon, icon);
-        CoTaskMemFree(programs);
+        refreshed = in_programs(exe, RefreshIcon, icon) >= 0;
     }
     IPropertyStore* store = nullptr;
     if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store)))) {
@@ -231,4 +263,5 @@ extern "C" void ct_studio_taskbar(HWND hwnd, const wchar_t* icon, int flags) {
         if (large) SendMessageW(hwnd, WM_SETICON, ICON_BIG, large);
     }
     if (SUCCEEDED(init)) CoUninitialize();
+    return refreshed;
 }

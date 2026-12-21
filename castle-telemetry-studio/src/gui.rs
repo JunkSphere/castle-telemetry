@@ -3078,6 +3078,7 @@ impl App {
         i18n::activate(self.settings.ui.language.as_deref());
         i18n::install_fonts(ui.ctx(), self.settings.ui.language.as_deref());
         self.start_settings_frame(ui.ctx());
+        self.updates.poll();
         if self.updates.working(){ui.disable();}
         self.theme(ui.ctx());
         self.sync_fullscreen(ui.ctx());
@@ -5675,7 +5676,7 @@ mod tests {
     }
     #[test]
     fn fullscreen_toggles_keep_the_workspace_and_playback_separate() {
-        use egui::Key::{Escape, F, F11};
+        use egui::Key::{Escape, F, F11, G};
         let (ctx, mut app) = fixture();
         let key = |key, repeat, pressed| Event::Key {
             key, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE,
@@ -5694,7 +5695,8 @@ mod tests {
         frame(&ctx, &mut app, vec![]);
         let normal = canvas(&frame(&ctx, &mut app, vec![]));
         let before = app.settings.clone();
-        let full = press(&mut app, F11);
+        assert!(requests(&press(&mut app, F11)).is_empty());
+        let full = press(&mut app, G);
         assert_eq!(requests(&full), vec![true]);
         label_pos(&full, "Gameplay only");
         let expanded = press(&mut app, F);
@@ -5705,7 +5707,7 @@ mod tests {
             egui::Shape::Text(t) if ["Gameplay only", "File", "Next tick"].contains(&t.galley.text()))));
         assert!(requests(&press(&mut app, F)).is_empty());
         assert!(!app.fullscreen.playback() && app.fullscreen.application);
-        assert_eq!(requests(&press(&mut app, F11)), vec![false]);
+        assert_eq!(requests(&press(&mut app, G)), vec![false]);
         assert_eq!(canvas(&frame(&ctx, &mut app, vec![])), normal);
         assert!(app.settings == before);
 

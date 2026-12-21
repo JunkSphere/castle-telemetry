@@ -18,7 +18,7 @@ You can inspect a single simulation tick or compare several recordings without i
 
 ## What changed in 0.9.5
 
-**View → Full screen** (**F11**) toggles the Studio window. **View → Full screen playback** (**F**) expands Positions with your chosen overlays. Press **F** again or **Esc** to return to your previous tab and window mode. You can change both keys under **Settings → Shortcuts**.
+**View → Full screen** (**G**) toggles the Studio window. **View → Full screen playback** (**F**) expands Positions with your chosen overlays. Press **F** again or **Esc** to return to your previous tab and window mode. You can change both keys under **Settings → Shortcuts**.
 
 New profiles show player inputs above Positions. King uses crown yellow, gold and purple with an orange timeline. Cultist uses rose for inactive segments. The Open Face Gray Knight preset keeps your saved edits under its corrected name. The Frost King's teleport follows the recorded animation even when the game disables his AI. Studio can recover a missing coordinate from a matching drawing on the same tick.
 
