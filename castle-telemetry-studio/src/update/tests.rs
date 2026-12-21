@@ -713,6 +713,27 @@ fn startup_rejects_expandable_paths_before_the_desktop_handoff() {
 }
 
 #[test]
+fn portable_studio_leaves_the_old_two_folder_installation_intact() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut local = install(tmp.path());
+    let plugins = local.plugins.as_ref().unwrap();
+    let (dll, art) = plugin_pair(plugins)?;
+    let old = plugins.join("castle-telemetry-v0.9.3.dll");
+    let helper = plugins.parent().unwrap().join("CastleTelemetry/castle-telemetry-art-v0.9.3.exe");
+    fs::create_dir(helper.parent().unwrap())?;
+    fs::rename(dll, &old)?;
+    fs::rename(art, &helper)?;
+    let (release, _) = fixture();
+    assert!(Plan::make(release.clone(), local.clone()).unwrap_err().to_string().contains("Setup"));
+    local.plugins = None;
+    let plan = Plan::make(release, local)?;
+    assert!(plan.changes.iter().all(|c| c.new.starts_with(&plan.root)));
+    assert_eq!(fs::read(old)?, b"original plugin");
+    assert_eq!(fs::read(helper)?, b"original helper");
+    Ok(())
+}
+
+#[test]
 fn setup_helper_lives_outside_plugins_and_can_offer_verified_studio() {
     let tmp = tempfile::tempdir().unwrap();
     let local = install(tmp.path());
