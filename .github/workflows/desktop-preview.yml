@@ -1,7 +1,7 @@
 name: Studio desktop previews
 on:
   push:
-    branches: [development/desktop-preview, development/0.9.5, development/0.9.6]
+    branches: [development/desktop-preview, development/0.9.5, development/0.9.6, development/0.9.7]
   workflow_dispatch:
 permissions:
   contents: read

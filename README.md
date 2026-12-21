@@ -4,9 +4,11 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What changed in 0.9.6](CHANGELOG.md#096)** · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.6) · [Linux and macOS Studio previews](docs/desktop-preview.md)
+**[What changed in 0.9.7](CHANGELOG.md#097)** · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.7) · [Linux and macOS Studio previews](docs/desktop-preview.md)
 
-[Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml?query=branch%3Adevelopment%2F0.9.6)
+[Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml?query=branch%3Adevelopment%2F0.9.7)
+
+With the 0.9.7 recorder and helper, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks.
 
 ## Features
 
@@ -45,11 +47,13 @@ In **Check for updates**, you can independently enable checks when Studio or Cas
 
 When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
 
-**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.6. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
+**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.7. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
 
-1. Review the file list and download size. Untick **Update game plugins** to leave the installed recorder and helper unchanged. You can include them on a later check.
+When upgrading from 0.9.4–0.9.6, check for a **Castle Telemetry updates** window and let any artwork jobs finish. If Castle Crashers is closed and an older artwork helper is stuck, you may need to end that helper once in **Task Manager → Details** and retry.
+
+1. Review the file list and download size. Leave **Update game plugins** ticked for script capture and automatic helper shutdown. Untick it to keep your current recorder and helper.
 2. Close Castle Crashers, finish any file operations and choose **Download and install**. Studio requests only the changed or missing files and checks their SHA-256 hashes. If the server ignores partial requests, Studio downloads and verifies the full ZIP.
 3. Choose **Restart Studio** to use the updated files. Your INI, loader, other plugins, custom packs and recordings stay in place.
 
@@ -171,7 +175,7 @@ Click the recording type beside the viewer tabs to open **Session**. If an actor
 
 **Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-**Sharing recordings** — Use **Studio 0.9.2 or newer** for Logs and Demos compressed with 0.9.2 through 0.9.6 and for Demos recorded or exported with those versions. Pack-linked copies that use the new Frost King teleport frames require Studio 0.9.5 or newer. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
+**Sharing recordings** — Use **Studio 0.9.7 or newer** to inspect recorded scripts or open copies with newly linked artwork. Demos and compressed copies made since 0.9.2 require at least Studio 0.9.2. Pack-linked copies with the new Frost King teleport frames require at least Studio 0.9.5. Keep the original if you need its file hash or support for an older viewer.
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
 
@@ -205,11 +209,11 @@ Keep both Vanilla packs installed alongside the packs for your mod.
 - If Studio built a copy using game files, share that copy. Recipients need any packs listed under **Resource packs**.
 - To include the linked artwork in the file, open the recording with its required packs installed and choose **Resource packs → Save self-contained copy**. Sound playback still uses the regular packs.
 
-**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them.
+**Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum MB per part. Studio shows how many parts it will create. On first installation the limit is **20 MB** (20,000,000 bytes) per part, including its header. Studio remembers your chosen limit across updates and repairs. Keep all parts together and open any one of them. Studio 0.9.7 accepts identical copies of a part. If copies disagree, move one complete set into a fresh folder and open a part there.
 
 ### Privacy
 
-Recording and review are local. Logs can contain player names, on-screen text and script data. Check a recording before sharing it.
+Recording and review are local. Even a short Log selection can include complete mod scripts. Check names, private text and the mod author’s permissions before sharing. Embedded artwork can also contain scripts.
 
 ## Artwork controls
 

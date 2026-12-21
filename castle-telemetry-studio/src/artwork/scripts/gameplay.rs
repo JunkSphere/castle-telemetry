@@ -9,7 +9,9 @@ pub(in crate::artwork) fn capture(swf: &[u8], main: bool) -> Result<Option<Vec<u
     ensure!(swf.starts_with(b"FWS") && swf.len() >= 8, "Expected an uncompressed SWF");
     let mut root = Reader::new(&swf[8..]);
     root.rect()?;
-    root.take(4)?; // frame rate and frame count
+    root.word()?; // frame rate
+    let frames = u32::from(root.word()?);
+    let exact = u32::from_le_bytes(swf[4..8].try_into()?) as usize == swf.len();
     let mut choice = Choice::default();
     let mut frame = 1u32;
     let mut ordinal = 0u32;
@@ -19,6 +21,9 @@ pub(in crate::artwork) fn capture(swf: &[u8], main: bool) -> Result<Option<Vec<u
         ordinal += 1;
         match kind {
             0 => break,
+            // Some editors omit End. Use the same strict bounds as Movie:
+            // the final empty ShowFrame must end at the declared file size.
+            1 if exact && frame == frames && bytes.is_empty() && root.remaining() == 0 => break,
             1 => frame += 1,
             12 => {
                 count += 1;
@@ -142,7 +147,6 @@ fn function<'a>(header: &mut Reader<'a>, v2: bool, actions: &mut Reader<'_>) -> 
     actions.take(usize::from(len))?;
     Ok(name)
 }
-
 
 #[cfg(test)]
 pub(in crate::artwork) fn primary_entry(archive: &[u8], main: bool) -> bool {

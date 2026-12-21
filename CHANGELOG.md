@@ -4,7 +4,7 @@
 
 ## 0.9.7
 
-In development
+[Released 21 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.7)
 
 - Studio opens split Logs and Demos with identical copies of a part in the folder. It checks each copy and counts each part number once. Conflicting or damaged copies still trigger an error.
 - When you approve an update, Studio asks the 0.9.7 helper to stop automatic artwork caching or dismiss an unused update prompt. Studio waits for the helper to exit. If a program still blocks the update, the warning names it and shows its process ID.
