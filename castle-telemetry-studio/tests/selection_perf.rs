@@ -2,7 +2,7 @@
 //! cargo test --release --locked --no-default-features --test selection_perf -- --ignored --nocapture --test-threads=1
 use anyhow::Result;
 use castle_telemetry_studio::{
-    container::{CHUNK, Container, Writer, compression, hex},
+    container::{CHUNK, Container, Writer, compression, hex, u32le},
     demo,
     rng::State,
     session::Session,
@@ -269,7 +269,7 @@ fn selection_export_timings() -> Result<()> {
 
 // A full compressed copy must preserve even whitespace and JSON key order.
 // Compare the decoded bytes independently of frame boundaries and codecs.
-fn verify_compression(source: &mut Container, path: &Path) -> Result<()> {
+fn verify_compression(source: &mut Container, path: &Path, physical: &[u8]) -> Result<(usize, String)> {
     let mut output = Container::open(path)?;
     assert!(output.clean);
     assert_eq!(output.lengths, source.lengths);
@@ -283,7 +283,22 @@ fn verify_compression(source: &mut Container, path: &Path) -> Result<()> {
             offset += size as u64;
         }
     }
-    Ok(())
+    // Frame offsets point at the payload. Hash each stream 1 header and
+    // payload in file order so a different RNG encoding can be compared.
+    let mut gameplay = Sha256::new();
+    let mut bytes = 0;
+    for frame in &output.frames {
+        let payload = usize::try_from(frame.offset)?;
+        let header = payload - 32;
+        if u32le(physical, header) == 1 {
+            let stored = u32le(physical, header + 12) as usize;
+            let packet = &physical[header..payload + stored];
+            gameplay.update(packet);
+            bytes += packet.len();
+        }
+    }
+    assert!(bytes > 0);
+    Ok((bytes, hex(&gameplay.finalize())))
 }
 
 #[test]
@@ -304,12 +319,12 @@ fn full_file_compression_timings() -> Result<()> {
             let report = compression::copy_with_level(&input, &path, maximum, |_| {})?;
             *elapsed = start.elapsed().as_secs_f64() * 1000.;
 
-            verify_compression(&mut source, &path)?;
             let physical = std::fs::read(&path)?;
+            let (gameplay_bytes, gameplay_hash) = verify_compression(&mut source, &path, &physical)?;
             let bytes = physical.len() as u64;
             assert_eq!((report.before, report.after), (input_bytes, bytes));
             let sha256 = hex(&Sha256::digest(&physical));
-            println!("compress maximum={maximum} run={run} ms={elapsed:.3} bytes={bytes} sha256={sha256}");
+            println!("compress maximum={maximum} run={run} ms={elapsed:.3} bytes={bytes} sha256={sha256} gameplay_stored_bytes={gameplay_bytes} gameplay_stored_sha256={gameplay_hash}");
             assert_eq!(expected.get_or_insert_with(|| (bytes, sha256.clone())), &(bytes, sha256));
         }
         times.sort_by(f64::total_cmp);

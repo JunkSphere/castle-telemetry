@@ -20,7 +20,7 @@ You can inspect a single simulation tick or compare several recordings without i
 
 **Export selection** saves clips faster. For a Log, Studio copies unchanged records and uses multiple CPU cores to compress large selections. For a Demo or Reduced Demo without embedded artwork, Studio skips the temporary Log and checks the finished Demo before saving it.
 
-**Save compressed copy…** keeps the same lossless compression settings. A compressed Log retains the exact event timings, actor data, RNG draws and embedded artwork.
+**Save compressed copy…** tries aligning RNG records and keeps the smaller encoding. You can use it on a Log that was already compressed by an older version. Studio preserves the exact event timings, actor data, RNG draws and embedded artwork. For the smallest Log, run `castle-telemetry-studio.exe compress "run.cctlog" --max-compression --output "run-max.cctlog"` from the Studio folder. Choose a new filename and allow extra time.
 
 ## What changed in 0.9.7
 

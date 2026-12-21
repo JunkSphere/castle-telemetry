@@ -271,7 +271,9 @@ impl Batch {
             let Ok(job) = thread::Builder::new().spawn_scoped(scope, text) else {
                 return self.pack_columns(budget, text);
             };
-            self.pack_columns(budget, || job.join().map_err(|_| anyhow::anyhow!("Text compression worker stopped"))?)
+            self.pack_columns(budget, || {
+                job.join().map_err(|_| anyhow::anyhow!("Text compression worker stopped"))?
+            })
         })
     }
 
@@ -369,6 +371,8 @@ impl Batch {
             dir = original_dir;
             for (id, bytes) in replaced { packed[id] = bytes; }
             payload = baseline;
+        } else {
+            drop(replaced);
         }
         if dir.len() + payload + 2 * count >= budget { return Ok(None); }
         dir.reserve_exact(payload);

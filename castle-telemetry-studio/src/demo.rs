@@ -250,7 +250,7 @@ fn save(
         Source::Selection { .. } => false,
     };
     writer.finish()?.flush()?;
-    crate::container::group::optimise(&mut file, folder(output), &mut progress)?;
+    crate::container::group::optimise(&mut file, folder(output), options.max_compression, &mut progress)?;
     if options.max_compression {
         crate::container::group::strong::repack(&mut file, folder(output), &mut progress)?;
     }
