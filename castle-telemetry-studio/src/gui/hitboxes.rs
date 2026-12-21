@@ -236,13 +236,21 @@ fn depth_radius(call: &Value, distances: Distances) -> Option<f64> {
     }
 }
 
-fn depth_caption(call: &Value, distances: Distances) -> String {
+fn depth_caption(call: &Value, distances: Distances) -> Option<String> {
     match depth_radius(call, distances) {
-        Some(r) if r >= 0. => format!("Depth ±{r}"),
-        Some(_) => "No valid depth range".into(),
-        None if distances == Distances::TargetRadius => "Depth varies by target".into(),
-        None => "Depth unknown".into(),
+        Some(r) if r >= 0. => Some(format!("Depth ±{r}")),
+        Some(_) => Some(i18n::tr("No valid depth range").into()),
+        None if distances == Distances::TargetRadius => Some(i18n::tr("Depth varies by target").into()),
+        None => None,
     }
+}
+
+fn attack_caption(mut name: String, call: &Value, distances: Distances) -> String {
+    if let Some(depth) = depth_caption(call, distances) {
+        name.push_str(" · ");
+        name.push_str(&depth);
+    }
+    name
 }
 
 pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
@@ -250,7 +258,7 @@ pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
     if name == "f_MeleeCheckHit" {
         return match melee(call) {
             Some(Melee::Empty) => "Empty melee check · All four recorded edges are zero.",
-            Some(Melee::Bounds(_)) => "Depth unknown · The rectangle gives no ground range.",
+            Some(Melee::Bounds(_)) => "",
             None => "Unverified melee bounds · Missing or invalid edges.",
         }
         .into();
@@ -261,18 +269,20 @@ pub(super) fn depth_note(call: &Value, baseline: Baseline<'_>) -> String {
         .and_then(|r| r.functions.get(name))
         .map(String::as_str);
     let distances = Distances::for_check(name, digest, baseline.known_gate(name));
-    let mut note = depth_caption(call, distances);
+    let mut notes: Vec<_> = depth_caption(call, distances).into_iter().collect();
     if let Some(y) = scalar(&call["hazard"]["y"]) {
-        note.push_str(&format!(" · Ground Y {y}"));
+        notes.push(format!("Ground Y {y}"));
     }
     match (name, distances) {
-        ("f_ProjectileHit", _) => note.push_str(" · The band shows projectile height."),
-        ("f_FireBurnHit", Distances::TargetRadius) => note.push_str(" · Target geyser_z"),
-        ("f_ExplosionCheckHit", _) => note.push_str(" · Explosion range_y"),
-        (_, Distances::Fixed) => note.push_str(" · Script range"),
+        ("f_ProjectileHit", _) => notes.push("The band shows projectile height.".into()),
+        ("f_FireBurnHit", Distances::TargetRadius) => notes.push("Target geyser_z".into()),
+        ("f_ExplosionCheckHit", _) => {
+            if depth_radius(call, distances).is_some() { notes.push("Explosion range_y".into()); }
+        }
+        (_, Distances::Fixed) if depth_radius(call, distances).is_some() => notes.push("Script range".into()),
         _ => {}
     }
-    note
+    notes.join(" · ")
 }
 
 pub(super) fn geometry_note(call: &Value, baseline: Baseline<'_>) -> Option<&'static str> {
@@ -552,7 +562,7 @@ pub(super) fn draw(
                 String::new()
             } else {
                 let name = eligibility::label(call, i18n::tr(a.label), vanilla);
-                format!("{name} · {}", depth_caption(call, distances))
+                attack_caption(name, call, distances)
             };
             style.quad(p, quad, &caption);
         }
@@ -1083,25 +1093,37 @@ mod tests {
             "Depth ±12.5 · Ground Y -45 · Explosion range_y"
         );
         c["hazard"]["range_y"]["status"] = "missing".into();
-        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth unknown");
+        assert_eq!(depth_caption(&c, Distances::Fixed), None);
+        assert_eq!(depth_note(&c, Baseline::default()), "Ground Y -45");
         c["name"] = "f_StompCheckHit".into();
-        assert_eq!(depth_caption(&c, Distances::Unverified), "Depth unknown");
-        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth ±20");
+        assert_eq!(depth_caption(&c, Distances::Unverified), None);
+        assert_eq!(depth_caption(&c, Distances::Fixed).as_deref(), Some("Depth ±20"));
         c["name"] = "f_MagicExplosionCheckHit".into();
-        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth ±30");
+        assert_eq!(depth_caption(&c, Distances::Fixed).as_deref(), Some("Depth ±30"));
         c["name"] = "f_FireBurnHit".into();
         assert_eq!(
-            depth_caption(&c, Distances::TargetRadius),
-            "Depth varies by target"
+            depth_caption(&c, Distances::TargetRadius).as_deref(),
+            Some("Depth varies by target")
         );
         c["hit_state"] = json!({"target":{"geyser_z":14}});
-        assert_eq!(depth_caption(&c, Distances::TargetRadius), "Depth ±14");
-        assert_eq!(depth_caption(&c, Distances::Fixed), "Depth ±10");
+        assert_eq!(depth_caption(&c, Distances::TargetRadius).as_deref(), Some("Depth ±14"));
+        assert_eq!(depth_caption(&c, Distances::Fixed).as_deref(), Some("Depth ±10"));
         c["name"] = "f_ProjectileHit".into();
         assert_eq!(
             depth_note(&c, Baseline::default()),
-            "Depth unknown · Ground Y -45 · The band shows projectile height."
+            "Ground Y -45 · The band shows projectile height."
         );
+    }
+
+    #[test]
+    fn hitbox_names_keep_verified_depth_without_dangling_separators() {
+        let c = json!({"name":"f_StompCheckHit"});
+        assert_eq!(attack_caption("Stomp".into(), &c, Distances::Unverified), "Stomp");
+        assert_eq!(attack_caption("Stomp".into(), &c, Distances::Fixed), "Stomp · Depth ±20");
+        assert!(depth_note(&c, Baseline::default()).is_empty());
+        let shot = json!({"name":"f_ProjectileHit"});
+        assert_eq!(attack_caption("Projectile".into(), &shot, Distances::Fixed), "Projectile");
+        assert_eq!(depth_note(&shot, Baseline::default()), "The band shows projectile height.");
     }
 
     #[test]
@@ -1142,7 +1164,8 @@ mod tests {
         };
         assert_eq!((splash.kind, splash.label), (MAGIC, "Splash"));
         assert_eq!(splash.rect, plain.rect);
-        assert_eq!(depth_caption(&r, Distances::Fixed), "Depth unknown");
+        assert_eq!(depth_caption(&r, Distances::Fixed), None);
+        assert!(depth_note(&r, Baseline::default()).is_empty());
         r["args"][7]["status"] = "missing".into();
         assert!(melee(&r).is_none());
     }
