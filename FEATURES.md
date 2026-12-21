@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.5 features
+# Castle Telemetry 0.9.6 features
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -16,11 +16,17 @@ You can inspect a single simulation tick or compare several recordings without i
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
 
-## What changed in 0.9.5
+## What changed in 0.9.6
 
 **View → Full screen** (**G**) toggles the Studio window. **View → Full screen playback** (**F**) expands Positions with your chosen overlays. Press **F** again or **Esc** to return to your previous tab and window mode. You can change both keys under **Settings → Shortcuts**.
 
-New profiles show player inputs above Positions. King uses crown yellow, gold and purple with an orange timeline. Cultist uses rose for inactive segments. The Open Face Gray Knight preset keeps your saved edits under its corrected name. The Frost King's teleport follows the recorded animation even when the game disables his AI. Studio can recover a missing coordinate from a matching drawing on the same tick.
+When you upgrade from 0.9.5, Studio changes the default **F11** shortcut to **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
+
+On Windows, the [startup check](#updates) shows progress and keeps errors available for review. The Windows Search shortcut keeps your selected helmet colours after Studio closes.
+
+## What changed in 0.9.5
+
+Studio added separate full screen controls for the window and playback. New profiles show player inputs above Positions. King uses crown yellow, gold and purple with an orange timeline. Cultist uses rose for inactive segments. The Open Face Gray Knight preset keeps your saved edits under its corrected name. The Frost King's teleport follows the recorded animation even when the game disables his AI. Studio can recover a missing coordinate from a matching drawing on the same tick.
 
 The [Linux and macOS previews](docs/desktop-preview.md) open the same Logs, Demos and split files as Windows.
 
@@ -214,6 +220,18 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 
 Use **Inspect details** on the timeline to pause and read the capture flags. A missing gameplay world can be normal while loading or viewing a menu. **Dropped frames** counts recorded ticks skipped on screen. Hover over the counter for details. A short recorded interval can coincide with an unfinished frame read, so the counts can overlap.
 
+### MAIN and level scripts
+
+Open a Log and select **Session** (under **More views** in narrow windows). Below **Contexts**, expand **SWF code** to see which movies are present, their sizes and any gaps. If the recording has no embedded script archive, try **File → Auto artwork** on the full Log with the matching game data.
+
+To save the embedded bytecode, run this command from the installed Studio folder. Choose a new output folder.
+
+```powershell
+.\castle-telemetry-studio.exe export-code "run.cctlog" --output "run-code"
+```
+
+Open `index.json` to match each movie to its numbered `.ctactions` archive and largest DoAction block. Studio doesn’t decompile the bytecode into ActionScript source.
+
 ## Music and sound effects
 
 Turn on **Sound playback** in **Sounds**. The main view lists the current tick’s requests in order. **Art library → Sounds** lets you browse the scene, tick or whole context and filter music separately from effects.
@@ -296,10 +314,12 @@ Use **Undo** in Settings or press **Ctrl+Z** to reverse up to 48 recent Studio s
 
 In **Check for updates**, the Studio and Castle Crashers startup checks are independent and both are off by default. Open Studio 0.7.9 or later once with **Check when Castle Crashers starts** ticked to register its location. The helper can check while Studio is closed or recording is disabled.
 
+When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
+
 With both game plugins on version 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. The helper uses Windows Explorer to open Studio separately from the Steam game session. If it cannot verify Studio or reach the desktop, use **Check for updates** in Studio.
 
 If you installed Studio alone, run Setup for your current version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Setup creates `plugins` and offers to install the loader if `dinput8.dll` is missing. Once recording is installed, **Update game plugins** is ticked by default. Untick it to update Studio and its official packs while keeping your current game plugins and saved game path.
 
-In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.5. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
+In Studio 0.9.0 through 0.9.3, choose **Download and run Setup** to upgrade to 0.9.6. Studio verifies the installer before opening it. If you skip the game plugins during this upgrade, run Setup to migrate them before their first in-app update.
 
 In Studio 0.9.4 and later, choose **Download and install** for [in-app updates](START_HERE.md#windows-updates). Both installed and portable copies verify the changed files from the release ZIP. If partial downloads are unavailable, Studio checks the entire ZIP. You can keep backups for manual recovery and check again to restore missing official packs.

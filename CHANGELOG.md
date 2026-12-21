@@ -1,6 +1,14 @@
 # Castle Telemetry changelog
 
-[0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 0.9.6
+
+[Released 21 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.6)
+
+- **G** toggles full screen for Studio. **F** still toggles full screen for playback. Studio moves the previous **F11** default to **G** if that key is free. It keeps other assignments and leaves cleared shortcuts unassigned.
+- **Studio updates** shows the progress and result of the optional startup check. Hover over it for details. Select **!** to read an error and retry. Available updates open for review.
+- The Windows Search shortcut keeps your selected helmet colours after Studio closes. Studio saves the icon in seven sizes, verifies the shortcut and retries if Windows has it in use.
 
 ## 0.9.5
 
