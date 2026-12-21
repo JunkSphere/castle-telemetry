@@ -26,9 +26,17 @@ Recorded code takes priority over the [artwork archive](#swf-code-archive), even
 
 Both Demo exports remove `script_capture`, `script_archive` and `script_gap`. They preserve `script_scope` so Studio can regenerate linked artwork with the same script selection. Artwork can still contain scripts. Check permissions before sharing.
 
-## Pack-linked code in Log selections
+## Pack-linked code in Logs and selections
 
-From Studio 0.9.9, `export-selection --link-code` can replace the Zstandard frame in a recorded gameplay archive with a verified link to the Vanilla playback pack. The original PAK, movie and action digests in the envelope still refer to the recording. Studio keeps the complete archive when the base cannot be identified, the proposed link saves no space or reconstruction differs by even one byte. The recorder, ordinary selection export and lossless compression do not create links.
+Studio 0.9.9 introduced `export-selection --link-code` for Vanilla scripts. In 1.0.0, both that option and `compress --link-code` can use installed mod and Vanilla playback packs. The latter works with or without `--max-compression`. Only Logs support these options. The recorder, ordinary selection export and compression without `--link-code` create no new script links.
+
+The **Mod** menu controls Analysis and the base for optional linked exports. Studio stores manual choices locally by the set of recorded movie names and PAK digests. Row order and repetitions have no effect. Missing packs cannot supply a saved choice. **Auto-detect mod** clears it. **Embedded MAIN** and **Recorded only** create no new links. On the command line, `--mod` takes an exact installed label with `--link-code`. Omitting `--mod` uses automatic detection.
+
+In automatic mode, for each revision, match the movie name and recorded PAK digest against the installed indexes. A direct match needs no inference. For an unrecognised edit, use the full recording’s source rows and archive headers before filtering a selection. The known fingerprints must identify one consistent movie index from Vanilla alone or Vanilla with one mod’s overrides. Shared files alone cannot distinguish different possible bases. If the base is missing or ambiguous, keep the complete block.
+
+The link replaces the Zstandard frame in a supported gameplay archive. The surrounding PAK, movie and action digests still identify the recording. Verify that applying the link returns the exact target bytes. Keep the full block if the link fails verification or saves no space.
+
+For a complete Log, compare the finished linked file with the ordinary compressed file at the same compression level. Keep the ordinary copy on a tie or if the linked file is larger. Reopen a smaller candidate, check each replacement and compare every other stream byte, including RNG and artwork. Confirm that the same script revisions and digests can be restored. Only the script envelopes can change in the logical streams. Existing links remain links under ordinary compression.
 
 After the three digests, the optional hex payload decodes to the following fields in order.
 
@@ -41,7 +49,7 @@ After the three digests, the optional hex payload decodes to the following field
 | 32 | SHA-256 of its uncompressed gameplay archive |
 | Remaining | One Zstandard frame using the exact base archive as a dictionary, or empty for an identical block |
 
-The base and target action archives and the decode window are each limited to 8 MiB. Resolve only by digest in the shared Vanilla playback pack. Validate the base action digest and target size, then verify the reconstructed target digest and tags before use. A missing or incorrect pack leaves a script gap. Gameplay stays readable. Restore the matching pack before saving a self-contained Log selection. Older Studio versions cannot read the linked code.
+The base and target action archives and the decode window are each limited to 8 MiB. Resolve the base by PAK digest in the installed playback packs. Studio 0.9.9 searches only Vanilla. Validate the base action digest and target size, then verify the reconstructed target digest and tags before use. A missing or incorrect pack leaves a script gap. Gameplay stays readable. Restore the matching pack before saving a self-contained Log selection. Use Studio 1.0.0 for mod links. Studio versions before 0.9.9 cannot read linked scripts.
 
 ## 0.7.5 placement colours and transforms
 

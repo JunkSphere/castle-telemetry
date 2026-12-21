@@ -1,5 +1,6 @@
-//! Lossless offline compression. Only physical frame boundaries and encoding
-//! change. Never parse and serialise gameplay rows or rebuild RNG or artwork.
+//! Lossless offline compression. By default only frame boundaries and encoding
+//! change. Explicit code linking may also replace validated script envelopes.
+mod linked;
 use super::{COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, Writer, delta, scene};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -12,14 +13,21 @@ use std::{
 pub struct Report {
     pub before: u64,
     pub after: u64,
+    /// Newly linked scripts, when the user opted into pack dependencies.
+    pub linked_code: Option<usize>,
 }
 
 impl Report {
     pub fn message(&self, output: &Path) -> String {
-        format!(
+        let mut message = format!(
             "Compressed copy saved · {:.2} MB → {:.2} MB · {}",
             self.before as f64 / 1e6, self.after as f64 / 1e6, output.display()
-        )
+        );
+        if let Some(count) = self.linked_code {
+            message.push_str(" · ");
+            message.push_str(&linked::status(count));
+        }
+        message
     }
 }
 
@@ -232,7 +240,30 @@ pub fn copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<R
 }
 
 pub fn copy_with_level(
-    input: &Path, output: &Path, maximum: bool, mut progress: impl FnMut(&str),
+    input: &Path, output: &Path, maximum: bool, progress: impl FnMut(&str),
+) -> Result<Report> {
+    compress_copy(input, output, maximum, None, progress)
+}
+
+/// Compare a pack-linked Log with the ordinary compressed copy. Keep the
+/// ordinary one on a tie and never add a dependency without explicit opt-in.
+pub fn copy_with_linked_code(
+    input: &Path, output: &Path, maximum: bool, progress: impl FnMut(&str),
+) -> Result<Report> {
+    copy_with_code_choice(input, output, maximum, crate::reference::Select::Auto, progress)
+}
+
+/// Restrict new script links to the chosen mod or use automatic detection.
+pub fn copy_with_code_choice(
+    input: &Path, output: &Path, maximum: bool, choice: crate::reference::Select,
+    progress: impl FnMut(&str),
+) -> Result<Report> {
+    compress_copy(input, output, maximum, Some(choice), progress)
+}
+
+fn compress_copy(
+    input: &Path, output: &Path, maximum: bool, link_code: Option<crate::reference::Select>,
+    mut progress: impl FnMut(&str),
 ) -> Result<Report> {
     ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
     let mut source = Container::open(input)?;
@@ -244,6 +275,7 @@ pub fn copy_with_level(
     let session: serde_json::Value = serde_json::from_slice(line).context("Invalid session header")?;
     ensure!(session["event"] == "session", "Expected a session header");
     let demo = crate::demo::is_demo_header(&session);
+    ensure!(link_code.is_none() || !demo, "Only Logs can link recorded scripts to playback packs.");
     let ext = if demo { "cctdemo" } else { "cctlog" };
     ensure!(output.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)),
         "Save this recording as a .{ext} file.");
@@ -286,14 +318,23 @@ pub fn copy_with_level(
         }
         super::group::strong::repack(&mut file, dir, &mut progress)?;
     }
-    file.as_file().sync_all()?;
-    let after = file.as_file().metadata()?.len();
+    let mut after = file.as_file().metadata()?.len();
     let check = Container::from_source(Box::new(file.reopen()?))?;
     ensure!(check.clean && check.lengths == source.lengths && after <= before,
         "Incomplete compressed recording");
-    drop(check);
+    drop(source);
+    let linked_code = if let Some(choice) = link_code {
+        let count = linked::try_link(check, &mut file, dir, maximum, choice, &mut progress)?;
+        after = file.as_file().metadata()?.len();
+        progress(&linked::status(count));
+        Some(count)
+    } else {
+        drop(check);
+        None
+    };
+    file.as_file().sync_all()?;
     file.persist_noclobber(output).context("Could not save compressed copy")?;
-    Ok(Report { before, after })
+    Ok(Report { before, after, linked_code })
 }
 
 #[cfg(test)]

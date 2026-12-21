@@ -1,6 +1,13 @@
 # Castle Telemetry changelog
 
-[0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.0 (unreleased)](#100-unreleased) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.0.0 (unreleased)
+
+- **Analysis → Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculations are unchanged.
+- **Export → Save with linked code…** can now shrink a complete Log. Studio uses maximum compression and keeps the linked copy only when it is smaller. You can also run `compress --link-code` with or without `--max-compression`.
+- The **Mod** menu controls Analysis and optional linked exports. Studio remembers an installed mod locally for Logs with matching movie and PAK fingerprints. Choose **Auto-detect mod** to forget it.
+- Complete Logs and selections can link recorded MAIN and level scripts to matching mod or Vanilla playback packs. Studio keeps a full block if it cannot verify a smaller reference or patch. Recipients need the matching packs to read linked scripts.
 
 ## 0.9.9
 

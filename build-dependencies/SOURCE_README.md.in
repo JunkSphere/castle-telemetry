@@ -6,7 +6,7 @@
 - **Playback** — Timeline, scene selection, single-tick stepping, reverse playback and adjustable speed.
 - **Display** — Level artwork, character animations, projectiles, effects, camera bounds, BSP lines, waypoints and hitboxes.
 - **Inspection** — Tracking by entity ID or slot, changes within a tick, live values and graphs.
-- **Analysis** — Damage, DPS, healing, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.
+- **Analysis** — Damage, DPS, healing, Overjuggle, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.
 - **Resource packs** — Mod detection, sprite previews and optional sound playback.
 - **File tools** — Artwork loading, interrupted log recovery, selection export, compact copies and file splitting.
 - **Settings** — Recorder INI editor, keyboard shortcuts, colours, overlay styles, layout and shareable profiles.
@@ -24,6 +24,8 @@ On Windows, Studio first tries OpenGL 2.0 or newer. If that fails during startup
 The default Steam plugin folder is `C:\Program Files (x86)\Steam\steamapps\common\CastleCrashers\plugins`. The recorder requires the loader. Studio can open an existing session without the game installed.
 
 ## Opening recordings
+
+**Analysis → Overjuggle** is the new name for **Damage at 0 HP**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit.
 
 **Open recording** lists the game’s recordings newest first and groups matching original and artwork files. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. Use **File Explorer** to browse elsewhere. Studio estimates the mod from the file fingerprints and installed resource packs, then checks it when you open the recording.
 
@@ -160,7 +162,15 @@ In **Positions → Art library → Art**, choose **Level** for scenery and skies
 
 **Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-**Export selection → Save with linked code…** can store a reference for an unchanged gameplay script or just the differences for a modified one. Studio keeps the full script if it cannot verify the result or the link saves no space. Reading linked scripts requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Without the pack, you can still play the recording. Choose **Save selection** to include captured scripts in full.
+**Export → Save with linked code…** is an optional 1.0.0 feature for complete Logs with recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
+
+Choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
+
+Studio checks MAIN and level scripts against mod and Vanilla playback packs. It keeps the full block unless it can verify that a reference or patch saves space and restores the exact script.
+
+Use Studio 1.0.0 for mod links. Studio 0.9.9 supports Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log. Linked copies can still contain private mod code.
+
+From the command line, use `compress run.cctlog --link-code --max-compression -o run-linked.cctlog`. Omit `--max-compression` for standard compression. For a clip, use `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog` with your context and tick range. For either command, use `--link-code --mod "Troll Mod 5.1.2"` with the exact installed label, or omit `--mod` for automatic detection.
 
 **Export selection** saves a tick range. In **Export → Split for sharing**, type or paste the maximum size per part in MiB. Studio accepts decimals such as `19.5` and previews the part count. The default is **20 MiB** (20,971,520 bytes) per part, including its 128-byte header. Updates and repairs preserve your custom limit in bytes. The command-line `split --limit` option also takes bytes. Keep all parts together and open any one of them. Studio 0.9.7 and later accept identical copies of a part. If copies disagree, move one complete set into a fresh folder and open a part there.
 

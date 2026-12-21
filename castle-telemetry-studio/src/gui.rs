@@ -1,5 +1,5 @@
 use castle_telemetry_studio::{
-    artwork, assets, container, parts, scenes,
+    artwork, assets, container, parts, scenes, reference::Select as ModChoice,
     session::{self, Detail, Info, Session},
     slots::{Occupant, Slot},
 };
@@ -517,7 +517,7 @@ enum Work {
     Reference(Slot, Occupant),
     Global(usize),
     Split(PathBuf, PathBuf, u64),
-    Selection { context: u32, first: u64, last: u64, out: PathBuf, link_code: bool },
+    Selection { context: u32, first: u64, last: u64, out: PathBuf, link_code: Option<ModChoice> },
     ScriptExport(Arc<Info>, PathBuf),
     Recover(PathBuf, PathBuf),
     PackMod(PathBuf,String),
@@ -530,6 +530,7 @@ enum Work {
     // Resolve the labels on the UI thread, where the language is selected.
     Compress {
         maximum: bool,
+        link_code: Option<ModChoice>,
         input: PathBuf,
         output: PathBuf,
         progress: &'static str,
@@ -564,6 +565,7 @@ enum Reply {
     Reference(Slot, Occupant, Arc<Detail>),
     Global(Vec<Value>),
     Done(String),
+    SavedCopy(String, Option<usize>, PathBuf),
     Error(String),
 }
 fn attach_catalog(info: &mut Arc<Info>, catalog: assets::Catalog, report: &artwork::Report) {
@@ -712,17 +714,15 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             };
-                            let bytes = if link_code {
-                                reader.export_linked_selection(context, first, last, &out, progress)?
+                            let (bytes, linked) = if let Some(choice) = link_code {
+                                let (len, count) = reader.export_linked_selection_report(context, first, last, &out, choice, progress)?;
+                                (len, Some(count))
                             } else {
-                                reader.export_selection(context, first, last, &out, progress)?
+                                (reader.export_selection(context, first, last, &out, progress)?, None)
                             };
                             Operation::Selection.file(&out);
-                            Reply::Done(format!(
-                                "Saved ticks {first}–{last} · {:.2} MB · {}",
-                                bytes as f64 / 1_000_000.,
-                                out.display()
-                            ))
+                            let summary = format!("Saved ticks {first}–{last} · {:.2} MB", bytes as f64 / 1_000_000.);
+                            Reply::SavedCopy(summary, linked, out)
                         }
                         Work::Recover(path, out) => {
                             castle_telemetry_studio::recovery::recover(&path, &out, |s| {
@@ -776,24 +776,28 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             (if range.is_some() { Operation::SelectionDemo } else { Operation::Demo }).file(&out);
                             Reply::Done(report.message(&out))
                         }
-                        Work::Compress { maximum, input, output, progress, saved } => {
-                            let report = castle_telemetry_studio::compression::copy_with_level(
-                                &input, &output, maximum, |s| {
-                                    let text = match s.strip_prefix("Compressing recording") {
-                                        Some(suffix) => format!("{progress}{suffix}"),
-                                        None => s.to_owned(),
-                                    };
-                                    let _ = otx.send(Reply::Progress(text));
-                                    ctx.request_repaint();
-                                },
-                            )?;
+                        Work::Compress { maximum, link_code, input, output, progress, saved } => {
+                            use castle_telemetry_studio::compression;
+                            let update = |s: &str| {
+                                let text = match s.strip_prefix("Compressing recording") {
+                                    Some(suffix) => format!("{progress}{suffix}"),
+                                    None => s.to_owned(),
+                                };
+                                let _ = otx.send(Reply::Progress(text));
+                                ctx.request_repaint();
+                            };
+                            let report = if let Some(choice) = link_code {
+                                compression::copy_with_code_choice(&input, &output, maximum, choice, update)?
+                            } else {
+                                compression::copy_with_level(&input, &output, maximum, update)?
+                            };
                             Operation::Compress.file(&output);
-                            Reply::Done(format!(
-                                "{saved} · {:.2} MB → {:.2} MB · {}",
+                            let summary = format!(
+                                "{saved} · {:.2} MB → {:.2} MB",
                                 report.before as f64 / 1_000_000.,
                                 report.after as f64 / 1_000_000.,
-                                output.display(),
-                            ))
+                            );
+                            Reply::SavedCopy(summary, report.linked_code, output)
                         }
                         Work::Compact(path, out) => {
                             castle_telemetry_studio::compact::copy(&path, &out, |s| {
@@ -1378,7 +1382,7 @@ impl App {
                         self.status.push_str(" • Cached artwork preview (PAK mismatch)");
                     }
                     let context = info.preferred_context();
-                    self.mod_choice=Default::default();
+                    self.mod_choice = mods::remember::recall(&info);
                     self.capture_open = false;
                     self.settings.hidden_types.clear();
                     self.settings.hidden_placements.clear();
@@ -1416,6 +1420,17 @@ impl App {
                     self.busy = false;
                     self.global = v;
                     self.status = "Ready".into();
+                }
+                Reply::SavedCopy(mut summary, linked, output) => {
+                    self.audio = Default::default();
+                    self.busy = false;
+                    match linked {
+                        None => {}
+                        Some(0) => summary.push_str(&format!(" · {}", i18n::tr("No new script links"))),
+                        Some(n) => summary.push_str(&format!(" · {} {n} · {}",
+                            i18n::tr("Linked scripts"), i18n::tr("Matching playback packs required to read code"))),
+                    }
+                    self.status = format!("{summary} · {}", output.display());
                 }
                 Reply::Done(s) => {
                     self.audio=Default::default();

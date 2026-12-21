@@ -8,6 +8,8 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 
 [Download a desktop preview from GitHub Actions](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml)
 
+**[1.0.0 in development](CHANGELOG.md#100-unreleased)** — **Analysis → Overjuggle** is the new name for **Damage at 0 HP**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit. You can also save complete Logs with links to matching mod or Vanilla playback packs.
+
 Studio 0.9.9 can save smaller Logs without losing gameplay, timestamps, RNG draws, recorded scripts or embedded artwork. Choose **Export → Save with maximum compression…**. For sharing, the default part size is now **20 MiB**.
 
 With a matching recorder and helper from version 0.9.7 or later, new Logs can include gameplay code from MAIN and each loaded level, including modified versions. Open **Session → SWF code** to check the recorded frames and choose **Export SWF code…** to save the blocks.
@@ -18,13 +20,13 @@ With a matching recorder and helper from version 0.9.7 or later, new Logs can in
 - **Playback** — Timeline, scene selection, single-tick stepping, reverse playback and adjustable speed.
 - **Display** — Level artwork, character animations, projectiles, effects, camera bounds, BSP lines, waypoints and hitboxes.
 - **Inspection** — Tracking by entity ID or slot, changes within a tick, live values and graphs.
-- **Analysis** — Damage, DPS, healing, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.
+- **Analysis** — Damage, DPS, healing, Overjuggle, critical hits, item drops, weapon stats, AI roles, slot inheritance and RNG coherence. Custom analysis scripts.
 - **Resource packs** — Mod detection, sprite previews and optional sound playback.
 - **File tools** — Artwork loading, interrupted log recovery, selection export, compact copies and file splitting.
 - **Settings** — Recorder INI editor, keyboard shortcuts, colours, overlay styles, layout and shareable profiles.
 - **Updates** — Manual checks and optional checks when Studio or Castle Crashers starts. Downloads require approval.
 
-## Installing 0.9 on Windows
+## Installing on Windows
 
 1. Close Castle Crashers, Studio and the artwork helper. Run `castle-telemetry-setup.exe` from the [release](https://github.com/JunkSphere/castle-telemetry/releases). This single installer includes Studio, the official packs and the optional game components. You can watch recordings without installing the game.
 2. Choose from 14 languages and regional variants, including British and American English, Spanish (Spain and Latin America), Portuguese (Portugal and Brazil), French, German, Italian, Russian, Japanese, Korean and Chinese (Simplified and Traditional). Studio starts in the same language. Change it later in **Settings → Appearance → Language**. **Default** restores the installation language. Code, filenames and recorded values keep their original spelling.
@@ -183,9 +185,17 @@ The recorder compresses Demo drawings and timestamps in small blocks while you p
 
 **Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-**Export selection → Save with linked code…** can store a reference for an unchanged gameplay script or just the differences for a modified one. Studio keeps the full script if it cannot verify the result or the link saves no space. Reading linked scripts requires Studio 0.9.9 or newer and the matching Vanilla playback pack. Without the pack, you can still play the recording. Choose **Save selection** to include captured scripts in full. From the command line, run `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog` with your context and tick range. Linked copies can still contain private mod code.
+**Export → Save with linked code…** is an optional 1.0.0 feature for complete Logs with recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
 
-The command line offers two optional size controls. `--max-compression` on `compress` or `save-demo` takes extra time to try stronger lossless compression. Use `save-demo --compact-timing` to export a Reduced Demo. Both options are off by default.
+Choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
+
+Studio checks MAIN and level scripts against mod and Vanilla playback packs. It keeps the full block unless it can verify that a reference or patch saves space and restores the exact script.
+
+Use Studio 1.0.0 for mod links. Studio 0.9.9 supports Vanilla links. Recipients without the matching playback packs can still play the Log but cannot read the linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection**. Keep the original Log. Linked copies can still contain private mod code.
+
+From the command line, use `compress run.cctlog --link-code --max-compression -o run-linked.cctlog`. Omit `--max-compression` for standard compression. For a clip, use `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog` with your context and tick range. For either command, use `--link-code --mod "Troll Mod 5.1.2"` with the exact installed label, or omit `--mod` for automatic detection.
+
+For Demo exports, `save-demo --max-compression` tries stronger lossless compression. Use `save-demo --compact-timing` to export a Reduced Demo. Both options are off by default.
 
 Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.
 

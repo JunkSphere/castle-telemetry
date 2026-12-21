@@ -191,6 +191,12 @@ impl Choices {
         &self.seen
     }
 
+    /// The profile page has been checked against this exact pack's index.
+    /// A manual choice never falls back to the guessed analysis reference.
+    pub(crate) fn installed_sources(&self, id: Edition) -> Option<&Sources> {
+        self.packs.iter().find(|p| p.id == id).map(|p| &p.profile.sources)
+    }
+
     pub fn resolve(&self, select: Select) -> Baseline<'_> {
         let embedded = select == Select::Embedded
             || (select == Select::Auto && self.guessed.is_none() && self.embedded.is_some());
@@ -252,6 +258,13 @@ impl Choices {
             writes.extend(known.iter().filter(|w| w.symbol != 0).cloned());
         }
     }
+    // Compression Auto needs only the recorded fingerprints. Skip opening
+    // every analysis profile and parsing unrelated rules in large scripts.
+    pub(crate) fn for_linking(info: &Info, choice: Select) -> Self {
+        if matches!(choice, Select::Installed(_)) { Self::inspect(info) }
+        else { Self::sources(&info.metadata).0 }
+    }
+
     pub fn inspect(info: &Info) -> Self {
         let (mut x, levels) = Self::sources(&info.metadata);
         let scripts = info.recorded_scripts.combined(info.assets.as_ref().map(|a| &a.manifest));

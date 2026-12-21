@@ -15,6 +15,7 @@ sum dps = effective / duration
 sum uncertain_hits = unmeasured
 plot health = health
 plot rolling_dps = rate(damage_tick, 30)"#;
+pub const OVERJUGGLE: &str = "Overjuggle";
 pub const ZERO: &str = r#"on players
 # Exact pre-hit zero and the older tick-bracket proxy are separate.
 sum on_zero = zero_damage
@@ -59,7 +60,7 @@ pub const PRESETS: [(&str, &str); 8] = [
     ("Health", HEALTH),
     ("Rolling DPS", DPS),
     ("Damage, DPS and healing", DAMAGE),
-    ("Damage at 0 HP", ZERO),
+    (OVERJUGGLE, ZERO),
     ("Critical hits", CRITS),
     ("Item drops", ITEMS),
     (super::NAME, CARRY),

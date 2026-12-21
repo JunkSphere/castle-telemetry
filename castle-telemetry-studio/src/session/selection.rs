@@ -37,7 +37,7 @@ enum Selected<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     Log,
-    LinkedLog,
+    LinkedLog(crate::reference::Select),
     StagedDemo,
     Demo,
 }
@@ -267,11 +267,14 @@ fn events(
     }
     // Both Demo formats omit recorded script events. Never materialize
     // megabytes of hex only to discard them in the Demo filter.
-    if matches!(target, Target::Log | Target::LinkedLog) {
+    if matches!(target, Target::Log | Target::LinkedLog(_)) {
         ensure!(!info.recorded_scripts.missing_selection_code(&scenes),
-            "This range includes unavailable linked code. Check the matching Vanilla playback pack and reopen the Log.");
-        let mut linker = (target == Target::LinkedLog && !info.recorded_scripts.scripts.is_empty())
-            .then(crate::artwork::scripts::Linker::new);
+            "This range includes unavailable linked code. Install the matching playback packs and reopen the Log.");
+        let mut linker = match target {
+            Target::LinkedLog(choice) if !info.recorded_scripts.scripts.is_empty() =>
+                Some(crate::artwork::scripts::Linker::for_choice(info, choice)),
+            _ => None,
+        };
         for (key, archive) in &info.recorded_scripts.scripts {
             let stem = key.strip_suffix(&format!("@{}", archive.pak_sha256)).unwrap_or(key);
             if stem == "main" || scenes.contains(stem) {
@@ -289,11 +292,11 @@ fn events(
         for gap in info.recorded_scripts.gap_rows(&scenes) {
             emit(Selected::Row(gap))?;
         }
-        if target == Target::LinkedLog {
+        if matches!(target, Target::LinkedLog(_)) {
             if used.linked.is_empty() {
                 progress("No smaller verified script links available. Kept the original script data.");
             } else {
-                progress(&format!("Linked {} gameplay blocks. Reading them requires the matching vanilla playback pack.", used.linked.len()));
+                progress(&format!("Linked {} gameplay blocks. Reading them requires the matching playback packs.", used.linked.len()));
             }
         }
     }
@@ -597,10 +600,10 @@ impl Session {
         output: &Path,
         progress: impl FnMut(&str),
     ) -> Result<u64> {
-        self.save_range(ctx, first, last, output, Target::Log, progress)
+        self.save_range(ctx, first, last, output, Target::Log, progress).map(|r| r.0)
     }
 
-    /// Opt in to a dependency on the exact vanilla playback pack for scripts.
+    /// Opt in to a dependency on matching playback packs for scripts.
     pub fn export_linked_selection(
         &mut self,
         ctx: u32,
@@ -609,7 +612,15 @@ impl Session {
         output: &Path,
         progress: impl FnMut(&str),
     ) -> Result<u64> {
-        self.save_range(ctx, first, last, output, Target::LinkedLog, progress)
+        self.export_linked_selection_report(ctx, first, last, output, crate::reference::Select::Auto, progress).map(|r| r.0)
+    }
+
+    /// Return the file size and the number of linked gameplay blocks.
+    pub fn export_linked_selection_report(
+        &mut self, ctx: u32, first: u64, last: u64, output: &Path,
+        choice: crate::reference::Select, progress: impl FnMut(&str),
+    ) -> Result<(u64, usize)> {
+        self.save_range(ctx, first, last, output, Target::LinkedLog(choice), progress)
     }
 
     pub(crate) fn stage_demo_selection(
@@ -620,7 +631,7 @@ impl Session {
         output: &Path,
         progress: impl FnMut(&str),
     ) -> Result<u64> {
-        self.save_range(ctx, first, last, output, Target::StagedDemo, progress)
+        self.save_range(ctx, first, last, output, Target::StagedDemo, progress).map(|r| r.0)
     }
 
     fn save_range(
@@ -631,7 +642,7 @@ impl Session {
         output: &Path,
         target: Target,
         mut progress: impl FnMut(&str),
-    ) -> Result<u64> {
+    ) -> Result<(u64, usize)> {
         ensure!(
             !output.exists(),
             "Choose a new filename. An existing recording cannot be replaced"
@@ -688,7 +699,7 @@ impl Session {
         let len = file.as_file().metadata()?.len();
         file.persist_noclobber(output)
             .context("Could not save selection")?;
-        Ok(len)
+        Ok((len, used.linked.len()))
     }
 }
 
