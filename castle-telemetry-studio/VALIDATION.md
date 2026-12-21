@@ -492,7 +492,7 @@ The earlier December 6 capture also passed byte-exact conversion, extraction and
 3. Check for the original under `telemetry-logs` and a paired `-art.cctlog` and `-art.txt` in `ready`. Verify the report against the mod you used. Open the artwork copy in Studio. Inspect Session for closure and warning/counter data.
 4. Click an actor and compare its pose, equipment and exact HP to video. Inspect the weapon field before, during and after a beefy transformation. Check paired damage calls and per-tick RNG. Confirm actual camera values in `camera_state` and compare the dotted rectangle with video.
 5. Click **Fit level**, check collision overlays, drag the view, re-centre, scrub backward/forward, change context, and toggle display fields. No recording should change.
-6. Set a small temporary split limit (for example 100,000 bytes), split, open a part with all siblings present, then temporarily move one part aside and confirm a missing-part error. Restore it. Return the default to 19,000,000 bytes.
+6. Set a small temporary split limit (for example 100,000 bytes), split, open a part with all siblings present, then temporarily move one part aside and confirm a missing-part error. Restore it. Restore the default of 20,000,000 bytes.
 7. For byte-level regression on an old recording, run `python tools/check_roundtrip.py --studio PATH_TO_STUDIO PATH_TO_OLD.jsonl`. This preserves originals and tests conversion, extraction and sharing parts in a temporary folder.
 
 If the game fails to start, remove only the new telemetry DLL and retry. Retain any `.cctlog` diagnostics. If camera data is missing, report the camera flags/property statuses and the scene/mod name; guessed offsets or fallback camera sizes are deliberately not used.

@@ -7,6 +7,7 @@
 #include "rng.hpp"
 #include "shutdown.hpp"
 #include "log_sink.hpp"
+#include "demo_timing.hpp"
 #include "disk_guard.hpp"
 #include "camera.hpp"
 #include "inputs.hpp"
@@ -64,6 +65,7 @@ void read_config(const wchar_t* ini) {
     config.call_budget=option(ini,L"call_budget",128,1,4096);
     config.snapshot_budget_us=option(ini,L"snapshot_budget_us",Config::DefaultSnapshotBudgetUs,100,10000);
     config.demo=option(ini,L"demo",0,0,1)!=0;
+    config.compact_timing=option(ini,L"compact_timing",0,0,1)!=0;
     config.intra_tick=option(ini,L"intra_tick",1,0,1)!=0;
     config.role_evidence=option(ini,L"role_evidence",1,0,1)!=0;
     config.combat=option(ini,L"combat",1,0,1)!=0;
@@ -153,7 +155,7 @@ static std::string evidence_state(const Event& e){
     return r+"]";
 }
 #include "audio_writer.inc"
-static std::string encode(const Event& e,uint64_t seq) {
+static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
     const char* type="diagnostic";
     switch(e.kind){case Kind::Context:type="context";break;case Kind::TickBegin:type="tick_begin";break;case Kind::TickEnd:type="tick_end";break;case Kind::Entity:type="entity";break;case Kind::CallEnter:type="call_enter";break;case Kind::CallExit:type="call_exit";break;case Kind::Identity:type="identity";break;case Kind::Property:type="property";break;case Kind::SceneState:type="scene_state";break;default:break;}
     if(e.kind==Kind::CameraState)type="camera_state";
@@ -176,8 +178,10 @@ static std::string encode(const Event& e,uint64_t seq) {
     if(e.kind==Kind::VmSummary)type="vm_snapshot";
     if(e.kind==Kind::AttributeName)type="vm_name";
     if(e.kind==Kind::KeyQueries)type="key_queries";
-    std::string r="{\"event\":"+quoted(type)+",\"seq\":"+num(seq)+",\"qpc\":"+num(e.qpc)+",\"context\":"+num(e.context)+",\"thread\":"+num(e.thread)+",\"tick\":";
+    std::string r="{\"event\":"+quoted(type)+",\"seq\":"+num(seq);
     bool valid_tick=!((e.kind==Kind::CallEnter||e.kind==Kind::CallExit||e.kind==Kind::VmArgs||e.kind==Kind::Sound)&&(e.flags&1));
+    timing.append_clock(r,type,e.context,e.tick,e.qpc,valid_tick);
+    r+=",\"context\":"+num(e.context)+",\"thread\":"+num(e.thread)+",\"tick\":";
     r+=valid_tick?num(e.tick):"null";
     r+=",\"flags\":"+num(e.flags);
     switch(e.kind) {
@@ -316,7 +320,7 @@ static bool line(LogSink* f,const std::string& s){if(f->append(1,s.data(),s.size
 // State metadata is recorded on change, on the writer thread only. The viewer
 // resolves the last metadata record at/before the selected tick by context+UID.
 static bool hash_file(const wchar_t* path,char out[65]);
-static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& artwork) {
+static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& artwork,demo::Timing& timing) {
     if(e.kind==Kind::AttributeName){attributes().intern(e.context,uint16_t(e.index),e.intern,e.flags);if(!config.paranoid)return true;}
     if(e.kind==Kind::AttributePage){attributes().page(e.context,e.tick,e.uid,e.index,e.fields,e.count);return true;}
     using Key=std::tuple<uint32_t,uint64_t,uint32_t,uint64_t>;
@@ -331,7 +335,7 @@ static bool write_event(LogSink* f,const Event& e,uint64_t& sequence,Artwork& ar
         if(cache.size()>=4096)cache.clear();
         cache[key]=e;
     }
-    if(!line(f,encode(e,++sequence)))return false;
+    if(!line(f,encode(e,++sequence,timing)))return false;
     const bool pause_screen=e.kind==Kind::TickEnd&&!strcmp(e.name,"pause");
     if(pause_screen||e.kind==Kind::Context||e.kind==Kind::Appearance||
        (e.kind==Kind::Entity&&(e.flags&(AnimalBit|DropBit|ProjectileBit|EffectBits)))) {
@@ -598,6 +602,8 @@ DWORD WINAPI worker(void*) {
     header+=",\"paranoid\":"+std::string(config.paranoid?"true":"false")+",\"screens\":"+(config.screens?"true":"false")+",\"hitboxes\":"+(config.hitboxes?"true":"false")+",\"flush_ms\":"+num(config.flush_ms);
     header+=",\"intra_tick\":"+std::string(config.intra_tick?"true":"false");
     header+=",\"demo\":"+std::string(config.demo?"true":"false");
+    demo::Timing timing(config.demo,config.compact_timing,config.paranoid);
+    timing.describe(header);
     header+=",\"resistances\":"+std::string(config.attributes.resistances?"true":"false");
     header+=",\"enemy_parts\":"+std::string(config.motion&&config.enemy_parts?"true":"false");
     header+=",\"unnamed_frames\":"+std::string(config.motion&&config.unnamed_frames?"true":"false");
@@ -659,7 +665,7 @@ DWORD WINAPI worker(void*) {
     uint64_t sequence=0,last_flush=qpc(),last_stats=last_flush;
     bool recorded_tick=false;
     auto record=[&](const Event& event){
-        if(!write_event(f,event,sequence,artwork))return false;
+        if(!write_event(f,event,sequence,artwork,timing))return false;
         if(event.kind==Kind::TickEnd&&!(event.flags&128))recorded_tick=true;
         return true;
     };

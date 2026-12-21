@@ -2,11 +2,46 @@
 // without Demo mode. Studio's demo_writer_round_trip test checks both files.
 #include "../src/log_sink.hpp"
 #include "../src/demo_codec.hpp"
+#include "../src/demo_timing.hpp"
 #include <array>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <string>
+
+// Match Studio's timing vectors, including a missing tick on an unscoped call.
+static bool reduced_timing(){
+    using ct::demo::Timing;
+    for(auto full:{Timing(false,true,false),Timing(true,false,false),Timing(true,true,true)}){
+        std::string row;
+        full.describe(row);
+        full.append_clock(row,"tick_begin",1,1,5,true);
+        full.append_clock(row,"call_enter",1,1,7,true);
+        if(row!=R"(,"qpc":5,"qpc":7)")return false;
+    }
+    Timing reduced(true,true,false);
+    std::string header;
+    reduced.describe(header);
+    if(header!=R"(,"demo_conversion":{"version":1,"purpose":"playback","derived":true,"event_timing_omitted":["visual_tree","screen_tree","display_tree","display_text","attack_tree","camera_state","player_name","call_enter","call_exit"]})")return false;
+    auto clock=[&](const char* name,unsigned context,uint64_t tick,uint64_t qpc,bool valid=true){
+        std::string row;
+        reduced.append_clock(row,name,context,tick,qpc,valid);
+        return row;
+    };
+    if(clock("display_tree",1,1,0)!=R"(,"qpc":0)"||clock("camera_state",1,1,5)!=R"(,"qpc":5)")return false;
+    for(auto name:{"visual_tree","screen_tree","display_tree","display_text","attack_tree",
+                   "camera_state","player_name","call_enter","call_exit"}){
+        if(!clock(name,1,1,7).empty())return false;
+    }
+    for(auto name:{"entity","appearance","input_state","sound","tick_begin","tick_end","unknown"}){
+        if(clock(name,1,1,9)!=R"(,"qpc":9)")return false;
+    }
+    return !clock("call_exit",1,1,10,false).empty()
+        && !clock("visual_tree",2,1,11).empty()
+        && !clock("visual_tree",1,2,12).empty()
+        && !clock("tick_end",1,2,0).empty()
+        && !clock("display_tree",1,2,13).empty();
+}
 
 // Independent bitwise reference checks unaligned input and every tail size.
 static bool crc_boundaries(){
@@ -83,6 +118,7 @@ static bool page_keys(){
 }
 
 int main(int argc,char** argv) {
+    if(!reduced_timing()){std::cerr<<"Reduced Demo timing mismatch\n";return 1;}
     if(!crc_boundaries()){std::cerr<<"CRC mismatch\n";return 1;}
     if(!counter_columns()){std::cerr<<"Counter encoding mismatch\n";return 1;}
     if(!page_keys()){std::cerr<<"Mismatched predicted tree page\n";return 1;}

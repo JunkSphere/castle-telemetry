@@ -77,7 +77,7 @@ To test an upgrade of a mock plugin pair and restore a missing Troll Mod pack, a
 On Windows, install Inno Setup 6 with its language files and make `ISCC.exe` available on `PATH` or in the standard installation directory. Use Python 3.11 or later. For a cross-build, copy the full ZIP and matching index to the Windows machine and check out the same source revision. From the repository root, run the command with the version from Cargo.
 
 ```powershell
-python build-dependencies/build_installer.py 0.9.2 releases/0.9.2
+python build-dependencies/build_installer.py 0.9.3 releases/0.9.3
 ```
 
 The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned additional language files and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.
@@ -88,7 +88,15 @@ For manual tests, use a disposable Windows account. **A fresh installation reset
 
 ## Check logs and Demo storage
 
-Install the recorder with no mode override and check for `demo=1` and `rng_enabled=0`. Choose Log on a second fresh installation and check for `demo=0`, `rng_enabled=1` and `intra_tick=1`. Confirm repair keeps modified settings. Export a Log to a Demo, reopen both files and confirm Studio offers no conversion back to a Log.
+On a fresh installation or when adding the recorder, check these Setup choices against the installed INI.
+
+| Setup argument | Preset | `demo` | `compact_timing` | `rng_enabled` | `intra_tick` |
+| --- | --- | --- | --- | --- | --- |
+| None or `/CTMode=log` | Log | 0 | 0 | 1 | 1 |
+| `/CTMode=demo` | Demo | 1 | 0 | 0 | 0 |
+| `/CTMode=reduced-demo` | Reduced Demo | 1 | 1 | 0 | 0 |
+
+Check that **Split for sharing** starts at 20 MB on first installation and that repair preserves a custom limit and modified INI. Export a Log to both Demo types, reopen each file and check that only the Reduced Demo declares omitted timestamps. Compare the tick clocks and confirm Studio offers no conversion back to a Log.
 
 Run these checks from the repository root with the Python dependencies above.
 
@@ -105,7 +113,7 @@ For a byte comparison, the Studio checks and the release workflow feed generated
 
 The pack test builds a Demo with embedded artwork and a second copy that uses verified pack references. It compares the original compressed recording frames and the full reconstructed artwork signature. Keep the matching resource packs installed when opening a linked copy.
 
-### Playback checks for 0.9.2
+### Playback checks for 0.9.3
 
 Run `castle-telemetry-studio audit-render recording.cctlog --output report --context 10 --jobs 1 --ticks 120,121,122,120` with a new output folder. The command also accepts Demos. Omit the tick list to inspect a full recording. Use one reader to check normal and repeated seeks in order. Compare the counts in `ticks-000.tsv` and the selected movie and actor branches in `details-000.tsv` against the source. A nonempty branch alone cannot confirm that a texture is correct.
 

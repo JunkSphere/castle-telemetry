@@ -10,7 +10,9 @@ use crate::gui::dialogs::Operation;
 use std::path::{Path, PathBuf};
 
 fn format_name(info: &Info) -> &'static str {
-    if info.demo() { tr("Demo") } else { tr("Log") }
+    if info.reduced_demo() { tr("Reduced Demo") }
+    else if info.demo() { tr("Demo") }
+    else { tr("Log") }
 }
 
 pub(super) fn badge(ui: &mut egui::Ui, info: &Info) -> bool {
@@ -20,7 +22,10 @@ pub(super) fn badge(ui: &mut egui::Ui, info: &Info) -> bool {
 pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
     ui.strong(format_name(info));
     if info.demo() {
-        ui.label(tr("Demos are a work in progress in 0.9.2. Some visuals may be missing or look wrong."));
+        if info.reduced_demo() {
+            ui.label(tr("Some event timestamps were omitted. Tick timing is preserved."));
+        }
+        ui.label(tr("Demos are a work in progress in 0.9.3. Some visuals may be missing or look wrong."));
     } else {
         ui.label(tr("You can export a smaller Demo and keep the original log."));
     }
@@ -32,7 +37,7 @@ pub(super) fn capture_details(ui: &mut egui::Ui, info: &Info) {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn install_demo(path: &Path) -> anyhow::Result<()> {
+pub(super) fn install_demo(path: &Path, reduced: bool) -> anyhow::Result<()> {
     // Fresh Setup has just installed this version's INI. A different file
     // means something else changed it. Leave it untouched, as in the editor.
     let mut d = Draft::new(Some(path.to_owned()))?;
@@ -40,7 +45,7 @@ pub(super) fn install_demo(path: &Path) -> anyhow::Result<()> {
         d.exists() && d.preview()?.replace("\r\n", "\n") == TEMPLATE.replace("\r\n", "\n"),
         "Expected the freshly installed recorder INI."
     );
-    d.apply(Preset::Demo);
+    d.apply(if reduced { Preset::ReducedDemo } else { Preset::Demo });
     d.save(path)
 }
 
@@ -49,12 +54,14 @@ impl Preset {
         match self {
             Self::Log => tr("Log"),
             Self::Demo => tr("Demo"),
+            Self::ReducedDemo => tr("Reduced Demo"),
         }
     }
     fn description(self) -> &'static str {
         match self {
             Self::Log => tr("Record RNG, direct actor attributes and changes within each tick for analysis."),
-            Self::Demo => tr("Smaller recordings for playback. Keep combat and selected fields. Skip RNG and changes within each tick. New Demos require Studio 0.9.2 or newer."),
+            Self::Demo => tr("Keeps event timestamps and selected actor data for playback. Skips RNG and ordered property changes."),
+            Self::ReducedDemo => tr("Smaller playback file. Like Demo, but skips some drawing, camera, player name and call timestamps. Tick timing is kept."),
         }
     }
 }
@@ -190,7 +197,7 @@ impl Editor {
         let current = d.preset();
         ui.horizontal_wrapped(|ui| {
             ui.strong(tr("Recording presets"));
-            for preset in [Preset::Demo, Preset::Log] {
+            for preset in Preset::ALL {
                 let active = current == Some(preset);
                 if ui.selectable_label(active, preset.title())
                     .on_hover_text(preset.description()).clicked() && !active
@@ -206,12 +213,15 @@ impl Editor {
             ui.small(tr("Recording off"));
         } else if d.on("diagnostic_only") {
             ui.small(tr("Startup checks only"));
-        } else if d.on("demo") {
-            ui.small(tr("Demos are a work in progress in 0.9.2. Some visuals may be missing or look wrong."));
-        } else if current == Some(Preset::Log) {
-            ui.small(Preset::Log.description());
         } else {
-            ui.small(tr("Log"));
+            if let Some(preset) = current {
+                ui.small(preset.description());
+            } else if !d.on("demo") {
+                ui.small(tr("Log"));
+            }
+            if d.on("demo") {
+                ui.small(tr("Demos are a work in progress in 0.9.3. Some visuals may be missing or look wrong."));
+            }
         }
         ui.separator();
     }

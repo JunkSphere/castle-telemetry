@@ -77,7 +77,7 @@ The helper indexes active appearances and requests only observed poses. Identica
 
 New PNG sheets are 512 pixels square with transparent gutters. Consecutive action steps are stored near one another. Studio also reads the larger legacy sheets. There is no session-wide pixel or PNG allowance and no cutoff after 8,192 attempts, 32,768 animation entries or 65,536 requests. The helper still requires valid assets, available disk space and a valid manifest. Studio validates each page and keeps a cache of recently used textures. It presents a new tick and its textures together.
 
-**Split for sharing…** defaults to 19,000,000 bytes per part including the header. All parts are required.
+**Split for sharing…** defaults to 20,000,000 bytes per part including the header. All parts are required.
 
 ## Checks and diagnosis
 

@@ -16,6 +16,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 LicenseFile=..\LICENSE
+SetupIconFile={#PayloadDir}\studio.ico
 UninstallDisplayIcon={app}\{#Studio}
 DisableProgramGroupPage=yes
 DisableDirPage=no
@@ -158,7 +159,7 @@ var
   GamePage, DataPage: TInputDirWizardPage;
   Maintenance: TWizardPage;
   InstallPage, WindowsPage, StudioPage, RecorderPage, ModePage: TWizardPage;
-  FullInstall, ViewerOnly, DemoChoice, LogChoice: TNewRadioButton;
+  FullInstall, ViewerOnly, DemoChoice, ReducedDemoChoice: TNewRadioButton;
   StartLink, DesktopLink, Associations, CheckStudio, Reopen, CachedArt: TNewCheckBox;
   Loader, CheckGame, CacheExit, UpdatePlugins: TNewCheckBox;
   ChoicesLoaded: Boolean;
@@ -438,7 +439,7 @@ begin
 end;
 
 procedure InitializeWizard;
-var Y: Integer;
+var Y: Integer; Mode: String;
 begin
   { Inno Setup recreates the uninstall key before RegisterPreviousData.
     Remember these choices while the previous registration is still intact. }
@@ -465,9 +466,11 @@ begin
   end else GamePage.Values[0] := Setting('Game', GameDefault);
   ModePage := CreateCustomPage(GamePage.ID, CustomMessage('RecordingMode'), CustomMessage('ModeIntro'));
   Y := ScaleY(4);
-  DemoChoice := OptionRadio(ModePage, Y, 'Demo', 'DemoHelp',
-    CompareText(ExpandConstant('{param:CTMode|demo}'), 'log') <> 0);
-  LogChoice := OptionRadio(ModePage, Y, 'GeneralLog', 'LogHelp', not DemoChoice.Checked);
+  Mode := Lowercase(Trim(ExpandConstant('{param:CTMode|log}')));
+  if Mode = 'reduced' then Mode := 'reduced-demo';
+  OptionRadio(ModePage, Y, 'GeneralLog', 'LogHelp', (Mode <> 'demo') and (Mode <> 'reduced-demo'));
+  DemoChoice := OptionRadio(ModePage, Y, 'Demo', 'DemoHelp', Mode = 'demo');
+  ReducedDemoChoice := OptionRadio(ModePage, Y, 'ReducedDemo', 'ReducedDemoHelp', Mode = 'reduced-demo');
   DataPage := CreateInputDirPage(ModePage.ID, CustomMessage('Data'),
     CustomMessage('DataWhere'), CustomMessage('DataInfo'), False, '');
   DataPage.Add(CustomMessage('Packs'));
@@ -634,7 +637,8 @@ begin
     Result := Result + CustomMessage('RecorderRollback') + NewLine;
   end;
   if ChoosingRecorder then begin
-    if DemoChoice.Checked then Result := Result + CustomMessage('Demo') + NewLine
+    if ReducedDemoChoice.Checked then Result := Result + CustomMessage('ReducedDemo') + NewLine
+    else if DemoChoice.Checked then Result := Result + CustomMessage('Demo') + NewLine
     else Result := Result + CustomMessage('GeneralLog') + NewLine;
   end;
   Result := Result + CustomMessage('Packs') + NewLine + Space + Folder('packs') + NewLine +
@@ -819,7 +823,6 @@ begin
   Args := 'configure-install';
   if AddingRecorder then begin
     Args := Args + ' --add-recorder --plugins "' + Folder('game') + '\plugins" --recordings "' + Folder('logs') + '"';
-    if DemoChoice.Checked then Args := Args + ' --demo';
   end else if Existing then Args := Args + ' --repair'
   else begin
     Args := Args + ' --language ' + LangCode + ' --packs "' + Folder('packs') +
@@ -830,11 +833,14 @@ begin
     if not Chosen(CachedArt, 'cachedart') then Args := Args + ' --no-cached-art';
     if WithRecorder then begin
       Args := Args + ' --plugins "' + Folder('game') + '\plugins"';
-      if DemoChoice.Checked then Args := Args + ' --demo';
       if Chosen(CheckGame, 'recorder\check') then Args := Args + ' --check-game';
       if Chosen(CacheExit, 'recorder\cache') then Args := Args + ' --cache-on-exit';
       if not Chosen(UpdatePlugins, 'recorder\updates') then Args := Args + ' --no-plugin-updates';
     end;
+  end;
+  if ChoosingRecorder then begin
+    if ReducedDemoChoice.Checked then Args := Args + ' --reduced-demo'
+    else if DemoChoice.Checked then Args := Args + ' --demo';
   end;
   Log('Studio configure-install started');
   if not Exec(ExpandConstant('{app}\{#Studio}'), Args, ExpandConstant('{app}'),
