@@ -2,7 +2,7 @@
 //! still has its own prediction history. Only the byte order seen by
 //! Zstandard changes when we collect the same column across items.
 use super::{COLUMNS, LIMIT, MEMBERS, take};
-use crate::container::{COMPRESSED_BLOCK, delta::{get, put}, writes};
+use crate::container::{COMPRESSED_BLOCK, delta::{get, put}, entity, writes};
 use anyhow::{Result, ensure};
 
 const CHUNK: usize = 8;
@@ -147,6 +147,21 @@ pub(super) fn unrotate(mut input: &[u8], members: usize, limit: usize) -> Result
     Ok(out)
 }
 
+fn append_item(out: &mut Vec<u8>, body: &[u8], encoded: bool) -> Result<bool> {
+    if encoded && reorder_writes(body, out)? { return Ok(true); }
+    put(out, body.len() as u64 * 2 + u64::from(encoded));
+    out.extend_from_slice(body);
+    Ok(false)
+}
+
+fn transpose(bytes: &[u8], count: usize, limit: usize) -> Result<Option<Vec<u8>>> {
+    let rotated = rotate(bytes, count.div_ceil(CHUNK)).filter(|data| data.len() <= limit);
+    if let Some(data) = &rotated {
+        ensure!(unrotate(data, count, limit)? == bytes, "Text order did not round-trip");
+    }
+    Ok(rotated)
+}
+
 pub(super) fn text(bytes: &[u8], count: usize, limit: usize) -> Result<Option<(Vec<u8>,u8)>> {
     let chunks = count.div_ceil(CHUNK);
     let mut input = bytes;
@@ -155,24 +170,103 @@ pub(super) fn text(bytes: &[u8], count: usize, limit: usize) -> Result<Option<(V
     for _ in 0..chunks {
         let tag = usize::try_from(get(&mut input)?)?;
         let body = take(&mut input, tag >> 1)?;
-        if tag & 1 != 0 && reorder_writes(body, &mut new)? {
-            changed = true;
-        } else {
-            put(&mut new, tag as u64);
-            new.extend_from_slice(body);
-        }
+        changed |= append_item(&mut new, body, tag & 1 != 0)?;
     }
     ensure!(input.is_empty(), "Extra high compression text chunks");
-    if let Some(rotated) = rotate(&new, chunks).filter(|data| data.len() <= limit) {
-        ensure!(unrotate(&rotated, count, limit)? == new, "Text order did not round-trip");
+    if let Some(rotated) = transpose(&new, count, limit)? {
         return Ok(Some((rotated, 4)));
     }
     Ok(changed.then_some((new, 0)))
 }
 
+// The fourth column holds lines outside the lanes, including the literal
+// tail of packed writes. Already regrouped rows occur only in lane codes.
+fn literals(mut body: &[u8]) -> Result<&[u8]> {
+    // The plain size may be preceded by one or two mode zeroes.
+    if get(&mut body)? == 0 && get(&mut body)? == 0 { get(&mut body)?; }
+    for _ in 0..3 { column(&mut body)?; }
+    column(&mut body)
+}
+
+// Older exports can leave key-sorted entity rows in the literal bytes.
+// Retry their lane assignments one chunk at a time, keeping all member
+// boundaries and the existing writes format. The caller compares Zstd sizes.
+pub(super) fn regroup(
+    input: &[u8], count: usize, limit: usize, rotated: bool,
+) -> Result<Option<Vec<u8>>> {
+    ensure!((2..=MEMBERS).contains(&count) && input.len() <= limit && limit <= LIMIT,
+        "Invalid text group bounds");
+    let marker = memchr::memmem::Finder::new(br#"{"allocation_cookie":"#);
+    if marker.find(input).is_none() { return Ok(None); }
+    let original = rotated.then(|| unrotate(input, count, limit)).transpose()?;
+    let mut src = original.as_deref().unwrap_or(input);
+    let mut new = Vec::with_capacity(src.len());
+    let mut changed = false;
+    for first in (0..count).step_by(CHUNK) {
+        let tag = usize::try_from(get(&mut src)?)?;
+        if tag & 1 == 0 { return Ok(None); } // Plain items cannot be transposed.
+        let old = take(&mut src, tag >> 1)?;
+        if marker.find(literals(old)?).is_some() {
+            let members = CHUNK.min(count - first);
+            let bound = limit.min(members * COMPRESSED_BLOCK) + 4 * members;
+            let decoded = entity::decode(old, bound)?;
+            if let Some(candidate) = entity::regroup(&decoded)
+                && candidate != old
+                && candidate.starts_with(&[0, 0]) == old.starts_with(&[0, 0])
+            {
+                let start = new.len();
+                append_item(&mut new, &candidate, true)?;
+                let mut check = &new[start..];
+                let tag = get(&mut check)?;
+                ensure!(tag == check.len() as u64 * 2 + 1 && entity::decode(check, bound)? == decoded,
+                    "Regrouped entity data did not round-trip");
+                changed |= check != old;
+                continue;
+            }
+        }
+        append_item(&mut new, old, true)?;
+    }
+    ensure!(src.is_empty(), "Extra original entity chunks");
+    drop(original);
+    if !changed || new.len() > limit { return Ok(None); }
+    transpose(&new, count, limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regroup_preserves_members_and_writes_before_and_after_rotation() -> Result<()> {
+        for logged in [false, true] {
+            let mut raw = b"{\"event\":\"entity\",\"call_id\":1,\"uid\":8,\"frame\":2}\n".repeat(32);
+            raw.extend(b"{\"allocation_cookie\":9,\"event\":\"entity\",\"frame\":4,\"uid\":7}\n".repeat(32));
+            if logged {
+                raw.extend(b"{\"event\":\"attribute_writes\",\"changes\":[[1,900,8,\"hp\",[4,9],[4,8]]]}\n".repeat(128));
+            }
+            let fields = crate::container::fields::encode(&raw).unwrap();
+            let limit = fields.len() * 2;
+            let mut members = Vec::new();
+            append(&mut members, &fields);
+            append(&mut members, &fields);
+            let old = entity::encode(&members).unwrap();
+            assert_eq!(old.starts_with(&[0, 0]), logged);
+            let mut input = Vec::new();
+            put(&mut input, old.len() as u64 * 2 + 1);
+            input.extend_from_slice(&old);
+            let (rotated, mode) = text(&input, 2, limit)?.unwrap();
+            assert_eq!(mode, 4);
+            let result = regroup(&input, 2, limit, false)?.unwrap();
+            assert_eq!(regroup(&rotated, 2, limit, true)?.unwrap(), result);
+            assert!(regroup(&result, 2, limit, true)?.is_none());
+            let unpacked = unrotate(&result, 2, limit)?;
+            let mut chunk = unpacked.as_slice();
+            let tag = get(&mut chunk)?;
+            assert_eq!(tag, chunk.len() as u64 * 2 + 1);
+            assert_eq!(entity::decode(chunk, members.len())?, members);
+        }
+        Ok(())
+    }
 
     #[test]
     fn transposed_items_keep_all_boundaries() -> Result<()> {

@@ -64,6 +64,21 @@ fn choose(section: Section<'_>, alternative: Option<(Vec<u8>, u8)>) -> Result<(V
     Ok((out, 0))
 }
 
+fn directory_bytes(dir: &Section<'_>, bits: u8) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    if bits == 0 {
+        dir.append(&mut out)?;
+    } else {
+        let mut plain = dir.plain.clone();
+        plain[0] |= bits;
+        let packed = zstd::bulk::compress(&plain, 22)?;
+        ensure!(zstd::bulk::decompress(&packed, plain.len())? == plain, "Invalid new directory");
+        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        out.extend_from_slice(&packed);
+    }
+    Ok(out)
+}
+
 fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec<u8>> {
     let art = artopt::repack(data, codec, count)?;
     let data = art.as_deref().unwrap_or(data);
@@ -81,15 +96,25 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
 
     // Usually the text takes about as long as the other columns combined.
     // Each group uses at most one extra Zstd worker.
-    let mut dir = columns.remove(0);
+    let dir = columns.remove(0);
     let times = columns.remove(0);
     let modes = if codec == 6 { dir.plain.first().copied().context("Empty group directory")? } else { 0 };
     let (rows, lengths, limit) = if codec == 6 {
         density::layout(&dir.plain, count)?
     } else { (Vec::new(), Vec::new(), 0) };
-    let text_job = move || -> Result<(Vec<u8>, u8)> {
+    let text_job = move || -> Result<_> {
+        let regrouped = if modes & 1 != 0 {
+            density::regroup(&text.plain, count, limit, modes & 4 != 0)?
+        } else { None };
         let alternative = if modes & 5 == 1 { density::text(&text.plain, count, limit)? } else { None };
-        choose(text, alternative)
+        let (best, flag) = choose(text, alternative)?;
+        let mut trial = None;
+        if let Some(plain) = regrouped {
+            let mut bytes = Vec::new();
+            Section { original: &best, plain }.append(&mut bytes)?;
+            if bytes.len() < best.len() { trial = Some(bytes); }
+        }
+        Ok((best, flag, trial))
     };
     let column_job = move || -> Result<(Vec<u8>, u8)> {
         let mut alternative = None;
@@ -117,7 +142,7 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
         }
         Ok((output, mode))
     };
-    let ((body, modes_used), (tail, transposed)) = if parallel && limit >= MAX_FRAME {
+    let ((body, modes_used), (mut tail, transposed, trial)) = if parallel && limit >= MAX_FRAME {
         thread::scope(|scope| -> Result<_> {
             let job = thread::Builder::new().spawn_scoped(scope, text_job)?;
             let body = column_job();
@@ -125,17 +150,21 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
             Ok((body?, tail))
         })?
     } else { (column_job()?, text_job()?) };
-    let mut out = Vec::with_capacity(data.len());
-    if modes_used | transposed != 0 {
-        dir.plain[0] |= modes_used | transposed;
-        // The original directory no longer describes these columns.
-        let packed = zstd::bulk::compress(&dir.plain, 22)?;
-        ensure!(zstd::bulk::decompress(&packed, dir.plain.len())? == dir.plain, "Invalid new directory");
-        out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
-        out.extend_from_slice(&packed);
-    } else {
-        dir.append(&mut out)?;
+    let mut out = directory_bytes(&dir, modes_used | transposed)?;
+    if let Some(smaller) = trial {
+        // A newly rotated layout needs a new directory. Include that cost
+        // before replacing the ordinary maximum-compression result.
+        if (modes | transposed) & 4 != 0 {
+            tail = smaller;
+        } else {
+            let rotated = directory_bytes(&dir, modes_used | 4)?;
+            if rotated.len() + smaller.len() < out.len() + tail.len() {
+                out = rotated;
+                tail = smaller;
+            }
+        }
     }
+    out.reserve(body.len() + tail.len());
     out.extend_from_slice(&body);
     out.extend_from_slice(&tail);
     if out.len() < data.len() { Ok(out) } else { Ok(data.to_vec()) }
