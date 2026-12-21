@@ -5,7 +5,7 @@ mod fields;
 mod timing;
 mod range;
 mod qpc;
-mod entity;
+pub mod entity;
 mod writes;
 mod rng_columns;
 mod motion;

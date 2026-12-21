@@ -626,3 +626,5 @@ mod tests {
         assert!(decode(&extra, data.len()).is_err());
     }
 }
+
+pub mod trial;

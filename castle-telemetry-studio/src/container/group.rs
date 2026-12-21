@@ -3,7 +3,7 @@
 //! and text data, then expands just the requested block. CRCs stay local.
 mod adaptive;
 mod artopt;
-mod density;
+pub(crate) mod density;
 mod refs;
 mod chains;
 pub(crate) mod strong;
