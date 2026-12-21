@@ -97,6 +97,12 @@ pub(super) fn remember(path: &Path) {
     }
 }
 
+#[cfg(not(windows))]
+fn steam_roots() -> impl Iterator<Item = PathBuf> {
+    std::iter::empty()
+}
+
+#[cfg(windows)]
 fn steam_roots() -> impl Iterator<Item = PathBuf> {
     ["ProgramFiles(x86)", "ProgramFiles"]
         .into_iter()
@@ -107,6 +113,9 @@ fn steam_roots() -> impl Iterator<Item = PathBuf> {
 }
 
 pub(super) fn game_plugins() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
     let history = History::load();
     history
         .logs

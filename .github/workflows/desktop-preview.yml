@@ -1,0 +1,219 @@
+name: Studio desktop previews
+on:
+  push:
+    branches: [development/desktop-preview, development/0.9.5]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            arch: x86_64
+          - runner: macos-15
+            platform: macos-arm64
+            arch: arm64
+          - runner: macos-15-intel
+            platform: macos-x86_64
+            arch: x86_64
+    name: Studio on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_INCREMENTAL: '0'
+      MANIFEST: castle-telemetry-studio/Cargo.toml
+      SAMPLE: synthetic-scene-art-demo.cctlog
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Linux windowing and software OpenGL support
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth
+      - name: Check native architecture and build the GUI with its CLI
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          python3 -c 'import tomllib'
+          mkdir -p "$RUNNER_TEMP/studio-tests"
+          echo "TMPDIR=$(cd "$RUNNER_TEMP/studio-tests" && pwd -P)" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --release --locked --manifest-path "$MANIFEST" --bin castle-telemetry-studio \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/studio-build.jsonl"
+          python3 - "$RUNNER_TEMP/studio-build.jsonl" <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          messages = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+          icons = [Path(m["out_dir"]) / "studio-home.rgba" for m in messages
+                   if m["reason"] == "build-script-executed"]
+          icon, = [p for p in icons if p.is_file()]
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"STUDIO_ICON={icon}", file=env)
+          PYTHON
+      - name: Generate synthetic recordings and run Studio tests
+        run: |
+          python3 build-dependencies/make_examples.py castle-telemetry-studio/target/release/castle-telemetry-studio
+          cargo test --locked --release --manifest-path "$MANIFEST" --lib --bin castle-telemetry-studio
+      - name: Package Studio and verify archive contents
+        run: |
+          set -euo pipefail
+          target=castle-telemetry-studio/target/release
+          python3 build-dependencies/package_desktop.py --binary "$target/castle-telemetry-studio" \
+            --example "castle-telemetry-studio/examples/$SAMPLE" --output dist \
+            --icon "$STUDIO_ICON"
+          (cd dist && shasum -a 256 -c *-${{ matrix.platform }}.*sha256)
+      - name: Unpack and check the actual distribution
+        run: |
+          set -euo pipefail
+          folder="$TMPDIR/Studio preview"
+          mkdir "$folder"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ditto -x -k dist/*.zip "$folder"
+            app="$folder/Castle Telemetry Studio.app"
+            plutil -lint "$app/Contents/Info.plist"
+            codesign --verify --strict --verbose=2 "$app"
+            binary="$app/Contents/MacOS/castle-telemetry-studio"
+          else
+            tar -xzf dist/*.tar.gz -C "$folder"
+            folder="$folder/Castle-Telemetry-Studio"
+            binary="$folder/castle-telemetry-studio"
+            ldd "$binary" | tee "$TMPDIR/linked-libraries"
+            if grep -q 'not found' "$TMPDIR/linked-libraries"; then exit 1; fi
+          fi
+          test -x "$binary"
+          sample="$folder/examples/$SAMPLE"
+          python3 build-dependencies/check_desktop.py "$binary" "$sample"
+          echo "BINARY=$binary" >> "$GITHUB_ENV"
+          echo "EXAMPLE=$sample" >> "$GITHUB_ENV"
+      - name: Open a native window, play, seek both ways and read back a frame
+        timeout-minutes: 3
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1600x1000x24' "$BINARY" check-desktop "$EXAMPLE"
+          else
+            "$BINARY" check-desktop "$EXAMPLE"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Studio-preview-${{ matrix.platform }}
+          path: dist/*
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
+      - name: Generate and verify synthetic recordings with packaged Studio
+        run: |
+          python3 build-dependencies/check_portability.py write "$BINARY" corpus
+          python3 build-dependencies/check_portability.py read "$BINARY" corpus
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: corpus-${{ matrix.platform }}
+          path: corpus/
+          retention-days: 3
+          if-no-files-found: error
+
+  windows:
+    # Use the public Windows reader to test files across version boundaries.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch the stable Windows distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" > stable.json
+          $tag = (Get-Content -Raw stable.json | ConvertFrom-Json).tag_name
+          gh release download $tag -p castle-telemetry-windows.zip
+      - name: Check the release digest and extract Studio
+        shell: python
+        run: |
+          import hashlib, json, shutil, zipfile
+          from pathlib import Path
+          release = json.loads(Path('stable.json').read_bytes())
+          path = Path('castle-telemetry-windows.zip')
+          asset, = [a for a in release['assets'] if a['name'] == path.name]
+          with path.open('rb') as f:
+              assert 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest() == asset['digest']
+          with zipfile.ZipFile(path) as archive, open('studio.exe', 'xb') as out:
+              with archive.open('castle-telemetry-studio-' + release['tag_name'] + '.exe') as src:
+                  shutil.copyfileobj(src, out)
+          print('Reference reader', release['tag_name'])
+      - run: python build-dependencies/check_portability.py write studio.exe corpus
+      - run: python build-dependencies/check_portability.py read studio.exe corpus
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: corpus-windows
+          path: corpus/
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reference-reader
+          path: studio.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  interchange:
+    needs: [windows, studio]
+    runs-on: ${{ matrix.runner }}
+    name: Read all recordings on ${{ matrix.platform }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, platform: windows, artifact: reference-reader}
+          - {runner: ubuntu-24.04, platform: linux-x86_64, artifact: Studio-preview-linux-x86_64}
+          - {runner: macos-15, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
+          - {runner: macos-15-intel, platform: macos-x86_64, artifact: Studio-preview-macos-x86_64}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ matrix.artifact }}
+          path: reader
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: corpus-*
+          path: recordings
+      - name: Check Log bytes, RNG, artwork, Demo timing and split sets from every platform
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess, sys
+          binary = Path('reader/studio.exe')
+          if sys.platform != 'win32':
+              if sys.platform == 'darwin':
+                  archive, = Path('reader').glob('*.zip')
+                  subprocess.run(['ditto','-x','-k',archive,'reader'], check=True)
+              else:
+                  archive, = Path('reader').glob('*.tar.gz')
+                  subprocess.run(['tar','-xzf',archive,'-C','reader'], check=True)
+              binary, = Path('reader').rglob('castle-telemetry-studio')
+          for platform in ['windows','linux-x86_64','macos-arm64','macos-x86_64']:
+              if platform == '${{ matrix.platform }}':
+                  continue  # Already verified on the producing runner.
+              subprocess.run([sys.executable, 'build-dependencies/check_portability.py', 'read',
+                              binary, 'recordings/corpus-' + platform], check=True)

@@ -147,6 +147,7 @@ struct Human {
     enemy_type: u16,
 }
 struct Sample {
+    inactive_teleport: bool,
     motion: motion::Frame,
     tick: u64,
     uid: u64,
@@ -158,6 +159,8 @@ struct Sample {
 pub(super) struct Index {
     pub screens: bool,
     pub legacy_actor_movies: bool,
+    pub legacy_frost_poses: bool,
+    pub needs_frost_poses: bool,
     pub needs_actor_movies: bool,
     pub preview_differences: BTreeSet<String>,
     pub paranoid: bool,
@@ -497,26 +500,33 @@ impl Index {
         match e.event.as_str() {
             "identity" if e.source == "f_InsertEnemy_return" => life.birth = Some(e.tick),
             "appearance" => life.appearance = Some(e.properties.into()),
-            "entity"
-                if (e.properties.active.enabled()
+            "entity" if matches!(e.role.as_str(), "player" | "enemy" | "ally") => {
+                let child = [e.child_frame.into(), e.child_frames.into()];
+                let active = e.properties.active.enabled()
                     || crate::session::finishing_pose(
-                        e.display_visible,
-                        e.properties.health.number(),
-                        [e.child_frame.into(), e.child_frames.into()],
+                        e.display_visible, e.properties.health.number(), child,
                         [e.body_frame.into(), e.body_frames.into()],
                     )
                     || (e.properties.active.status.is_empty()
                         || e.properties.active.status == "missing")
                         && e.slot == Some(0)
-                        && e.role == "enemy")
-                    && matches!(e.role.as_str(), "player" | "enemy" | "ally") =>
-            {
+                        && e.role == "enemy";
+                // The appearance may follow this sample. Check the identity
+                // and level when the tick is complete, before adding poses.
+                if !active && (self.legacy_frost_poses || e.role != "enemy"
+                    || !crate::session::frost_teleport(
+                        e.display_visible, [e.frame.into(), e.frames.into()], child,
+                    ))
+                {
+                    return;
+                }
                 let batch = self.active.entry(ctx).or_default();
                 if batch.first().is_some_and(|s| s.tick != e.tick) {
                     batch.clear();
                 }
                 {
                     batch.push(Sample {
+                        inactive_teleport: !active,
                         motion: playhead,
                         tick: e.tick,
                         uid: e.uid,
@@ -551,6 +561,14 @@ impl Index {
             } else {
                 &look.instance
             };
+            if s.inactive_teleport {
+                if name != "e_boss" || !matches!((scene, s.motion.total),
+                    (Some("level83"), 8) | (Some("level51" | "soulflylevel30"), 7))
+                {
+                    continue;
+                }
+                self.needs_frost_poses = true;
+            }
             let is_player = s.role != "enemy";
             let human = is_player
                 || name == "e_human"

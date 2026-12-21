@@ -1,4 +1,4 @@
-# Castle Telemetry 0.9.4 features
+# Castle Telemetry 0.9.5 features (unreleased)
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
@@ -15,6 +15,14 @@ You can inspect a single simulation tick or compare several recordings without i
 | Investigate a mod or compare damage | [Analysis and diagnostics](#analysis-and-diagnostics) · [Recording rules](#recording-rules) |
 | Send someone a clip | [Sharing and recovery](#sharing-and-recovery) |
 | Change shortcuts, free space or update Studio | [Settings and storage](#settings-and-storage) · [Updates](#updates) |
+
+## What changed in 0.9.5
+
+**View → Full screen** (**F11**) toggles the Studio window. **View → Full screen playback** (**F**) expands Positions with your chosen overlays. Press **F** again or **Esc** to return to your previous tab and window mode. You can change both keys under **Settings → Shortcuts**.
+
+New profiles show player inputs above Positions. The King and Cultist themes have updated colours. The Frost King's teleport follows the recorded animation even when the game disables his AI. Studio can recover a missing coordinate from a matching drawing on the same tick.
+
+The [Linux and macOS previews](docs/desktop-preview.md) open the same Logs, Demos and split files as Windows.
 
 ## What changed in 0.9.4
 
@@ -160,7 +168,7 @@ In **Art → HUD → Screen**, click the visible item wheel in the scene to sele
 
 ## Display and hitboxes
 
-Use the **Display** search field to find an option or attribute. New profiles start with camera bounds and health bars as the visible annotations.
+Use the **Display** search field to find an option or attribute. New profiles show camera bounds, health bars and player inputs. **Display → Readouts → Player inputs** toggles the row above Positions. Studio keeps your saved choice.
 
 - **Guides → Entity labels** has **Enable all**, **Disable all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
 - **Actors and items** separates players, enemies, bosses, allies, animal orbs, drops and inactive objects. **Animation and height** controls sprites, poses, facing, frame counters and the application of body height.

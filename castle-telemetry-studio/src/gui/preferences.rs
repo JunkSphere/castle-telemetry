@@ -66,6 +66,8 @@ pub(super) struct Layout {
     // Only present while a hand-edited palette is stored behind a preset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) saved_colours: Option<(bool, Swatches)>,
+    #[serde(default)]
+    shortcut_version: u8,
     pub bindings: BTreeMap<String, String>,
 }
 impl Default for Layout {
@@ -101,10 +103,16 @@ impl Default for Layout {
             colour_preset: None,
             saved_preset: None,
             saved_colours: None,
+            shortcut_version: 1,
             bindings: defaults(),
         }
     }
 }
+const FULLSCREEN_KEYS: [(&str, &str); 2] = [
+    ("fullscreen", "F11"),
+    ("fullscreen_playback", "F"),
+];
+
 fn defaults() -> BTreeMap<String, String> {
     [
         ("play", "Space"),
@@ -133,6 +141,7 @@ fn defaults() -> BTreeMap<String, String> {
         ("art_down", "Down"),
     ]
     .into_iter()
+    .chain(FULLSCREEN_KEYS)
     .map(|(a, b)| (a.into(), b.into()))
     .collect()
 }
@@ -156,6 +165,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("View", "status", "Status bar"),
     ("View", "tools", "Quick actions"),
     ("View", "timeline", "Timeline"),
+    ("View", "fullscreen", "Full screen"),
+    ("View", "fullscreen_playback", "Full screen playback"),
     ("View", "live", "Live values"),
     ("View", "art", "Art library"),
     ("View", "targets", "Hitbox targets"),
@@ -212,10 +223,17 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Files", "mod_pack", "Use Troll Mod 5.1.2 pack"),
     ("Files", "restore", "Make self-contained"),
 ];
-pub(super) fn commands(fields: &[Field]) -> Vec<(String, String)> {
+fn commands(fields: &[Field], windows_integration: bool) -> Vec<(String, String)> {
     let mut rows = COMMANDS
         .iter()
-        .map(|&(group, key, name)| (key.to_owned(), format!("{}  /  {}", crate::gui::i18n::tr(group), crate::gui::i18n::tr(name))))
+        .map(|&(group, key, name)| {
+            let (group, name) = match key {
+                "art_play" if !windows_integration => ("Art", "Play or pause"),
+                "art_hide" if !windows_integration => ("Art", "Hide"),
+                _ => (group, name),
+            };
+            (key.to_owned(), format!("{}  /  {}", i18n::tr(group), i18n::tr(name)))
+        })
         .collect::<Vec<_>>();
     for k in TOGGLES {
         rows.push((
@@ -366,6 +384,17 @@ impl Settings {
         self.ui.delay_ms = self.ui.delay_ms.clamp(50, 1000);
         self.ui.zoom = self.ui.zoom.clamp(0.75, 1.75);
         self.ui.art_width = self.ui.art_width.clamp(176., 760.);
+        // Add the new defaults to older profiles once. Preserve both occupied
+        // keys and deliberate unbindings when the updated profile is reopened.
+        if self.ui.shortcut_version == 0 {
+            let bindings = &mut self.ui.bindings;
+            for (action, key) in FULLSCREEN_KEYS {
+                if !bindings.contains_key(action) && !bindings.values().any(|v| v == key) {
+                    bindings.insert(action.into(), key.into());
+                }
+            }
+            self.ui.shortcut_version = 1;
+        }
         let mut used = BTreeSet::new();
         for (k, v) in &self.ui.bindings {
             ensure!(
@@ -475,6 +504,21 @@ impl App {
             }
             let swap = reset::checkbox(ui, &mut self.settings.ui.swap, d.swap, crate::gui::i18n::tr("Swap left and right panels"));
             nav.control(ui, &swap);
+            ui.separator();
+            for (action, caption, playback) in [
+                ("fullscreen", i18n::tr("Full screen"), false),
+                ("fullscreen_playback", i18n::tr("Full screen playback"), true),
+            ] {
+                let mut button = egui::Button::new(caption).selected(!playback && self.fullscreen.application);
+                if let Some(key) = self.settings.ui.bindings.get(action) {
+                    button = button.shortcut_text(key);
+                }
+                let row = ui.add_enabled(!playback || self.can_expand_playback(), button);
+                if nav.activate(ui, &row, false) {
+                    self.toggle_fullscreen(ui.ctx(), playback);
+                    ui.close();
+                }
+            }
             ui.separator();
             let presets = ui.horizontal(|ui| self.settings.ui.schemes(ui)).inner;
             nav.control(ui, &presets);
@@ -665,7 +709,11 @@ impl App {
             ui.separator();
             ui.horizontal_wrapped(|ui|{
                 self.prefs.history.button(ui, !self.updates.working());
-                if ui.button(crate::gui::i18n::tr("Recording settings (INI)…")).on_hover_text(crate::gui::i18n::tr("Edit what the game plugin records.")).clicked(){
+                if self.windows_integration
+                    && ui.button(crate::gui::i18n::tr("Recording settings (INI)…"))
+                        .on_hover_text(crate::gui::i18n::tr("Edit what the game plugin records."))
+                        .clicked()
+                {
                     self.prefs.open=false;
                     self.prefs.listen=None;
                     self.open_recorder();
@@ -781,7 +829,7 @@ impl App {
             }
         });
         ui.weak(crate::gui::i18n::tr("Select a command name to browse the list. Click its shortcut to assign a key combination. Escape cancels. Reassigning a key clears the old binding."));
-        let mut rows = commands(&self.reference_fields);
+        let mut rows = commands(&self.reference_fields, self.windows_integration);
         // A profile can contain a shortcut for a mod field absent from this
         // recording. Keep the binding accessible so it can still be cleared.
         let known = rows.iter().map(|(key, _)| key.as_str()).collect::<BTreeSet<_>>();
@@ -792,6 +840,7 @@ impl App {
         rows.extend(extra);
         let rows: Vec<_> = rows
             .iter()
+            .filter(|(key, _)| self.command_supported(key))
             .filter(|(key, name)| (!self.prefs.assigned_only || self.settings.ui.bindings.contains_key(key)) && attributes::matches_words(&self.prefs.search, name))
             .collect();
         let bindings = &reset::settings().ui.bindings;
@@ -879,6 +928,12 @@ impl App {
 }
 
 impl App {
+    // Leave imported Windows shortcuts in the profile, but neither offer them
+    // nor consume their key events on other platforms.
+    fn command_supported(&self, key: &str) -> bool {
+        self.windows_integration || !matches!(key, "updates" | "recorder" | "mute_audio")
+    }
+
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         self.prefs.call.clear();
         if !ctx.input(|i| i.focused) {
@@ -948,11 +1003,20 @@ impl App {
                     ..
                 } = e
                 {
+                    if *key == egui::Key::Escape && *modifiers == egui::Modifiers::NONE
+                        && self.fullscreen.active() && !self.updates.visible() && self.pack_form.is_none()
+                    {
+                        if !repeat {
+                            pressed.push(("exit_fullscreen".to_string(), *key, *modifiers));
+                        }
+                        return false;
+                    }
                     let code = chord(*key, *modifiers);
                     if let Some((cmd, _)) =
                         self.settings.ui.bindings.iter().find(|(_, v)| **v == code)
                     {
-                        if matches!(cmd.as_str(), "art_up" | "art_down")
+                        if !self.command_supported(cmd)
+                            || matches!(cmd.as_str(), "art_up" | "art_down")
                             || cmd.starts_with("art_") && (!self.world.open || self.tab != 0)
                         {
                             return true;
@@ -968,8 +1032,20 @@ impl App {
         });
         for (cmd, key, mods) in pressed {
             let loaded = !self.indices.is_empty();
+            // Playback and camera controls still work with the panels hidden.
+            // Reveal the workspace before opening another view or dialog.
+            if self.fullscreen.playback()
+                && !matches!(cmd.as_str(), "fullscreen" | "fullscreen_playback" | "exit_fullscreen")
+                && !cmd.starts_with("toggle.") && !cmd.starts_with("box")
+                && !COMMANDS.iter().any(|&(group, action, _)| action == cmd && matches!(group, "Playback" | "Camera"))
+            {
+                self.exit_playback(ctx);
+            }
             let ui = &mut self.settings.ui;
             match cmd.as_str() {
+                "fullscreen" => self.toggle_fullscreen(ctx, false),
+                "fullscreen_playback" => self.toggle_fullscreen(ctx, true),
+                "exit_fullscreen" if self.fullscreen.active() => self.toggle_fullscreen(ctx, self.fullscreen.playback()),
                 "settings" => self.prefs.open = true,
                 "recorder" if !self.busy => self.open_recorder(),
                 "help" => self.show_help = true,
@@ -1330,6 +1406,40 @@ mod tests {
     }
 
     #[test]
+    fn viewer_ignores_imported_windows_shortcuts_and_keeps_the_profile() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.windows_integration = false;
+        app.settings.play_sounds = true;
+        let bindings = [
+            ("recorder", egui::Key::F2),
+            ("updates", egui::Key::F3),
+            ("mute_audio", egui::Key::F4),
+        ];
+        app.settings.ui.bindings = bindings
+            .iter()
+            .map(|&(action, key)| (action.to_owned(), chord(key, egui::Modifiers::NONE)))
+            .collect();
+        let previous = app.settings.ui.bindings.clone();
+        let events = bindings
+            .iter()
+            .map(|&(_, key)| egui::Event::Key {
+                key,
+                pressed: true,
+                physical_key: None,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect();
+        let input = egui::RawInput { focused: true, events, ..Default::default() };
+        ctx.run_ui(input, |ui| app.shortcuts(ui.ctx())).textures_delta.clear();
+        assert!(!app.recorder.open && !app.updates.visible());
+        assert!(app.settings.play_sounds);
+        assert_eq!(app.settings.ui.bindings, previous);
+        assert!(app.command_supported("tab7") && app.command_supported("play"));
+    }
+
+    #[test]
     fn clicking_elsewhere_disarms_shortcut_assignment_before_typing() {
         let ctx = egui::Context::default();
         let mut app = App::from_context(ctx.clone(), None);
@@ -1361,6 +1471,21 @@ mod tests {
         for c in defaults().values() {
             assert!(valid_chord(c), "{c}");
         }
+    }
+
+    #[test]
+    fn fullscreen_defaults_migrate_once_without_stealing_custom_keys() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"ui":{"bindings":{"fit":"F","play":"Space"}}}"#,
+        ).unwrap();
+        settings.sanitize().unwrap();
+        assert_eq!(settings.ui.bindings["fit"], "F");
+        assert_eq!(settings.ui.bindings["fullscreen"], "F11");
+        assert!(!settings.ui.bindings.contains_key("fullscreen_playback"));
+        settings.ui.bindings.remove("fullscreen");
+        settings.ui.bindings.remove("fit");
+        let restored = Settings::decode_profile(&settings.encode_profile().unwrap()).unwrap();
+        assert_eq!(restored.ui.bindings, settings.ui.bindings);
     }
 
     #[test]
@@ -1453,7 +1578,9 @@ const fn knight(name: &'static str, panel: u32, accent: u32, tag: u32, aura: u32
 
 // Profiles store eight literal colours, even for unedited presets. Match
 // the original swatches exactly so one hand-edited colour keeps the whole set.
-const CHARACTER_PRESETS_093: &[Scheme] = &[
+const PREVIOUS_CHARACTER_PRESETS: &[Scheme] = &[
+    Scheme("King", false, [0x421965, 0x5b238e, 0xffffff, 0xffcc00, 0x150b1e, 0x46235c, 0xfe682b, 0x702db3]),
+    Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xe5aa9e, 0x100e0d, 0x48343d, 0xa34a44, 0xd4d4a0]),
     Scheme("Thief", false, [0x21150f, 0x462e20, 0xfff2df, 0xd9a34a, 0x0d0906, 0x38271c, 0xc5a252, 0x916747]),
     Scheme("Snakey", true, [0x98c355, 0xe0f7af, 0x101a08, 0x1d3b13, 0x0d1608, 0x34411d, 0xa2ed54, 0x969431]),
     Scheme("Saracen", true, [0xd8ae85, 0xf4dfc6, 0x211611, 0x573613, 0x1b1613, 0x453a31, 0x715226, 0xab937f]),
@@ -1563,14 +1690,14 @@ const SCHEMES: &[Scheme] = &[
     Scheme("Brute", false, [0x20281f, 0x354331, 0xf5f4e8, 0xe4bc9a, 0x101410, 0x343a30, 0x52684e, 0x323433]),
     Scheme("Civilian", true, [0xc5a252, 0xffcc99, 0x1b1001, 0x4e240b, 0x231a0d, 0x48381d, 0x996633, 0xe8be8a]),
     Scheme("Conehead", true, [0xcbcbcb, 0xe7e7e7, 0x161616, 0x821550, 0x242424, 0x474747, 0x951c64, 0x555555]),
-    Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xe5aa9e, 0x100e0d, 0x48343d, 0xa34a44, 0xd4d4a0]),
+    Scheme("Cultist", false, [0x262918, 0x40442a, 0xf7f6e7, 0xe5aa9e, 0x100e0d, 0x48343d, 0xa34a44, 0xc55071]),
     Scheme("Fencer", false, [0x241c2b, 0x3d3047, 0xf6f3f8, 0xe4b4db, 0x110c19, 0x49374d, 0x999999, 0x683654]),
     Scheme("Fire Demon", false, [0x3a100b, 0x5f2222, 0xf4ead1, 0xfeff2b, 0x180905, 0x4b1d15, 0xb42103, 0x5a3325]),
     Scheme("Gold", false, [0x3b2a09, 0x513805, 0xfff9dc, 0xffda4a, 0x1d1506, 0x57400e, 0xf8b431, 0x89601b]),
     Scheme("Hatty", false, [0x232323, 0x404040, 0xfefefe, 0xf4c165, 0x0d0d0e, 0x363638, 0x910611, 0x86bcce]),
     Scheme("Iceskimo", true, [0xa1e6fc, 0xe6f4fd, 0x082236, 0x005577, 0x0c2430, 0x204758, 0x32cafb, 0x2c8eb6]),
     Scheme("Industrialist", false, [0x12132f, 0x292b4e, 0xe6e6ff, 0x6ec5fa, 0x00002b, 0x292b4e, 0x999acc, 0x3e3148]),
-    Scheme("King", false, [0x421965, 0x5b238e, 0xffffff, 0xffcc00, 0x150b1e, 0x46235c, 0xfe682b, 0x702db3]),
+    Scheme("King", false, [0x632b95, 0x411b66, 0xf8f6f4, 0xffda4a, 0x130d1b, 0x493657, 0xfe682b, 0x552480]),
     Scheme("Necromancer", false, [0x171517, 0x322b30, 0xfff3f5, 0xe89398, 0x090709, 0x432135, 0xa84050, 0x54203f]),
     Scheme("Ninja", false, [0x1d2542, 0x303e67, 0xffffff, 0xbacbf8, 0x080b14, 0x253152, 0x506299, 0x252b51]),
     Scheme("Peasant", true, [0xffcd9a, 0xfae5c6, 0x241909, 0x773b17, 0x1f180c, 0x483b23, 0x856a3f, 0xbf944e]),
@@ -1695,6 +1822,7 @@ impl Layout {
             "Pink Knight" => (0xba3469, 0xfff2f7),
             "Lethal" => (0xd95b7d, 0x270713),
             "Cultist" => (0xabae7d, 0x271a20),
+            "King" => (0xffce18, 0x512080),
             "Necromancer" => (0xcb8893, 0x1e121b),
             "Saracen" => (0x875834, 0xfff0d2),
             "Snakey" => (0xabce6e, 0x202c11),
@@ -1836,12 +1964,14 @@ impl Layout {
     fn normalize_colours(&mut self) {
         if self.custom {
             if let Some(name) = self.colour_preset.as_deref()
-                && let Some(old) = CHARACTER_PRESETS_093.iter().find(|s| s.0 == name && s.1 == self.light)
+                && PREVIOUS_CHARACTER_PRESETS.iter().any(|s| s.0 == name && s.1 == self.light)
                 && let Some(current) = SCHEMES.iter().find(|s| s.0 == name)
             {
                 // Keep Revert linked to the same character even if its base
                 // switched from light to dark. Edited colours stay untouched.
-                if self.swatches() == old.2.map(colours) {
+                if PREVIOUS_CHARACTER_PRESETS.iter().any(|old| {
+                    old.0 == name && old.1 == self.light && old.2.map(colours) == self.swatches()
+                }) {
                     self.apply_colours(current.1, true, current.2.map(colours));
                 } else {
                     self.light = current.1;
@@ -2234,7 +2364,7 @@ fn edited_colours_keep_their_origin_after_randomising_switching_and_reopening() 
 
 #[test]
 fn character_presets_update_without_overwriting_hand_edited_colours() {
-    for old in CHARACTER_PRESETS_093 {
+    for old in PREVIOUS_CHARACTER_PRESETS {
         let current = SCHEMES.iter().find(|s| s.0 == old.0).unwrap();
         let mut profile = Settings::default();
         profile.ui.scheme(old);
@@ -2248,7 +2378,17 @@ fn character_presets_update_without_overwriting_hand_edited_colours() {
         let channels = |c: Color32| [c.r(), c.g(), c.b()];
         assert!(contrast(channels(shell), channels(visor)) >= 4.5, "{}", old.0);
         assert_ne!(shell, rgb(updated.accent), "{}", old.0);
-        assert!(contrast(updated.plot, updated.inactive) >= 2., "{}", old.0);
+        if old.0 == "Cultist" {
+            // Keep the requested red and rose pair. The high-contrast ink
+            // also marks the vertical boundary between adjacent segments.
+            assert_eq!([updated.plot, updated.inactive], [colours(0xa34a44), colours(0xc55071)]);
+        } else {
+            assert!(contrast(updated.plot, updated.inactive) >= 2., "{}", old.0);
+        }
+        if old.0 == "King" {
+            assert_eq!(updated.plot, colours(0xfe682b));
+            assert_eq!((channels(shell), channels(visor)), (colours(0xffce18), colours(0x512080)));
+        }
         for (track, ink) in updated.timeline_colours() {
             let rgb = |c: Color32| [c.r(), c.g(), c.b()];
             assert!(contrast(rgb(track), rgb(ink)) >= 4.5, "{}", old.0);

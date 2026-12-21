@@ -15,8 +15,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-// Only the one-shot game-exit helper needs to look outside its own directory.
-// Its worker threads must see exactly the same installation as Studio.
+// The game-exit helper and its worker threads must see Studio's installation.
 static HELPER_INSTALLATION: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 pub(crate) fn use_helper_installation(dir: PathBuf) -> Result<()> {
@@ -47,6 +46,42 @@ fn custom_folder(dir: &Path, prefs: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+#[cfg(not(windows))]
+fn bundle_contents(dir: &Path) -> Option<&Path> {
+    let contents = dir.parent()?;
+    (dir.ends_with("Contents/MacOS") && contents.parent()?.extension()? == "app")
+        .then_some(contents)
+}
+
+#[cfg(not(windows))]
+fn native_pack_directory(
+    dir: &Path, explicit: Option<PathBuf>, user: Option<PathBuf>, macos: bool,
+) -> PathBuf {
+    // An explicit destination can be new. Never resolve it against the launch
+    // directory, which may be the directory of a recording opened in Studio.
+    if let Some(path) = explicit.filter(|p| p.is_absolute() && p.file_name().is_some()
+        && !p.components().any(|c| c == std::path::Component::ParentDir))
+    {
+        return path;
+    }
+    if let Some(path) = &user && path.is_dir() {
+        return path.clone();
+    }
+    if macos && let Some(contents) = bundle_contents(dir) {
+        let bundled = contents.join("Resources/resource_packs");
+        if bundled.is_dir() { return bundled; }
+    }
+    let adjacent = dir.join("resource_packs");
+    // Keep the old per-file fallback beside a portable executable, even if
+    // its resource_packs subdirectory has not yet been created.
+    if adjacent.is_dir() || [Edition::Vanilla0614, Edition::Troll512v0614]
+        .iter().any(|id| dir.join(id.name()).is_file())
+    {
+        return adjacent;
+    }
+    user.unwrap_or(adjacent)
+}
+
 pub(crate) fn pack_directory_for(dir: &Path) -> PathBuf {
     // Read once per process. A portable copy in another directory must keep
     // using its own packs, including when opened after an installed copy.
@@ -60,6 +95,14 @@ pub(crate) fn pack_directory_for(dir: &Path) -> PathBuf {
             (dir.to_owned(), folder)
         });
         if studio == dir { return packs.clone(); }
+    }
+    #[cfg(not(windows))]
+    if !cfg!(test) && HELPER_INSTALLATION.get().is_none() {
+        let user = directories::ProjectDirs::from("org", "CastleCrashersCommunity", "CastleTelemetryStudio")
+            .map(|p| p.data_dir().join("resource_packs"));
+        return native_pack_directory(
+            dir, std::env::var_os("CT_PACK_DIR").map(PathBuf::from), user, cfg!(target_os = "macos"),
+        );
     }
     dir.join("resource_packs")
 }
@@ -210,6 +253,11 @@ pub fn build(
     target: &Path,
     mut progress: impl FnMut(&str),
 ) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    if let Some(contents) = bundle_contents(&studio_dir()?) {
+        ensure!(!target.starts_with(contents),
+            "Keep the signed app intact. Set CT_PACK_DIR to a writable folder containing your packs.");
+    }
     let base = Pack::installed(Edition::Vanilla0614)?;
     let mut pages = BTreeMap::new();
     let mut profile = crate::reference::Profile::default();
@@ -388,6 +436,39 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
+    #[test]
+    fn native_pack_locations_and_first_run_fallbacks() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let contents = tmp.path().join("Studio.app/Contents");
+        let exe = contents.join("MacOS");
+        let adjacent = exe.join("resource_packs");
+        let bundled = contents.join("Resources/resource_packs");
+        let user = tmp.path().join("User data/resource_packs");
+        let resolve = |explicit| native_pack_directory(&exe, explicit, Some(user.clone()), true);
+        fs::create_dir_all(&exe)?;
+        assert_eq!(native_pack_directory(&exe, None, None, true), adjacent);
+        assert_eq!(resolve(None), user);
+        assert!(!user.exists());
+        fs::write(exe.join(Edition::Vanilla0614.name()), b"old")?;
+        assert_eq!(resolve(None), adjacent);
+        fs::create_dir(&adjacent)?;
+        fs::create_dir_all(&bundled)?;
+        assert_eq!(resolve(None), bundled);
+        assert_eq!(native_pack_directory(&exe, None, Some(user.clone()), false), adjacent);
+        fs::create_dir_all(&user)?;
+        assert_eq!(resolve(None), user);
+        let explicit = tmp.path().join("Chosen packs");
+        assert_eq!(resolve(Some(explicit.clone())), explicit);
+        for invalid in [PathBuf::from("relative"), explicit.join("../other"), PathBuf::from("/")] {
+            assert_eq!(resolve(Some(invalid)), user);
+        }
+        // Tests with a temporary installation must ignore the host's pack settings.
+        assert_eq!(pack_directory_for(&exe), adjacent);
+        assert!(bundle_contents(Path::new("/tmp/Contents/MacOS")).is_none());
+        Ok(())
+    }
+
     #[test]
     fn conflicting_movie_names_are_omitted_even_after_a_repeat() {
         let mut index = MovieIndex::default();

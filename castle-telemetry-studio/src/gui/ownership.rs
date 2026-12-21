@@ -68,6 +68,22 @@ pub(super) fn actor_key(v: &Value) -> Option<ActorKey> {
     let depth = i32::try_from(v["display_depth"].as_i64()?).ok()?;
     (cookie != 0).then_some((cookie, depth))
 }
+
+// A script can clear one coordinate while the display clip keeps moving.
+// Use only the actor root in game space, never a translated body or weapon.
+// The property and the recorded matrix are both single-precision samples.
+fn root_position(v: &Value, n: &Node, parent: &Node) -> Option<(f64, f64)> {
+    if !parent.game || !n.visible || n.frame == 0 || v["frame"] != n.frame || v["frames"] != n.total {
+        return None;
+    }
+    let [_, _, _, _, x, y] = n.matrix;
+    let agrees = |a: f64, b: f64| a as f32 == b as f32 || (a - b).abs() < 1e-6;
+    match (session::property(v, "x"), session::property(v, "y")) {
+        (Some(px), None) if agrees(px, x) => Some((px, y)),
+        (None, Some(py)) if agrees(py, y) => Some((x, py)),
+        _ => None,
+    }
+}
 #[derive(Default, Clone)]
 pub(super) struct Ink {
     pub external: bool,
@@ -85,6 +101,7 @@ pub(super) struct Plan {
     pub actors: BTreeSet<ActorKey>,
     // Includes external and hidden entities, even if they drew no layers.
     pub claimed: BTreeSet<ActorKey>,
+    pub fallback_positions: BTreeMap<ActorKey, (f64, f64)>,
     pub external: usize,
 }
 
@@ -197,11 +214,18 @@ fn conflicts_with_placeholder(w: &World, tree: &Tree, i: usize) -> bool {
 
 impl Plan {
     pub fn build(w: &World, tree: &Tree, records: &[Value]) -> Self {
-        let keys: BTreeSet<_> = records
-            .iter()
-            .filter(|v| v["event"] == "entity")
-            .filter_map(actor_key)
-            .collect();
+        let mut keys = BTreeSet::new();
+        let mut missing = BTreeMap::new();
+        for v in records.iter().filter(|v| v["event"] == "entity") {
+            let Some(key) = actor_key(v) else { continue };
+            if !keys.insert(key) {
+                missing.remove(&key);
+            } else if matches!(v["role"].as_str(), Some("enemy" | "player" | "ally"))
+                && v["display_visible"] == true && session::display_position(v).is_none()
+            {
+                missing.insert(key, v);
+            }
+        }
         let mut plan = Self {
             info: Vec::with_capacity(tree.nodes.len()),
             ..Default::default()
@@ -244,6 +268,15 @@ impl Plan {
                 }
                 let key = (node.life, node.depth);
                 if node.clip && !node.game && keys.contains(&key) {
+                    // Consume the only eligible row. A second clip with this
+                    // key invalidates the result even if its frame differs.
+                    if let Some(v) = missing.remove(&key) {
+                        if let Some(point) = root_position(v, node, parent) {
+                            plan.fallback_positions.insert(key, point);
+                        }
+                    } else {
+                        plan.fallback_positions.remove(&key);
+                    }
                     if !ink.external && node.total > 0 && w.clips.contains_key(&node.symbol)
                         && !conflicts_with_placeholder(w, tree, i)
                     {

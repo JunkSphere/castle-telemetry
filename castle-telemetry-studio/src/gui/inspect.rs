@@ -72,6 +72,13 @@ impl Settings {
         }
         let v = actor.record;
         let int = |k: &str| v[k].as_u64().unwrap_or_default();
+        if actor.frost_king() && super::session::frost_teleport(
+            v["display_visible"].as_bool(),
+            [int("frame"), int("frames")],
+            [int("child_frame"), int("child_frames")],
+        ) {
+            return true;
+        }
         matches!(actor.role(), "player" | "enemy" | "ally")
             && super::session::finishing_pose(
                 v["display_visible"].as_bool(),
@@ -1111,6 +1118,44 @@ mod tests {
     use super::*;
     use castle_telemetry_studio::session::Detail;
     use serde_json::json;
+
+    #[test]
+    fn frost_king_teleport_is_visual_even_when_ai_is_inactive() {
+        let mut settings = Settings::default();
+        let mut boss = castle_telemetry_studio::assets::Sprite {
+            role: "enemy".into(), image: "actor-lefrost-example".into(),
+            properties: Default::default(), scene: String::new(), animation: None,
+            size: [1.; 2], pivot: [0.5, 1.],
+        };
+        let mut d = Detail {
+            context: 1, tick: 1, rng: vec![], state: None, state_phase: String::new(),
+            records: vec![json!({"event":"entity","role":"enemy","uid":1,
+                "display_visible":true,"frame":2,"frames":8,"child_frames":130,
+                "properties":{"active":{"status":"ok","value":false},
+                              "health":{"status":"ok","value":2}}})],
+        };
+        let visible = |s: &Settings, d: &Detail, sprite: &castle_telemetry_studio::assets::Sprite| {
+            let mut actor = actors(d)[0];
+            actor.sprite = Some(sprite);
+            assert!(!actor.active());
+            s.render_actor(actor)
+        };
+        for step in [74, 123, 130, 1, 123, 74] {
+            d.records[0]["child_frame"] = step.into();
+            assert!(visible(&settings, &d, &boss));
+        }
+        settings.bosses = false;
+        assert!(!visible(&settings, &d, &boss));
+        settings.bosses = true;
+        d.records[0]["display_visible"] = false.into();
+        assert!(!visible(&settings, &d, &boss));
+        d.records[0]["display_visible"] = true.into();
+        d.records[0]["child_frame"] = 131.into();
+        assert!(!visible(&settings, &d, &boss));
+        d.records[0]["child_frame"] = 74.into();
+        boss.image = "actor-other-example".into();
+        assert!(!visible(&settings, &d, &boss));
+    }
 
     #[test]
     fn visual_fall_height_does_not_replace_the_captured_body_y() {

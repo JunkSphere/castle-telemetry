@@ -488,6 +488,13 @@ impl<'a> Actor<'a> {
             None => true,
         }
     }
+    pub fn frost_king(&self) -> bool {
+        self.role() == "enemy" && self.sprite.is_some_and(|sprite| {
+            let id = sprite.source_id();
+            ["actor-efrost2-", "actor-efrost-", "actor-lefrost-"]
+                .iter().any(|prefix| id.starts_with(*prefix))
+        })
+    }
     pub fn boss_name(&self) -> Option<&'static str> {
         if self.role() != "enemy" {
             return None;
@@ -499,7 +506,7 @@ impl<'a> Actor<'a> {
             Some("Barbarian Boss")
         } else if name == "e_warmach2" || id.starts_with("actor-ewarmach2-") {
             Some("War Machine")
-        } else if id.starts_with("actor-efrost2-") || id.starts_with("actor-efrost-") {
+        } else if self.frost_king() {
             Some("Frost King")
         } else if ["boss_meter", "boss"]
             .iter()

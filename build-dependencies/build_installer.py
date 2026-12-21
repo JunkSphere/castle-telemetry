@@ -355,6 +355,9 @@ def smoke_test(version, exe, payload, verify_choices=False):
         preferences = json.loads(settings.read_bytes())
         if preferences["limit"] != 20_000_000:
             raise ValueError("Fresh installation did not use the 20 MB split limit")
+        if preferences["player_inputs"] is not True:
+            raise ValueError("Fresh installation hid player inputs")
+        preferences["player_inputs"] = False
         preferences["limit"] = 19_000_000
         settings.write_text(json.dumps(preferences), encoding="utf-8")
         config.write_bytes(config.read_bytes() + b"\r\n; user preference\r\n")

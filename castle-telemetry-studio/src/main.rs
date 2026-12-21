@@ -26,12 +26,16 @@ struct Args {
     #[cfg(all(windows, feature = "gui"))]
     #[arg(long = "direct3d")]
     direct3d: bool,
-    #[cfg(feature = "gui")]
+    #[cfg(all(windows, feature = "gui"))]
     #[arg(long, hide = true, conflicts_with = "file")]
     update_game_plugins: Option<PathBuf>,
 }
 #[derive(Subcommand)]
 enum Command {
+    // Exercise a native window with the packaged synthetic example in CI.
+    #[cfg(all(feature = "gui", not(windows)))]
+    #[command(hide = true)]
+    CheckDesktop { file: PathBuf },
     // Windows Setup invokes this explicitly after writing the payload.
     // Ordinary launches must never reset a user's preferences.
     #[cfg(all(windows, feature = "gui"))]
@@ -213,6 +217,8 @@ enum Command {
 fn run() -> Result<()> {
     let args = Args::parse();
     match args.command {
+        #[cfg(all(feature = "gui", not(windows)))]
+        Some(Command::CheckDesktop { file }) => gui::desktop_check::run(file)?,
         #[cfg(all(windows, feature = "gui"))]
         Some(Command::ConfigureInstall(options)) => options.run()?,
         #[cfg(feature = "gui")]
@@ -410,7 +416,12 @@ fn run() -> Result<()> {
         None => {
             #[cfg(feature = "gui")]
             return gui::run(
-                args.file, args.no_reopen, args.update_game_plugins,
+                args.file,
+                args.no_reopen,
+                #[cfg(windows)]
+                args.update_game_plugins,
+                #[cfg(not(windows))]
+                None,
                 #[cfg(windows)]
                 args.direct3d,
             );
