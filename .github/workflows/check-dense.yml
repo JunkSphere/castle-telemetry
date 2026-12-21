@@ -1,0 +1,26 @@
+name: Check the dense Log dependency
+on:
+  push:
+    branches: [testing/dense-log-codec]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Resolve and build static compression library
+        working-directory: castle-telemetry-studio
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          sed -i '/^zstd =/a liblzma = { version = "=0.4.9", default-features = false, features = ["static"] }' Cargo.toml
+          cargo tree --no-default-features | grep -F liblzma
+          git diff -- Cargo.lock
+          cargo build --locked --no-default-features --lib
+          ls ~/.cargo/registry/src/*/liblzma*/
