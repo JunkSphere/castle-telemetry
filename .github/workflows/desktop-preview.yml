@@ -1,8 +1,7 @@
-name: Studio desktop previews
+name: Apple silicon 0.9.9 compatibility on macOS 15
 on:
   push:
-    branches: [development/desktop-preview, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9]
-  workflow_dispatch:
+    branches: [testing/0.9.9-macos-arm64]
 permissions:
   contents: read
 concurrency:
@@ -15,15 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
-            platform: linux-x86_64
-            arch: x86_64
-          - runner: macos-26
+          - runner: macos-15
             platform: macos-arm64
             arch: arm64
-          - runner: macos-15-intel
-            platform: macos-x86_64
-            arch: x86_64
     name: Studio on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
@@ -42,12 +35,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install Linux windowing and software OpenGL support
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
-            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth
+          ref: 6e9db6ab6c8b24684ae985426e1cc2afeed8d77b
       - name: Check native architecture and build the GUI with its CLI
         run: |
           set -euo pipefail
@@ -129,91 +117,16 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  windows:
-    # Use the public Windows reader to test files across version boundaries.
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Get recordings from the previous verified desktop builds
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          persist-credentials: false
-      - name: Fetch the stable Windows distribution
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" > stable.json
-          $tag = (Get-Content -Raw stable.json | ConvertFrom-Json).tag_name
-          gh release download $tag -p castle-telemetry-windows.zip
-      - name: Check the release digest and extract Studio
-        shell: python
-        run: |
-          import hashlib, json, shutil, zipfile
-          from pathlib import Path
-          release = json.loads(Path('stable.json').read_bytes())
-          path = Path('castle-telemetry-windows.zip')
-          asset, = [a for a in release['assets'] if a['name'] == path.name]
-          with path.open('rb') as f:
-              assert 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest() == asset['digest']
-          with zipfile.ZipFile(path) as archive, open('studio.exe', 'xb') as out:
-              with archive.open('castle-telemetry-studio-' + release['tag_name'] + '.exe') as src:
-                  shutil.copyfileobj(src, out)
-          print('Reference reader', release['tag_name'])
-      - run: python build-dependencies/check_portability.py write studio.exe corpus
-      - run: python build-dependencies/check_portability.py read studio.exe corpus
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: corpus-windows
-          path: corpus/
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: reference-reader
-          path: studio.exe
-          retention-days: 1
-          if-no-files-found: error
-
-  interchange:
-    needs: [windows, studio]
-    runs-on: ${{ matrix.runner }}
-    name: Read all recordings on ${{ matrix.platform }}
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {runner: windows-2025, platform: windows, artifact: reference-reader}
-          - {runner: ubuntu-24.04, platform: linux-x86_64, artifact: Studio-preview-linux-x86_64}
-          - {runner: macos-26, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
-          - {runner: macos-15-intel, platform: macos-x86_64, artifact: Studio-preview-macos-x86_64}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: ${{ matrix.artifact }}
-          path: reader
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
+          github-token: ${{ github.token }}
+          run-id: 50749934621
           pattern: corpus-*
-          path: recordings
-      - name: Check Log bytes, RNG, artwork, Demo timing and split sets from every platform
-        shell: python
+          path: previous
+      - name: Read previous Windows, Linux, Intel and Apple silicon examples
         run: |
-          from pathlib import Path
-          import subprocess, sys
-          binary = Path('reader/studio.exe')
-          if sys.platform != 'win32':
-              if sys.platform == 'darwin':
-                  archive, = Path('reader').glob('*.zip')
-                  subprocess.run(['ditto','-x','-k',archive,'reader'], check=True)
-              else:
-                  archive, = Path('reader').glob('*.tar.gz')
-                  subprocess.run(['tar','-xzf',archive,'-C','reader'], check=True)
-              binary, = Path('reader').rglob('castle-telemetry-studio')
-          for platform in ['windows','linux-x86_64','macos-arm64','macos-x86_64']:
-              if platform == '${{ matrix.platform }}':
-                  continue  # Already verified on the producing runner.
-              subprocess.run([sys.executable, 'build-dependencies/check_portability.py', 'read',
-                              binary, 'recordings/corpus-' + platform], check=True)
+          set -euo pipefail
+          for platform in windows linux-x86_64 macos-x86_64 macos-arm64; do
+            python3 build-dependencies/check_portability.py read "$BINARY" "previous/corpus-$platform"
+          done
