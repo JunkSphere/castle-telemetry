@@ -61,7 +61,7 @@ jobs:
           shot start
           click 1064 368
           shot follow
-          click 956 366
+          click 968 358
           shot inspect
           key Right
           shot next
@@ -75,8 +75,9 @@ jobs:
           shot clip
           click 392 631
           shot scene
-          click 865 604
-          shot trim
+          click 1075 629
+          click 111 511
+          shot graph
           SH
           identify captures/*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
