@@ -1,0 +1,32 @@
+name: Check an alternative entity encoder
+on:
+  push:
+    branches: [testing/0.9.8-entity-compression]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the offline encoder experiment
+        working-directory: castle-telemetry-studio
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --no-default-features --release --bin entity-trial
+          sha256sum target/release/entity-trial
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: entity-trial
+          path: castle-telemetry-studio/target/release/entity-trial
+          retention-days: 1
+          if-no-files-found: error

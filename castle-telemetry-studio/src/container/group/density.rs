@@ -18,7 +18,7 @@ fn append(out: &mut Vec<u8>, part: &[u8]) {
     out.extend_from_slice(part);
 }
 
-pub(super) fn layout(dir: &[u8], count: usize) -> Result<(Vec<(u8, usize)>, Vec<usize>, usize)> {
+pub(crate) fn layout(dir: &[u8], count: usize) -> Result<(Vec<(u8, usize)>, Vec<usize>, usize)> {
     ensure!((2..=MEMBERS).contains(&count) && dir.len() > count, "Invalid group size");
     let mut sizes = &dir[1 + count..];
     let mut rows = Vec::with_capacity(count);
@@ -104,7 +104,7 @@ fn rotate(bytes: &[u8], chunks: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub(super) fn unrotate(mut input: &[u8], members: usize, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn unrotate(mut input: &[u8], members: usize, limit: usize) -> Result<Vec<u8>> {
     let size = usize::try_from(get(&mut input)?)?;
     ensure!((2..=MEMBERS).contains(&members) && size > 0 && size <= limit.min(LIMIT),
         "Oversized transposed text");
@@ -147,7 +147,7 @@ pub(super) fn unrotate(mut input: &[u8], members: usize, limit: usize) -> Result
     Ok(out)
 }
 
-pub(super) fn text(bytes: &[u8], count: usize, limit: usize) -> Result<Option<(Vec<u8>,u8)>> {
+pub(crate) fn text(bytes: &[u8], count: usize, limit: usize) -> Result<Option<(Vec<u8>,u8)>> {
     let chunks = count.div_ceil(CHUNK);
     let mut input = bytes;
     let mut new = Vec::new();
