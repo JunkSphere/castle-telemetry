@@ -33,6 +33,47 @@ mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
 
+    // Inventory the root timeline separately from the many nested sprite
+    // timelines. Report declaration metadata only, never action bodies.
+    fn root_declarations(swf: &[u8]) -> anyhow::Result<Vec<String>> {
+        use bits::Reader;
+        let mut movie = Reader::new(&swf[8..]);
+        movie.rect()?;
+        movie.take(4)?;
+        let mut frame = 1;
+        let mut blocks = Vec::new();
+        loop {
+            let (kind, data) = movie.tag()?;
+            match kind {
+                0 => return Ok(blocks),
+                1 => frame += 1,
+                12 => {
+                    let mut actions = Reader::new(data);
+                    let mut names = Vec::new();
+                    let mut entries = Vec::new();
+                    while actions.remaining() != 0 {
+                        let op = actions.byte()?;
+                        if op == 0 { break; }
+                        if op < 128 { continue; }
+                        let len = usize::from(actions.word()?);
+                        let header = actions.take(len)?;
+                        if !matches!(op, 0x8e | 0x9b) { continue; }
+                        let name = Reader::new(header).name()?;
+                        let body = Reader::new(&header[len.saturating_sub(2)..]).word()?;
+                        actions.take(usize::from(body))?;
+                        if name.to_ascii_lowercase().contains("main") || name.eq_ignore_ascii_case("f_Init") {
+                            entries.push(name);
+                        }
+                        names.push(name);
+                    }
+                    let first = &names[..names.len().min(3)];
+                    blocks.push(format!("frame {frame}, {} B, {} functions {first:?} {entries:?}", data.len(), names.len()));
+                }
+                _ => {}
+            }
+        }
+    }
+
     #[test]
     #[ignore = "Set CT_PACK_DIR to resource_packs containing the vanilla playback pack"]
     fn issues_007_009_level_inventory() -> anyhow::Result<()> {
@@ -56,7 +97,7 @@ mod tests {
             }
             let mut kinds = BTreeSet::new();
             for (name, digest) in &index.movies {
-                if !name.starts_with("level") && name != "main" {
+                if !name.starts_with("level") && !matches!(name.as_str(), "main" | "lobby" | "map") {
                     continue;
                 }
                 if !inspected.insert(digest.clone()) {
@@ -70,6 +111,8 @@ mod tests {
                         continue;
                     }
                 };
+                eprintln!("Root scripts {edition} {name} {:?}", root_declarations(&body));
+                if matches!(name.as_str(), "lobby" | "map") { continue; }
                 let mut names = BTreeSet::new();
                 if name != "main" {
                     let inventory = (|| -> anyhow::Result<()> {
