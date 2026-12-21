@@ -1,0 +1,61 @@
+name: Studio selection export comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [development/0.9.8]
+    paths:
+      - .github/workflows/selection-performance.yml
+      - castle-telemetry-studio/src/**
+      - castle-telemetry-studio/tests/selection_perf.rs
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: current
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: baseline
+          ref: 225c5f986c613c585a45d562695768d203a1e92c # v0.9.7
+          persist-credentials: false
+      - name: Compare selection exports on the same runner
+        shell: python
+        run: |
+          import os, re, shutil, subprocess
+          from pathlib import Path
+          if os.name == 'nt':
+              sdk = Path(os.environ['ProgramFiles(x86)']) / 'Windows Kits/10/bin'
+              os.environ['RC'] = str(max(sdk.glob('10.*/x64/rc.exe')))
+          subprocess.run(['rustup', 'toolchain', 'install', os.environ['RUSTUP_TOOLCHAIN'], '--profile', 'minimal'], check=True)
+          test = Path('castle-telemetry-studio/tests/selection_perf.rs')
+          shutil.copyfile('current' / test, 'baseline' / test)
+          hashes = {}
+          for revision in ['baseline', 'current']:
+              print('::group::' + revision, flush=True)
+              command = ['cargo', 'test', '--release', '--locked', '--no-default-features',
+                         '--test', 'selection_perf', '--', '--include-ignored', '--nocapture', '--test-threads=1']
+              result = subprocess.run(command, cwd=Path(revision) / 'castle-telemetry-studio', stdout=subprocess.PIPE, text=True)
+              print(result.stdout, flush=True)
+              result.check_returncode()
+              print('::endgroup::')
+              hashes[revision] = re.findall(r'(cct\w+ ticks=\S+ run=\d+).*?(gameplay_sha256=\w+ rng_sha256=\w+)', result.stdout)
+              for line in result.stdout.splitlines():
+                  if 'median_ms=' in line:
+                      print(revision, line)
+          if len(hashes['current']) != 12 or hashes['baseline'] != hashes['current']:
+              raise RuntimeError('Selection data differs from 0.9.7 or results are missing')

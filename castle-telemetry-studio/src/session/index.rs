@@ -34,8 +34,16 @@ impl Span {
         Ok(())
     }
 
-    pub(super) fn runs(mut self, extra: &[Span], remaining: &mut usize) -> Result<Vec<Span>> {
+    pub(super) fn runs(self, extra: &[Span], remaining: &mut usize) -> Result<Vec<Span>> {
         let mut runs = Vec::new();
+        self.runs_into(extra, remaining, &mut runs)?;
+        Ok(runs)
+    }
+
+    pub(super) fn runs_into(
+        mut self, extra: &[Span], remaining: &mut usize, runs: &mut Vec<Span>,
+    ) -> Result<()> {
+        runs.clear();
         while self.length != 0 {
             *remaining = remaining
                 .checked_sub(self.length as usize)
@@ -49,7 +57,7 @@ impl Span {
             self = extra[self.prior as usize - 1];
         }
         runs.reverse();
-        Ok(runs)
+        Ok(())
     }
 
     pub(super) fn contains(&self, loc: Location) -> bool {
