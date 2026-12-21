@@ -7,6 +7,7 @@ constexpr size_t ScriptHeader=3*64;
 constexpr size_t ScriptPerMovie=16*1024*1024;
 constexpr size_t ScriptPerLog=64*1024*1024;
 constexpr size_t ScriptVersions=512;
+constexpr DWORD ScriptNoGameplayBlock=20; // NO_GAMEPLAY_BLOCK in castle-telemetry-art.rs
 bool script_hex(char c) {return (c>='0'&&c<='9')||(c>='a'&&c<='f');}
 }
 
@@ -80,7 +81,8 @@ bool ScriptCapture::launch(Job& job) {
     info.StartupInfo.hStdError=errors.value;
     info.lpAttributeList=list;
     PROCESS_INFORMATION proc{};
-    if(!start_helper(module_,L"--capture-scripts",info.StartupInfo,proc,EXTENDED_STARTUPINFO_PRESENT))
+    const auto mode=job.movie=="main"?L"--capture-main":L"--capture-scripts";
+    if(!start_helper(module_,mode,info.StartupInfo,proc,EXTENDED_STARTUPINFO_PRESENT))
         return false;
     process_.value=proc.hProcess;
     CloseHandle(proc.hThread);
@@ -101,7 +103,9 @@ void ScriptCapture::receive(Job& job) {
             DWORD status=0;
             const auto state=WaitForSingleObject(process_.value,0);
             if(state==WAIT_TIMEOUT)return;
-            if(state!=WAIT_OBJECT_0||!GetExitCodeProcess(process_.value,&status)||status!=0)job.error="helper_failed";
+            if(state!=WAIT_OBJECT_0||!GetExitCodeProcess(process_.value,&status))job.error="helper_failed";
+            else if(status==ScriptNoGameplayBlock&&reply_.empty())job.error="gameplay_block_not_found";
+            else if(status!=0)job.error="helper_failed";
             else if(reply_.size()<=ScriptHeader||reply_.size()%2)job.error="invalid_reply";
             else if(reply_.compare(0,64,job.hash)!=0)job.error="hash_mismatch";
             else {

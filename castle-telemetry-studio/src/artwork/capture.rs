@@ -7,21 +7,20 @@ use std::io::{Read, Write};
 
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
-pub fn capture_scripts(input: impl Read, mut output: impl Write) -> Result<()> {
+/// Return false without writing a response if there is no unique gameplay block.
+pub fn capture_scripts(input: impl Read, mut output: impl Write, main: bool) -> Result<bool> {
     let mut bytes = Vec::new();
     input.take(pak::LIMIT as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= pak::LIMIT, "PAK exceeds the capture limit");
     let swf = pak::decode(&bytes)?;
-    let reply = response(&bytes, &swf)?;
+    let Some(reply) = response(&bytes, &swf, main)? else { return Ok(false) };
     output.write_all(&reply)?;
     output.flush()?;
-    Ok(())
+    Ok(true)
 }
 
-fn response(source: &[u8], swf: &[u8]) -> Result<Vec<u8>> {
-    // Preserve every DoAction and DoInitAction in timeline order. Frame 2
-    // may contain several blocks and may belong to a nested sprite.
-    let (_, actions) = scripts::extract(swf, false)?;
+fn response(source: &[u8], swf: &[u8], main: bool) -> Result<Option<Vec<u8>>> {
+    let Some(actions) = scripts::capture(swf, main)? else { return Ok(None) };
     let packed = zstd::bulk::compress(&actions, 5)?;
     let length = 2 * (3 * 32 + packed.len());
     ensure!(length <= MAX_RESPONSE, "Script capture exceeds the response limit");
@@ -39,7 +38,7 @@ fn response(source: &[u8], swf: &[u8]) -> Result<Vec<u8>> {
     append(&Sha256::digest(swf));
     append(&Sha256::digest(&actions));
     append(&packed);
-    Ok(reply)
+    Ok(Some(reply))
 }
 
 #[cfg(test)]
@@ -123,36 +122,72 @@ mod tests {
         Ok(blocks)
     }
 
+    fn tag(kind: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = ((kind << 6) | 63).to_le_bytes().to_vec();
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    fn declaration(name: &str, body: &[u8], v2: bool) -> Vec<u8> {
+        let mut bytes = name.as_bytes().to_vec();
+        bytes.extend([0, 0, 0]); // NUL and zero parameters
+        if v2 { bytes.extend([0, 0, 0]); }
+        bytes.extend((body.len() as u16).to_le_bytes());
+        let mut out = vec![if v2 { 0x8e } else { 0x9b }];
+        out.extend((bytes.len() as u16).to_le_bytes());
+        out.extend(bytes);
+        out.extend(body);
+        out.push(0);
+        out
+    }
+
+    const MOVIE: &[u8] = b"FWS\x06\x00\x00\x00\x00\x08\x00\x00\x1e\x02\x00";
+
     #[test]
-    fn preserves_root_and_nested_frame_two_including_modified_payloads() -> Result<()> {
-        fn tag(kind: u16, data: &[u8]) -> Vec<u8> {
-            let mut tag = ((kind << 6) | data.len() as u16).to_le_bytes().to_vec();
-            tag.extend_from_slice(data);
-            tag
-        }
-        for marker in [7, 42] {
-            let mut movie = b"FWS\x06\x00\x00\x00\x00\x08\x00\x00\x1e\x02\x00".to_vec();
+    fn captures_only_the_entry_block_even_when_a_mod_moves_or_shrinks_it() -> Result<()> {
+        for (name, function, frame, v2) in [
+            ("main", "f_SetMainfp", 2, true),
+            ("level14", "f_Main", 1, false),
+            ("custom", "f_mAiN", 2, true),
+            ("lobby", "f_LobbyMain", 1, true),
+        ] {
+            let main = name == "main";
+            let expected = declaration(function, &[0x17, 0], v2);
+            let mut movie = MOVIE.to_vec();
             let mut child = vec![9, 0, 2, 0];
             child.extend(tag(1, &[]));
-            child.extend(tag(12, &[marker, 0]));
-            child.extend(tag(1, &[]));
+            child.extend(tag(12, &declaration(function, &[0x17; 250], true)));
             child.extend(tag(0, &[]));
             movie.extend(tag(39, &child));
-            movie.extend(tag(59, &[9, 0, 0]));
-            movie.extend(tag(1, &[]));
-            movie.extend(tag(12, &[0x17, 0]));
-            movie.extend(tag(12, &[0x17, marker, 0]));
+            movie.extend(tag(59, &[&[9, 0][..], &expected].concat()));
+            movie.extend(tag(12, &declaration("f_Init", &[0x17; 350], false)));
+            if frame == 2 { movie.extend(tag(1, &[])); }
+            movie.extend(tag(12, &expected));
+            movie.extend(tag(12, &declaration("f_MainMenu", &[0x17; 500], true)));
             movie.extend(tag(1, &[]));
             movie.extend(tag(0, &[]));
-            let source = [1, 2, marker];
-            let reply = response(&source, &movie)?;
-            let data = receive("main", &hex(&Sha256::digest(source)), &reply)?;
-            assert_eq!(blocks(&data)?, vec![
-                (9, 2, 12, &[marker, 0][..]),
-                (0, 1, 59, &[9, 0, 0][..]),
-                (0, 2, 12, &[0x17, 0][..]),
-                (0, 2, 12, &[0x17, marker, 0][..]),
-            ]);
+            let source = [1, 2, frame as u8];
+            let reply = response(&source, &movie, main)?.context("No entry block")?;
+            let data = receive(name, &hex(&Sha256::digest(source)), &reply)?;
+            assert_eq!(blocks(&data)?, vec![(0, frame, 12, expected.as_slice())]);
+            assert_eq!(u32::from_le_bytes(data[15..19].try_into()?), if frame == 2 { 5 } else { 4 });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_and_ambiguous_declarations_leave_a_gap() -> Result<()> {
+        let mut movie = MOVIE.to_vec();
+        let entry = declaration("f_Main", &[0], false);
+        movie.extend(tag(12, &declaration("another", &entry, false)));
+        movie.extend(tag(12, b"\x88\x09\x00\x01\x00f_Main\0\0")); // constant pool
+        movie.extend(tag(12, b"\x9b\x0b\x00f_Main\0\0\0\xff\xff")); // truncated body
+        for count in 0..=2 {
+            let mut swf = movie.clone();
+            swf.extend(tag(0, &[]));
+            assert_eq!(response(b"test", &swf, false)?.is_some(), count == 1);
+            movie.extend(tag(12, &entry));
         }
         Ok(())
     }
@@ -160,8 +195,8 @@ mod tests {
     #[test]
     fn invalid_input_never_sends_a_partial_response() {
         let mut output = Vec::new();
-        assert!(capture_scripts(&b"invalid"[..], &mut output).is_err());
-        assert!(capture_scripts(std::io::repeat(0), &mut output).is_err());
+        assert!(capture_scripts(&b"invalid"[..], &mut output, true).is_err());
+        assert!(capture_scripts(std::io::repeat(0), &mut output, false).is_err());
         assert!(output.is_empty());
     }
 
@@ -194,18 +229,19 @@ mod tests {
         {
             let (_, source) = pages.find(hash, pak::LIMIT)?;
             let mut reply = Vec::new();
-            capture_scripts(&source[..], &mut reply)?;
+            assert!(capture_scripts(&source[..], &mut reply, name == "main")?, "{name} {hash}");
             let data = receive(name, hash, &reply)?;
             let swf = pak::decode(&source)?;
             assert!(&reply[64..128] == hex(&Sha256::digest(&swf)).as_bytes());
-            assert!(data == scripts::extract(&swf, false)?.1);
-            let second = blocks(&data)?.iter()
-                .filter(|(_, frame, tag, bytes)| *frame == 2 && *tag == 12 && !bytes.is_empty())
-                .count();
-            if name == "main" || hash == level {
-                assert!(second > 0, "Expected frame 2 actions in {name}");
-            }
-            eprintln!("{name} {hash} · {second} frame 2 actions · {} wire bytes", reply.len());
+            let frame = if name == "main" { 2 } else { 1 };
+            let full = scripts::extract(&swf, false)?.1;
+            let original = blocks(&full)?.into_iter()
+                .filter(|(sprite, f, kind, _)| *sprite == 0 && *f == frame && *kind == 12)
+                .collect::<Vec<_>>();
+            ensure!(original.len() == 1 && !original[0].3.is_empty(), "Unexpected {name} timeline");
+            ensure!(blocks(&data)? == original, "{name} capture changed the root gameplay code");
+            eprintln!("{name} {hash} · root frame {frame} · {} script bytes · {} wire bytes",
+                original[0].3.len(), reply.len());
             if let Some(path) = &bridge {
                 verify_bridge(path, name, &source, hash, &data)?;
             }

@@ -33,47 +33,6 @@ mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
 
-    // Inventory the root timeline separately from the many nested sprite
-    // timelines. Report declaration metadata only, never action bodies.
-    fn root_declarations(swf: &[u8]) -> anyhow::Result<Vec<String>> {
-        use bits::Reader;
-        let mut movie = Reader::new(&swf[8..]);
-        movie.rect()?;
-        movie.take(4)?;
-        let mut frame = 1;
-        let mut blocks = Vec::new();
-        loop {
-            let (kind, data) = movie.tag()?;
-            match kind {
-                0 => return Ok(blocks),
-                1 => frame += 1,
-                12 => {
-                    let mut actions = Reader::new(data);
-                    let mut names = Vec::new();
-                    let mut entries = Vec::new();
-                    while actions.remaining() != 0 {
-                        let op = actions.byte()?;
-                        if op == 0 { break; }
-                        if op < 128 { continue; }
-                        let len = usize::from(actions.word()?);
-                        let header = actions.take(len)?;
-                        if !matches!(op, 0x8e | 0x9b) { continue; }
-                        let name = Reader::new(header).name()?;
-                        let body = Reader::new(&header[len.saturating_sub(2)..]).word()?;
-                        actions.take(usize::from(body))?;
-                        if name.to_ascii_lowercase().contains("main") || name.eq_ignore_ascii_case("f_Init") {
-                            entries.push(name);
-                        }
-                        names.push(name);
-                    }
-                    let first = &names[..names.len().min(3)];
-                    blocks.push(format!("frame {frame}, {} B, {} functions {first:?} {entries:?}", data.len(), names.len()));
-                }
-                _ => {}
-            }
-        }
-    }
-
     #[test]
     #[ignore = "Set CT_PACK_DIR to resource_packs containing the vanilla playback pack"]
     fn issues_007_009_level_inventory() -> anyhow::Result<()> {
@@ -89,6 +48,7 @@ mod tests {
         // Report only public pack fingerprints. Compare locally with a
         // recording, including scene hashes if several builds share MAIN.
         let mut inspected = BTreeSet::new();
+        let mut gameplay = std::collections::BTreeMap::new();
         for (edition, vanilla, index) in indexes {
             for name in ["main", "level63", "level77", "level85", "level88", "ewarmach", "ebarboss"] {
                 if let Some(digest) = index.movies.get(name) {
@@ -111,7 +71,14 @@ mod tests {
                         continue;
                     }
                 };
-                eprintln!("Root scripts {edition} {name} {:?}", root_declarations(&body));
+                let archive = scripts::capture(&body, name == "main")?
+                    .with_context(|| format!("Missing gameplay block in {edition} {name}"))?;
+                let frame = u32::from_le_bytes(archive[11..15].try_into()?);
+                let role = if name.starts_with("level") { "level" } else { name.as_str() };
+                if matches!(role, "main" | "level") && !scripts::primary_entry(&archive, name == "main") {
+                    eprintln!("Gameplay fallback in {edition} {name}, frame {frame}");
+                }
+                *gameplay.entry((role.to_owned(), frame)).or_insert(0) += 1;
                 if matches!(name.as_str(), "lobby" | "map") { continue; }
                 let mut names = BTreeSet::new();
                 if name != "main" {
@@ -163,6 +130,7 @@ mod tests {
             eprintln!("007 {edition} observed BSP n_type values in inspected levels {kinds:?}");
             if vanilla { assert!(!kinds.is_empty()); }
         }
+        eprintln!("Selected root gameplay blocks by movie and frame {gameplay:?}");
         Ok(())
     }
 

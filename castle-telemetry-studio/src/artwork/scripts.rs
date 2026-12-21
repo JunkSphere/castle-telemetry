@@ -15,7 +15,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, path::Path};
 
+mod gameplay;
 mod recorded;
+pub(super) use gameplay::capture;
+#[cfg(test)]
+pub(super) use gameplay::primary_entry;
 pub use recorded::{Collector, Recorded, rows};
 
 const MAX_BYTES: usize = 4 * pak::LIMIT;
@@ -90,6 +94,7 @@ pub(super) fn extract(swf: &[u8], full: bool) -> Result<(u32, Vec<u8>)> {
 }
 pub(super) fn collect(
     full: bool,
+    gameplay_only: bool,
     lib: &Library,
     names: &BTreeMap<String, Target>,
     matched: &BTreeMap<String, String>,
@@ -115,21 +120,21 @@ pub(super) fn collect(
             );
             let (pak, hash) = lib.read(stem, target, true)?;
             let swf = pak::decode(&pak)?;
-            let (tags, out) = extract(&swf, full)?;
+            let (tags, out, scope) = if gameplay_only && !full {
+                let out = capture(&swf, stem.eq_ignore_ascii_case("main"))?
+                    .ok_or_else(|| anyhow::anyhow!("Could not identify a unique gameplay block"))?;
+                (1, out, "Gameplay DoAction")
+            } else {
+                let (tags, out) = extract(&swf, full)?;
+                (tags, out, if full { "all action tags" } else { "DoAction + DoInitAction" })
+            };
             let proof = if target.hashes.contains(&hash) {
                 "capture SHA-256".to_owned()
             } else {
                 format!("{evidence}, unverified local PAK (no recorded fingerprint)")
             };
             Ok(Archive {
-                scope: Some(
-                    if full {
-                        "all action tags"
-                    } else {
-                        "DoAction + DoInitAction"
-                    }
-                    .into(),
-                ),
+                scope: Some(scope.into()),
                 pak_sha256: hash,
                 swf_sha256: hex(&Sha256::digest(&swf)),
                 action_sha256: hex(&Sha256::digest(&out)),
@@ -174,7 +179,7 @@ struct Tag<'a> {
 }
 
 // Decode the archive envelope only. Action payloads remain opaque.
-fn visit_tags(data: &[u8], mut visit: impl FnMut(Tag<'_>) -> Result<()>) -> Result<u32> {
+fn visit_tags<'a>(data: &'a [u8], mut visit: impl FnMut(Tag<'a>) -> Result<()>) -> Result<u32> {
     let mut reader = Reader::new(data);
     ensure!(reader.take(8)? == b"CTACT001", "Invalid script header");
     reader.byte()?;
@@ -249,46 +254,35 @@ pub fn export_archives(recorded: &Recorded, manifest: Option<&assets::Manifest>,
         .unwrap_or(Path::new("."));
     let temp = tempfile::tempdir_in(parent)?;
     let mut index = Vec::new();
-    let mut files = 0usize;
     for (i, (name, archive)) in scripts.into_iter().enumerate() {
         let file = format!("{i:04}.ctactions");
         let data = archive.decode()?;
         let mut f = std::fs::File::create(temp.path().join(&file))?;
         f.write_all(&data)?;
         f.sync_all()?;
+        // Old recordings and explicit full artwork archives can have many
+        // blocks. Preserve that archive, but export only the gameplay payload.
+        let stem = name.strip_suffix(&format!("@{}", archive.pak_sha256)).unwrap_or(name);
+        let main = stem.eq_ignore_ascii_case("main");
+        let selected = gameplay::select(&data, main)?.map(|t| t.offset);
         let mut blocks = Vec::new();
-        let mut frame2 = Vec::new();
+        let mut gameplay_file = None;
         visit_tags(&data, |Tag { sprite, frame, ordinal, kind, offset, bytes }| {
             if matches!(kind, 12 | 59) {
                 let mut block = serde_json::json!({"sprite":sprite,"frame":frame,"ordinal":ordinal,
                     "tag":kind,"offset":offset,"bytes":bytes.len(),"sha256":hex(&Sha256::digest(bytes))});
-                if kind == 12 && frame == 2 {
-                    // Ordinals are local to a timeline. Include a sequential
-                    // index too, so even repeated sprite IDs cannot overwrite.
-                    ensure!(files < 16_384, "Too many frame 2 files");
-                    files += 1;
-                    let file = format!("{i:04}-frame2-{sprite}-{ordinal}-{files}.bin");
-                    std::fs::write(temp.path().join(&file), bytes)?;
-                    block["file"] = file.clone().into();
-                    frame2.push(file);
+                if selected == Some(offset) {
+                    let path = format!("{i:04}-gameplay.bin");
+                    std::fs::write(temp.path().join(&path), bytes)?;
+                    block["file"] = path.clone().into();
+                    gameplay_file = Some(path);
                 }
                 blocks.push(block);
             }
             Ok(())
         })?;
-        let largest = blocks
-            .iter()
-            .filter(|v| v["tag"] == 12)
-            .max_by_key(|v| v["bytes"].as_u64())
-            .map(|v| {
-                let start = v["offset"].as_u64().unwrap() as usize;
-                let len = v["bytes"].as_u64().unwrap() as usize;
-                let path = format!("{i:04}-largest-DoAction.bin");
-                std::fs::write(temp.path().join(&path), &data[start..start + len])?;
-                Ok::<_, std::io::Error>(path)
-            })
-            .transpose()?;
-        index.push(serde_json::json!({"movie":name,"blocks":blocks,"frame2_doactions":frame2,"largest_doaction":largest,"scope":archive.scope,"file":file,"pak_sha256":archive.pak_sha256,"movie_sha256":archive.swf_sha256,
+        index.push(serde_json::json!({"movie":name, "blocks":blocks, "gameplay_doaction":gameplay_file,
+            "scope":archive.scope, "file":file, "pak_sha256":archive.pak_sha256, "movie_sha256":archive.swf_sha256,
             "actions_sha256":archive.action_sha256,"tags":archive.tags,"bytes":data.len(),"evidence":archive.evidence}));
     }
     std::fs::write(
@@ -309,7 +303,7 @@ mod tests {
         let differing = ["main", "map", "player"].map(str::to_owned);
         let mut report = Report { pack_preview: Some("Preview".into()), ..Default::default() };
         let mut manifest = assets::Manifest::default();
-        collect(true, &Library::from_pack(BTreeMap::new()), &BTreeMap::new(),
+        collect(true, false, &Library::from_pack(BTreeMap::new()), &BTreeMap::new(),
             &sources, &differing, &mut report, &mut manifest);
         assert!(manifest.scripts.is_empty());
         assert_eq!(manifest.script_gaps.len(), 4);

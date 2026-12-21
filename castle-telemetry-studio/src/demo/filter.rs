@@ -49,8 +49,8 @@ fn number(v: &Value) -> Result<u32> {
 }
 
 fn header(row: &mut Value, properties: &BTreeSet<String>) -> Result<()> {
-    // Preserve the source's paranoid flag: it determines whether the
-    // original artwork includes script data. The copy omits the VM audit.
+    // Keep paranoid and script_scope so linked artwork rebuilds the same
+    // manifest. The Demo omits the VM audit and recorded script events.
     row["demo_conversion"]["vm_audit"] = false.into();
     if let Some(fields) = row.as_object_mut() {
         fields.remove("script_capture");
@@ -302,6 +302,16 @@ mod tests {
         assert_eq!(stats["attribute_changes"], 10);
         assert!(stats.get("rng_records").is_none());
         assert_eq!(stats["dropped_records"], 3);
+        Ok(())
+    }
+
+    #[test]
+    fn demo_keeps_artwork_script_scope_without_claiming_capture() -> Result<()> {
+        let mut filter = Filter::default();
+        let mut header = json!({"event":"session","demo":true,"script_capture":true,"script_scope":"gameplay"});
+        assert!(filter.filter(&mut header, &props())?);
+        assert_eq!(header["script_scope"], "gameplay");
+        assert!(header.get("script_capture").is_none());
         Ok(())
     }
 

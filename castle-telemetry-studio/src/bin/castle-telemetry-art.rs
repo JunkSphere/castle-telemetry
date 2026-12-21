@@ -13,7 +13,7 @@ mod startup;
 #[derive(Debug, PartialEq)]
 enum Command {
     Check,
-    CaptureScripts,
+    CaptureScripts { main: bool },
     Finish(PathBuf),
     CacheOnExit(PathBuf),
 }
@@ -21,7 +21,8 @@ enum Command {
 fn command(mut args: impl Iterator<Item = OsString>) -> Option<Command> {
     match (args.next(), args.next(), args.next()) {
         (Some(mode), None, None) if mode == "--check-updates" => Some(Command::Check),
-        (Some(mode), None, None) if mode == "--capture-scripts" => Some(Command::CaptureScripts),
+        (Some(mode), None, None) if mode == "--capture-main" => Some(Command::CaptureScripts { main: true }),
+        (Some(mode), None, None) if mode == "--capture-scripts" => Some(Command::CaptureScripts { main: false }),
         (Some(mode), Some(path), None) if mode == "--finish" && !path.is_empty() => {
             Some(Command::Finish(path.into()))
         }
@@ -233,11 +234,13 @@ fn handoff(
 
 fn main() -> ExitCode {
     let path = match command(env::args_os().skip(1)) {
-        Some(Command::CaptureScripts) => {
+        Some(Command::CaptureScripts { main }) => {
             // The recorder supplies an open PAK and a private output pipe.
             // Keep diagnostics, paths and dialogs out of this protocol.
-            return match artwork::capture_scripts(std::io::stdin().lock(), std::io::stdout().lock()) {
-                Ok(()) => ExitCode::SUCCESS,
+            const NO_GAMEPLAY_BLOCK: u8 = 20; // ScriptNoGameplayBlock in script_capture.inc
+            return match artwork::capture_scripts(std::io::stdin().lock(), std::io::stdout().lock(), main) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(NO_GAMEPLAY_BLOCK),
                 Err(_) => ExitCode::FAILURE,
             };
         }
@@ -291,9 +294,12 @@ mod tests {
     #[test]
     fn capture_only_accepts_the_inherited_handles() {
         let parse = |args: &[&str]| command(args.iter().map(OsString::from));
-        assert_eq!(parse(&["--capture-scripts"]), Some(Command::CaptureScripts));
-        for extra in ["", "main.pak", "--check-updates", "--finish", "--cache-on-exit"] {
-            assert_eq!(parse(&["--capture-scripts", extra]), None);
+        for (mode, main) in [("--capture-main", true), ("--capture-scripts", false)] {
+            assert_eq!(parse(&[mode]), Some(Command::CaptureScripts { main }));
+            for extra in ["", "main.pak", "--capture-main", "--capture-scripts",
+                          "--check-updates", "--finish", "--cache-on-exit"] {
+                assert_eq!(parse(&[mode, extra]), None);
+            }
         }
     }
 
