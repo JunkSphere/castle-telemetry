@@ -57,18 +57,19 @@ jobs:
             import -window "$win" -strip "../captures/$1.png"
           }
           key() { xdotool key --clearmodifiers "$1"; sleep .25; }
-          shot playback
-          key ctrl+e
-          shot selection
-          key Escape
+          click() { xdotool mousemove --sync "$1" "$2"; sleep 0.15; xdotool click 1; sleep 0.3; }
+          click 1064 368
+          shot inspect
+          click 426 127
+          shot camera
           key ctrl+2
           shot entities
           key ctrl+1
-          key ctrl+l
-          shot art
-          key ctrl+l
-          key ctrl+comma
-          shot settings
+          key ctrl+e
+          shot export
+          click 1074 630
+          key Page_Down
+          shot second
           SH
           identify captures/*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
