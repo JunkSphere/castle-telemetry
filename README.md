@@ -181,6 +181,10 @@ Click the recording type beside the viewer tabs to open **Session**. If an actor
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
 
+On the development branch, `compress --max-compression` also tries grouping actor records from older Log selections by actor and field order. It keeps the smaller verified result. Existing readers can open these copies.
+
+For a smaller Log selection with recorded scripts, this branch also supports `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog`. Replace the context and tick range with your own. An unchanged gameplay block becomes a reference. A modified block can use a patch when that saves space. **Reading linked code requires this development build and the exact Vanilla playback pack.** Without that pack, Studio reports the missing script and still shows the gameplay. Leave off `--link-code` for self-contained script archives. Linked copies can still contain private mod code.
+
 The command line offers two optional size controls. `--max-compression` on `compress` or `save-demo` takes extra time to try stronger lossless compression. Use `save-demo --compact-timing` to export a Reduced Demo. Both options are off by default.
 
 Studio may rebuild cached artwork for the copy on first open. **Compact copy** is a separate tool that can remove timing records or replace embedded art with pack references.

@@ -22,6 +22,8 @@ struct Used {
     roots: BTreeMap<(u64, u64), BTreeSet<u64>>,
     names: BTreeSet<u32>,
     rebased: BTreeSet<u64>,
+    // Only exact duplicate script archives can be omitted from the artwork.
+    linked: BTreeSet<(String, String, String, String)>,
 }
 
 // Both paths use the same rebasing logic. A Log can copy entire indexed
@@ -35,6 +37,7 @@ enum Selected<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     Log,
+    LinkedLog,
     StagedDemo,
     Demo,
 }
@@ -264,10 +267,18 @@ fn events(
     }
     // Both Demo formats omit recorded script events. Never materialize
     // megabytes of hex only to discard them in the Demo filter.
-    if target == Target::Log {
+    if matches!(target, Target::Log | Target::LinkedLog) {
+        let mut linker = (target == Target::LinkedLog && !info.recorded_scripts.scripts.is_empty())
+            .then(crate::artwork::scripts::Linker::new);
         for (key, archive) in &info.recorded_scripts.scripts {
             let stem = key.strip_suffix(&format!("@{}", archive.pak_sha256)).unwrap_or(key);
             if stem == "main" || scenes.contains(stem) {
+                let linked;
+                let archive = if let Some(packed) = linker.as_mut().and_then(|l| l.pack(stem, archive)) {
+                    used.linked.insert(script_id(stem, archive));
+                    linked = crate::artwork::scripts::Archive { packed, ..archive.clone() };
+                    &linked
+                } else { archive };
                 for part in crate::artwork::scripts::rows(key, archive) {
                     emit(Selected::Row(part))?;
                 }
@@ -275,6 +286,13 @@ fn events(
         }
         for gap in info.recorded_scripts.gap_rows(&scenes) {
             emit(Selected::Row(gap))?;
+        }
+        if target == Target::LinkedLog {
+            if used.linked.is_empty() {
+                progress("No smaller verified script links available. Kept the original script data.");
+            } else {
+                progress(&format!("Linked {} gameplay blocks. Reading them requires the matching vanilla playback pack.", used.linked.len()));
+            }
         }
     }
     emit(Selected::Row(json!({
@@ -417,6 +435,10 @@ fn rng(
     out.end(qpc, info.rng_clean && model.warnings.is_empty())
 }
 
+fn script_id(stem: &str, doc: &crate::artwork::scripts::Archive) -> (String, String, String, String) {
+    (stem.to_ascii_lowercase(), doc.pak_sha256.clone(), doc.swf_sha256.clone(), doc.action_sha256.clone())
+}
+
 // Keep entire vector libraries for visited scenes (the inspector can still
 // preview every shape), but only the raster sheets needed for recorded poses.
 // A shared PNG is copied exactly once and is never transcoded.
@@ -437,6 +459,9 @@ fn artwork(
         ..Default::default()
     };
     for (key, archive) in &src.scripts {
+        if !used.linked.is_empty() && used.linked.contains(&script_id(key, archive)) {
+            continue;
+        }
         if key.eq_ignore_ascii_case("main")
             || used.scenes.iter().any(|n| n.eq_ignore_ascii_case(key))
         {
@@ -570,7 +595,19 @@ impl Session {
         output: &Path,
         progress: impl FnMut(&str),
     ) -> Result<u64> {
-        self.save_range(ctx, first, last, output, false, progress)
+        self.save_range(ctx, first, last, output, Target::Log, progress)
+    }
+
+    /// Opt in to a dependency on the exact vanilla playback pack for scripts.
+    pub fn export_linked_selection(
+        &mut self,
+        ctx: u32,
+        first: u64,
+        last: u64,
+        output: &Path,
+        progress: impl FnMut(&str),
+    ) -> Result<u64> {
+        self.save_range(ctx, first, last, output, Target::LinkedLog, progress)
     }
 
     pub(crate) fn stage_demo_selection(
@@ -581,7 +618,7 @@ impl Session {
         output: &Path,
         progress: impl FnMut(&str),
     ) -> Result<u64> {
-        self.save_range(ctx, first, last, output, true, progress)
+        self.save_range(ctx, first, last, output, Target::StagedDemo, progress)
     }
 
     fn save_range(
@@ -590,7 +627,7 @@ impl Session {
         first: u64,
         last: u64,
         output: &Path,
-        for_demo: bool,
+        target: Target,
         mut progress: impl FnMut(&str),
     ) -> Result<u64> {
         ensure!(
@@ -598,6 +635,9 @@ impl Session {
             "Choose a new filename. An existing recording cannot be replaced"
         );
         let info = &self.info;
+        let for_demo = target == Target::StagedDemo;
+        ensure!(for_demo || !info.recorded_scripts.has_unresolved_links(),
+            "Install the matching vanilla playback pack before re-exporting this Log. Some linked code could not be restored.");
         let ticks = selected_ticks(info, ctx, first, last)?;
         let folder = output
             .parent()
@@ -619,7 +659,6 @@ impl Session {
         } else {
             Writer::new(stream)?
         };
-        let target = if for_demo { Target::StagedDemo } else { Target::Log };
         let used = {
             let mut dest = Blocks::new(&mut writer, 1);
             let mut line = Vec::new();

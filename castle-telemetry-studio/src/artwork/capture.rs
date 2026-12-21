@@ -222,7 +222,10 @@ mod tests {
     #[ignore = "Set CT_PACK_DIR to resource_packs containing the vanilla playback pack"]
     fn captured_script_paks() -> Result<()> {
         let packs = std::path::PathBuf::from(std::env::var_os("CT_PACK_DIR").context("CT_PACK_DIR")?);
-        crate::mod_pack::use_helper_installation(packs.parent().context("Invalid folder")?.into())?;
+        let dir = packs.parent().context("Invalid folder")?;
+        if crate::mod_pack::studio_dir()? != dir {
+            crate::mod_pack::use_helper_installation(dir.into())?;
+        }
         let mut pages = crate::playback_pages::Pages::installed();
         let indexes = pages.indexes();
         let (_, _, index) = indexes.iter()

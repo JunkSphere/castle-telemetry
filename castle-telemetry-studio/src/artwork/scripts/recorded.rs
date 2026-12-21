@@ -12,6 +12,7 @@ const MAX_MOVIE: usize = 16 << 20;
 const MAX_TOTAL: usize = 64 << 20;
 const MAX_VERSIONS: usize = 512;
 const HEADER: usize = 3 * 64;
+const LINK_HEX: &str = "43545344"; // CTSD
 
 // Keep the validated movie and revision separate from the display text.
 // A selection can then retain the relevant failures without copying raw rows.
@@ -29,9 +30,15 @@ pub struct Recorded {
     movie_gaps: Vec<Gap>,
     frames: BTreeMap<String, u32>,
     stems: BTreeSet<String>,
+    unresolved_links: bool,
 }
 
 impl Recorded {
+    /// A Log selection must not silently drop a recorded script link.
+    pub fn has_unresolved_links(&self) -> bool {
+        self.unresolved_links
+    }
+
     pub(crate) fn gap_rows<'a>(&'a self, scenes: &'a BTreeSet<String>) -> impl Iterator<Item = Value> + 'a {
         self.movie_gaps.iter()
             .filter(|gap| gap.movie == "main" || scenes.contains(&gap.movie))
@@ -95,6 +102,14 @@ struct Chunks {
     invalid: bool,
 }
 
+struct DecodeBudget {
+    ordinary: usize,
+    linked: usize,
+    bases: Option<super::linked::Bases>,
+    // Space remaining after accounting for every original wire envelope.
+    packed_left: usize,
+}
+
 fn lower_hex(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -121,29 +136,52 @@ impl Chunks {
         Ok(())
     }
 
-    fn read(self, expected: &str, budget: &mut usize, main: bool) -> Result<(Archive, Option<u32>)> {
+    fn read(self, expected: &str, budget: &mut DecodeBudget, main: bool) -> Result<(Archive, Option<u32>)> {
         use zstd::zstd_safe::{find_frame_compressed_size, get_frame_content_size};
         ensure!(self.next == self.parts && self.data.len() > HEADER, "Incomplete script archive");
         // append() checked that the entire envelope is lowercase hexadecimal.
         ensure!(&self.data[..64] == expected, "Recorded PAK digest mismatch");
         let packed = &self.data[HEADER..];
         let compressed = super::unhex(packed)?;
-        ensure!(compressed.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
-            && find_frame_compressed_size(&compressed) == Ok(compressed.len()),
-            "Invalid script compression frame");
-        let size = get_frame_content_size(&compressed).ok().flatten()
-            .context("Missing script size")?;
-        ensure!((9..=MAX_BYTES.min(*budget) as u64).contains(&size), "Oversized script archive");
-        *budget -= size as usize;
-        let data = zstd::bulk::decompress(&compressed, size as usize)?;
-        ensure!(data.len() as u64 == size && hex(&Sha256::digest(&data)) == self.data[128..HEADER],
-            "Recorded action digest mismatch");
+        let linked = compressed.starts_with(b"CTSD");
+        let data = if linked {
+            let bases = budget.bases.get_or_insert_with(Default::default);
+            let data = bases.restore(&compressed, main, &mut budget.linked)?;
+            ensure!((9..=MAX_BYTES).contains(&data.len()), "Oversized script archive");
+            data
+        } else {
+            ensure!(compressed.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+                && find_frame_compressed_size(&compressed) == Ok(compressed.len()),
+                "Invalid script compression frame");
+            let size = get_frame_content_size(&compressed).ok().flatten()
+                .context("Missing script size")?;
+            ensure!((9..=MAX_BYTES.min(budget.ordinary) as u64).contains(&size), "Oversized script archive");
+            budget.ordinary -= size as usize;
+            let data = zstd::bulk::decompress(&compressed, size as usize)?;
+            ensure!(data.len() as u64 == size, "Recorded action digest mismatch");
+            data
+        };
+        ensure!(hex(&Sha256::digest(&data)) == self.data[128..HEADER], "Recorded action digest mismatch");
         let tags = visit_tags(&data, |t| {
             ensure!(matches!(t.kind, 12 | 59), "Unexpected recorded script tag");
             Ok(())
         })?;
         let frame = super::gameplay::select(&data, main)?.map(|t| t.frame);
         let scope = if tags == 1 && frame.is_some() { "Gameplay DoAction" } else { "DoAction + DoInitAction" };
+        // Only materialise a self-contained archive after the restored bytes
+        // passed the same digest and action-tag checks as an ordinary record.
+        let packed = if linked {
+            ensure!(data.len() <= budget.ordinary, "Restored scripts exceed the decoded recording limit");
+            let full = zstd::bulk::compress(&data, 5)?;
+            let length = HEADER + 2 * full.len();
+            ensure!(length <= MAX_MOVIE, "Restored script archive exceeds the movie size limit");
+            budget.packed_left = (budget.packed_left + self.data.len()).checked_sub(length)
+                .context("Restored scripts exceed the recording size limit")?;
+            budget.ordinary -= data.len();
+            hex(&full)
+        } else {
+            packed.to_owned()
+        };
         let archive = Archive {
             scope: Some(scope.into()),
             pak_sha256: expected.to_owned(),
@@ -152,7 +190,7 @@ impl Chunks {
             evidence: "recorded in Log".into(),
             tags,
             bytes: data.len(),
-            packed: packed.to_owned(),
+            packed,
         };
         Ok((archive, frame))
     }
@@ -166,6 +204,8 @@ pub struct Collector {
     source_count: usize,
     total: usize,
     gaps: Vec<Gap>,
+    pending_links: BTreeSet<(String, String)>,
+    unidentified_link: bool,
 }
 
 impl Collector {
@@ -202,6 +242,17 @@ impl Collector {
             }
             return;
         }
+        // Remember links before checking their headers or assembling parts.
+        // A corrupt or incomplete link still overrides any local preview.
+        if kind == "script_archive" && v["part"].as_u64().is_none_or(|part| part == 0)
+            && v["data"].as_str().and_then(|s| s.get(HEADER..HEADER + LINK_HEX.len())) == Some(LINK_HEX)
+        {
+            if let Some(stem) = &name && self.pending_links.len() < MAX_VERSIONS {
+                self.pending_links.insert((stem.clone(), hash.unwrap_or_default().to_owned()));
+            } else {
+                self.unidentified_link = true;
+            }
+        }
         let Some(name) = name else {
             self.gap("", None, "Invalid recorded movie name");
             return;
@@ -232,7 +283,12 @@ impl Collector {
     /// A malformed optional archive is a gap, never a reason to lose gameplay.
     pub fn finish(mut self) -> Recorded {
         let mut recorded = Recorded::default();
-        let mut budget = 512 << 20;
+        let mut budget = DecodeBudget {
+            ordinary: 512 << 20,
+            linked: 512 << 20,
+            bases: None,
+            packed_left: MAX_TOTAL - self.total,
+        };
         // A source can reach disk before the helper returns even its first
         // chunk. Count that revision too: another MAIN must not supply its rules.
         let mut versions = BTreeMap::<String, BTreeSet<String>>::new();
@@ -260,22 +316,35 @@ impl Collector {
                 stem.to_owned()
             }
         };
-        for ((stem, hash), chunk) in std::mem::take(&mut self.chunks) {
+        // Restore links last. They have their own work budget, and successful
+        // restorations must still fit alongside all ordinary scripts when the
+        // self-contained selection is opened again.
+        let mut chunks = std::mem::take(&mut self.chunks);
+        let links: Vec<_> = self.pending_links.iter()
+            .filter_map(|key| chunks.remove_entry(key)).collect();
+        for (version, chunk) in chunks.into_iter().chain(links) {
             if chunk.invalid { continue; }
-            if sources.get(&stem).is_some_and(|hashes| !hashes.contains(&hash)) {
-                self.gap(&stem, Some(&hash), "Script archive differs from the recorded PAK");
+            let (stem, hash) = &version;
+            if sources.get(stem).is_some_and(|hashes| !hashes.contains(hash)) {
+                self.gap(stem, Some(hash), "Script archive differs from the recorded PAK");
                 continue;
             }
-            match chunk.read(&hash, &mut budget, stem == "main") {
+            match chunk.read(hash, &mut budget, stem == "main") {
                 Ok((doc, frame)) => {
-                    let name = revision(&stem, &hash);
-                    recorded.stems.insert(stem);
+                    let name = revision(stem, hash);
+                    self.pending_links.remove(&version);
+                    recorded.stems.insert(version.0);
                     if let Some(frame) = frame { recorded.frames.insert(name.clone(), frame); }
                     recorded.scripts.insert(name, doc);
                 }
-                Err(e) => self.gap(&stem, Some(&hash), e.to_string()),
+                Err(e) => {
+                    let detail = if self.pending_links.contains(&version) { format!("{e:#}") } else { e.to_string() };
+                    self.gap(stem, Some(hash), detail);
+                }
             }
         }
+        recorded.unresolved_links = self.unidentified_link || !self.pending_links.is_empty();
+        recorded.stems.extend(self.pending_links.into_iter().map(|(stem, _)| stem));
         for gap in self.gaps {
             if gap.movie.is_empty() {
                 recorded.gaps.push(gap.reason);
@@ -417,6 +486,57 @@ mod tests {
             assert_eq!(result.scripts.len(), 1);
             assert!(result.scripts.contains_key("level14"));
             assert!(!result.gaps.is_empty());
+            assert!(!result.has_unresolved_links());
+        }
+    }
+
+    #[test]
+    fn unreadable_links_keep_their_gap_and_block_preview_substitution() {
+        let ordinary = doc(1, &actions());
+        let mut preview = assets::Manifest::default();
+        preview.scripts.insert("MAIN".into(), doc(2, &actions()));
+        preview.scripts.insert("map".into(), doc(3, &actions()));
+        let mut missing = b"CTSD\x01".to_vec();
+        missing.extend((ordinary.bytes as u32).to_le_bytes());
+        missing.extend([0; 64]); // No installed pack contains this dictionary.
+        let mut unknown = missing.clone();
+        unknown[4] = 255;
+        for bytes in [b"CTSD".as_slice(), b"CTSD\x01", &unknown, &missing] {
+            let mut linked = ordinary.clone();
+            linked.packed = hex(bytes);
+            let mut collector = Collector::default();
+            for row in rows("main", &linked).chain(rows("level14", &ordinary)) {
+                collector.push(&row);
+            }
+            let recorded = collector.finish();
+            assert!(recorded.has_unresolved_links());
+            let merged = recorded.combined(Some(&preview));
+            assert_eq!(merged.keys().copied().collect::<Vec<_>>(), ["level14", "map"]);
+            assert_eq!(recorded.gaps.len(), 1);
+            let gap = recorded.gap_rows(&BTreeSet::new()).next().unwrap();
+            assert_eq!(gap["movie"], "main");
+            assert_eq!(gap["sha256"], ordinary.pak_sha256);
+            assert!(!gap["reason"].as_str().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn linked_headers_are_reserved_even_when_chunk_assembly_fails() {
+        let mut linked = doc(1, &actions());
+        linked.packed = hex(b"CTSD\x01");
+        let row = rows("main", &linked).next().unwrap();
+        let mut preview = assets::Manifest::default();
+        preview.scripts.insert("main".into(), doc(2, &actions()));
+        for (key, bad) in [("parts", json!(2)), ("sha256", json!("invalid")),
+            ("sha256", json!("ab".repeat(32)))] {
+            let mut collector = Collector::default();
+            let mut input = row.clone();
+            input[key] = bad;
+            collector.push(&input);
+            let recorded = collector.finish();
+            assert!(recorded.has_unresolved_links());
+            assert!(recorded.combined(Some(&preview)).is_empty());
+            assert_eq!(recorded.gaps.len(), 1);
         }
     }
 
