@@ -1,0 +1,91 @@
+name: Verify the 0.9.5 playback inputs
+on:
+  push:
+    branches: [testing/0.9.5-playback]
+permissions:
+  contents: read
+jobs:
+  packs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check the public release and isolate the verified playback packs for local testing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.9.4 -p castle-telemetry-windows.zip
+          echo 'bbb6f20e4a3c5f5eb35e6e2e3daa579166916b4c609a520a70c2c7dbbd430697  castle-telemetry-windows.zip' | sha256sum -c -
+          jq 'with_entries(select(.key | test("^castle-playback-(bossr-2[.]0|vanilla-3[.]3)[.]cctpack$")))' build-dependencies/packs.json > playback.json
+          jq -e 'length == 2' playback.json
+          python3 build-dependencies/restore_packs.py --pins playback.json castle-telemetry-windows.zip
+          tar -C resource_packs -czf "$RUNNER_TEMP/playback.tar.gz" .
+          mkdir audit
+          split -d -b 12M "$RUNNER_TEMP/playback.tar.gz" audit/playback-
+          cat audit/playback-* | tar -tzf -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-00') != ''
+        with:
+          name: playback-00
+          path: audit/playback-00
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-01') != ''
+        with:
+          name: playback-01
+          path: audit/playback-01
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-02') != ''
+        with:
+          name: playback-02
+          path: audit/playback-02
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-03') != ''
+        with:
+          name: playback-03
+          path: audit/playback-03
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-04') != ''
+        with:
+          name: playback-04
+          path: audit/playback-04
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-05') != ''
+        with:
+          name: playback-05
+          path: audit/playback-05
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-06') != ''
+        with:
+          name: playback-06
+          path: audit/playback-06
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-07') != ''
+        with:
+          name: playback-07
+          path: audit/playback-07
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: hashFiles('audit/playback-08') != ''
+        with:
+          name: playback-08
+          path: audit/playback-08
+          compression-level: 0
+          retention-days: 1
