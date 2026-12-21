@@ -10,15 +10,17 @@ To record, select the folder containing `castle.exe`. Setup creates `plugins` fo
 
 Setup selects **Log** (`.cctlog`) by default. Logs keep random number draws, detailed actor data and the order of changes within each tick.
 
-**Demo** (`.cctdemo`) keeps individual event timestamps but skips RNG draws and ordered property changes. **Reduced Demo** uses the same file type and omits some timestamps for drawing updates, function calls, camera samples and player names. It retains tick timing. Both Demo modes are a work in progress in 0.9.3. Some characters, effects or animations may be missing or look wrong.
+**Demo** (`.cctdemo`) keeps individual event timestamps but skips RNG draws and ordered property changes. **Reduced Demo** uses the same file type and omits some timestamps for drawing updates, function calls, camera samples and player names. It retains tick timing. Both Demo modes are a work in progress. Some characters, effects or animations may be missing or look wrong.
 
 You can export either Demo from a Log. Keep the Log for analysis because omitted data cannot be restored. **Split for sharing** starts at 20 MB per part including the header. Updates and repairs keep your saved limit.
 
-**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2 or 0.9.3. The same requirement applies to Demos recorded or exported by either version. **Export → Save compressed copy…** keeps the original and preserves every gameplay record, timestamp, RNG draw and embedded artwork asset. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies.
+**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2 through 0.9.4. The same requirement applies to Demos recorded or exported by those versions. **Export → Save compressed copy…** keeps the original and preserves every gameplay record, timestamp, RNG draw and embedded artwork asset. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies.
 
 Share the original log with people who have the matching packs. Enable **Cache artwork when the game closes** if you want the helper to prepare artwork in the cache folder. This starts off.
 
 **Upgrading from an earlier 0.9 release** — Close Studio, Castle Crashers and the artwork helper. Run Setup and select **Update this installation** to keep your existing settings and recordings.
+
+**Updates from 0.9.4 onwards** — Studio checks which files have changed and shows the download size before you approve. It skips unchanged packs when the server supports partial downloads. Setup remains available for installation, repair and removal.
 
 Uninstall keeps your recordings by default. Check the displayed folder and hold the delete button for two seconds to remove recognised recordings and the empty `telemetry-logs` folder.
 

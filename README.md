@@ -4,7 +4,7 @@
 
 Castle Telemetry aims to record each Castle Crashers play session exactly as it happened. Studio reconstructs gameplay tick by tick from recorded states and events. It doesn’t simulate missing player actions. If visual details are missing, Studio may use fallback artwork or draw objects in a different order. When you start playback partway through a song, Studio waits for the next recorded music cue by default.
 
-**[What changed in 0.9.3](CHANGELOG.md#093)** · [Download the Windows installer](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.9.3/castle-telemetry-setup.exe)
+**[0.9.4 changes (unreleased)](CHANGELOG.md#094-unreleased)** · [Download the 0.9.3 Windows installer](https://github.com/JunkSphere/castle-telemetry/releases/download/v0.9.3/castle-telemetry-setup.exe)
 
 ## Features
 
@@ -27,7 +27,7 @@ Castle Telemetry aims to record each Castle Crashers play session exactly as it 
 5. Leave **Log** selected for detailed analysis. Choose **Demo** for smaller playback files with event timestamps, or **Reduced Demo** to save more space by omitting some timestamps. You can change this later in **File → Recording settings (INI)**.
 6. Review the recording, resource pack and artwork cache folders. Choose **Install**. After playing, exit the game normally and use **Open recording** in Studio to select your `.cctlog` or `.cctdemo`. Studio can stay closed while you play.
 
-**Adding recording later** — Close Studio and the game. Run the same installer and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Studio keeps its settings and recording folder. Save a copy of any customised recorder INI first.
+**Adding recording later** — Close Studio and the game. Run the installer matching your current Studio version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Studio keeps its settings and recording folder. Save a copy of any customised recorder INI first.
 
 **Opening recordings from Windows** — Leave **Open recordings in Studio** selected. Double-click a log (`.cctlog`), Demo (`.cctdemo`) or any split part (`.cctpart`). Keep all parts together. Setup keeps your choice through updates and repairs. If Windows already opens a recording in another app, select **Open Windows default app settings** on the last setup screen, or open **Settings → Apps → Default apps** and choose Castle Telemetry Studio for that extension.
 
@@ -41,13 +41,15 @@ The recorder DLL and INI go in `CastleCrashers\plugins`. Setup puts the helper i
 
 In **Check for updates**, you can independently enable checks when Studio or Castle Crashers starts. Both are off by default. Checks request public release information from [GitHub](https://github.com/JunkSphere/castle-telemetry/releases/latest). They send no recordings, player names, local paths or preferences.
 
-For an existing installation, **Update game plugins** controls whether Studio asks Setup to include the recorder and helper. It is on by default when you install the recorder. Untick it before checking for updates to leave both game files at their current versions.
+**Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to 0.9.4. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
-When Studio offers a newer installer, close Castle Crashers, finish any file operations and choose **Download and run Setup**. Studio verifies the installer size and SHA-256 against GitHub before starting Setup. Studio closes after Setup starts. Review the folders and choices before installing. You can cancel the wizard to keep the current version.
+**Starting with Studio 0.9.4**, both installed and portable copies update directly in Studio. Choose **Check for updates** to compare your files with the latest release and restore missing official packs, even on the current version.
 
-When replacing a recognised older recorder, Setup temporarily renames its DLL in `plugins`. It restores it if configuration fails and removes it on success. During first installation or when adding recording, Studio holds the settings it may change in memory until configuration finishes. This temporary protection excludes recordings, custom packs and game data, which stay in place.
+1. Review the file list and download size. Untick **Update game plugins** to leave the installed recorder and helper unchanged. You can include them on a later check.
+2. Close Castle Crashers, finish any file operations and choose **Download and install**. Studio requests only the changed or missing files and checks their SHA-256 hashes. If the server ignores partial requests, Studio downloads and verifies the full ZIP.
+3. Choose **Restart Studio** to use the updated files. Your INI, loader, other plugins, custom packs and recordings stay in place.
 
-Studio saves the verified installer at `%LOCALAPPDATA%\CastleTelemetrySetup\castle-telemetry-setup.exe` for repair. The next verified installer replaces that file. If an older Studio version cannot offer Setup, download the installer from the release page.
+Studio backs up the files it replaces so it can roll back a failed update. Tick **Keep backups after updating** before installing to keep those copies in `telemetry-update-backups` for manual recovery.
 
 The optional game startup check uses the helper even if Studio is closed or recording is disabled. If it finds an update and verifies your Studio executable, it can offer to close the game normally and open Studio for review. **Unsaved progress may be lost.** Choose **No** to keep playing. Choosing **Yes** still leaves the download and installation for you to approve. If the helper cannot verify Studio, use **Check for updates** in Studio.
 
@@ -151,7 +153,7 @@ Open **File → Recording settings (INI)** in Studio. You can do this without op
 - **Demo** (`.cctdemo`) keeps combat events, selected actor values and the individual timestamps of the events it records. It skips random number draws and the sequence of property changes within a tick.
 - **Reduced Demo** (`.cctdemo`) saves more space by omitting some timestamps for drawing updates, function calls, camera samples and player names. It keeps tick timing, input, sound and actor timestamps, and call durations. Choose it for playback if you won’t need the exact time of each event.
 
-**Both Demo modes are a work in progress in 0.9.3.** Some characters, animations or effects may be missing or look wrong. Choose a preset, review its changes, then select **Apply to draft** and **Save INI**. The recorder reads your settings the next time the game starts.
+**Both Demo modes are a work in progress.** Some characters, animations or effects may be missing or look wrong. Choose a preset, review its changes, then select **Apply to draft** and **Save INI**. The recorder reads your settings the next time the game starts.
 
 - **Standard rules** lists the available settings. Search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
 - **Custom rules** lets you select properties from the vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
@@ -161,7 +163,7 @@ Click the recording type beside the viewer tabs to open **Session**. If an actor
 
 **Export → Save compressed copy…** saves a complete Log (`.cctlog`) or Demo (`.cctdemo`) under a new filename. A Log stays a Log. The copy preserves every gameplay record in order, including exact timings and combat events. It also keeps all recorded RNG draws and embedded artwork. You can open any part of a complete split set and save it as one compressed recording.
 
-**Sharing recordings** — Use **Studio 0.9.2 or newer** to open a Log or Demo compressed with 0.9.2 or 0.9.3. The same requirement applies to Demos recorded or exported by either version. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
+**Sharing recordings** — Use **Studio 0.9.2 or newer** for Logs and Demos compressed with 0.9.2 through 0.9.4 and for Demos recorded or exported with those versions. Logs written directly by the recorder keep their previous compatibility. Studio still opens older compressed copies. Keep the original if you need its file hash or support for an older viewer.
 
 The recorder compresses Demo drawings and timestamps in small blocks while you play. After recording, Studio can compare longer stretches of either a Log or a Demo. It tries different ways to store repeated movements, timestamps and events and keeps the smaller result for each group. An already compressed file may stay the same size. You still need matching resource packs for any artwork the file references.
 

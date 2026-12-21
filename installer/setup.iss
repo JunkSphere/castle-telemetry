@@ -377,8 +377,11 @@ begin
   else Y := Y + ScaleY(6);
 end;
 
+function IsLocal(Path: String; MaxLength: Integer): Boolean; forward;
+
 procedure CreateMaintenancePage;
-var Y: Integer; FirstAction: String; CanAdd, SelectAdd: Boolean;
+var Y: Integer; FirstAction, ProgramPath: String; CanAdd, SelectAdd: Boolean;
+    Installed, Candidate: Int64;
 begin
   { The list in CreateInputOptionPage clips the radio circles at some
     display scales. Use native sibling buttons like the recording mode page. }
@@ -387,6 +390,11 @@ begin
   HintText(Maintenance, Y, 5, 'MaintainHelp');
   if OldVersion = '{#AppVersion}' then FirstAction := 'Repair'
   else FirstAction := 'Upgrade';
+  { A Studio patch can be newer than Inno's last installation record. }
+  ProgramPath := OldDir + '\{#Studio}';
+  if StableStudio and IsLocal(ProgramPath, 255) and GetPackedVersion(ProgramPath, Installed)
+    and StrToVersion('{#AppVersion}', Candidate) and (ComparePackedVersion(Installed, Candidate) = 0)
+    then FirstAction := 'Repair';
   CanAdd := Existing and not OldRecorder and (ExpandConstant('{param:CTSkipPlugins|0}') <> '1');
   SelectAdd := CanAdd and (ExpandConstant('{param:CTAddRecorder|0}') = '1');
   OptionRadio(Maintenance, Y, FirstAction, '', not SelectAdd);
@@ -564,7 +572,6 @@ begin
 end;
 
 procedure RemoveInstalledStudio; forward;
-function IsLocal(Path: String; MaxLength: Integer): Boolean; forward;
 
 { 0.9.0 may already have been removed with its original uninstaller. Only
   reuse the empty default tree. Never clear a directory during navigation. }
