@@ -100,10 +100,6 @@ Set `enabled=1` to record again on the next launch. This does not change existin
 
 ## Controls
 
-In the **Sounds** panel, select a sound and use **Up** or **Down** to preview neighbouring sounds while paused. Untick a sound to mute it during playback. **All** changes every sound in the filtered list. Clear the search and filters first to change the whole list.
-
-Enable **Sound playback** and **Match speed and pitch** to play music and effects at the timeline speed. Slow playback lowers the pitch and fast playback raises it. This option is off by default. Previews always play at 1×. To replay an earlier loop when resuming partway through a level, enable **Restart music mid-level** in **Sounds**.
-
 **Fit camera** follows and clips to the recorded camera. Empty margins preserve the aspect ratio. Drag or zoom to return to free movement.
 
 Click an entity label and untick **Show labels for all** for its category. Re-enable the category in **Display → Guides → Entity labels**. Expand **Splash magic** or another display category to show or hide individual recorded types. Turning the category off and back on selects every type.
@@ -128,8 +124,6 @@ New profiles show camera bounds and health bars over gameplay, with **Player inp
 
 If the recorder reports a capture flag, select **Inspect details** on the timeline. This pauses playback and explains the selected tick. A missing gameplay world is normal during loading and on menu screens. Dropped frames measure playback separately.
 
-Starting or resuming mid-song waits for the next recorded music cue by default. To replay the active loop from its beginning instead, enable **Restart music mid-level** in **Sounds**. The recording has no exact audio position. Use **Sounds → Go to music start** to play from the original cue. With **Match speed and pitch** off, music and effects are muted above 1×.
-
 When you upgrade from 0.9.5, Studio changes the default **F11** shortcut to **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
 
 | Action | Default control |
@@ -145,6 +139,12 @@ When you upgrade from 0.9.5, Studio changes the default **F11** shortcut to **G*
 | Select a scene | Scene visit |
 
 **Display** controls visibility. **Inspect** shows the selected entity. **Analysis** starts on **Entire recording** and remembers **Tick range** or **Current scene** across reports in the same tab. **Sounds** includes optional playback. **Settings** contains key bindings and colour schemes.
+
+### Music and sound effects
+
+Select a sound in **Sounds** and use **Up** or **Down** to preview nearby sounds while paused. Untick a sound to mute it during playback. **All** applies to the filtered list. Clear the filters first to change the entire list.
+
+Enable **Sounds → Sound playback** to hear audio from the installed packs. If you resume mid-song, Studio waits for the next recorded music start. **Go to music start** jumps back to the original cue. Press **Space** to play from there. **Restart music mid-level** instead restarts the active loop from its beginning when you resume at your current tick. Above 1×, enable **Match speed and pitch** to hear audio. This setting lowers the pitch during slow playback and raises it during fast playback. Previews always play at 1×.
 
 ## Artwork controls
 
@@ -209,7 +209,7 @@ Keep Studio in a separate writable folder. If Windows blocks changes to the game
 
 ## Building and testing
 
-Follow the instructions in [BUILDING.md](BUILDING.md) to build the recorder, generate the synthetic test sessions and run the Studio tests. The [publishing guide](PUBLISHING.md) covers the Windows ZIP, resource packs and update index.
+Follow the instructions in [BUILDING.md](https://github.com/JunkSphere/castle-telemetry/blob/main/BUILDING.md) to build the recorder, generate the synthetic test sessions and run the Studio tests. The [publishing guide](https://github.com/JunkSphere/castle-telemetry/blob/main/PUBLISHING.md) covers the Windows ZIP, resource packs and update index.
 
 ### Building the playback packs locally
 
@@ -266,7 +266,7 @@ From the native project, run `g++ -std=c++17 -O2 tests/captured_test.cpp -o capt
 
 ## Actor attributes and targeting
 
-Read [the capture and interpretation notes](castle-telemetry-studio/ATTRIBUTES.md). The DLL scanner is in `src/attributes.hpp`, the background encoding in `src/attribute_writer.hpp` and the world observations in `src/world.hpp`. In Studio, `src/attributes.rs` reconstructs fields and `src/targeting.rs` resolves each tick's prey and roles. `src/gui.rs` owns playback and the timeline.
+Read [the capture and interpretation notes](https://github.com/JunkSphere/castle-telemetry/blob/main/castle-telemetry-studio/ATTRIBUTES.md). The DLL scanner is in `src/attributes.hpp`, the background encoding in `src/attribute_writer.hpp` and the world observations in `src/world.hpp`. In Studio, `src/attributes.rs` reconstructs fields and `src/targeting.rs` resolves each tick's prey and roles. `src/gui.rs` owns playback and the timeline.
 
 In the DLL folder, use a C++17 compiler to run the native fixture. Passing the optional output path writes five synthetic ticks.
 
@@ -281,7 +281,7 @@ To refresh the catalogue, run `python tools/vanilla_reference.py /path/to/export
 
 ## Height and animations
 
-See [Height and animations](castle-telemetry-studio/ANIMATION.md) for the new fields, playback rules, budget limits and the optional `CT_MOTION_DATA` artwork test. The native clip reader is in `castle-telemetry/src/world.hpp`. The Studio project uses `src/animation.rs` for playback and `src/artwork/motion.rs` for generating embedded sheets. The same sampled pose drives the map and inspector.
+See [Height and animations](https://github.com/JunkSphere/castle-telemetry/blob/main/castle-telemetry-studio/ANIMATION.md) for the new fields, playback rules, budget limits and the optional `CT_MOTION_DATA` artwork test. The native clip reader is in `castle-telemetry/src/world.hpp`. The Studio project uses `src/animation.rs` for playback and `src/artwork/motion.rs` for generating embedded sheets. The same sampled pose drives the map and inspector.
 
 ## Large recording regression
 
