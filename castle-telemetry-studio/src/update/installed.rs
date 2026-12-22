@@ -19,7 +19,7 @@ pub(super) fn record_version(_: &Path, _: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-pub use win::{binary_version, forget_loader_ownership};
+pub use win::{binary_version, forget_loader_ownership, previous_default};
 #[cfg(windows)]
 pub(super) use win::{layout, record_version};
 
@@ -148,6 +148,24 @@ mod win {
         ensure!(studio == checked(Path::new(&setup.read("Studio")?))?,
             "This Studio is outside the registered installation");
         Ok((setup, studio))
+    }
+
+    // The old updater cannot change the install root. Only finish its
+    // migration from the active registered default, never a portable copy.
+    pub fn previous_default(exe: &Path, local: &Path) -> Result<bool> {
+        let programs = local.join("Programs");
+        let old = programs.join("Castle Telemetry Studio");
+        let new = programs.join("Castle-Telemetry-Studio");
+        if exe != old.join(STUDIO_EXE) || new.symlink_metadata().is_ok() {
+            return Ok(false);
+        }
+        let (setup, studio) = registration(&old)?;
+        let apps = Key::open(UNINSTALL, false)?;
+        Ok(Path::new(&setup.read("Studio")?) == old
+            && checked(Path::new(&apps.read("InstallLocation")?))? == studio
+            && apps.read("DisplayVersion")? == PRODUCT
+            && binary_version(exe)? == version(PRODUCT)?
+            && old.join("unins000.exe").is_file())
     }
 
     // A direct Studio patch leaves the previous Inno uninstaller installed.

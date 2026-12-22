@@ -14,7 +14,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  default-move:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the temporary default folder migration for in-place patches
+        run: python build-dependencies/build_default_move.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: default-move
+          path: move-default.exe
+          retention-days: 1
+          if-no-files-found: error
   build:
+    needs: default-move
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 80
@@ -66,6 +83,10 @@ jobs:
             gh release download "$tag" --pattern resource-packs.zip --dir "$RUNNER_TEMP/packs"
           fi
           python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/packs/"*.zip
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: default-move
+          path: ${{ runner.temp }}/default-move
       - name: Prepare Rust and LLVM-MinGW
         if: steps.version.outputs.needed == 'true'
         run: |
@@ -109,6 +130,7 @@ jobs:
         if: steps.version.outputs.needed == 'true'
         run: |
           set -euo pipefail
+          export CT_DEFAULT_MOVE="$RUNNER_TEMP/default-move/move-default.exe"
           export PATH="$LLVM_MINGW/bin:$PATH"
           export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
           export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang

@@ -49,6 +49,44 @@ pub(super) fn retarget(exe: &Path, local: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Released clients up to 1.0.2 patch files in place. At ordinary GUI
+/// shutdown let a small, bundled build of Setup refresh the uninstall log.
+/// No network, installer download, plugin change or extra prompt is needed.
+#[cfg(all(windows, ct_default_move))]
+pub(crate) fn finish_patch() -> Result<()> {
+    use std::{env, fs, io::Write, process::Command};
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA").context("Missing local app data")?);
+    let exe = env::current_exe()?;
+    let folder = local.join("CastleTelemetrySetup");
+    let helper = folder.join("move-default-1.0.3.exe");
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/move-default.exe"));
+    if !update::previous_default(&exe, &local)? {
+        // Retire only our own cached file after a successful move.
+        if exe == local.join("Programs/Castle-Telemetry-Studio").join(update::STUDIO_EXE)
+            && cache::check_local_folder(&folder, false)?
+            && saved(&helper)?.as_deref() == Some(bytes.as_slice())
+        {
+            fs::remove_file(helper)?;
+        }
+        return Ok(());
+    }
+    cache::check_local_folder(&folder, true)?;
+    if saved(&helper)?.is_none() {
+        let mut file = tempfile::NamedTempFile::new_in(&folder)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(&helper)?;
+    }
+    // Keep the verified contents pinned until Windows starts Setup.
+    use std::os::windows::fs::OpenOptionsExt;
+    let _guard = fs::OpenOptions::new().read(true).share_mode(1).open(&helper)?;
+    ensure!(saved(&helper)?.as_deref() == Some(bytes.as_slice()), "Unexpected migration file");
+    Command::new(&helper).current_dir(&folder)
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CTSkipPlugins=1"])
+        .spawn()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

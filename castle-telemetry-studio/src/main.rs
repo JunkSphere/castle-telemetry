@@ -476,7 +476,7 @@ fn run() -> Result<()> {
         }
         None => {
             #[cfg(feature = "gui")]
-            return gui::run(
+            let result = gui::run(
                 args.file,
                 args.no_reopen,
                 #[cfg(windows)]
@@ -486,6 +486,14 @@ fn run() -> Result<()> {
                 #[cfg(windows)]
                 args.direct3d,
             );
+            #[cfg(all(windows, feature = "gui", ct_default_move))]
+            if result.is_ok() {
+                if let Err(e) = gui::setup::finish_patch() {
+                    eprintln!("Default folder migration deferred: {e:#}");
+                }
+            }
+            #[cfg(feature = "gui")]
+            return result;
             #[cfg(not(feature = "gui"))]
             anyhow::bail!("This build has CLI tools only. Use --help.");
         }

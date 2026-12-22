@@ -11,6 +11,13 @@ fn main() {
     println!("cargo:rerun-if-changed=windows/icon.rs");
     println!("cargo:rerun-if-changed=windows/ico.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-env-changed=CT_DEFAULT_MOVE");
+    println!("cargo:rustc-check-cfg=cfg(ct_default_move)");
+    if let Some(path) = env::var_os("CT_DEFAULT_MOVE") {
+        println!("cargo:rerun-if-changed={}", PathBuf::from(&path).display());
+        fs::copy(path, out.join("move-default.exe")).unwrap();
+        println!("cargo:rustc-cfg=ct_default_move");
+    }
     if env::var_os("CARGO_FEATURE_GUI").is_some() {
         // Rasterise each shell size directly from the helmet contour.
         let masks: Vec<u8> = ico::SHELL_SIZES.iter().copied().flat_map(studio_icon::mask).collect();
