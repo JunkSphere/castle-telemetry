@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
     io::{BufWriter, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     thread,
 };
 
@@ -261,26 +261,126 @@ pub fn copy_with_code_choice(
     compress_copy(input, output, maximum, Some(choice), progress)
 }
 
-fn compress_copy(
-    input: &Path, output: &Path, maximum: bool, link_code: Option<crate::reference::Select>,
-    mut progress: impl FnMut(&str),
-) -> Result<Report> {
-    ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
+fn open_recording(input: &Path) -> Result<(Container, u64, &'static str)> {
     let mut source = Container::open(input)?;
-    ensure!(source.clean && source.lengths[0] > 0, "Close or recover the recording before compressing it.");
+    ensure!(source.clean && source.lengths[0] > 0, "Close or recover the recording before saving a copy.");
     let before = source.source.seek(SeekFrom::End(0))?;
     // Split parts and renamed files need the embedded type, not the input filename.
     let head = source.read_stream(0, 0, source.lengths[0].min(MAX_FRAME as u64) as usize)?;
     let line = head.split(|&b| b == b'\n').next().context("Missing session header")?;
     let session: serde_json::Value = serde_json::from_slice(line).context("Invalid session header")?;
     ensure!(session["event"] == "session", "Expected a session header");
-    let demo = crate::demo::is_demo_header(&session);
-    ensure!(link_code.is_none() || !demo, "Only Logs can link recorded scripts to playback packs.");
-    let ext = if demo { "cctdemo" } else { "cctlog" };
+    let ext = if crate::demo::is_demo_header(&session) { "cctdemo" } else { "cctlog" };
+    Ok((source, before, ext))
+}
+
+fn destination_dir<'a>(output: &'a Path, ext: &str) -> Result<&'a Path> {
+    ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
     ensure!(output.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)),
         "Save this recording as a .{ext} file.");
+    Ok(output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
+}
 
-    let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+/// Restore each logical stream in order, without parsing rows or projecting
+/// the recording onto a different schema. Decoding verifies each frame CRC.
+pub(crate) fn write_playback(
+    source: &mut Container, writer: &mut Writer<impl Write>, mut progress: impl FnMut(&str),
+) -> Result<()> {
+    let total = source.lengths.iter().sum::<u64>();
+    ensure!(total != 0, "Empty recording");
+    let mut done = 0u64;
+    let mut last = 0;
+    progress("Extracting recording · 0%");
+    let mut advance = |bytes: usize| {
+        done += bytes as u64;
+        let percent = u128::from(done) * 100 / u128::from(total);
+        if percent != last && percent < 100 {
+            progress(&format!("Extracting recording · {percent}%"));
+            last = percent;
+        }
+    };
+    for stream in 0..3 {
+        let output_id = stream as u32 + 1;
+        let count = source.stream_frames(stream).len();
+        if source.stream_frames(stream).iter().all(|&id| source.frames[id].codec <= 1) {
+            // Already independent, including artwork. Keep the existing payloads.
+            for index in 0..count {
+                let id = source.stream_frames(stream)[index];
+                writer.preserve(output_id, source.packet(id)?)?;
+                advance(source.frames[id].raw);
+            }
+        } else {
+            // Reuse the decoder's current group/window and feed a bounded queue
+            // of independent 1 MiB frames at the recorder's fast Zstandard level.
+            let mut blocks = crate::compact::Blocks::with_level(writer, output_id, 1);
+            for index in 0..count {
+                let id = source.stream_frames(stream)[index];
+                let raw = source.frame(id)?;
+                blocks.append(raw)?;
+                advance(raw.len());
+            }
+            blocks.flush()?;
+        }
+        // Release gameplay windows before allocating a dense RNG window.
+        if stream == 0 {
+            source.group = None;
+            source.dense = None;
+        }
+    }
+    progress("Extracting recording · 100%");
+    Ok(())
+}
+
+/// Save a playback copy with the recording's exact Log or Demo extension.
+pub fn playback_copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<Report> {
+    save_playback(input, output, false, progress).map(|(_, report)| report)
+}
+
+/// A save dialog shown before opening the source may not know whether a
+/// split or renamed recording contains a Log or a Demo.
+pub fn playback_copy_auto(
+    input: &Path, output: &Path, progress: impl FnMut(&str),
+) -> Result<(PathBuf, Report)> {
+    save_playback(input, output, true, progress)
+}
+
+fn save_playback(
+    input: &Path, output: &Path, auto: bool, progress: impl FnMut(&str),
+) -> Result<(PathBuf, Report)> {
+    let (mut source, before, ext) = open_recording(input)?;
+    let output = if auto && output.extension().is_none_or(|e| {
+        !e.eq_ignore_ascii_case(ext) && crate::demo::is_recording(output)
+    }) {
+        output.with_extension(ext)
+    } else {
+        output.to_path_buf()
+    };
+    let dir = destination_dir(&output, ext)?;
+    let mut file = tempfile::Builder::new().prefix(".cct-playback-").tempfile_in(dir)?;
+    let sink = BufWriter::new(file.as_file_mut());
+    let lengths = source.lengths;
+    let mut writer = if lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
+    write_playback(&mut source, &mut writer, progress)?;
+    writer.finish()?.flush()?;
+    drop(source);
+    let check = Container::from_source(Box::new(file.reopen()?))?;
+    ensure!(check.clean && check.lengths == lengths && check.frames.iter().all(|f| f.codec <= 1),
+        "Incomplete playback copy");
+    drop(check);
+    let after = file.as_file().metadata()?.len();
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&output).context("Could not save playback copy")?;
+    Ok((output, Report { before, after, linked_code: None }))
+}
+
+fn compress_copy(
+    input: &Path, output: &Path, maximum: bool, link_code: Option<crate::reference::Select>,
+    mut progress: impl FnMut(&str),
+) -> Result<Report> {
+    let (mut source, before, ext) = open_recording(input)?;
+    let demo = ext == "cctdemo";
+    ensure!(link_code.is_none() || !demo, "Only Logs can link recorded scripts to playback packs.");
+    let dir = destination_dir(output, ext)?;
     let mut file = tempfile::Builder::new().prefix(".cct-compress-").tempfile_in(dir)?;
     let dense = source.frames.iter().any(|frame| matches!(frame.codec, 8 | 9));
     let grouped = source.frames.iter().any(|frame| matches!(frame.codec, 5 | 6));
@@ -341,6 +441,20 @@ fn compress_copy(
 mod tests {
     use super::*;
     use std::{fs, io::Cursor};
+
+    fn assert_playback(path: &Path, streams: [&[u8]; 3]) -> Result<()> {
+        let mut copy = Container::open(path)?;
+        assert!(copy.clean);
+        assert_eq!(copy.lengths, streams.map(|s| s.len() as u64));
+        assert!(copy.frames.iter().all(|f| f.codec <= 1 && f.raw <= MAX_FRAME));
+        for (stream, expected) in streams.into_iter().enumerate() {
+            for (i, page) in expected.chunks(MAX_FRAME).enumerate().rev() {
+                let bytes = copy.read_stream(stream, (i * MAX_FRAME) as u64, page.len())?;
+                assert!(bytes == page, "Mismatch in stream {stream}, page {i}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn rng_columns_are_independent_and_only_valid_for_stream_two() -> Result<()> {
@@ -429,9 +543,13 @@ mod tests {
             let mut bytes = fs::read(&dst)?;
             assert_eq!(bytes, fs::read(&again)?);
             fs::remove_file(&again)?;
+            playback_copy(&dst, &again, |_| {})?;
+            assert_playback(&again, [game, &rng, art])?;
+            fs::remove_file(&again)?;
             bytes[crc] ^= 1;
             fs::write(&src, bytes)?;
             assert!(copy(&src, &again, |_| {}).is_err());
+            assert!(playback_copy(&src, &again, |_| {}).is_err());
             assert!(!again.exists());
         }
         Ok(())
@@ -480,6 +598,12 @@ mod tests {
         assert!(second.after <= second.before);
         assert!(copy(&output, &again, |_| {}).is_err());
         assert!(copy(&output, &dir.path().join("wrong.cctdemo"), |_| {}).is_err());
+        let suggested = dir.path().join("play.cctdemo");
+        let (path, report) = playback_copy_auto(&parts[1], &suggested, |_| {})?;
+        assert_eq!(path, dir.path().join("play.cctlog"));
+        assert!(!suggested.exists());
+        assert_eq!(report.before, original.len() as u64);
+        assert_playback(&path, [&rows, &rng, b"embedded artwork"])?;
         Ok(())
     }
 
@@ -503,6 +627,9 @@ mod tests {
         assert_eq!(reader.frames.len(), 1);
         assert_eq!(reader.frame(0)?, raw.as_slice());
 
+        let play = dir.path().join("play.CCTDEMO");
+        playback_copy(&dst, &play, |_| {})?;
+        assert_playback(&play, [&raw, &[], &[]])?;
         let again = dir.path().join("again.cctdemo");
         let report = copy(&dst, &again, |_| {})?;
         assert_eq!(report.after, report.before);
@@ -641,6 +768,16 @@ mod tests {
         assert_eq!(c.read_stream(1, 0, rng.len())?, rng);
         assert_eq!(c.read_stream(2, 0, 16)?, b"embedded artwork");
         copy(&dst, &again, |_| {})?;
+        let play = dir.path().join("play.cctlog");
+        let mut updates = Vec::new();
+        let report = playback_copy(&dst, &play, |message| updates.push(message.to_owned()))?;
+        assert_eq!(report.before, fs::metadata(&dst)?.len());
+        assert_eq!(report.after, fs::metadata(&play)?.len());
+        assert_eq!(report.linked_code, None);
+        assert_eq!(updates.first().unwrap(), "Extracting recording · 0%");
+        assert_eq!(updates.last().unwrap(), "Extracting recording · 100%");
+        assert!((3..=101).contains(&updates.len()));
+        assert_playback(&play, [&input, &rng, b"embedded artwork"])?;
         assert_eq!(fs::read(&dst)?, fs::read(&again)?);
         Ok(())
     }
@@ -690,6 +827,7 @@ mod tests {
         file.as_file_mut().seek(SeekFrom::Start(art))?;
         file.as_file_mut().write_all(&[0xff])?;
         assert!(copy(file.path(), &dst, |_| {}).is_err());
+        assert!(playback_copy(file.path(), &dst, |_| {}).is_err());
         assert!(!dst.exists());
         Ok(())
     }
@@ -708,12 +846,21 @@ mod tests {
         assert!(copy(&src, &dir.path().join("log.cctlog"), |_| {}).is_err());
         copy(&src, &dst, |_| {})?;
         fs::remove_file(&dst)?;
+        assert!(playback_copy(&src, &dst.with_extension("cctlog"), |_| {}).is_err());
+        assert!(playback_copy_auto(&src, &dst.with_extension("txt"), |_| {}).is_err());
+        let (path, _) = playback_copy_auto(&src, &dir.path().join("saved"), |_| {})?;
+        assert_eq!(path, dst);
+        assert!(playback_copy_auto(&src, &dst.with_extension("cctlog"), |_| {}).is_err());
+        assert!(playback_copy(&src, &dst, |_| {}).is_err());
+        assert_eq!(fs::read(&dst)?, original);
+        fs::remove_file(&dst)?;
         let mut corrupt = original.clone();
         let last = corrupt.len() - 33;
         corrupt[last] ^= 1;
         for invalid in [&original[..original.len()-32], &corrupt[..]] {
             fs::write(&src, invalid)?;
             assert!(copy(&src, &dst, |_| {}).is_err());
+            assert!(playback_copy(&src, &dst, |_| {}).is_err());
             assert!(!dst.exists());
             assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         }

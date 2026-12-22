@@ -9,6 +9,7 @@ pub(super) enum Operation {
     OpenIni, SaveIni, RecorderFolder, Vanilla, ExportSettings, ImportSettings,
     SaveAnalysis, OpenAnalysis, Cleanup, CacheFolder, Extract, Demo, Compress, Compact,
     Manifest, Bundle, PackData, Split, Selection, SelectionDemo, ScriptExport,
+    PlaybackInput, PlaybackOutput,
 }
 
 type History = BTreeMap<String, PathBuf>;

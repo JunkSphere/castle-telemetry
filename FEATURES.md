@@ -274,6 +274,7 @@ Both Demo presets keep tick timing, timestamps for inputs, sounds and actors, an
 | Send one fight | Press **Ctrl+E** for **Export selection**. Adjust the handles, enter tick numbers or use **Set here**. **Save selection…** includes both endpoints and keeps the original tick numbers and starting actor state. |
 | Keep every recorded value | **Export → Save compressed copy…** preserves timings, RNG draws, scripts and embedded artwork. Studio checks the reconstructed data. |
 | Try stronger lossless compression | **Export → Save with maximum compression…** works on a complete Log or a saved selection. Allow extra time and memory for large files. |
+| Speed up repeated playback and seeking | **File → Extract for playback…** saves a local copy. If the recording is already open, use **Export → Extract for playback…**. |
 | Shrink a playback copy | [Export a Demo or Reduced Demo](#make-a-demo-from-an-existing-run). Keep the Log for analysis. |
 | Reduce the size of captured scripts | [Save with linked code…](#linked-code) if recipients have the matching playback packs. |
 | Meet an attachment limit | [Split for sharing…](#split-files) creates parts that Studio reads together. |

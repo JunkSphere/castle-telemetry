@@ -527,6 +527,7 @@ enum Work {
         Option<castle_telemetry_studio::vanilla::Edition>,
     ),
     Demo { out: PathBuf, range: Option<(u32, u64, u64)>, mode: DemoExport },
+    PlaybackCopy { input: PathBuf, output: PathBuf, progress: &'static str },
     // Resolve the labels on the UI thread, where the language is selected.
     Compress {
         maximum: bool,
@@ -566,6 +567,7 @@ enum Reply {
     Global(Vec<Value>),
     Done(String),
     SavedCopy(String, Option<usize>, PathBuf),
+    PlaybackReady(PathBuf, u64, egui::Context),
     Error(String),
 }
 fn attach_catalog(info: &mut Arc<Info>, catalog: assets::Catalog, report: &artwork::Report) {
@@ -775,6 +777,23 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             };
                             (if range.is_some() { Operation::SelectionDemo } else { Operation::Demo }).file(&out);
                             Reply::Done(report.message(&out))
+                        }
+                        Work::PlaybackCopy { input, output, progress } => {
+                            // Read the source directly. Opening a Session first would
+                            // index the entire compressed file before extraction.
+                            let (path, report) = castle_telemetry_studio::compression::playback_copy_auto(
+                                &input, &output, |s| {
+                                    let text = match s.strip_prefix("Extracting recording") {
+                                        Some(suffix) => format!("{progress}{suffix}"),
+                                        None => s.to_owned(),
+                                    };
+                                    let _ = otx.send(Reply::Progress(text));
+                                    ctx.request_repaint();
+                                },
+                            )?;
+                            Operation::PlaybackInput.file(&input);
+                            Operation::PlaybackOutput.file(&path);
+                            Reply::PlaybackReady(path, report.after, ctx.clone())
                         }
                         Work::Compress { maximum, link_code, input, output, progress, saved } => {
                             use castle_telemetry_studio::compression;
@@ -1182,7 +1201,7 @@ impl App {
             Work::Open(..) => "Checking container and split parts…",
             Work::Convert(..) => "Converting legacy recording…",
             Work::Demo { .. } => crate::gui::i18n::tr("Converting to Demo…"),
-            Work::Compress { progress, .. } => progress,
+            Work::Compress { progress, .. } | Work::PlaybackCopy { progress, .. } => progress,
             Work::PackArt(_, Some(_)) => "Rechecking preview resources…",
             Work::PackArt(_, None) => "Checking for cached artwork…",
             _ => "Working…",
@@ -1420,6 +1439,13 @@ impl App {
                     self.busy = false;
                     self.global = v;
                     self.status = "Ready".into();
+                }
+                Reply::PlaybackReady(path, bytes, ctx) => {
+                    self.busy = false;
+                    self.status = format!("{} · {:.2} MiB · {}", i18n::tr("Playback copy saved"),
+                        bytes as f64 / 1048576., path.display());
+                    self.open_tab(&ctx, path);
+                    return;
                 }
                 Reply::SavedCopy(mut summary, linked, output) => {
                     self.audio = Default::default();
@@ -4607,6 +4633,24 @@ mod tests {
         assert_eq!(tick_center(rect, 0, 5), 16.);
         assert_eq!(tick_center(rect, 4, 5), 760.);
     }
+    #[test]
+    fn playback_extraction_is_available_before_and_after_opening_a_recording() {
+        for menu in ["File", "Export"] {
+            let (ctx, mut app) = fixture();
+            if menu == "File" {
+                app.info = None;
+                app.detail = None;
+            } else {
+                Arc::make_mut(app.info.as_mut().unwrap()).closed = true;
+            }
+            for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+            let out = frame(&ctx, &mut app, vec![]);
+            click(&ctx, &mut app, label_pos(&out, menu));
+            for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+            label_pos(&frame(&ctx, &mut app, vec![]), "Extract for playback…");
+        }
+    }
+
     #[test]
     fn recorder_ini_is_available_before_loading_a_session() {
         let (ctx,mut app) = fixture();

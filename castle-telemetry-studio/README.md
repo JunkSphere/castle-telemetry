@@ -120,8 +120,11 @@ On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.ex
 ./castle-telemetry-studio save-demo recording.cctlog --compact-timing -o reduced.cctdemo
 ./castle-telemetry-studio split recording.cctlog --output shared-parts --limit 20971520
 ./castle-telemetry-studio join shared-parts/session-00001-of-00003.cctpart --output restored.cctlog
+./castle-telemetry-studio extract-playback recording.cctlog -o recording-playback.cctlog
 ./castle-telemetry-studio extract recording.cctlog --output original-streams
 ```
+
+`extract-playback` creates a standard Log or Demo with independently readable blocks for local use. It preserves all streams and any links to external resources. Use the original recording type for the output extension. The separate `extract` command exports raw streams for diagnostic tools.
 
 ## Development
 

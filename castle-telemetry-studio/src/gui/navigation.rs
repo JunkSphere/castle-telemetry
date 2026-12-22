@@ -3,6 +3,9 @@ use super::*;
 use castle_telemetry_studio::vanilla::Edition;
 mod packs;
 
+const PLAYBACK_COPY: &str = "Extract for playback…";
+const PLAYBACK_HINT: &str = "Save a larger copy for faster playback and seeking. Keep all recorded data and leave the original unchanged.";
+
 // Only track open toolbar menus. Colour previews, context menus and other
 // popups elsewhere in the app retain their own dismissal rules.
 pub(super) fn toolbar_menu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
@@ -68,14 +71,14 @@ impl App {
     ) -> bool {
         let ok = !self.busy
             && match cmd {
-                "open" | "recover" | "recorder" => true,
+                "open" | "recover" | "recorder" | "playback-file" => true,
                 "auto" => self
                     .info
                     .as_ref()
                     .is_some_and(|s| !s.ticks.is_empty() || s.incomplete_container),
                 "save-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Standard.available(i)),
                 "save-reduced-demo" => self.info.as_ref().is_some_and(|i| DemoExport::Reduced.available(i)),
-                "compress" | "compress-max" => self.info.as_ref().is_some_and(|s| s.closed && !s.incomplete_container),
+                "compress" | "compress-max" | "playback-current" => self.info.as_ref().is_some_and(|s| s.closed && !s.incomplete_container),
                 "compress-linked" => self.info.as_ref().is_some_and(|s| {
                     self.can_link_code() && s.closed && !s.incomplete_container && !s.demo() && !s.recorded_scripts.scripts.is_empty()
                 }),
@@ -118,6 +121,37 @@ impl App {
         self.held = None;
         self.recorder.launch(self.updates.game_plugins());
     }
+    fn extract_for_playback(&mut self, current: bool) {
+        use super::dialogs::Operation;
+        let title = i18n::tr(PLAYBACK_COPY);
+        let (input, ext) = if current {
+            let Some(info) = self.info.as_ref().filter(|s| s.closed && !s.incomplete_container) else { return };
+            (info.path.clone(), info.recording_extension())
+        } else {
+            let Some(path) = Operation::PlaybackInput.dialog(None)
+                .set_title(title)
+                .add_filter(i18n::tr("Telemetry"), &["cctlog", "cctdemo", "cctpart"])
+                .pick_file()
+            else { return };
+            // This is only a suggestion. Split and renamed inputs get
+            // their real extension from the embedded session header.
+            let demo = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cctdemo"));
+            (path, if demo { "cctdemo" } else { "cctlog" })
+        };
+        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+        let Some(output) = Operation::PlaybackOutput.dialog(input.parent())
+            .set_title(title)
+            .set_file_name(format!("{stem}-playback.{ext}"))
+            .add_filter(i18n::tr("Telemetry"), &[ext])
+            .save_file()
+        else { return };
+        self.playing = false;
+        self.held = None;
+        self.playback.pause();
+        self.audio.stop();
+        self.work(Work::PlaybackCopy { input, output, progress: i18n::tr("Extracting recording") });
+    }
+
     fn file_action(&mut self, cmd: &str) {
         if self.busy {
             return;
@@ -131,6 +165,8 @@ impl App {
         match cmd {
             "recorder" => self.open_recorder(),
             "open" => self.browse_recordings(),
+            "playback-file" => self.extract_for_playback(false),
+            "playback-current" => self.extract_for_playback(true),
             "recover" => self.start_recovery(),
             "auto" => self.start_artwork(),
             "extract" if self.info.is_some() => {
@@ -258,6 +294,7 @@ impl App {
                             "Open recording…",
                             "Open a log or any one part of a complete set.",
                         ),
+                        ("playback-file", PLAYBACK_COPY, PLAYBACK_HINT),
                         (
                             "recover",
                             "Recover log…",
@@ -305,6 +342,7 @@ impl App {
                     ui.set_min_width(246.);
                     self.selection_button(ui, Some(&mut nav));
                     for (key, name, why) in [
+                        ("playback-current", PLAYBACK_COPY, PLAYBACK_HINT),
                         (
                             "extract",
                             "Export original streams…",
