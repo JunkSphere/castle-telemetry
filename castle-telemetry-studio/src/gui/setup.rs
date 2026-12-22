@@ -388,7 +388,7 @@ mod tests {
             "plugins": plugins, "update_plugins":true, "startup":true, "keep_backups":false
         }));
         let history = read(profile.join("recording-folders.json"));
-        assert_eq!(history["opening"], json!({"reopen":false,"use_art_cache":true}));
+        assert_eq!(history["opening"], json!({"reopen":false,"use_art_cache":true,"ask_name":true}));
         assert!(history["last_file"].is_null());
         assert_eq!(read(local.join("installation.json")), json!({
             "studio": studio, "recordings":recordings, "packs":packs, "language":"es"

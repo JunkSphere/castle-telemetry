@@ -5833,6 +5833,7 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-slot-demo.cctlog");
         let mut app = App::from_context(ctx.clone(), Some(demo));
         app.settings = Settings::default();
+        app.opening.ask_name = false; // Go straight to the scene for this navigation test.
         app.settings.hide_labels = false; // This test clicks an HP label.
         let ready = |app: &mut App, tick| {
             let deadline = Instant::now() + Duration::from_secs(15);
