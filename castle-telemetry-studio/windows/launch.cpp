@@ -24,7 +24,7 @@ struct Prompt {
     UINT_PTR timer;
     NotifyStudio notify;
     bool redirected;
-    HICON large, small;
+    HICON largeIcon, smallIcon;
     bool active() {
         if (redirected || (game && WaitForSingleObject(game, 0) != WAIT_TIMEOUT)
             || (stop && WaitForSingleObject(stop, 0) != WAIT_TIMEOUT)) return false;
@@ -44,16 +44,16 @@ bool isPrompt(HWND window) {
 
 BOOL CALLBACK applyIcons(HWND window, LPARAM) {
     if (!isPrompt(window)) return TRUE;
-    if (prompt.large) SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(prompt.large));
-    if (prompt.small) SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(prompt.small));
-    prompt.large = prompt.small = nullptr;
+    if (prompt.largeIcon) SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(prompt.largeIcon));
+    if (prompt.smallIcon) SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(prompt.smallIcon));
+    prompt.largeIcon = prompt.smallIcon = nullptr;
     return FALSE;
 }
 
 // MessageBox has no HWND until its modal loop starts. Set only our own
 // window icons on activation, leaving its information glyph and buttons alone.
 LRESULT CALLBACK themePrompt(int code, WPARAM w, LPARAM l) {
-    if (code == HCBT_ACTIVATE && (prompt.large || prompt.small))
+    if (code == HCBT_ACTIVATE && (prompt.largeIcon || prompt.smallIcon))
         applyIcons(reinterpret_cast<HWND>(w), 0);
     return CallNextHookEx(nullptr, code, w, l);
 }
@@ -70,7 +70,7 @@ void CALLBACK checkPrompt(HWND, UINT, UINT_PTR timer, DWORD) {
     if (timer != prompt.timer) return;
     if (!prompt.active())
         EnumThreadWindows(GetCurrentThreadId(), dismiss, 0);
-    else if (prompt.large || prompt.small) // The game may retain foreground activation.
+    else if (prompt.largeIcon || prompt.smallIcon) // The game may retain foreground activation.
         EnumThreadWindows(GetCurrentThreadId(), applyIcons, 0);
 }
 
@@ -125,16 +125,16 @@ bool desktop(const wchar_t* exe, const wchar_t* args, const wchar_t* folder) {
 } // namespace
 
 extern "C" int ct_update_prompt(HANDLE game, HANDLE stop, const wchar_t* body, UINT style,
-                                NotifyStudio notify, HICON large, HICON small) {
+                                NotifyStudio notify, HICON largeIcon, HICON smallIcon) {
     // A missing game handle is only valid for reporting a failed Studio
     // launch after the user agreed to close the game.
     if (prompt.timer || (!game && style != MB_OK)) return IDNO;
-    Prompt next{game, stop, 0, notify, false, large, small};
+    Prompt next{game, stop, 0, notify, false, largeIcon, smallIcon};
     if (!next.active()) return IDNO;
     next.timer = SetTimer(nullptr, 0, 200, checkPrompt);
     if (!next.timer) return IDNO;
     prompt = next;
-    HHOOK hook = (large || small)
+    HHOOK hook = (largeIcon || smallIcon)
         ? SetWindowsHookExW(WH_CBT, themePrompt, nullptr, GetCurrentThreadId()) : nullptr;
     int result = MessageBoxW(nullptr, body, promptTitle, style | MB_ICONINFORMATION);
     if (hook) UnhookWindowsHookEx(hook);
