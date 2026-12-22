@@ -19,7 +19,7 @@ Each archive includes native Studio, all 18 resource packs and an optional Windo
 Run `castle-telemetry-setup.exe` with Castle Crashers closed. The installer includes Studio and the official [resource packs](FEATURES.md#artwork-and-resource-packs).
 
 - **Watch a recording.** Choose **Studio only**. You don’t need the game installed. Open a Log (`.cctlog`) or Demo (`.cctdemo`) in Studio. For a split recording, put all the parts in one folder and open any `.cctpart`.
-- **Record a run.** Choose **Studio and game recorder**, select the folder containing `castle.exe` and leave **Log** selected. Play as usual, then exit the game and choose **Open recording…** in Studio. Studio can stay closed while you play.
+- **Record a run.** Choose **Studio and game recorder**, select the folder containing `castle.exe` and leave **Log** selected. Play as usual, then exit the game and choose **Manage recordings…** in Studio. Studio can stay closed while you play.
 
 Already installed? Follow the [Windows update instructions](START_HERE.md#windows-updates) to keep your settings.
 
@@ -37,6 +37,8 @@ Studio reconstructs gameplay from recorded states and events. Jump to any record
 
 ## Sharing recordings
 
+In **Manage recordings…** (**Ctrl+O**), select a Log or Demo and choose **Split for sharing…** or **Extract for playback…**. To extract a split recording, select any part of the complete set. Studio saves the result without opening a tab or changing your playback position.
+
 Press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-copy). Choose **Save selection…** to keep the recorded detail for that range. For a smaller playback file, export a Demo and keep the original Log for analysis.
 
 **Save with maximum compression…** preserves the recorded data. If the file is still too large, [split it into parts](START_HERE.md#split-a-recording). The default limit is **20 MiB** per part.
@@ -47,7 +49,7 @@ Recordings stay on your computer until you share them. Check names, private text
 
 Turn on **Display → Guides → Entity labels → Steady labels** to keep labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Hold **Alt** and scroll over the scene to resize them.
 
-Choose a Log in **Open recording…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
+You can give a Log a local display name with **Rename…**. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
 
 [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.4) · [Full changelog](CHANGELOG.md#104)
 

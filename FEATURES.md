@@ -19,11 +19,13 @@ This guide covers [Castle Telemetry 1.0.4 for Windows](https://github.com/JunkSp
 
 Once the recorder is installed, play normally. Studio can stay closed. By default, the recorder saves sessions in `CastleCrashers\telemetry-logs`.
 
-1. Choose **File → Open recording…** (**Ctrl+O**). Search by name or date, or filter by file type. The list shows session times in UTC, file size, artwork status and the estimated mod.
+1. Choose **File → Manage recordings…** (**Ctrl+O**). Search by name or date, or filter by file type. The list shows session times in UTC, file size, artwork status and the estimated mod.
 2. Use **Up** and **Down** to highlight a recording and press **Enter**. Choose **Folder…** to search another directory or **File Explorer…** to browse on Windows. You can also drop a file into Studio.
 3. To compare runs, open a second recording with **+**. Each tab remembers its position, zoom and selected actor. Switching tabs pauses playback. Close unused tabs to free memory.
 
-Choose a Log in **Open recording…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name. The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Local names stay on this computer and are excluded from shared profiles and exports. A moved file keeps its name. A new export can have its own name.
+In **Manage recordings…** (**Ctrl+O**), select a Log or Demo and choose **Split for sharing…** or **Extract for playback…**. To extract a split recording, select any part of the complete set. Studio saves the result without opening a tab or changing your playback position.
+
+Choose a Log in **Manage recordings…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name. The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Local names stay on this computer and are excluded from shared profiles and exports. A moved file keeps its name. A new export can have its own name.
 
 Choose **Open original** to skip cached artwork and its prompt, or to compare the original with an artwork copy. Each loading tab shows its progress. You can switch tabs while a file loads. **Cancel** stops the current operation. Cancelling artwork preparation leaves the recording open.
 
@@ -148,7 +150,7 @@ Use the **Display** search field to find an option or attribute. New profiles sh
 
 - **Display → Guides → Entity labels → Steady labels** keeps labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Studio starts a fresh layout after a large jump or a change of scene. Turn off **Steady labels** to recalculate positions from scratch on every tick.
 - Adjust **Label size** from 50% to 200% with the slider, the **−** and **+** buttons or **Alt + scroll** over the scene. You can assign keys in **Settings → Shortcuts → Camera**. Resizing affects the text and boxes together and leaves camera zoom unchanged.
-- **Guides → Entity labels** has **Enable all**, **Disable all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
+- In **Display → Guides**, tick or untick **Entity labels** to show or hide your chosen labels without expanding the list. Use the arrow beside the checkbox to access **Enable all**, **Disable all** and individual categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
 - **Actors and items** separates players, enemies, bosses, allies, animal orbs, drops and inactive objects. **Animation and height** controls sprites, poses, facing, frame counters and the application of body height.
 - **Combat and effects** separates shots, impacts, explosions, splash magic, magic jumps, auras, trails, dust and damage numbers. Expand **Splash magic** to hide one recorded type. Switch the category off and back on to select all types.
 - **Scenery and HUD** controls the background, foreground, sky, vignettes, game HUD and menus. **HP telemetry overlay** shows internal health separately from the game’s own display.
@@ -367,7 +369,7 @@ Use **Default** beside a setting to restore just that value. **Undo** or **Ctrl+
 
 Open **Settings → Appearance → Presets** or **View → Presets** to browse 65 built-in palettes. **Dark** and **Light** come first, followed by the other palettes in alphabetical order.
 
-Use **Up** and **Down** to preview colours throughout Studio. Press **Enter** or click a preset to keep it. The list stays open so you can compare more colours. **Escape** or a click outside the list restores the last confirmed choice.
+Use **Up** and **Down** to preview colours throughout Studio. Press **Enter** or click a preset to apply it and close the list. **Escape** or a click outside the list restores the last confirmed choice.
 
 - Changing a colour marks the preset **(modified)**. **Revert** beside a colour restores just that colour. **Revert** beside the preset and **Reset colours** restore all eight colours.
 - **Intelligent randomise** generates light or dark palettes and checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment.

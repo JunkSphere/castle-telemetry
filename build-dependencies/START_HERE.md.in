@@ -20,15 +20,16 @@ If you already have Studio, see [Windows updates](#windows-updates). A fresh ins
 4. For recording, leave **Install the loader if missing** ticked. Setup adds `dinput8.dll` only if it is missing. Leave **Log** selected for detailed analysis. You can [export a smaller Demo](#sharing) later.
 5. Review the [folders](#where-files-go) and choose **Install**. Leave **Open recordings in Studio** ticked to open recordings from File Explorer.
 
-**Your first recording** — Start Castle Crashers and play as usual. Studio can stay closed. Exit the game normally, open Studio and choose **Open recording…**. The newest recording appears first.
+**Your first recording** — Start Castle Crashers and play as usual. Studio can stay closed. Exit the game normally, open Studio and choose **Manage recordings…**. The newest recording appears first.
 
 **Adding recording later** — Back up any customised recorder INI. Close Studio and the game, run the installer matching your Studio version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Studio keeps its preferences and recording folder.
 
 ## Opening recordings
 
-Choose **Open recording…** in Studio or double-click a file in File Explorer. Open a Log (`.cctlog`), Demo (`.cctdemo`) or any one part (`.cctpart`) of a complete [split set](#split-a-recording). Keep all parts together.
+Choose **Manage recordings…** in Studio or double-click a file in File Explorer. Open a Log (`.cctlog`), Demo (`.cctdemo`) or any one part (`.cctpart`) of a complete [split set](#split-a-recording). Keep all parts together.
 
-- **Name a run.** The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Choose a Log in **Open recording…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
+- **Name a run.** The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Choose a Log in **Manage recordings…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
+- **Export without opening.** In **Manage recordings…** (**Ctrl+O**), select a Log or Demo and choose **Split for sharing…** or **Extract for playback…**. To extract a split recording, select any part of the complete set. Studio saves the result without opening a tab or changing your playback position.
 - **Find a run.** Studio lists recordings newest first and groups originals with their artwork copies. Choose **File Explorer…** to browse elsewhere. Each file dialog remembers the last folder you used successfully. Cancelling leaves it unchanged.
 - **Check the time and mod.** Session times are in UTC. The ≈ symbol marks an estimate from the original filename and recording clock. Unknown times stay blank or show a dash. Studio estimates the mod from file fingerprints and installed packs, then checks it when you open the recording.
 - **Choose artwork.** If prompted, select **Cache artwork now** for pictures or **Continue without artwork** to inspect the gameplay data immediately. **Open original** skips the artwork cache and prompt. See [Loading artwork](#loading-artwork) if anything is missing.
@@ -175,7 +176,7 @@ When Studio detects compression that can slow down seeking, it offers **Extract 
 
 Choose **File → Extract for playback…** and select a Log, a Demo or any part of a complete split set. You can do this before opening the recording. If it is already open, use **Export → Extract for playback…**.
 
-Choose a new filename. Studio extracts the recording once and opens the copy. This can take a while and use considerably more disk space. Use the copy for repeat viewing and keep the original for sharing. Both contain the same recorded data and need the same linked resources.
+Choose a new filename. Studio extracts the recording once and opens the copy. To save the copy without opening it, use **Manage recordings… → Extract for playback…** instead. This can take a while and use considerably more disk space. Use the copy for repeat viewing and keep the original for sharing. Both contain the same recorded data and need the same linked resources.
 
 ### Export a clip or smaller copy
 
@@ -234,6 +235,8 @@ In **Display → Guides**, tick **Attack hitboxes** (**H**) or **Camera bounds**
 
 ### Labels and actors
 
+In **Display → Guides**, tick or untick **Entity labels** to show or hide your chosen labels without expanding the list. Use the arrow beside the checkbox to access **Enable all**, **Disable all** and individual categories.
+
 **Display → Guides → Entity labels → Steady labels** keeps labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Adjust **Label size** from 50% to 200% with the slider, the **−** and **+** buttons or **Alt + scroll** over the scene. You can assign keys in **Settings → Shortcuts → Camera**.
 
 To see only player labels, choose **Display → Guides → Entity labels → Disable all** and tick **Players**. You can also click a label and untick **Show labels for all** for its category. These choices leave sprites and health bars unchanged. Assign keys for labels or **Gameplay only** in **Settings → Shortcuts**.
@@ -263,7 +266,7 @@ Open **Settings → Appearance → Language** to choose from 14 languages and re
 - Drag a corner or edge to resize Settings. In a dropdown, use **Up** or **Down** to browse, **Enter** to select and **Esc** to close it.
 - **Default** beside a setting restores that value. **Undo** or **Ctrl+Z** reverses up to 48 recent Studio settings changes until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 - In **Settings → Shortcuts**, tick **Show Studio in Windows Search** and search for **Castle Telemetry Studio** from Start. The shortcut keeps your theme’s helmet colours when Studio closes and points to the new version after an in-app update. Untick it to remove the shortcut.
-- In **Settings → Appearance**, open **Colours** and use **Up** or **Down** to preview a preset. Press **Enter** or click to keep it. **Esc** or a click outside the list restores the last confirmed colours. Editing a colour marks the preset **(modified)**. **Revert** restores one colour or the selected preset. **Reset colours** restores all eight colours. Choose **Intelligent randomise** to generate palettes with contrast checks. Timeline labels adapt to each segment.
+- In **Settings → Appearance**, open **Colours** and use **Up** or **Down** to preview a preset. Press **Enter** or click a preset to apply it and close the list. **Esc** or a click outside the list restores the last confirmed colours. Editing a colour marks the preset **(modified)**. **Revert** restores one colour or the selected preset. **Reset colours** restores all eight colours. Choose **Intelligent randomise** to generate palettes with contrast checks. Timeline labels adapt to each segment.
 
 Changing the accent or panel colour asks Windows to refresh the taskbar and recording icons. Your default apps stay the same.
 
