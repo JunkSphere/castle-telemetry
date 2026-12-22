@@ -4,7 +4,7 @@ Install the recorder DLL and its matching helper EXE in `CastleCrashers\plugins`
 
 Keep both the regular and playback packs in `resource_packs` beside Studio. The Windows ZIP includes a pair for each supported edition.
 
-Use **Open recording** to choose the gameplay log. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. You can also use **File Explorer** to open a shared file.
+Use **Manage recordings…** to choose the gameplay log. **Open original** skips the cache and the artwork prompt. You can keep this view open alongside the same recording with artwork in another tab. You can also use **File Explorer** to open a shared file.
 
 ## Loading artwork
 
@@ -59,7 +59,7 @@ An authored mask clips subsequent siblings through the specified depth. It does 
 
 In **Positions → Art library → Art**, choose **Level** for scenery and skies or **HUD** for the game interface, screen filters and the pointing hand. A click selects artwork in the current tab. Double-click to select the frontmost visible piece across both tabs. Shift-click selects a shape inside a sprite. Right-click a row and tick **Disable all of this type** to hide every copy. Untick it to restore just the copies that were visible.
 
-**Gameplay only** keeps the view in place. Use **Display → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone. To hide the white selection circle, untick **Display → Camera and guides → Position markers**.
+**Gameplay only** keeps the view in place. Use **Display → Guides → Entity labels** to show or hide labels by category. **Height guides** draw over the other overlays when enabled. **Off-screen arrows** start off and can be enabled under **Camera and guides**. This leaves the game’s own pointing hand alone. To hide the white selection circle, untick **Display → Camera and guides → Position markers**.
 
 **Art → HUD → Pause menu** lists symbols from a matching pack even for older recordings. To replay the actual in-game menus, make a new recording with **Menus and HUD** enabled (`screens=1`) under **File → Recording settings (INI)**.
 
@@ -76,7 +76,7 @@ Open **Positions → Art library**. The panel docks on the right. Drag its left 
 
 Click a row to keep its preview selected. Static shapes each have their own row and preview. If a single-frame container has a moving child, the selector above the preview lets you inspect that child inside its parent. A preview can show art that was hidden during play. Preview controls never alter the recording, its playhead or the game. Filters reset on scene change or file open.
 
-**Level artwork** is on by default. **Display → Entity labels** controls text separately for each category. Uncheck **Animal orbs**, for example, to keep their sprites visible without names. Use **Hide all** or **Show all** in the same section to change all categories.
+**Level artwork** is on by default. **Display → Guides → Entity labels** controls text separately for each category. Uncheck **Animal orbs**, for example, to keep their sprites visible without names. Use **Disable all** or **Enable all** to change all categories. Untick **Entity labels** to hide your chosen labels and tick it again to restore them.
 
 ## Recording the scene
 

@@ -3,7 +3,7 @@ name = "castle-telemetry-studio"
 default-run = "castle-telemetry-studio"
 # Changes to this manifest on main trigger the Windows release workflow.
 # Studio, the Windows helper, the recorder DLL and Setup share this release version.
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
