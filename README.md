@@ -5,7 +5,8 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
 **[Download 1.0.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
-  <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Castle Telemetry Studio displaying a recorded session" width="700"></a>
+  <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="48%"></a>
+  <a href="docs/screenshots/boss-attack.webp"><img src="docs/screenshots/boss-attack.webp" alt="Studio showing a boss attack with the targeting and HUD panels open" width="48%"></a>
 </p>
 
 ## Get started
