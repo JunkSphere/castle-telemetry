@@ -15,6 +15,7 @@ pub(super) struct Cursor {
     pos: Position,
     opening: bool,
     reveal: bool,
+    navigated: bool,
     enter: bool,
 }
 
@@ -39,6 +40,7 @@ impl Cursor {
             .filter(|p| pass.saturating_sub(p.pass) <= 1 && p.count != 0);
         let mut index = previous.map_or(0, |p| p.index);
         let mut reveal = previous.is_none();
+        let mut navigated = false;
         let mut enter = false;
         // A child popup (e.g. View → Presets) owns the keys while focused.
         let nested = ui.memory(|m| m.focused())
@@ -56,8 +58,14 @@ impl Cursor {
                     };
                     if *modifiers != egui::Modifiers::NONE { return true; }
                     match key {
-                        egui::Key::ArrowUp if !enter => index = index.saturating_sub(1),
-                        egui::Key::ArrowDown if !enter => index = (index + 1).min(old.count - 1),
+                        egui::Key::ArrowUp if !enter => {
+                            index = index.saturating_sub(1);
+                            navigated = true;
+                        }
+                        egui::Key::ArrowDown if !enter => {
+                            index = (index + 1).min(old.count - 1);
+                            navigated = true;
+                        }
                         egui::Key::Enter if handle_enter => enter |= !repeat,
                         egui::Key::ArrowUp | egui::Key::ArrowDown => {}
                         _ => return true,
@@ -66,20 +74,44 @@ impl Cursor {
                     false
                 });
             });
+            // egui queues spatial navigation before the popup consumes its
+            // events. Don't move focus a second time after revealing a row.
+            if navigated {
+                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
         }
         Self {
             ctx: ctx.clone(), id, pos: Position { pass, index, count: 0 },
-            opening: previous.is_none(), reveal, enter,
+            opening: previous.is_none(), reveal, navigated, enter,
         }
+    }
+
+    /// Presets paint the cursor themselves, including on the first pass
+    /// where the initial position comes from the committed palette.
+    pub(super) fn highlighted(&self, selected: bool) -> bool {
+        if self.opening { selected } else { self.pos.index == self.pos.count }
+    }
+
+    pub(super) fn navigated(&self) -> bool {
+        self.navigated
+    }
+
+    pub(super) fn preset(&mut self, ui: &egui::Ui, r: &egui::Response, selected: bool) -> bool {
+        // egui also synthesises clicks for Space on a focused button.
+        self.register(ui, r, selected, r.clicked_by(egui::PointerButton::Primary), false)
     }
 
     /// Register each enabled choice in display order. Call this in its own
     /// ScrollArea so egui reveals the row even when the whole list is clipped.
     pub(super) fn activate(&mut self, ui: &egui::Ui, r: &egui::Response, selected: bool) -> bool {
+        self.register(ui, r, selected, r.clicked(), true)
+    }
+
+    fn register(&mut self, ui: &egui::Ui, r: &egui::Response, selected: bool, clicked: bool, draw: bool) -> bool {
         if !r.enabled() { return false; }
         let index = self.pos.count;
         self.pos.count += 1;
-        let clicked = r.clicked() && !self.enter;
+        let clicked = clicked && !self.enter;
         if clicked || (self.opening && selected) {
             self.pos.index = index;
             self.reveal = true;
@@ -92,7 +124,7 @@ impl Cursor {
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter {
             vertical_arrows: true, ..Default::default()
         }));
-        if !selected && !self.opening {
+        if draw && !selected && !self.opening {
             ui.painter().rect_stroke(
                 r.rect, 3., ui.visuals().selection.stroke, egui::StrokeKind::Inside,
             );

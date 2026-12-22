@@ -298,6 +298,7 @@ pub(super) struct Dialog {
     command_window: Option<(f32, f32)>,
     search: String,
     applied: Option<Palette>,
+    colour_preview: Option<ColourPreview>,
     pub(super) zoom_preview: Option<f32>,
     assigned_only: bool,
     pub call: String,
@@ -308,6 +309,13 @@ pub(super) struct Dialog {
     #[cfg(windows)]
     pub(super) shortcut: super::shortcut::Shortcut,
 }
+// A disposable copy keeps keyboard browsing out of profile saves, Undo
+// and the user's stored Custom palette, even if Studio exits mid-preview.
+struct ColourPreview {
+    layout: Layout,
+    pass: u64,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Palette {
     light: bool,
@@ -318,6 +326,7 @@ struct Palette {
     accent: [u8; 3],
     compact: bool,
     zoom: f32,
+    icon: (Color32, Color32),
 }
 pub(super) fn rgb([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
@@ -443,8 +452,22 @@ impl Settings {
     }
 }
 impl App {
+    pub(super) fn display_colours(&self) -> &Layout {
+        self.prefs.colour_preview.as_ref().map_or(&self.settings.ui, |p| &p.layout)
+    }
+
+    pub(super) fn finish_colour_preview(&mut self, ctx: &egui::Context) {
+        // A parent menu or the entire Settings window can disappear
+        // without drawing the ComboBox again.
+        if self.prefs.colour_preview.as_ref().is_some_and(|p| p.pass != ctx.cumulative_pass_nr()) {
+            self.prefs.colour_preview = None;
+            ctx.request_repaint();
+        }
+        self.theme(ctx);
+    }
+
     pub(super) fn theme(&mut self, ctx: &egui::Context) {
-        let u = &self.settings.ui;
+        let u = self.prefs.colour_preview.as_ref().map_or(&self.settings.ui, |p| &p.layout);
         let palette = Palette {
             light: u.light,
             custom: u.custom,
@@ -452,24 +475,27 @@ impl App {
             window: u.window,
             accent: u.accent,
             text: u.text,
-            compact: u.compact,
-            zoom: u.zoom,
+            compact: self.settings.ui.compact,
+            zoom: self.settings.ui.zoom,
+            // Windows persists shortcut and file icons. Only refresh those
+            // from the confirmed colours, including a confirmed preview.
+            icon: self.settings.ui.icon_colours(),
         };
         if self.prefs.applied == Some(palette) {
             return;
         }
-        if self.prefs.applied.as_ref().map(|v| v.zoom) != Some(u.zoom)
-            && (u.zoom - ctx.zoom_factor()).abs() > 0.001
+        if self.prefs.applied.as_ref().map(|v| v.zoom) != Some(palette.zoom)
+            && (palette.zoom - ctx.zoom_factor()).abs() > 0.001
         {
-            ctx.set_zoom_factor(u.zoom)
+            ctx.set_zoom_factor(palette.zoom)
         }
         self.prefs.applied = Some(palette);
         let v = u.visuals();
-        let (shell, visor) = u.icon_colours();
+        let (shell, visor) = palette.icon;
         self.home_icon.refresh(ctx, shell, visor);
         ctx.set_visuals(v);
         ctx.global_style_mut(|style| {
-            style.spacing.item_spacing = if u.compact {
+            style.spacing.item_spacing = if palette.compact {
                 Vec2::new(5., 2.)
             } else {
                 Vec2::new(8., 3.)
@@ -530,7 +556,7 @@ impl App {
                 }
             }
             ui.separator();
-            let presets = ui.horizontal(|ui| self.settings.ui.schemes(ui)).inner;
+            let presets = ui.horizontal(|ui| self.settings.ui.schemes(ui, &mut self.prefs.colour_preview)).inner;
             nav.control(ui, &presets);
             let reset = ui.button(crate::gui::i18n::tr("Reset layout"));
             if nav.activate(ui, &reset, false) {
@@ -754,8 +780,8 @@ impl App {
         let u = &mut self.settings.ui;
         i18n::picker(ui, &mut u.language);
         ui.strong(crate::gui::i18n::tr("Colours"));
-        ui.horizontal_wrapped(|ui| { u.schemes(ui); });
-        u.edit_swatches(ui);
+        ui.horizontal_wrapped(|ui| { u.schemes(ui, &mut self.prefs.colour_preview); });
+        self.prefs.colour_preview.as_mut().map_or(&mut *u, |p| &mut p.layout).edit_swatches(ui);
         ui.separator();
         ui.strong(crate::gui::i18n::tr("Layout and playback"));
         ui.horizontal_wrapped(|ui| {
@@ -2109,7 +2135,20 @@ impl Layout {
         });
     }
 
-    fn schemes(&mut self, ui: &mut egui::Ui) -> egui::Response {
+    fn choose_scheme(&mut self, label: &str) {
+        match label {
+            "Dark" => self.base(false),
+            "Light" => self.base(true),
+            "Custom" => self.use_custom(),
+            _ => {
+                if let Some(s) = SCHEMES.iter().find(|s| s.0 == label) {
+                    self.scheme(s);
+                }
+            }
+        }
+    }
+
+    fn schemes(&mut self, ui: &mut egui::Ui, preview: &mut Option<ColourPreview>) -> egui::Response {
         let (name, base) = self.preset_colours();
         let edited = self.swatches() != base;
         let visible = crate::gui::i18n::tr(name);
@@ -2128,6 +2167,7 @@ impl Layout {
                 let applied = if edited { "Custom" } else { name };
                 let mut nav = dropdown::Cursor::new(ui);
                 let mut picked = None;
+                let mut browse = None;
                 let choices = preset_choices(custom);
                 // Leave room for five swatches even on longer character names.
                 let width = choices.iter().map(|&(label, _)| {
@@ -2137,12 +2177,23 @@ impl Layout {
                 }).fold(ui.available_width().max(198.), f32::max);
                 for (label, palette) in choices {
                     let active = label == applied;
-                    let response = ui.add_sized(
-                        [width, 24.],
-                        egui::Button::selectable(active, "").left_text(crate::gui::i18n::tr(label)),
-                    );
-                    if nav.activate(ui, &response, active) {
+                    let highlighted = nav.highlighted(active);
+                    // The pointer can be stationary over a different row
+                    // when the list scrolls. Paint only the cursor's frame.
+                    let button = egui::Button::selectable(highlighted, "")
+                        .left_text(crate::gui::i18n::tr(label));
+                    let button = if highlighted {
+                        button.fill(ui.visuals().selection.bg_fill).stroke(ui.visuals().selection.stroke)
+                    } else {
+                        button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
+                    };
+                    let response = ui.add_sized([width, 24.], button)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if nav.preset(ui, &response, active) {
                         picked = Some(label);
+                    }
+                    if highlighted && nav.navigated() {
+                        browse = Some(label);
                     }
                     let rect = response.rect;
                     for (n, j) in [0, 1, 6, 3, 2].into_iter().enumerate() {
@@ -2153,20 +2204,24 @@ impl Layout {
                     }
                 }
                 if let Some(choice) = picked {
-                    // Keep the list open for comparisons, just like a mouse click.
-                    match choice {
-                        "Dark" => self.base(false),
-                        "Light" => self.base(true),
-                        "Custom" => self.use_custom(),
-                        label => {
-                            if let Some(s) = SCHEMES.iter().find(|s| s.0 == label) {
-                                self.scheme(s);
-                            }
-                        }
-                    }
+                    self.choose_scheme(choice);
+                    *preview = None;
+                    ui.ctx().request_repaint();
+                } else if let Some(choice) = browse {
+                    let mut layout = self.clone();
+                    layout.choose_scheme(choice);
+                    *preview = Some(ColourPreview { layout, pass: ui.ctx().cumulative_pass_nr() });
                     ui.ctx().request_repaint();
                 }
             });
+        if combo.inner.is_some() && let Some(p) = preview {
+            if egui::ComboBox::is_open(ui.ctx(), combo.response.id) {
+                p.pass = ui.ctx().cumulative_pass_nr();
+            } else {
+                *preview = None;
+                ui.ctx().request_repaint();
+            }
+        }
         if revert_colour(ui, edited, format!("{} · {visible}", crate::gui::i18n::tr("Reset colours"))) {
             self.edit_colours(base);
         }
@@ -2363,7 +2418,7 @@ fn issue_003_preset_revert_removes_modified_marker_and_keeps_toggle() {
     let ctx = egui::Context::default();
     let mut frame = |events| {
         let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-            ui.horizontal(|ui| u.schemes(ui));
+            ui.horizontal(|ui| u.schemes(ui, &mut None));
         });
         out.textures_delta.clear();
         out.shapes.iter().filter_map(|s| match &s.shape {
