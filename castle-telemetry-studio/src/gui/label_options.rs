@@ -314,6 +314,19 @@ mod tests {
     }
 
     #[test]
+    fn steady_labels_default_on_and_respect_saved_choices() {
+        assert!(defaults::settings().steady_labels);
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.steady_labels);
+        for choice in [false, true] {
+            settings.steady_labels = choice;
+            let saved = serde_json::to_vec(&settings).unwrap();
+            let restored: Settings = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(restored.steady_labels, choice);
+        }
+    }
+
+    #[test]
     fn hiding_orb_labels_preserves_actor_and_settings() {
         let mut s = Settings::default();
         s.hidden_labels.insert("animal".into());

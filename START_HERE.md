@@ -236,7 +236,7 @@ In **Display → Guides**, tick **Attack hitboxes** (**H**) or **Camera bounds**
 
 ### Labels and actors
 
-Turn on **Display → Guides → Entity labels → Steady labels** to keep labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Adjust **Label size** from 50% to 200% with the slider, the **−** and **+** buttons or **Alt + scroll** over the scene. You can assign keys in **Settings → Shortcuts → Camera**.
+**Display → Guides → Entity labels → Steady labels** keeps labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Adjust **Label size** from 50% to 200% with the slider, the **−** and **+** buttons or **Alt + scroll** over the scene. You can assign keys in **Settings → Shortcuts → Camera**.
 
 To see only player labels, choose **Display → Guides → Entity labels → Disable all** and tick **Players**. You can also click a label and untick **Show labels for all** for its category. These choices leave sprites and health bars unchanged. Assign keys for labels or **Gameplay only** in **Settings → Shortcuts**.
 
