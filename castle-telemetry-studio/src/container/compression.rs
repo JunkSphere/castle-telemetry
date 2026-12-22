@@ -1,7 +1,7 @@
 //! Lossless offline compression. By default only frame boundaries and encoding
 //! change. Explicit code linking may also replace validated script envelopes.
 mod linked;
-use super::{COMPRESSED_BLOCK, Container, MAX_FRAME, Packet, Writer, delta, scene};
+use super::{COMPRESSED_BLOCK, Container, LoadControl, MAX_FRAME, Packet, Writer, delta, scene};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::VecDeque,
@@ -261,8 +261,8 @@ pub fn copy_with_code_choice(
     compress_copy(input, output, maximum, Some(choice), progress)
 }
 
-fn open_recording(input: &Path) -> Result<(Container, u64, &'static str)> {
-    let mut source = Container::open(input)?;
+fn open_recording(input: &Path, load: &LoadControl) -> Result<(Container, u64, &'static str)> {
+    let mut source = Container::open_with_load(input, load)?;
     ensure!(source.clean && source.lengths[0] > 0, "Close or recover the recording before saving a copy.");
     let before = source.source.seek(SeekFrom::End(0))?;
     // Split parts and renamed files need the embedded type, not the input filename.
@@ -279,6 +279,31 @@ fn destination_dir<'a>(output: &'a Path, ext: &str) -> Result<&'a Path> {
     ensure!(output.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)),
         "Save this recording as a .{ext} file.");
     Ok(output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))
+}
+
+impl Container {
+    /// Check the existing frame index before opening the timeline. Dense
+    /// gameplay and RNG share large windows. For ordinary grouped gameplay,
+    /// suggest extraction only when the data exceeds one full 64-block group.
+    pub fn suggest_playback_copy(&self) -> bool {
+        if !self.clean || self.lengths[0] == 0 {
+            return false;
+        }
+        let mut grouped = 0u64;
+        for frame in &self.frames {
+            match frame.codec {
+                8 | 9 => return true,
+                5 | 6 => {
+                    grouped += frame.raw as u64;
+                    if grouped > 64 * COMPRESSED_BLOCK as u64 {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
 }
 
 /// Restore each logical stream in order, without parsing rows or projecting
@@ -305,6 +330,7 @@ pub(crate) fn write_playback(
         if source.stream_frames(stream).iter().all(|&id| source.frames[id].codec <= 1) {
             // Already independent, including artwork. Keep the existing payloads.
             for index in 0..count {
+                source.load.check()?;
                 let id = source.stream_frames(stream)[index];
                 writer.preserve(output_id, source.packet(id)?)?;
                 advance(source.frames[id].raw);
@@ -314,6 +340,7 @@ pub(crate) fn write_playback(
             // of independent 1 MiB frames at the recorder's fast Zstandard level.
             let mut blocks = crate::compact::Blocks::with_level(writer, output_id, 1);
             for index in 0..count {
+                source.load.check()?;
                 let id = source.stream_frames(stream)[index];
                 let raw = source.frame(id)?;
                 blocks.append(raw)?;
@@ -333,7 +360,9 @@ pub(crate) fn write_playback(
 
 /// Save a playback copy with the recording's exact Log or Demo extension.
 pub fn playback_copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<Report> {
-    save_playback(input, output, false, progress).map(|(_, report)| report)
+    let (_, report) = save_playback(input, output, false, &LoadControl::default(), progress)?
+        .context("Extraction cancelled")?;
+    Ok(report)
 }
 
 /// A save dialog shown before opening the source may not know whether a
@@ -341,13 +370,20 @@ pub fn playback_copy(input: &Path, output: &Path, progress: impl FnMut(&str)) ->
 pub fn playback_copy_auto(
     input: &Path, output: &Path, progress: impl FnMut(&str),
 ) -> Result<(PathBuf, Report)> {
-    save_playback(input, output, true, progress)
+    save_playback(input, output, true, &LoadControl::default(), progress)?.context("Extraction cancelled")
+}
+
+/// Studio owns a cancellable load until the validated file is ready to publish.
+pub fn playback_copy_for_load(
+    input: &Path, output: &Path, load: &LoadControl, progress: impl FnMut(&str),
+) -> Result<Option<(PathBuf, Report)>> {
+    save_playback(input, output, true, load, progress)
 }
 
 fn save_playback(
-    input: &Path, output: &Path, auto: bool, progress: impl FnMut(&str),
-) -> Result<(PathBuf, Report)> {
-    let (mut source, before, ext) = open_recording(input)?;
+    input: &Path, output: &Path, auto: bool, load: &LoadControl, progress: impl FnMut(&str),
+) -> Result<Option<(PathBuf, Report)>> {
+    let (mut source, before, ext) = open_recording(input, load)?;
     let output = if auto && output.extension().is_none_or(|e| {
         !e.eq_ignore_ascii_case(ext) && crate::demo::is_recording(output)
     }) {
@@ -369,15 +405,16 @@ fn save_playback(
     drop(check);
     let after = file.as_file().metadata()?.len();
     file.as_file().sync_all()?;
+    if !load.finish() { return Ok(None); }
     file.persist_noclobber(&output).context("Could not save playback copy")?;
-    Ok((output, Report { before, after, linked_code: None }))
+    Ok(Some((output, Report { before, after, linked_code: None })))
 }
 
 fn compress_copy(
     input: &Path, output: &Path, maximum: bool, link_code: Option<crate::reference::Select>,
     mut progress: impl FnMut(&str),
 ) -> Result<Report> {
-    let (mut source, before, ext) = open_recording(input)?;
+    let (mut source, before, ext) = open_recording(input, &LoadControl::default())?;
     let demo = ext == "cctdemo";
     ensure!(link_code.is_none() || !demo, "Only Logs can link recorded scripts to playback packs.");
     let dir = destination_dir(output, ext)?;
@@ -445,6 +482,7 @@ mod tests {
     fn assert_playback(path: &Path, streams: [&[u8]; 3]) -> Result<()> {
         let mut copy = Container::open(path)?;
         assert!(copy.clean);
+        assert!(!copy.suggest_playback_copy());
         assert_eq!(copy.lengths, streams.map(|s| s.len() as u64));
         assert!(copy.frames.iter().all(|f| f.codec <= 1 && f.raw <= MAX_FRAME));
         for (stream, expected) in streams.into_iter().enumerate() {
@@ -452,6 +490,65 @@ mod tests {
                 let bytes = copy.read_stream(stream, (i * MAX_FRAME) as u64, page.len())?;
                 assert!(bytes == page, "Mismatch in stream {stream}, page {i}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_even_after_the_last_block_does_not_publish_a_playback_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("input.cctlog");
+        let output = dir.path().join("output.cctlog");
+        let mut writer = Writer::new(Vec::new())?;
+        writer.frame(1, b"{\"event\":\"session\"}\n")?;
+        fs::write(&input, writer.finish()?)?;
+        let load = LoadControl::default();
+        assert!(load.begin());
+        let saved = playback_copy_for_load(&input, &output, &load, |message| {
+            if message.ends_with("100%") { assert!(load.cancel()); }
+        })?;
+        assert!(saved.is_none() && !load.active() && !output.exists());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn playback_suggestion_uses_only_closed_recording_headers() -> Result<()> {
+        // Synthetic payloads are intentionally undecodable. Only the headers
+        // should be consulted before offering the user a choice.
+        for (stream, codec) in [(1, 8), (2, 9)] {
+            let mut w = Writer::new(Vec::new())?;
+            w.frame(1, b"{\"event\":\"session\"}\n")?;
+            w.emit(stream, codec, b"data", b"dummy")?;
+            let mut bytes = w.finish()?;
+            let closed = Container::from_source(Box::new(Cursor::new(bytes.clone())))?;
+            assert!(closed.suggest_playback_copy());
+            bytes.truncate(bytes.len() - 32);
+            let open = Container::from_source(Box::new(Cursor::new(bytes)))?;
+            assert!(!open.suggest_playback_copy());
+        }
+        let mut w = Writer::new(Vec::new())?;
+        w.emit(2, 9, b"data", b"dummy")?;
+        let rng_only = Container::from_source(Box::new(Cursor::new(w.finish()?)))?;
+        assert!(!rng_only.suggest_playback_copy());
+        Ok(())
+    }
+
+    #[test]
+    fn playback_suggestion_counts_only_grouped_gameplay_bytes() -> Result<()> {
+        for (extra, expected) in [(4, false), (5, true), (6, true)] {
+            let mut w = Writer::with_assets(Vec::new())?;
+            // Declare 512 MiB without allocating or hashing that much data.
+            for i in 0..64 {
+                let at = w.output.len() + 8;
+                w.emit(1, 5 + i % 2, b"data", b"dummy")?;
+                w.output[at..at + 4].copy_from_slice(&(COMPRESSED_BLOCK as u32).to_le_bytes());
+            }
+            w.emit(1, extra, b"data", b"dummy")?;
+            w.emit(2, 7, b"data", b"dummy")?;
+            w.frame(3, b"embedded artwork")?;
+            let recording = Container::from_source(Box::new(Cursor::new(w.finish()?)))?;
+            assert_eq!(recording.suggest_playback_copy(), expected);
         }
         Ok(())
     }

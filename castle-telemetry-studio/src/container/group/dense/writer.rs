@@ -344,7 +344,12 @@ mod tests {
         assert_eq!(local.lengths, input.lengths);
         for stream in 0..3 {
             let len = input.lengths[stream] as usize;
-            assert_eq!(local.read_stream(stream, 0, len)?, input.read_stream(stream, 0, len)?);
+            let page = crate::container::MAX_FRAME;
+            for start in (0..len).step_by(page).rev() {
+                let size = (len - start).min(page);
+                let offset = start as u64;
+                assert!(local.read_stream(stream, offset, size)? == input.read_stream(stream, offset, size)?);
+            }
         }
         for (id, member) in [(3, 1), (6, 4)] {
             let mut broken = after.clone();

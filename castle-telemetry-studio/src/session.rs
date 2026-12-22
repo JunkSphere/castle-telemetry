@@ -273,7 +273,16 @@ impl Session {
         mut progress: impl FnMut(&str),
     ) -> Result<Self> {
         progress("Checking container and split parts…");
-        let mut container = Container::open_with_load(path, load)?;
+        let container = Container::open_with_load(path, load)?;
+        Self::from_container(path, container, progress)
+    }
+    /// Continue indexing a recording after checking its frame directory.
+    pub fn from_container(
+        path: &Path,
+        mut container: Container,
+        mut progress: impl FnMut(&str),
+    ) -> Result<Self> {
+        let load = container.load.clone();
         let mut info = Info {
             path: path.into(),
             incomplete_container: !container.clean,
