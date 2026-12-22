@@ -734,6 +734,8 @@ def check_default_rename(previous, current, root):
         while app.exists() and time.monotonic() < until:
             time.sleep(.25)
         assert not (app / "castle-telemetry-studio.exe").exists() and not uninstaller.exists()
+        if app.exists():
+            print("Remaining paths after uninstall", case, list(app.rglob("*")), flush=True)
         for folder in (app / "resource_packs", app):
             if folder.exists():
                 folder.rmdir()
