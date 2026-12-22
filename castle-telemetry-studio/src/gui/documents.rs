@@ -12,6 +12,7 @@ pub(super) struct Tabs {
     scroll: bool,
     resume_on_return: bool,
     pub(super) loading: Option<PathBuf>,
+    pub(super) name_key: Option<String>,
     // Keep the terminal reply in this tab until it becomes active. Applying
     // it changes the displayed font, opening history and possibly a dialog.
     pub(super) pending: Option<Reply>,
@@ -197,6 +198,7 @@ impl App {
         // The updater, preferences and any live operations belong to Studio.
         mem::swap(&mut self.fullscreen, &mut other.fullscreen);
         mem::swap(&mut self.updates, &mut other.updates);
+        self.log_browser.swap_names(&mut other.log_browser);
         mem::swap(&mut self.opening, &mut other.opening);
         mem::swap(&mut self.settings, &mut other.settings);
         mem::swap(
@@ -368,8 +370,8 @@ impl App {
                                 for at in 0..count {
                                     let doc = self.document(at);
                                     let path = doc.doc_path();
-                                    let mut title =
-                                        path.map(name).unwrap_or_else(|| crate::gui::i18n::tr("Recording").into());
+                                    let mut title = self.log_browser.title(doc.documents.name_key.as_deref())
+                                        .map(str::to_owned).or_else(|| path.map(name)).unwrap_or_else(|| crate::gui::i18n::tr("Recording").into());
                                     if doc.skip_artwork_prompt {
                                         title.push_str(" · ");
                                         title.push_str(crate::gui::i18n::tr("Original"));
@@ -608,7 +610,7 @@ mod tests {
         app.background_progress();
         assert_eq!(app.document(0).status, "Indexing tick 400");
         let info = Arc::new(Info { path: "large.cctlog".into(), ..Default::default() });
-        tx.send(Reply::Loaded(info, None, ctx.clone())).unwrap();
+        tx.send(Reply::Loaded(info, None, ctx.clone(), None)).unwrap();
         app.background_progress();
         assert!(!app.background_loading());
         assert_eq!(app.documents.slot, 1);
@@ -657,7 +659,7 @@ mod tests {
         let path = PathBuf::from("large.cctlog");
         for tx in [normal, raw] {
             let info = Arc::new(Info { path: path.clone(), ..Default::default() });
-            tx.send(Reply::Loaded(info, None, ctx.clone())).unwrap();
+            tx.send(Reply::Loaded(info, None, ctx.clone(), None)).unwrap();
         }
         app.background_progress();
         app.open_tab_mode(&ctx, path.clone(), true, log_browser::Source::List);

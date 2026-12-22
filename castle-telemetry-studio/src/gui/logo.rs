@@ -11,17 +11,8 @@ const HOME: &[u8; 112 * 112 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/stu
 const WINDOW: &[u8; 64 * 64 * 2] = include_bytes!(concat!(env!("OUT_DIR"), "/studio.mask"));
 
 fn tint(mask: &[u8], accent: Color32, panel: Color32) -> Vec<u8> {
-    let mut pixels = Vec::with_capacity(mask.len() * 2);
-    for pair in mask.chunks_exact(2) {
-        let a = u32::from(pair[0]);
-        for k in 0..3 {
-            pixels.push(
-                ((u32::from(accent[k]) * a + u32::from(panel[k]) * (255 - a) + 127) / 255) as u8,
-            );
-        }
-        pixels.push(pair[1]);
-    }
-    pixels
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    preferences::palette::tint(mask, rgb(accent), rgb(panel))
 }
 
 fn window_icon(accent: Color32, panel: Color32) -> egui::IconData {

@@ -200,12 +200,14 @@ pub(super) struct Opening {
     #[serde(rename = "use_art_cache")]
     pub(super) artwork: bool,
     pub(super) reopen: bool,
+    pub(super) ask_name: bool,
 }
 impl Default for Opening {
     fn default() -> Self {
         Self {
             artwork: true,
             reopen: true,
+            ask_name: true,
         }
     }
 }
@@ -224,6 +226,12 @@ impl Opening {
             &mut self.reopen,
             Self::default().reopen,
             crate::gui::i18n::tr("Reopen the previous recording when Studio starts"),
+        );
+        defaults::checkbox(
+            ui,
+            &mut self.ask_name,
+            Self::default().ask_name,
+            crate::gui::i18n::tr("Offer to name each Log the first time it opens"),
         );
         self.save_if_changed(old, ui, current);
     }
@@ -294,6 +302,7 @@ fn local_defaults_and_history_migration() {
     let o = Opening {
         artwork: true,
         reopen: false,
+        ask_name: false,
     };
     let restored: Opening = serde_json::from_slice(&serde_json::to_vec(&o).unwrap()).unwrap();
     assert!(restored.artwork && !restored.reopen);

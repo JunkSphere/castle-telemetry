@@ -66,7 +66,7 @@ pub(crate) struct Options {
 }
 
 const PROFILE: &[&str] = &[
-    "settings.json", "updates.json", "recording-folders.json", "studio-taskbar.ico",
+    "settings.json", "updates.json", "recording-folders.json", "recording-names.json", "studio-taskbar.ico",
 ];
 const LOCAL: &[&str] = &[
     "installation.json", "recorder-folders.txt", "skip-shortcut-prompt",
@@ -241,6 +241,7 @@ impl Options {
         let opening = recording_folder::Opening {
             artwork: !self.no_cached_art,
             reopen: !self.no_reopen,
+            ..Default::default()
         };
         let install = json!({
             "studio": studio, "language": self.language, "recordings": logs, "packs": packs,

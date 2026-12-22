@@ -49,7 +49,7 @@ fn recording(path: &Path) -> bool {
     }
 }
 
-fn remove_if_empty(dir: &Path) -> Result<()> {
+pub(super) fn remove_if_empty(dir: &Path) -> Result<()> {
     if folder(dir) && let Err(error) = fs::remove_dir(dir)
         && !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty)
     {

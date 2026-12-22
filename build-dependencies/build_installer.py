@@ -673,6 +673,21 @@ def check_default_rename(previous, current, root):
     def run(exe, *args):
         subprocess.run([exe, *quiet, *args], check=True, timeout=240)
 
+    def close_studio(app):
+        env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe")}
+        subprocess.run(["pwsh", "-NoProfile", "-Command", """
+            $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--direct3d','--no-reopen' -PassThru
+            for ($i=0; $i -lt 90 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) {
+              Start-Sleep -Milliseconds 500
+              $p.Refresh()
+            }
+            Start-Sleep -Seconds 3
+            $p.Refresh()
+            if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {
+              throw 'Could not close the patched Studio normally'
+            }
+        """], check=True, env=env, timeout=100)
+
     for case in ("blocked", "same-name", "default", "fresh", "patched"):
         assert not old.exists() and not new.exists()
         parent = root / case
@@ -690,19 +705,7 @@ def check_default_rename(previous, current, root):
         if case == "patched":
             # The old installer and already-patched executable exercise the
             # same handoff as a real release, without downloading more packs.
-            env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe")}
-            subprocess.run(["pwsh", "-NoProfile", "-Command", """
-                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--direct3d','--no-reopen' -PassThru
-                for ($i=0; $i -lt 90 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) {
-                  Start-Sleep -Milliseconds 500
-                  $p.Refresh()
-                }
-                Start-Sleep -Seconds 3
-                $p.Refresh()
-                if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {
-                  throw 'Could not close the patched Studio normally'
-                }
-            """], check=True, env=env, timeout=100)
+            close_studio(app)
             until = time.monotonic() + 60
             while time.monotonic() < until:
                 if (new / "unins000.exe").is_file() and not old.exists():
@@ -713,6 +716,11 @@ def check_default_rename(previous, current, root):
             assert not old.exists() and (new / "unins000.exe").is_file()
             app = new
             time.sleep(3)
+            # The helper runs outside Studio and can retire on the next normal exit.
+            cache = local / "CastleTelemetrySetup"
+            assert any(cache.glob("move-default-*.exe"))
+            close_studio(app)
+            assert not cache.exists()
             # Tiny CI stand-in is deliberately outside the official pack list.
             (app / "resource_packs/test.cctpack").unlink()
         else:

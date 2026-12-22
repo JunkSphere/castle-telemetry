@@ -1,10 +1,17 @@
 name: Windows recorder setup checks
 on:
   push:
-    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1, development/1.0.2, development/1.0.3]
+    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1, development/1.0.2, development/1.0.3, development/1.0.4]
     paths:
       - installer/**
       - castle-telemetry-studio/src/gui/playback.rs
+      - castle-telemetry-studio/src/gui.rs
+      - castle-telemetry-studio/src/gui/documents.rs
+      - castle-telemetry-studio/src/gui/log_browser.rs
+      - castle-telemetry-studio/src/gui/log_browser/**
+      - castle-telemetry-studio/src/gui/recording_folder.rs
+      - castle-telemetry-studio/src/parts.rs
+      - castle-telemetry-studio/src/palette.rs
       - castle-telemetry-studio/src/gui/preferences.rs
       - castle-telemetry-studio/src/gui/external.rs
       - castle-telemetry/src/**
@@ -99,6 +106,10 @@ jobs:
             --bin castle-telemetry-studio --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/studio-tests.json"
           tests=$(jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' "$RUNNER_TEMP/studio-tests.json")
           cp "$tests" releases/studio-tests.exe
+          cargo test --locked --release --target x86_64-pc-windows-gnullvm --manifest-path "$MANIFEST" \
+            --bin castle-telemetry-art --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/helper-tests.json"
+          tests=$(jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable!=null) | .executable' "$RUNNER_TEMP/helper-tests.json")
+          cp "$tests" releases/helper-tests.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: setup-test-binaries
@@ -106,6 +117,7 @@ jobs:
             releases/*/*-without-packs.zip
             releases/installed-layout-test.exe
             releases/studio-tests.exe
+            releases/helper-tests.exe
           retention-days: 1
           if-no-files-found: error
   setup:
@@ -163,7 +175,8 @@ jobs:
                           f'/O{legacy}', root / 'previous-setup/installer/setup.iss'], check=True)
           b.check_legacy_loader(legacy / b.SETUP, work / b.SETUP, work / "Loader tests")
           b.check_default_rename(legacy / b.SETUP, work / b.SETUP, work / "Default tests")
-          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/helper-tests.exe", "prompt_icon", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "--test-threads=1"], check=True)
           # Allow testers to compare a standalone Studio with the Windows-tested payload.
           studio = payload / f"castle-telemetry-studio-v{version}.exe"
           print(f"{b.sha256(studio)}  {studio.name}")

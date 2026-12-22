@@ -57,7 +57,8 @@ pub(super) fn remove_cached(folder: &Path) -> Result<()> {
     {
         std::fs::remove_file(helper)?;
     }
-    Ok(())
+    // Studio 1.0.3 may already have removed the helper but left its folder.
+    super::uninstall::remove_if_empty(folder)
 }
 
 /// Released clients up to 1.0.2 patch files in place. At ordinary GUI
@@ -72,7 +73,7 @@ pub(crate) fn finish_patch() -> Result<()> {
     let helper = folder.join(concat!("move-default-", env!("CARGO_PKG_VERSION"), ".exe"));
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/move-default.exe"));
     if !update::previous_default(&exe, &local)? {
-        // Retire only our own cached file after a successful move.
+        // Only the new default installation retires the migration cache.
         if exe == local.join("Programs/Castle-Telemetry-Studio").join(update::STUDIO_EXE)
         {
             remove_cached(&folder)?;
@@ -101,6 +102,35 @@ mod tests {
     use super::*;
     use crate::gui::setup::with_rollback;
     use std::fs;
+
+    #[cfg(all(windows, ct_default_move))]
+    #[test]
+    fn default_move_removes_only_its_helper_and_empty_folder() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let folder = tmp.path().join("CastleTelemetrySetup");
+        let helper = folder.join(concat!("move-default-", env!("CARGO_PKG_VERSION"), ".exe"));
+        let installer = folder.join("castle-telemetry-setup.exe");
+        fs::create_dir(&folder)?;
+        remove_cached(&folder)?;
+        assert!(!folder.exists());
+
+        fs::create_dir(&folder)?;
+        fs::write(&helper, b"other")?;
+        remove_cached(&folder)?;
+        assert_eq!(fs::read(&helper)?, b"other");
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/move-default.exe"));
+        fs::write(&helper, bytes)?;
+        fs::write(&installer, b"keep")?;
+        remove_cached(&folder)?;
+        assert!(!helper.exists());
+        assert_eq!(fs::read(&installer)?, b"keep");
+        fs::remove_file(&installer)?;
+        fs::write(&helper, bytes)?;
+        remove_cached(&folder)?;
+        assert!(!folder.exists());
+        remove_cached(&folder)?;
+        Ok(())
+    }
 
     #[test]
     fn default_move_rewrites_only_owned_paths_and_rolls_back() -> Result<()> {

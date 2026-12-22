@@ -1,5 +1,9 @@
 //! Recording picker with explicit, individual review of unsupported files. Both directory reads and estimates stay off the UI thread.
 mod compatibility;
+mod names;
+pub(super) fn log_key(path: &Path, demo: bool) -> Option<String> {
+    if demo { None } else { names::identity(path) }
+}
 mod session_times;
 mod tail;
 use castle_telemetry_studio::{container::LoadControl, demo};
@@ -37,6 +41,7 @@ impl Kind {
     }
 }
 struct Entry {
+    key: Option<String>,
     path: PathBuf,
     kind: Kind,
     demo: bool,
@@ -267,6 +272,7 @@ fn scan(dir: &Path, load: &LoadControl) -> std::io::Result<Vec<Entry>> {
             // unknown. A copy's modification time is not a recorded date.
             let search = format!("{lower} {} {} {}", date(&name, None), times.start, times.end);
             entries.push(Entry {
+                key: log_key(&path, demo),
                 demo,
                 review,
                 path,
@@ -350,6 +356,8 @@ impl Drop for Listing {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    names: names::Names,
+    editor: Option<names::Editor>,
     open: bool,
     folder: Option<PathBuf>,
     work: Option<mpsc::SyncSender<(usize, PathBuf)>>,
@@ -371,7 +379,16 @@ pub(super) struct Browser {
 }
 impl Browser {
     pub(super) fn is_open(&self) -> bool {
-        self.open || self.review.is_some()
+        self.open || self.review.is_some() || self.editor.is_some()
+    }
+    pub(super) fn reset(&mut self) {
+        *self = Self { names: std::mem::take(&mut self.names), ..Self::default() };
+    }
+    pub(super) fn swap_names(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.names, &mut other.names);
+    }
+    pub(super) fn has_name_editor(&self) -> bool {
+        self.editor.is_some()
     }
     pub(super) fn unsupported(&mut self, review: Review) {
         self.confirm = false;
@@ -379,12 +396,11 @@ impl Browser {
         self.review = Some(review);
     }
     pub(super) fn launch(&mut self, initial: Option<PathBuf>) {
-        *self = Self {
-            open: true,
-            folder: initial.map(root),
-            focus_search: true,
-            ..Self::default()
-        };
+        self.reset();
+        self.names.load();
+        self.open = true;
+        self.folder = initial.map(root);
+        self.focus_search = true;
         self.refresh();
     }
     fn refresh(&mut self) {
@@ -442,6 +458,7 @@ impl Browser {
     }
     fn rebuild_matches(&mut self) {
         let q = self.query.trim().to_lowercase();
+        let raw = q.clone();
         let uk = q.split('/').collect::<Vec<_>>();
         let q = if let [day, month, year] = uk.as_slice()
             && !day.is_empty() && !month.is_empty()
@@ -463,7 +480,8 @@ impl Browser {
                     e.unavailable()
                 } else {
                     e.kind == self.filter
-                }) && e.search.contains(&q)
+                }) && (e.search.contains(&q) || e.search.contains(&raw)
+                    || self.names.get(e.key.as_deref()).is_some_and(|n| n.to_lowercase().contains(&raw)))
             })
             .map(|(i, _)| i)
             .collect();
@@ -599,9 +617,15 @@ impl Browser {
         let end = stamp(&e.times.end);
         let when = format!("{start}  →  {end}");
         let issue = e.issue();
+        let alias = self.names.get(e.key.as_deref());
         if wide {
-            cell(0., 0.5, 12., &when, false);
-            cell(0., 0.5, 30., &file, true);
+            if let Some(alias) = alias {
+                cell(0., 0.5, 11., alias, false);
+                cell(0., 0.5, 29., &when, true);
+            } else {
+                cell(0., 0.5, 12., &when, false);
+            }
+            cell(0., 0.5, if alias.is_some() { 47. } else { 30. }, &file, true);
             if let Some(issue) = issue {
                 cell(0.5, 0.75, 12., name, false);
                 cell(0.5, 0.75, 30., issue.label(), true);
@@ -615,7 +639,8 @@ impl Browser {
             let split = (180. / r.width()).clamp(0.56, 0.82);
             cell(0., split, 11., &start, false);
             cell(0., split, 29., &format!("→ {end}"), false);
-            cell(0., 1., 47., &file, true);
+            if let Some(alias) = alias { cell(0., 1., 47., alias, false); }
+            cell(0., 1., if alias.is_some() { 65. } else { 47. }, &file, true);
             cell(split, 1., 11., if e.unavailable() { Kind::Unavailable.label() } else { name }, false);
             cell(split, 1., 29., &format!("{}  ·  {}", e.kind.label(), size(e.size)), true);
         }
@@ -680,6 +705,10 @@ impl Browser {
     /// The flag is set only when the user explicitly requests the original
     /// of a paired recording. Ordinary gameplay logs use the opening preference.
     pub(super) fn show(&mut self, ctx: &egui::Context) -> Option<(PathBuf, bool, Source)> {
+        if self.editor.is_some() {
+            self.edit_name(ctx);
+            return None;
+        }
         if self.review.is_some() {
             self.review_dialog(ctx);
             return None;
@@ -730,7 +759,7 @@ impl Browser {
             } else {
                 step
             };
-            let edit=ui.add(egui::TextEdit::singleline(&mut self.query).id(search_id).desired_width(f32::INFINITY).hint_text(crate::gui::i18n::tr("Search by file name or date")));
+            let edit=ui.add(egui::TextEdit::singleline(&mut self.query).id(search_id).desired_width(f32::INFINITY).hint_text(crate::gui::i18n::tr("Search by name, filename or date")));
             if std::mem::take(&mut self.focus_search) {
                 list_focus::claim(ctx, "recording_list");
                 edit.request_focus();
@@ -760,7 +789,10 @@ impl Browser {
                 self.selected=self.selected.saturating_add_signed(step).min(self.matches.len()-1);
                 let mut scroll=egui::ScrollArea::vertical().id_salt("recording_list").auto_shrink([false,false]).max_height(height);
                 let wide=ui.available_width()>=690.;
-                let row_height=if wide {42.} else {58.};
+                let named = self.rows.iter().any(|e| self.names.get(e.key.as_deref()).is_some());
+                let row_height=match (wide, named) {
+                    (true, false) => 42., (false, true) => 76., _ => 58.,
+                };
                 let pitch=row_height+ui.spacing().item_spacing.y;
                 if step!=0 || std::mem::take(&mut self.reset_scroll){
                     scroll=scroll.vertical_scroll_offset((self.selected as f32*pitch+pitch*0.5-height*0.5).max(0.));
@@ -844,6 +876,11 @@ impl Browser {
                     explicit_original=true;
                     choice=Some(raw.clone());
                 }
+                if let Some(row) = selected && let Some(key) = row.key.as_deref()
+                    && ui.button(crate::gui::i18n::tr("Rename…")).clicked()
+                {
+                    self.editor = Some(names::Editor::new(&row.path, key, self.names.get(Some(key)), false));
+                }
                 close=ui.button(crate::gui::i18n::tr("Cancel")).clicked();
             });
         });
@@ -865,7 +902,7 @@ impl Browser {
             }
         }
         if close || choice.is_some() || modal.should_close() {
-            *self = Self::default();
+            self.reset();
         }
         choice.map(|p| (p, explicit_original, if browse { Source::File } else { Source::List }))
     }
