@@ -9,7 +9,6 @@
 - Choose **File → Extract for playback…** to save a larger local copy that opens and seeks faster. You can also use **Export → Extract for playback…** on an open recording. The copy keeps every recorded stream and the original stays unchanged.
 - Studio offers extraction before opening a heavily compressed recording. Choose **Open as is** to continue without extracting. Tick **Do not ask again** to skip future prompts. You can turn them back on in **Settings → Recordings**.
 - Untick **Display → Guides → Hitbox labels** to hide attack names and ranges while keeping the boxes visible.
-- Studio draws artwork layers in their original order. This fixes a green outline that could appear over Medusa’s eye.
 - In **Settings → Appearance**, use **Up** and **Down** to preview colour presets. Press **Enter** or click a preset to keep it. **Esc** restores the last confirmed colours. Scrolling now highlights only one row.
 
 ## 1.0.0

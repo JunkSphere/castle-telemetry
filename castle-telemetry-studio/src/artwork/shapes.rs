@@ -219,9 +219,6 @@ fn vector_paths(shape: &Shape<'_>, budget: &mut usize, repair_scissors: bool) ->
     let mut lines = Vec::new();
     let (mut nf, mut nl) = styles(&mut r, shape.tag, &mut fills, &mut lines)?;
     let (mut fb, mut lb) = (0, 0);
-    // NewStyles starts another drawing layer. Keep absolute style indices
-    // while collecting edges, including inherited styles across a reset.
-    let mut groups = Vec::new();
     let (mut left, mut right, mut stroke): (Option<usize>, Option<usize>, Option<usize>) =
         (None, None, None);
     let mut p = (0, 0);
@@ -261,9 +258,6 @@ fn vector_paths(shape: &Shape<'_>, budget: &mut usize, repair_scissors: bool) ->
                     bail!("Invalid extended styles")
                 }
                 r.align();
-                if fills.len() != fb || lines.len() != lb {
-                    groups.push((fills.len() - fb, lines.len() - lb));
-                }
                 fb = fills.len();
                 lb = lines.len();
                 (nf, nl) = styles(&mut r, shape.tag, &mut fills, &mut lines)?;
@@ -315,55 +309,12 @@ fn vector_paths(shape: &Shape<'_>, budget: &mut usize, repair_scissors: bool) ->
             lines.get_mut(i).context("Bad stroke index")?.edges.push(e);
         }
     }
-    // Strokes sit above their own fills, but later groups can cover them.
-    let last = (fills.len() - fb, lines.len() - lb);
-    let mut fills = fills.into_iter();
-    let mut lines = lines.into_iter();
-    let mut paths = Vec::new();
-    for (nf, nl) in groups.into_iter().chain(std::iter::once(last)) {
-        let layer = fills.by_ref().take(nf).chain(lines.by_ref().take(nl));
-        paths.extend(layer.filter(|s| !s.edges.is_empty()).map(Style::path));
-    }
-    Ok(paths)
-}
-
-#[test]
-fn later_fill_hides_an_earlier_stroke_but_keeps_its_own_outline() -> Result<()> {
-    use vello_cpu::{Pixmap, RenderContext, Resources, kurbo::Stroke, peniko::Color};
-    // DefineShape2. A green line from (2,20) to (58,20), then NewStyles
-    // and a blue rectangle at (20,10)..(40,30) with its own red outline.
-    let shape = Shape {
-        tag: 22,
-        bounds: vello_cpu::kurbo::Rect::new(0., 0., 60., 40.),
-        bytes: vec![
-            0, 1, 4, 0, 0, 255, 0, 1, 36, 224, 138, 117, 28, 48,
-            1, 0, 0, 0, 255, 1, 4, 0, 255, 0, 0, 17, 52, 229, 5, 122, 133, 53, 74, 106, 108, 213, 216, 0,
-        ].into(),
-    };
-    let mut renderer = RenderContext::new(60, 40);
-    for p in paths(&shape, &mut 32)? {
-        let [r, g, b, a] = p.color;
-        renderer.set_paint(Color::from_rgba8(r, g, b, a));
-        if let Some(width) = p.width {
-            renderer.set_stroke(Stroke::new(width));
-            renderer.stroke_path(&p.path);
-        } else {
-            renderer.fill_path(&p.path);
-        }
-    }
-    renderer.flush();
-    let mut pixels = Pixmap::new(60, 40);
-    renderer.render(&mut pixels, &mut Resources::new());
-    let rgb = |x: usize| {
-        let p = &pixels.data()[20 * 60 + x];
-        [p.r, p.g, p.b]
-    };
-    assert_eq!(rgb(10), [0, 255, 0]);
-    assert_eq!(rgb(20), [255, 0, 0]);
-    assert_eq!(rgb(30), [0, 0, 255]);
-    assert_eq!(rgb(39), [255, 0, 0]);
-    assert_eq!(rgb(50), [0, 255, 0]);
-    Ok(())
+    Ok(fills
+        .into_iter()
+        .chain(lines)
+        .filter(|s| !s.edges.is_empty())
+        .map(Style::path)
+        .collect())
 }
 
 #[test]
