@@ -27,9 +27,9 @@ These preview apps have an ad hoc signature for build verification. They have no
 
 ## Try playback and sharing
 
-The bundled example contains 300 ticks and two scenes with original sample artwork. [Follow the illustrated tutorial](https://github.com/JunkSphere/castle-telemetry/blob/main/castle-telemetry-studio/docs/first-clip.md) to inspect an actor and save the first scene.
+The bundled example contains 300 ticks and two scenes with original sample artwork. You can use it without a game installation.
 
-You can use it without a game installation. Use **G** to toggle full screen for Studio or **F** to toggle full screen for playback. Press Space to play or pause, use the arrow keys to step and click the timeline to seek. Try **Export → Save as Demo…** or **Save as Reduced Demo…** and open the copy. Keep the original Log if you need subtick writes, full event timing or RNG draws. To open split files, keep all the parts together and open any one.
+Use **G** to toggle full screen for Studio or **F** to toggle full screen for playback. Press Space to play or pause, use the arrow keys to step and click the timeline to seek. Try **Export → Save as Demo…** or **Save as Reduced Demo…** and open the copy. Keep the original Log if you need subtick writes, full event timing or RNG draws. To open split files, keep all the parts together and open any one.
 
 ### Resource packs
 

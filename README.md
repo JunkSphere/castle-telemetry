@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 0.9.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.0.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 ## Get started
 
@@ -25,8 +25,6 @@ Studio reconstructs gameplay from recorded states and events. Jump to any record
 | [Compare damage](FEATURES.md#analysis-and-diagnostics) | Open **Analysis** and switch between the whole recording, the current scene and a tick range. |
 | [Inspect recorded scripts](FEATURES.md#main-and-level-scripts) | Open **Session → SWF code** to see which MAIN and level scripts the Log contains. |
 
-[Follow the illustrated tutorial](castle-telemetry-studio/docs/first-clip.md) to find an actor outside the camera view and save a clip.
-
 ## Sharing recordings
 
 Press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-copy). Choose **Save selection…** to keep the recorded detail for that range. For a smaller playback file, export a Demo and keep the original Log for analysis.
@@ -35,10 +33,13 @@ Press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## Versions
+## What’s new in 1.0.0
 
-- [0.9.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.9) is the current release. It adds **Save with maximum compression…** for Logs and selections.
-- [1.0.0 is in development](CHANGELOG.md#100-unreleased). The preview remembers your mod choice for matching Logs and can save just the differences between recorded scripts and the matching playback pack. **Overjuggle** replaces **Damage at 0 HP** with the same calculation.
+Studio remembers your mod choice for Logs with matching fingerprints. **Save with linked code…** can now store just the differences between recorded scripts and the matching playback pack for a whole Log or a selection.
+
+**Overjuggle** replaces **Damage at 0 HP** in Analysis. Hitboxes show attack names and verified ranges without the “Depth unknown” label.
+
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.0) · [Full changelog](CHANGELOG.md#100)
 
 ## Development
 

@@ -1,8 +1,10 @@
 # Castle Telemetry changelog
 
-[1.0.0 (unreleased)](#100-unreleased) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## 1.0.0 (unreleased)
+## 1.0.0
+
+[Released 22 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.0)
 
 - Hitboxes keep their attack names and verified ranges. Studio omits the “Depth unknown” label.
 - **Analysis → Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculations are unchanged.

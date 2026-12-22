@@ -1,8 +1,6 @@
 # Getting started on Windows
 
-[Download 0.9.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
-
-**0.9.9 is the current release.** This guide also points out changes in the 1.0.0 preview.
+[Download 1.0.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -56,7 +54,6 @@ On Windows, **Delete…**, when available, asks for confirmation before moving a
 
 ## Controls
 
-[Try the illustrated walkthrough](castle-telemetry-studio/docs/first-clip.md) to inspect an actor and export a scene.
 Press **Space** to start playback. Pause near an event, step through it with the arrow keys and select an actor’s label to see its values in **Inspect**. Studio reconstructs each tick from recorded states and events. It cannot infer missing player actions.
 
 | Action | Default control |
@@ -92,7 +89,7 @@ While paused, select a sound and use **Up** or **Down** to preview nearby sounds
 
 Open **Analysis** and choose a report. Studio starts on **Entire recording** and remembers **Tick range** or **Current scene** across reports in the same tab.
 
-In the 1.0.0 preview, **Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculation is unchanged. The **At 0 HP** total excludes the finishing hit.
+In Studio 1.0.0, **Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculation is unchanged. The **At 0 HP** total excludes the finishing hit.
 
 Click the recording type beside the viewer tabs to open **Session**. If an actor scan timed out, Studio shows the first affected context and tick. New installations allow 4 ms per scan (`snapshot_budget_us=4000`).
 
@@ -187,9 +184,9 @@ Studio tries different ways to store repeated movements, timestamps and events. 
 
 ### Link recorded code to a pack
 
-In 0.9.9, **Export selection → Save with linked code…** can link a clip’s scripts to a matching Vanilla playback pack. **The 1.0.0 preview** adds mod packs and **Export → Save with linked code…** for complete Logs. Studio uses maximum compression for a complete Log and keeps the linked copy only if it saves space.
+Choose **Export selection → Save with linked code…** for a clip or **Export → Save with linked code…** for a complete Log. Vanilla script links require Studio 0.9.9 or newer. Mod links require 1.0.0 or newer. Studio uses maximum compression for a complete Log and keeps the linked copy only if it saves space.
 
-In the preview, choose an installed pack under **Mod** for both Analysis and linked exports. Studio remembers the choice locally for recordings with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores missing packs. **Auto-detect mod** forgets the choice. **Embedded MAIN (from log)** and **Recorded only** create no new links.
+Choose an installed pack under **Mod** for both Analysis and linked exports. Studio remembers the choice locally for recordings with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores missing packs. **Auto-detect mod** forgets the choice. **Embedded MAIN (from log)** and **Recorded only** create no new links.
 
 Studio keeps each MAIN or level script in full unless it can verify that a reference or patch saves space and restores the exact script. Recipients need the matching playback packs to read linked scripts. They can still play the recording without those scripts. To avoid adding links, use **Save with maximum compression…** or **Save selection…**.
 
@@ -209,7 +206,7 @@ Send every part. Keep the parts in one folder and open any one of them. Studio 0
 
 ### Command-line exports
 
-For linked code in the 1.0.0 preview, use `compress run.cctlog --link-code --max-compression -o run-linked.cctlog`. Omit `--max-compression` for standard compression. For a clip, use `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog` with your context and tick range. For either command, use `--link-code --mod "Troll Mod 5.1.2"` with the exact installed label, or omit `--mod` for automatic detection.
+To link recorded code in a complete Log, use `compress run.cctlog --link-code --max-compression -o run-linked.cctlog`. Omit `--max-compression` for standard compression. For a clip, use `export-selection run.cctlog 2 100 500 --link-code -o clip.cctlog` with your context and tick range. For either command, use `--link-code --mod "Troll Mod 5.1.2"` with the exact installed label, or omit `--mod` for automatic detection.
 
 For Demo exports, `save-demo --max-compression` tries stronger lossless compression. Use `save-demo --compact-timing` to export a Reduced Demo. Both options are off by default.
 
