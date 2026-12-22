@@ -7,6 +7,7 @@ on:
       - castle-telemetry-studio/src/gui/playback.rs
       - castle-telemetry-studio/src/gui.rs
       - castle-telemetry-studio/src/gui/documents.rs
+      - castle-telemetry-studio/src/gui/navigation.rs
       - castle-telemetry-studio/src/gui/labels.rs
       - castle-telemetry-studio/src/gui/label_options.rs
       - castle-telemetry-studio/src/gui/attributes.rs
@@ -148,8 +149,9 @@ jobs:
           import os, shutil, subprocess, sys, tomllib, zipfile
           from pathlib import Path
           root = Path.cwd()
+          subprocess.run([root / "test-build/installed-layout-test.exe", "parts::", "--test-threads=1"], check=True)
           subprocess.run([root / "test-build/helper-tests.exe", "prompt_icon", "--test-threads=1"], check=True)
-          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "manage_recordings_", "playback_copy_opens_without_", "entity_label_controls_work_", "--test-threads=1"], check=True)
           sys.path.insert(0, str(root / 'build-dependencies'))
           import build_installer as b
           version = tomllib.loads((root / 'castle-telemetry-studio/Cargo.toml').read_text())['package']['version']

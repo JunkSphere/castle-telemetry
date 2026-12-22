@@ -96,13 +96,13 @@ impl App {
         }
     }
     pub(super) fn finish_cancellation(&mut self, ctx: &egui::Context) {
-        let extracting = self.extracting.take().is_some();
+        let exporting = self.file_progress.take().is_some();
         self.busy = false;
         self.error = false;
         self.caching_art = false;
         self.guide = None;
         self.documents.loading = None;
-        if extracting && self.info.is_some() {
+        if exporting && (self.info.is_some() || self.documents.others.is_empty()) {
             self.status = crate::gui::i18n::tr("Cancelled").into();
         } else if self.info.is_some() {
             self.status = crate::gui::i18n::tr("Artwork loading cancelled. The recording is still open.").into();
@@ -531,7 +531,7 @@ mod tests {
             }
             let output = dir.path().join(format!("play-{loaded}.cctlog"));
             app.work(Work::PlaybackCopy {
-                input: input.clone(), output: output.clone(), progress: "Extracting recording",
+                input: input.clone(), output: output.clone(), open_after: true, progress: "Extracting recording",
             });
             loop {
                 let reply = app.rx.recv_timeout(Duration::from_secs(10)).expect("no playback copy reply");
@@ -552,6 +552,45 @@ mod tests {
             }
             assert_eq!(std::fs::read(&input).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn manage_recordings_exports_a_different_log_without_switching_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("selected.cctlog");
+        let mut file = container::Writer::new(Vec::new()).unwrap();
+        file.frame(1, b"{\"event\":\"session\",\"schema\":1}\n{\"event\":\"tick_end\",\"context\":1,\"tick\":1}\n").unwrap();
+        let original = file.finish().unwrap();
+        std::fs::write(&input, &original).unwrap();
+        let parts = dir.path().join("parts");
+        let output = dir.path().join("playback.cctlog");
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx, None, false);
+        let current = dir.path().join("different.cctlog");
+        app.info = Some(Arc::new(Info { path: current.clone(), ..Default::default() }));
+        app.cursor = 27;
+        let run = |app: &mut App, job| {
+            app.work(job);
+            assert!(app.busy && app.file_progress.is_some());
+            while app.busy {
+                app.documents.pending = Some(app.rx.recv_timeout(Duration::from_secs(10)).unwrap());
+                app.poll();
+            }
+            assert!(!app.error, "{}", app.status);
+            assert!(app.documents.others.is_empty() && app.documents.loading.is_none());
+            assert!(app.file_progress.is_none() && !app.load.active());
+            assert_eq!(app.doc_path(), Some(current.as_path()));
+            assert_eq!(app.cursor, 27);
+        };
+        run(&mut app, Work::Split(input.clone(), parts.clone(), 128 + (original.len() as u64).div_ceil(2)));
+        let part = parts.join("session-00002-of-00002.cctpart");
+        assert!(part.exists());
+        run(&mut app, Work::PlaybackCopy {
+            input: part, output: output.clone(), open_after: false, progress: "Extracting recording",
+        });
+        assert!(output.is_file());
+        assert_eq!(std::fs::read(input).unwrap(), original);
+        assert!(!current.exists());
     }
 
     #[test]

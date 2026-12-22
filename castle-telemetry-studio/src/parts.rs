@@ -21,18 +21,6 @@ struct Part {
     length: u64,
     payload: [u8; 32],
 }
-fn hash_reader(mut input: impl Read) -> Result<[u8; 32]> {
-    let mut hasher = Sha256::new();
-    let mut b = [0; 65536];
-    loop {
-        let n = input.read(&mut b)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&b[..n]);
-    }
-    Ok(hasher.finalize().into())
-}
 fn header(part: &Part) -> [u8; 128] {
     let mut b = [0; 128];
     b[..8].copy_from_slice(b"CCTPART1");
@@ -102,18 +90,57 @@ pub fn part_count(size: u64, limit: u64) -> Result<u64> {
     Ok(total)
 }
 pub fn split(input: &Path, directory: &Path, limit: u64) -> Result<Vec<PathBuf>> {
-    crate::container::require_cct(input)?;
-    let size = fs::metadata(input)?.len();
-    let total = part_count(size, limit)?;
-    let capacity = limit - HEADER;
-    // A fresh directory is the transaction boundary: errors cannot delete existing user files.
-    fs::create_dir(directory)
-        .context("Choose a new, non-existing output folder for split files")?;
-    let result = (|| {
-        let hash = hash_reader(File::open(input)?)?;
+    split_for_load(input, directory, limit, &crate::container::LoadControl::default(), |_| {})
+}
+
+/// An accepted cancellation returns an empty list. A complete set has at least one part.
+pub fn split_for_load(
+    input: &Path,
+    directory: &Path,
+    limit: u64,
+    load: &crate::container::LoadControl,
+    mut progress: impl FnMut(&str),
+) -> Result<Vec<PathBuf>> {
+    let mut created = false;
+    let mut outputs = Vec::new();
+    let result: Result<()> = (|| {
+        load.check()?;
+        crate::container::require_cct(input)?;
         let mut source = File::open(input)?;
-        let mut outputs = vec![];
+        let size = source.metadata()?.len();
+        let total = part_count(size, limit)?;
+        let capacity = limit - HEADER;
+        fs::create_dir(directory)
+            .context("Choose a new, non-existing output folder for split files")?;
+        created = true;
+
+        // One pass for the recording digest and one to write the parts.
+        progress("Splitting recording · 0%");
+        let mut done = 0u128;
+        let mut last = 0;
+        let mut advance = |bytes: usize| {
+            done += bytes as u128;
+            let percent = done * 50 / u128::from(size);
+            if percent != last && percent < 100 {
+                progress(&format!("Splitting recording · {percent}%"));
+                last = percent;
+            }
+        };
+        let mut b = [0; 65536];
+        let mut digest = Sha256::new();
+        let mut remaining = size;
+        while remaining > 0 {
+            load.check()?;
+            let n = remaining.min(b.len() as u64) as usize;
+            source.read_exact(&mut b[..n])?;
+            digest.update(&b[..n]);
+            remaining -= n as u64;
+            advance(n);
+        }
+        let hash: [u8; 32] = digest.finalize().into();
+        source.rewind()?;
         for index in 0..total {
+            load.check()?;
             let offset = index * capacity;
             let length = capacity.min(size - offset);
             let path = directory.join(format!("session-{:05}-of-{:05}.cctpart", index + 1, total));
@@ -121,19 +148,21 @@ pub fn split(input: &Path, directory: &Path, limit: u64) -> Result<Vec<PathBuf>>
                 .write(true)
                 .create_new(true)
                 .open(&path)?;
+            outputs.push(path.clone());
             out.write_all(&[0; 128])?;
             let mut hasher = Sha256::new();
             let mut left = length;
-            let mut b = [0; 65536];
             while left > 0 {
-                let n = (left as usize).min(b.len());
+                load.check()?;
+                let n = left.min(b.len() as u64) as usize;
                 source.read_exact(&mut b[..n])?;
                 out.write_all(&b[..n])?;
                 hasher.update(&b[..n]);
                 left -= n as u64;
+                advance(n);
             }
             let part = Part {
-                path: path.clone(),
+                path,
                 hash,
                 size,
                 index: index as u32,
@@ -145,14 +174,22 @@ pub fn split(input: &Path, directory: &Path, limit: u64) -> Result<Vec<PathBuf>>
             out.seek(SeekFrom::Start(0))?;
             out.write_all(&header(&part))?;
             out.flush()?;
-            outputs.push(path);
         }
-        Ok(outputs)
+        progress("Splitting recording · 100%");
+        Ok(())
     })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(directory);
+    let cancelled = !load.finish();
+    if created && (cancelled || result.is_err()) {
+        // Another program may have put files in the new folder while we were writing.
+        for path in outputs.drain(..) {
+            let _ = fs::remove_file(path);
+        }
+        let _ = fs::remove_dir(directory);
     }
-    result
+    if !cancelled {
+        result?;
+    }
+    Ok(outputs)
 }
 struct PartsSource {
     parts: Vec<Part>,
@@ -321,6 +358,56 @@ pub fn join(part: &Path, output: &Path) -> Result<()> {
         let _ = fs::remove_file(output);
     }
     result?;
+    Ok(())
+}
+
+#[test]
+fn split_cancellation_cleans_up_through_the_final_progress_update() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let log = tmp.path().join("sample.cctlog");
+    let folder = tmp.path().join("parts");
+    let mut writer = crate::container::Writer::new(Vec::new())?;
+    writer.frame(1, b"{\"event\":\"session\"}\n")?;
+    let bytes = writer.finish()?;
+    fs::write(&log, &bytes)?;
+    let limit = HEADER + (bytes.len() as u64).div_ceil(2);
+    let load = crate::container::LoadControl::default();
+    for stop in [" 0%", " 50%", " 75%", " 100%"] {
+        assert!(load.begin());
+        let files = split_for_load(&log, &folder, limit, &load, |message| {
+            if message.ends_with(stop) {
+                assert!(load.cancel());
+            }
+        })?;
+        assert!(files.is_empty() && !load.active() && !folder.exists());
+    }
+    assert!(load.begin());
+    let files = split_for_load(&log, &folder, limit, &load, |_| {})?;
+    assert_eq!(files.len(), 2);
+    assert!(!load.active() && !load.cancel());
+    let mut restored = Vec::new();
+    open_source(&files[1])?.read_to_end(&mut restored)?;
+    assert_eq!(restored, bytes);
+    Ok(())
+}
+
+#[test]
+fn failed_split_leaves_unrelated_files_in_the_new_directory() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let log = tmp.path().join("sample.cctlog");
+    let folder = tmp.path().join("parts");
+    fs::write(&log, b"CCTLOG01")?;
+    let existing = folder.join("session-00002-of-00002.cctpart");
+    let load = crate::container::LoadControl::default();
+    assert!(load.begin());
+    let result = split_for_load(&log, &folder, HEADER + 4, &load, |message| {
+        if message.ends_with("50%") {
+            fs::write(&existing, b"keep").unwrap();
+        }
+    });
+    assert!(result.is_err() && !load.active());
+    assert_eq!(fs::read(&existing)?, b"keep");
+    assert_eq!(fs::read_dir(&folder)?.count(), 1);
     Ok(())
 }
 

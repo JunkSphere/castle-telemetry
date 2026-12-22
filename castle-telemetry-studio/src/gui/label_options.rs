@@ -214,10 +214,20 @@ impl Settings {
                 changed |= r.changed();
             }
             if !steady && !scale && groups.is_empty() { return; }
-            let mut labels = egui::CollapsingHeader::new(crate::gui::i18n::tr("Entity labels"))
-                .id_salt(("entity-labels", !guide_query.is_empty()));
-            if !guide_query.is_empty() { labels = labels.open(Some(true)); }
-            labels.show(ui, |ui| {
+            let searching = !guide_query.is_empty();
+            let id = ui.make_persistent_id(("entity-labels", searching));
+            let mut labels = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+            if searching { labels.set_open(true); }
+            labels.show_header(ui, |ui| {
+                let mut enabled = TYPES.iter().any(|&(key, _)| self.label_type_enabled(key));
+                let r = ui.checkbox(&mut enabled, tr("Entity labels"))
+                    .on_hover_text(tr("Show or hide labels without changing sprites, shadows or health bars."));
+                nav.add(("guide", "Entity labels"), &r);
+                if r.changed() {
+                    self.toggle_all_labels();
+                    changed = true;
+                }
+            }).body(|ui| {
                 if self.gameplay_only {
                     ui.weak(crate::gui::i18n::tr("Turn off Gameplay only to see entity labels."));
                 } else {
@@ -259,20 +269,6 @@ impl Settings {
                         self.hide_labels = true;
                         changed = true;
                     }
-                    if defaults::button(
-                        ui,
-                        self.hide_labels != d.hide_labels || self.hidden_labels != d.hidden_labels
-                            || !self.hidden_label_types.is_empty() || self.steady_labels != d.steady_labels
-                            || self.label_scale != d.label_scale,
-                        "Restore all entity label choices",
-                    ) {
-                        self.hide_labels = d.hide_labels;
-                        self.steady_labels = d.steady_labels;
-                        self.label_scale = d.label_scale;
-                        self.hidden_labels.clone_from(&d.hidden_labels);
-                        self.hidden_label_types.clear();
-                        changed = true;
-                    }
                 });
                 for (key, label, kinds, search) in groups {
                     let Some(kinds) = kinds else {
@@ -303,6 +299,44 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapsed_entity_labels_toggle_preserves_categories_and_recorded_types() {
+        let ctx = egui::Context::default();
+        let mut s = Settings { hide_labels: false, ..Settings::default() };
+        s.hidden_labels.insert("animal".into());
+        s.hidden_label_types.entry("impact".into()).or_default().insert("FX · impact2".into());
+        let original = s.clone();
+        let frame = |s: &mut Settings, events| {
+            let mut changed = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                ui.set_width(260.);
+                changed |= s.guide_options(ui, "", None, &mut CheckRows::default());
+            });
+            out.textures_delta.clear();
+            (out, changed)
+        };
+        let _ = frame(&mut s, vec![]);
+        for hidden in [true, false] {
+            let (out, _) = frame(&mut s, vec![]);
+            let position = |text: &str| out.shapes.iter().find_map(|shape| {
+                let egui::Shape::Text(t) = &shape.shape else { return None };
+                (t.galley.text() == text).then(|| t.visual_bounding_rect().center())
+            });
+            assert!(position("Enable all").is_none());
+            let pos = position("Entity labels").expect("visible even while collapsed");
+            let button = |pressed| egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(&mut s, vec![egui::Event::PointerMoved(pos), button(true)]);
+            assert!(frame(&mut s, vec![button(false)]).1);
+            assert_eq!(s.hide_labels, hidden);
+            assert_eq!(s.hidden_labels, original.hidden_labels);
+            assert_eq!(s.hidden_label_types, original.hidden_label_types);
+        }
+        assert!(s == original);
+    }
+
     #[test]
     fn effect_captions_preserve_counts_and_support_both_search_spellings() {
         let title = "penguin_explode (4)";

@@ -229,7 +229,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Analysis", "crits", "Critical hits"),
     ("Analysis", "items", "Item drops"),
     ("Analysis", "carry", "kill cactus finger grope"),
-    ("Files", "open", "Open a recording"),
+    ("Files", "open", "Manage recordings"),
     ("Files", "recover", "Recover a recording"),
     ("Files", "recorder", "Recording settings (INI)"),
     ("Files", "split", "Split for sharing"),

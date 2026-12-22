@@ -541,7 +541,7 @@ enum Work {
         Option<castle_telemetry_studio::vanilla::Edition>,
     ),
     Demo { out: PathBuf, range: Option<(u32, u64, u64)>, mode: DemoExport },
-    PlaybackCopy { input: PathBuf, output: PathBuf, progress: &'static str },
+    PlaybackCopy { input: PathBuf, output: PathBuf, open_after: bool, progress: &'static str },
     // Resolve the labels on the UI thread, where the language is selected.
     Compress {
         maximum: bool,
@@ -561,7 +561,7 @@ enum Work {
 }
 impl Work {
     fn cancellable(&self) -> bool {
-        matches!(self, Self::Open { .. } | Self::PlaybackCopy { .. } | Self::Convert(..) | Self::PackArt(..))
+        matches!(self, Self::Open { .. } | Self::PlaybackCopy { .. } | Self::Split(..) | Self::Convert(..) | Self::PackArt(..))
     }
 }
 enum Reply {
@@ -582,7 +582,7 @@ enum Reply {
     Global(Vec<Value>),
     Done(String),
     SavedCopy(String, Option<usize>, PathBuf),
-    PlaybackReady(PathBuf, u64, egui::Context),
+    PlaybackReady(PathBuf, u64, egui::Context, bool),
     Error(String),
 }
 fn attach_catalog(info: &mut Arc<Info>, catalog: assets::Catalog, report: &artwork::Report) {
@@ -802,7 +802,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             (if range.is_some() { Operation::SelectionDemo } else { Operation::Demo }).file(&out);
                             Reply::Done(report.message(&out))
                         }
-                        Work::PlaybackCopy { input, output, progress } => {
+                        Work::PlaybackCopy { input, output, open_after, progress } => {
                             // Read the source directly. Opening a Session first would
                             // index the entire compressed file before extraction.
                             let Some((path, report)) = castle_telemetry_studio::compression::playback_copy_for_load(
@@ -817,7 +817,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             )? else { return Ok(Reply::Cancelled(ctx.clone())); };
                             Operation::PlaybackInput.file(&input);
                             Operation::PlaybackOutput.file(&path);
-                            Reply::PlaybackReady(path, report.after, ctx.clone())
+                            Reply::PlaybackReady(path, report.after, ctx.clone(), open_after)
                         }
                         Work::Compress { maximum, link_code, input, output, progress, saved } => {
                             use castle_telemetry_studio::compression;
@@ -859,7 +859,11 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             Reply::Opened(info, None)
                         }
                         Work::Split(path, out, limit) => {
-                            let paths = parts::split(&path, &out, limit)?;
+                            let paths = parts::split_for_load(&path, &out, limit, &load, |message| {
+                                let _ = otx.send(Reply::Progress(message.to_owned()));
+                                ctx.request_repaint();
+                            })?;
+                            if paths.is_empty() { return Ok(Reply::Cancelled(ctx.clone())); }
                             Operation::Split.file(&out);
                             Reply::Done(format!(
                                 "Saved {} parts to {}. All parts are required to open the session.",
@@ -1043,7 +1047,7 @@ pub struct App {
     guide: Option<file_guide::Guide>,
     artwork_notice: Option<file_guide::Notice>,
     playback_offer: Option<OpenRequest>,
-    extracting: Option<PathBuf>,
+    file_progress: Option<(PathBuf, &'static str)>,
     documents: documents::Tabs,
     log_browser: log_browser::Browser,
     opening: recording_folder::Opening,
@@ -1200,7 +1204,7 @@ impl App {
             guide: None,
             artwork_notice: None,
             playback_offer: None,
-            extracting: None,
+            file_progress: None,
             documents: Default::default(),
             log_browser: Default::default(),
             opening: recording_folder::Opening::load(),
@@ -1239,12 +1243,13 @@ impl App {
             Work::PackArt(_, None) => "Checking for cached artwork…",
             _ => "Working…",
         };
-        let extracting = match &job {
-            Work::PlaybackCopy { input, .. } => Some(input.clone()),
+        let file_progress = match &job {
+            Work::PlaybackCopy { input, .. } => Some((input.clone(), "Extracting recording")),
+            Work::Split(input, ..) => Some((input.clone(), "Split for sharing")),
             _ => None,
         };
         if self.tx.try_send(job).is_ok() {
-            self.extracting = extracting;
+            self.file_progress = file_progress;
             self.busy = true;
             self.error = false;
             self.status = stage.into();
@@ -1500,12 +1505,12 @@ impl App {
                     self.global = v;
                     self.status = "Ready".into();
                 }
-                Reply::PlaybackReady(path, bytes, ctx) => {
-                    self.extracting = None;
+                Reply::PlaybackReady(path, bytes, ctx, open_after) => {
+                    self.file_progress = None;
                     self.busy = false;
                     self.status = format!("{} · {:.2} MiB · {}", i18n::tr("Playback copy saved"),
                         bytes as f64 / 1048576., path.display());
-                    self.open_tab(&ctx, path);
+                    if open_after { self.open_tab(&ctx, path); }
                     return;
                 }
                 Reply::SavedCopy(mut summary, linked, output) => {
@@ -1520,12 +1525,12 @@ impl App {
                     self.status = format!("{summary} · {}", output.display());
                 }
                 Reply::Done(s) => {
-                    self.audio=Default::default();
+                    if self.file_progress.take().is_none() { self.audio = Default::default(); }
                     self.busy = false;
                     self.status = s;
                 }
                 Reply::Error(e) => {
-                    self.extracting = None;
+                    self.file_progress = None;
                     self.caching_art = false;
                     if let Some(guide) = &mut self.guide {
                         guide.fail(&e);
@@ -3264,7 +3269,7 @@ impl App {
         self.theme(ui.ctx());
         self.sync_fullscreen(ui.ctx());
         list_focus::begin(ui.ctx(), self);
-        if self.split.is_none() && !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && self.playback_offer.is_none() && self.extracting.is_none() && !self.updates.working() {
+        if self.split.is_none() && !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && self.playback_offer.is_none() && self.file_progress.is_none() && !self.updates.working() {
             self.shortcuts(ui.ctx());
         } else {
             self.prefs.call.clear();
@@ -3360,7 +3365,7 @@ impl App {
         #[cfg(windows)]
         if self.split.is_none() && !self.updates.reviewing_update() && !self.log_browser.is_open()
             && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none()
-            && self.playback_offer.is_none() && self.extracting.is_none()
+            && self.playback_offer.is_none() && self.file_progress.is_none()
         {
             self.prefs.shortcut.prompt(ui.ctx());
         }
@@ -3373,10 +3378,23 @@ impl App {
         self.artwork_prompt(ui.ctx());
         // Give artwork and recovery dialogs priority over the optional name.
         if (!self.log_browser.has_name_editor() || (self.guide.is_none() && self.artwork_notice.is_none()
-            && self.playback_offer.is_none() && self.extracting.is_none() && !self.updates.visible()))
-            && let Some((path, original, source)) = self.log_browser.show(ui.ctx())
+            && self.playback_offer.is_none() && self.file_progress.is_none() && !self.updates.visible()))
+            && let Some(action) = self.log_browser.show(ui.ctx(), !self.busy)
         {
-            self.open_tab_mode(ui.ctx(), path, original, source);
+            match action {
+                log_browser::Action::Open { path, original, source } => {
+                    self.open_tab_mode(ui.ctx(), path, original, source);
+                }
+                log_browser::Action::Split(path) => {
+                    self.log_browser.reset();
+                    self.start_split(path);
+                }
+                log_browser::Action::Extract(path) => {
+                    if self.save_for_playback(path, None, false) {
+                        self.log_browser.reset();
+                    }
+                }
+            }
         }
         self.split_dialog(ui.ctx());
         self.pack_editor(ui.ctx());
@@ -3399,7 +3417,7 @@ impl App {
                     ui.label(crate::gui::i18n::tr("Auto artwork… first checks installed packs. A match loads the artwork directly into this tab and leaves the recording unchanged. Otherwise choose a game data folder, check the PAK hashes and review the results before creating a separate copy."));
                     ui.separator();
                     ui.strong(crate::gui::i18n::tr("Open and navigate"));
-                    ui.label(crate::gui::i18n::tr("Drop a recording here or use Open recording. Keep all split parts together."));
+                    ui.label(crate::gui::i18n::tr("Drop a recording here or use Manage recordings. Keep all split parts together."));
                     ui.label(crate::gui::i18n::tr("Space plays or pauses. Tap ← or → for one tick. Hold an arrow to shuttle at the selected speed and release to pause."));
                     ui.label(crate::gui::i18n::tr("Expand Targeting to see recorded priority and the inferred AI role. Current prey shows the matching actor in this tick, including player slot and name when recorded. Inspect shows the raw reference."));
                     ui.label(crate::gui::i18n::tr("Export selection opens two timeline handles for the current scene. Drag them, type ticks or use Set here, then Save selection. The file keeps both endpoints and the original tick numbers."));
