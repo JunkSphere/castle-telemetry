@@ -20,7 +20,7 @@ unsafe extern "C" {
     fn ct_desktop_update(exe: *const u16, args: *const u16, folder: *const u16) -> i32;
     fn ct_update_prompt(
         game: HANDLE, stop: HANDLE, body: *const u16, style: MESSAGEBOX_STYLE,
-        notify_studio: extern "C" fn() -> i32,
+        notify_studio: extern "C" fn() -> i32, large: HICON, small: HICON,
     ) -> MESSAGEBOX_RESULT;
 }
 
@@ -33,14 +33,35 @@ fn desktop_update(exe: &Path, args: &OsStr, folder: &Path) -> bool {
     unsafe { ct_desktop_update(exe.as_ptr(), args.as_ptr(), folder.as_ptr()) != 0 }
 }
 
+struct PromptIcon(HICON);
+
+impl Drop for PromptIcon {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { DestroyIcon(self.0); }
+        }
+    }
+}
+
 fn message(game: Option<&Game>, stop: HANDLE, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     extern "C" fn notify_studio() -> i32 {
         i32::from(update::notify_running_studio())
     }
     let process = game.map_or(null_mut(), |game| game.process.as_raw_handle());
     let body: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    // Both handles and the message outlive this synchronous, ownerless dialog.
-    unsafe { ct_update_prompt(process, stop, body.as_ptr(), style, notify_studio) }
+    let colours = super::prompt_icon::saved();
+    let icon = |metric| unsafe {
+        let size = GetSystemMetrics(metric);
+        let mut dib = super::prompt_icon::dib(size, colours);
+        // Each pointer refers to a complete locally rendered icon resource.
+        PromptIcon(CreateIconFromResourceEx(
+            dib.as_mut_ptr(), dib.len() as u32, 1, 0x00030000, size, size, LR_DEFAULTCOLOR,
+        ))
+    };
+    let large = icon(SM_CXICON);
+    let small = icon(SM_CXSMICON);
+    // All handles and the message outlive this synchronous, ownerless dialog.
+    unsafe { ct_update_prompt(process, stop, body.as_ptr(), style, notify_studio, large.0, small.0) }
 }
 
 fn parent_pid() -> Option<u32> {

@@ -81,6 +81,13 @@ fn parse_header(path: &Path, b: [u8; 128]) -> Result<Part> {
     );
     Ok(p)
 }
+/// The original file digest recorded in every part header. For grouping
+/// only. Reading a header does not verify the payload or the rest of the set.
+pub fn recording_hash(path: &Path) -> Result<String> {
+    let hash = parse_header(path, read_header(path)?)?.hash;
+    Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Preview the same part boundaries the writer uses, including the header on every part.
 pub fn part_count(size: u64, limit: u64) -> Result<u64> {
     ensure!(

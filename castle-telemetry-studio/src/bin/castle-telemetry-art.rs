@@ -7,6 +7,9 @@ use std::{
     path::{Component, Path, PathBuf}, process::ExitCode,
 };
 
+#[cfg(any(windows, test))]
+#[path = "../../windows/prompt_icon.rs"]
+mod prompt_icon;
 #[cfg(windows)]
 mod startup;
 

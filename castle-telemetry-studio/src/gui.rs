@@ -565,7 +565,7 @@ enum Reply {
     Cancelled(egui::Context),
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
-    Loaded(Arc<Info>, Option<Arc<game_font::Atlas>>, egui::Context),
+    Loaded(Arc<Info>, Option<Arc<game_font::Atlas>>, egui::Context, Option<String>),
     ArtworkNeeded(String, Option<artwork::PackPreview>),
     ArtChecked(artwork::FolderCheck),
     ArtAttached(Arc<Info>, Box<artwork::Report>, Option<Arc<game_font::Atlas>>, egui::Context),
@@ -678,7 +678,8 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             let font = game_font::prepare(&ctx, &mut next);
                             if !load.finish() { return Ok(Reply::Cancelled(ctx.clone())); }
                             source.remember(&path);
-                            let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone());
+                            let key = log_browser::log_key(&next.info.path, next.info.demo());
+                            let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone(), key);
                             cache = pages::Cache::default();
                             session = Some(next);
                             loaded
@@ -878,7 +879,8 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             if !load.finish() { return Ok(Reply::Cancelled(ctx.clone())); }
                             Operation::Convert.file(&out);
                             source.remember(&path);
-                            let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone());
+                            let key = log_browser::log_key(&next.info.path, next.info.demo());
+                            let loaded = Reply::Loaded(next.info.clone(), font, ctx.clone(), key);
                             cache = pages::Cache::default();
                             session = Some(next);
                             loaded
@@ -1250,7 +1252,7 @@ impl App {
         self.skip_artwork_prompt = original;
         self.documents.loading = Some(path.clone());
         self.artwork_notice = None;
-        self.log_browser = Default::default();
+        self.log_browser.reset();
         self.targets = Default::default();
         self.random = Default::default();
         self.world = Default::default();
@@ -1425,11 +1427,16 @@ impl App {
                         guide.attached(report);
                     }
                 }
-                Reply::Loaded(info, font, ctx) => {
+                Reply::Loaded(info, font, ctx, key) => {
                     game_font::restore(&ctx, font);
+                    self.log_browser.opened(&info.path, key.as_deref(), self.opening.ask_name);
+                    self.documents.name_key = key;
                     self.documents.pending = Some(Reply::Opened(info, None));
                 }
                 Reply::Opened(info, report) => {
+                    if self.documents.loading.is_none() && self.info.as_ref().is_none_or(|previous| previous.path != info.path) {
+                        self.documents.name_key = None;
+                    }
                     self.documents.loading = None;
                     self.after_file_open(&info, report);
                     self.textures.clear();
@@ -3349,7 +3356,11 @@ impl App {
         self.file_guide(ui.ctx());
         self.playback_prompt(ui.ctx());
         self.artwork_prompt(ui.ctx());
-        if let Some((path, original, source)) = self.log_browser.show(ui.ctx()) {
+        // Give artwork and recovery dialogs priority over the optional name.
+        if (!self.log_browser.has_name_editor() || (self.guide.is_none() && self.artwork_notice.is_none()
+            && self.playback_offer.is_none() && self.extracting.is_none() && !self.updates.visible()))
+            && let Some((path, original, source)) = self.log_browser.show(ui.ctx())
+        {
             self.open_tab_mode(ui.ctx(), path, original, source);
         }
         self.split_dialog(ui.ctx());

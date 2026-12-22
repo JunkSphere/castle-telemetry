@@ -4,12 +4,13 @@
 #include <windows.h>
 #include <cwchar>
 
-extern "C" int ct_update_prompt(HANDLE, HANDLE, const wchar_t*, UINT, int (*)());
+extern "C" int ct_update_prompt(HANDLE, HANDLE, const wchar_t*, UINT, int (*)(), HICON, HICON);
 
 namespace {
 HANDLE game, stop, studio;
 constexpr UINT question = MB_YESNO | MB_DEFBUTTON2;
 LONG notices;
+HICON large, small;
 
 int notifyStudio() {
     if (WaitForSingleObject(studio, 0) != WAIT_OBJECT_0) return 0;
@@ -18,7 +19,7 @@ int notifyStudio() {
 }
 
 DWORD WINAPI ask(void* style) {
-    return ct_update_prompt(game, stop, L"Test update prompt", *static_cast<UINT*>(style), notifyStudio);
+    return ct_update_prompt(game, stop, L"Test update prompt", *static_cast<UINT*>(style), notifyStudio, large, small);
 }
 
 BOOL CALLBACK findDialog(HWND window, LPARAM data) {
@@ -28,6 +29,12 @@ BOOL CALLBACK findDialog(HWND window, LPARAM data) {
         return FALSE;
     }
     return TRUE;
+}
+
+bool hasIcon(HWND dialog, WPARAM size, HICON expected) {
+    DWORD_PTR icon = 0;
+    return SendMessageTimeoutW(dialog, WM_GETICON, size, 0, SMTO_ABORTIFHUNG, 1000, &icon)
+        && icon == reinterpret_cast<DWORD_PTR>(expected);
 }
 
 bool exercise(UINT style, HANDLE signal, int expected, bool late = false) {
@@ -47,6 +54,11 @@ bool exercise(UINT style, HANDLE signal, int expected, bool late = false) {
         if (dialog) return false;
     } else {
         if (!dialog) return false;
+        auto shown = GetTickCount64();
+        while (large && (!hasIcon(dialog, ICON_BIG, large) || !hasIcon(dialog, ICON_SMALL, small))) {
+            if (GetTickCount64() - shown > 1500) return false;
+            Sleep(10);
+        }
         if (style == question) {
             DWORD_PTR button = 0;
             if (!SendMessageTimeoutW(dialog, DM_GETDEFID, 0, 0, SMTO_ABORTIFHUNG, 1000, &button)
@@ -70,6 +82,11 @@ int main() {
     if (!game || !stop || !studio) return 1;
     if (!exercise(question, game, IDNO, true)) return 2;
     if (!exercise(question, game, IDNO)) return 3;
+    // The first visible prompt had no custom icon. Check both sizes on
+    // every subsequent dialog, including the informational variant.
+    large = LoadIconW(nullptr, MAKEINTRESOURCEW(32513));
+    small = LoadIconW(nullptr, MAKEINTRESOURCEW(32515));
+    if (!large || !small || large == small) return 12;
     if (!exercise(MB_OK, game, IDNO)) return 4;
     if (!exercise(question, stop, IDNO)) return 5;
     if (!exercise(question, nullptr, IDNO)) return 6;
