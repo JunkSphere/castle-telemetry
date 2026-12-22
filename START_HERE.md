@@ -1,6 +1,6 @@
 # Getting started on Windows
 
-[Download 1.0.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
+[Download 1.0.1 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -226,7 +226,7 @@ For Demo exports, `save-demo --max-compression` tries stronger lossless compress
 
 In **Display → Guides**, tick **Attack hitboxes** (**H**) or **Camera bounds**. Turn off **Gameplay only** to see the selected overlays. **Height guides** draw over the other overlays. **Off-screen arrows** start off and are separate from the game’s pointing hand.
 
-- **Attack hitboxes** include a depth range when Studio can verify it. Choose **Hitbox targets** to jump to the previous or next attack check. A check alone does not prove damage. For a Refracted geyser without a known target range, Studio draws only the recorded width.
+- **Attack hitboxes** include a depth range when Studio can verify it. Untick **Hitbox labels** to hide names and ranges while keeping the boxes visible. Choose **Hitbox targets** to jump to the previous or next attack check. A check alone does not prove damage. For a Refracted geyser without a known target range, Studio draws only the recorded width.
 - Enable **Hurtbox targets** to mark a defender’s ground position with a cross. It shows the recorded position at the check when available. For older Logs, **Target · tick sample** identifies a uniquely matched position from the same tick. The cross does not indicate the target’s size.
 - Untick **Entity circles** to hide the black ground markers or **Position markers** to hide the white selection circle.
 - Open **Overlays** and choose a style such as **Camera bounds** or **Melee**. Preview its colours, line pattern and fill. Choose another style or click outside the menu to finish.
@@ -260,7 +260,7 @@ Open **Settings → Appearance → Language** to choose from 14 languages and re
 - Drag a corner or edge to resize Settings. In a dropdown, use **Up** or **Down** to browse, **Enter** to select and **Esc** to close it.
 - **Default** beside a setting restores that value. **Undo** or **Ctrl+Z** reverses up to 48 recent Studio settings changes until Studio closes. It cannot restore deleted files or change a saved recorder INI.
 - In **Settings → Shortcuts**, tick **Show Studio in Windows Search** and search for **Castle Telemetry Studio** from Start. The shortcut keeps your theme’s helmet colours when Studio closes and points to the new version after an in-app update. Untick it to remove the shortcut.
-- In **Settings → Appearance → Presets**, try Dark, Light or a named palette. Editing a colour marks the preset **(modified)**. **Revert** restores one colour or the selected preset. **Reset colours** restores all eight colours. Choose **Intelligent randomise** to generate palettes with contrast checks. Timeline labels adapt to each segment.
+- In **Settings → Appearance**, open **Colours** and use **Up** or **Down** to preview a preset. Press **Enter** or click to keep it. **Esc** or a click outside the list restores the last confirmed colours. Editing a colour marks the preset **(modified)**. **Revert** restores one colour or the selected preset. **Reset colours** restores all eight colours. Choose **Intelligent randomise** to generate palettes with contrast checks. Timeline labels adapt to each segment.
 
 Changing the accent or panel colour asks Windows to refresh the taskbar and recording icons. Your default apps stay the same.
 

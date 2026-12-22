@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.0.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.0.1 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="48%"></a>
@@ -38,13 +38,13 @@ Press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.0.0
+## What’s new in 1.0.1
 
-Studio remembers your mod choice for Logs with matching fingerprints. **Save with linked code…** can now store just the differences between recorded scripts and the matching playback pack for a whole Log or a selection.
+Use **File → Extract for playback…** to make a faster local copy of a heavily compressed recording. Studio can suggest this before opening the timeline. Keep the smaller original for sharing.
 
-**Overjuggle** replaces **Damage at 0 HP** in Analysis. Hitboxes show attack names and verified ranges without the “Depth unknown” label.
+Hide **Hitbox labels** to see the boxes on their own. In **Settings → Appearance**, preview colours with the arrow keys and confirm with **Enter** or a click.
 
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.0) · [Full changelog](CHANGELOG.md#100)
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.1) · [Full changelog](CHANGELOG.md#101)
 
 ## Development
 

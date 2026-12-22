@@ -108,7 +108,7 @@ To split an already split session again, use the `join` command to reconstruct a
 
 ## Command-line tools
 
-On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v1.0.0.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
+On Windows, replace `./castle-telemetry-studio` with `castle-telemetry-studio.exe` for an installed copy or `castle-telemetry-studio-v1.0.1.exe` for the portable ZIP. Paths with spaces need quotes. Output files/directories must not already exist.
 
 ```bash
 ./castle-telemetry-studio recording.cctlog

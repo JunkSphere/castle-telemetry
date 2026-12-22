@@ -142,6 +142,7 @@ struct Settings {
     compare_slot: bool,
     camera: bool,
     hitboxes: bool,
+    hitbox_labels: bool,
     hurt_targets: bool,
     styles: overlays::Styles,
     #[serde(rename = "elevated_sprites")]
@@ -216,6 +217,7 @@ impl Default for Settings {
             compare_slot: true,
             camera: true,
             hitboxes: false,
+            hitbox_labels: true,
             hurt_targets: false,
             styles: Default::default(),
             body_height: true,
@@ -2702,7 +2704,7 @@ impl App {
             && let Some(info) = self.info.as_deref()
         {
             if let Some(scene) = scene {
-                self.world.draw_hazards(&painter, &transform, scene, detail, info, &self.settings.styles);
+                self.world.draw_hazards(&painter, &transform, scene, detail, info, &self.settings);
             }
             hitboxes::draw(
                 &painter,
@@ -2710,7 +2712,7 @@ impl App {
                 detail,
                 info,
                 scene,
-                &self.settings.styles,
+                &self.settings,
                 point,
                 info.references.resolve(self.mod_choice),
             )
@@ -5272,6 +5274,21 @@ mod tests {
         click(&ctx, &mut app, label_pos(&out, "Hurtbox targets"));
         assert!(app.settings.hurt_targets && !app.settings.hitboxes);
         assert!(app.settings.hide_labels && app.settings.entity_circles);
+    }
+
+    #[test]
+    fn hitbox_labels_are_an_independent_display_choice() {
+        let (ctx, mut app) = fixture();
+        app.settings = serde_json::from_str(r#"{"hitboxes":true}"#).unwrap();
+        assert!(app.settings.hitbox_labels && Settings::default().hitbox_labels);
+        app.attribute_search = "hitbox labels".into();
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Hitbox labels"));
+        let saved = serde_json::to_vec(&app.settings).unwrap();
+        let reopened: Settings = serde_json::from_slice(&saved).unwrap();
+        assert!(!reopened.hitbox_labels && reopened.hitboxes);
+        assert!(reopened.styles.items[overlays::MELEE].label);
     }
 
     #[test]

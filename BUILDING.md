@@ -87,7 +87,7 @@ To test an upgrade of a mock plugin pair and restore a missing Troll Mod pack, a
 On Windows, install Inno Setup 6 with its language files and make `ISCC.exe` available on `PATH` or in the standard installation directory. Use Python 3.11 or later. For a cross-build, copy the full ZIP and matching index to the Windows machine and check out the same source revision. From the repository root, run the command with the version from Cargo.
 
 ```powershell
-python build-dependencies/build_installer.py 1.0.0 releases/1.0.0
+python build-dependencies/build_installer.py 1.0.1 releases/1.0.1
 ```
 
 The script accepts the local `castle-telemetry-update.json` or the release name `castle-telemetry-installed.json`. It checks the archive, entries, pack pins and loader digest, downloads the pinned additional language files and compiles [installer/setup.iss](installer/setup.iss). It writes `castle-telemetry-setup.exe` and `SETUP_SHA256` in the given folder. Move any previous installer elsewhere before rebuilding. The executable must fit in a single file smaller than 2 GiB.

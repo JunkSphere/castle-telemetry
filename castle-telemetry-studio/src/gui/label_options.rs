@@ -181,6 +181,7 @@ impl Settings {
         type Guide = (fn(&mut Settings) -> &mut bool, bool, &'static str, &'static str, &'static str);
         let rows: &[Guide] = &[
             (|s| &mut s.hitboxes, d.hitboxes, "Attack hitboxes", "hit boxes collision", "Show attack checks and their depth when verified. Customise the style in Overlays."),
+            (|s| &mut s.hitbox_labels, d.hitbox_labels, "Hitbox labels", "attack hitboxes hit boxes names text depth hazards", "Show text on attack hitboxes and hazard zones. Choose which names to show in Overlays."),
             (|s| &mut s.hurt_targets, d.hurt_targets, "Hurtbox targets", "hurtboxes hurt boxes defenders", "Mark defenders’ positions during checks. Click a cross to inspect the check. Older recordings use labelled tick samples."),
             (|s| &mut s.entity_circles, d.entity_circles, "Entity circles", "black dots rings ground markers", "Show the small black circles at ground level. This leaves the white selection ring and game shadows unchanged."),
             (|s| &mut s.position_markers, d.position_markers, "Position markers", "white selection ring circle highlight", "Show the white ring around the selected entity and markers for actors without artwork."),

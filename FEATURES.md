@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.0). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.1 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.1). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -136,7 +136,7 @@ Choose **Enabled only** or **Disabled only** to take a snapshot of the matching 
 
 **Hurtbox targets** marks the defender’s ground position at the check when captured. Older Logs can show a uniquely matched tick sample in a different colour. Click the cross to inspect the check. Its size carries no collision information.
 
-Hitboxes show attack names and verified ranges. Studio 1.0.0 omits the **Depth unknown** label shown in earlier versions. For a Refracted geyser with an unknown target range, Studio shows only the known width.
+Hitboxes show attack names and verified ranges. Untick **Display → Guides → Hitbox labels** to leave just the boxes visible. For a Refracted geyser with an unknown target range, Studio shows only the known width.
 
 ### Choose what to display
 
@@ -279,6 +279,8 @@ Both Demo presets keep tick timing, timestamps for inputs, sounds and actors, an
 | Reduce the size of captured scripts | [Save with linked code…](#linked-code) if recipients have the matching playback packs. |
 | Meet an attachment limit | [Split for sharing…](#split-files) creates parts that Studio reads together. |
 | Inspect the raw data | **Export → Export original streams…** writes the streams to a new folder. |
+
+For details on the extraction prompt and how to re-enable it, see [Speed up a compressed recording](START_HERE.md#speed-up-a-compressed-recording).
 
 Before sending a file, check player names, private text and the mod author’s permissions. Compression and splitting preserve captured scripts. Even a short Log selection can include complete gameplay blocks for MAIN and the selected scenes, including multiple recorded versions. A Demo export omits the recorder’s script events, but embedded artwork can still include scripts. Check [Session → SWF code](#main-and-level-scripts) on the file you plan to send.
 
