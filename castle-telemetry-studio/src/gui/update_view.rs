@@ -57,6 +57,7 @@ enum Event {
 enum StartupStatus {
     Checking,
     Current,
+    GameUpdate,
     Failed,
 }
 #[derive(Default)]
@@ -72,6 +73,9 @@ pub(super) struct Panel {
     load_error: Option<String>,
     game_check: bool,
     game_check_error: String,
+    #[cfg(windows)]
+    game_notice: update::GameUpdateNotice,
+    game_update_pending: bool,
     plan: Option<Plan>,
     installer: Option<Setup>,
     ready: Option<VerifiedSetup>,
@@ -175,7 +179,7 @@ impl Panel {
         if !self.game_check_error.is_empty() {
             ui.colored_label(ui.visuals().warn_fg_color, &self.game_check_error);
         }
-        ui.weak(crate::gui::i18n::tr("The helper checks GitHub even when Studio is closed. When an update is available, you can keep playing or ask the game to close and review the update in Studio. Older helpers only show a notice."));
+        ui.weak(crate::gui::i18n::tr("The helper checks GitHub when the game starts. If Studio is open, its toolbar shows available updates. Otherwise, the helper waits for the game window before offering to close the game and open Studio."));
     }
 
     pub(super) fn game_plugins(&self) -> Option<&std::path::Path> {
@@ -186,9 +190,13 @@ impl Panel {
         let mut view = Self::default();
         if cfg!(all(windows, not(test))) {
             #[cfg(windows)]
-            let _ = std::thread::Builder::new()
-                .name("update-cleanup".into())
-                .spawn(update::cleanup_after_restart);
+            {
+                // Only the primary panel calls new(). Other tabs use the inert default.
+                view.game_notice = update::GameUpdateNotice::listen();
+                let _ = std::thread::Builder::new()
+                    .name("update-cleanup".into())
+                    .spawn(update::cleanup_after_restart);
+            }
             view.load_preferences(location().as_deref());
             view.read_game_check();
         }
@@ -340,6 +348,7 @@ impl Panel {
             // First show the failed check. Only an explicit retry inside the
             // window should replace its diagnostic with a new request.
             let review_failure = self.startup_status() == Some(StartupStatus::Failed);
+            self.game_update_pending = false;
             // Reopening the restart prompt must not register the old executable
             // in place of the updated Studio.
             if self.done.is_none() && !self.working {
@@ -424,7 +433,20 @@ impl Panel {
             ctx.request_repaint()
         });
     }
+    #[cfg(any(windows, test))]
+    fn notice_game_update(&mut self) {
+        // A helper signal is only a hint. It carries no trusted release or path
+        // and must never start a check or interrupt playback or an update.
+        if self.game_check && !self.reviewing_update() && !self.setup_started && self.rx.is_none() {
+            self.game_update_pending = true;
+        }
+    }
+
     pub(super) fn poll(&mut self) {
+        #[cfg(windows)]
+        if self.game_notice.take() {
+            self.notice_game_update();
+        }
         while let Some(rx) = &self.rx {
             let ev = match rx.try_recv() {
                 Ok(e) => e,
@@ -514,13 +536,13 @@ impl Panel {
             None
         } else if self.load_error.is_some() {
             Some(StartupStatus::Failed)
-        } else if !self.automatic {
-            None
-        } else if self.rx.is_some() {
+        } else if self.automatic && self.rx.is_some() {
             Some(StartupStatus::Checking)
-        } else if !self.error.is_empty() {
+        } else if self.automatic && !self.error.is_empty() {
             Some(StartupStatus::Failed)
-        } else if !self.note.is_empty() {
+        } else if self.game_update_pending {
+            Some(StartupStatus::GameUpdate)
+        } else if self.automatic && !self.note.is_empty() {
             Some(StartupStatus::Current)
         } else {
             None
@@ -539,6 +561,7 @@ impl Panel {
         let (mark, detail) = match status {
             StartupStatus::Checking => ("…", tr(&self.note)),
             StartupStatus::Current => ("✓", tr(&self.note)),
+            StartupStatus::GameUpdate => ("↑", tr("The game helper found a newer release. Check for updates to review it.")),
             StartupStatus::Failed => ("!", warning.as_deref().unwrap_or_else(|| tr(&self.error))),
         };
         let title = tr("Studio updates");
@@ -969,6 +992,62 @@ mod tests {
             panel.poll();
             assert!(panel.visible() && panel.plan.is_some() && !panel.working());
         }
+    }
+
+    #[test]
+    fn game_update_is_only_a_toolbar_hint_until_the_user_checks() {
+        let mut panel = Panel::new();
+        panel.notice_game_update();
+        assert_eq!(panel.startup_status(), None);
+
+        panel.game_check = true;
+        let before = panel.prefs.clone();
+        for _ in 0..2 {
+            panel.notice_game_update();
+            panel.poll();
+            assert_eq!(panel.startup_status(), Some(StartupStatus::GameUpdate));
+            assert!(!panel.visible() && panel.rx.is_none() && panel.plan.is_none());
+            assert!(panel.game_check && panel.take_undo().is_none());
+            assert_eq!(panel.prefs, before);
+        }
+        for compact in [false, true] {
+            let out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                assert!(!panel.toolbar_button(ui, compact));
+            });
+            let expected = if compact { "↑" } else { "Studio updates  ↑" };
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.text() == expected)));
+        }
+        let tx = panel.begin_check(true).unwrap();
+        assert!(panel.visible() && !panel.game_update_pending);
+        panel.notice_game_update();
+        tx.send(Event::Current).unwrap();
+        panel.poll();
+        panel.open = false;
+        assert_eq!(panel.startup_status(), None);
+    }
+
+    #[test]
+    fn game_notice_replaces_an_old_success_but_preserves_check_progress_and_errors() {
+        let mut panel = Panel { game_check: true, ..Default::default() };
+        let tx = panel.begin_check(false).unwrap();
+        panel.notice_game_update();
+        assert_eq!(panel.startup_status(), Some(StartupStatus::Checking));
+        tx.send(Event::Current).unwrap();
+        panel.poll();
+        assert_eq!(panel.startup_status(), Some(StartupStatus::Current));
+        panel.notice_game_update();
+        assert_eq!(panel.startup_status(), Some(StartupStatus::GameUpdate));
+
+        let mut panel = Panel { game_check: true, ..Default::default() };
+        let tx = panel.begin_check(false).unwrap();
+        tx.send(Event::Checked(Err("Offline".into()))).unwrap();
+        panel.poll();
+        panel.notice_game_update();
+        assert_eq!(panel.startup_status(), Some(StartupStatus::Failed));
+        assert!(panel.begin_check(true).is_none());
+        assert!(panel.visible() && panel.rx.is_none());
+        assert_eq!(panel.error, "Offline");
     }
 
     #[test]

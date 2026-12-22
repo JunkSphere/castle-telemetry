@@ -15,15 +15,22 @@
 
 namespace {
 constexpr wchar_t promptTitle[] = L"Castle Telemetry updates";
+using NotifyStudio = int (*)();
 
 // The modal loop dispatches our timer on the helper's own thread. Borrow
 // the already verified game handle, so a reused PID cannot extend the wait.
 struct Prompt {
     HANDLE game, stop;
     UINT_PTR timer;
-    bool active() const {
-        return (!game || WaitForSingleObject(game, 0) == WAIT_TIMEOUT)
-            && (!stop || WaitForSingleObject(stop, 0) == WAIT_TIMEOUT);
+    NotifyStudio notify;
+    bool redirected;
+    bool active() {
+        if (redirected || (game && WaitForSingleObject(game, 0) != WAIT_TIMEOUT)
+            || (stop && WaitForSingleObject(stop, 0) != WAIT_TIMEOUT)) return false;
+        // Studio may have opened during the prompt. Once delivered, a late
+        // click cannot close the game even if Studio immediately exits.
+        redirected = notify && notify();
+        return !redirected;
     }
 };
 thread_local Prompt prompt{};
@@ -93,20 +100,22 @@ bool desktop(const wchar_t* exe, const wchar_t* args, const wchar_t* folder) {
 }
 } // namespace
 
-extern "C" int ct_update_prompt(HANDLE game, HANDLE stop, const wchar_t* body, UINT style) {
+extern "C" int ct_update_prompt(HANDLE game, HANDLE stop, const wchar_t* body, UINT style,
+                                NotifyStudio notify) {
     // A missing game handle is only valid for reporting a failed Studio
     // launch after the user agreed to close the game.
     if (prompt.timer || (!game && style != MB_OK)) return IDNO;
-    Prompt next{game, stop, 0};
+    Prompt next{game, stop, 0, notify, false};
     if (!next.active()) return IDNO;
     next.timer = SetTimer(nullptr, 0, 200, checkPrompt);
     if (!next.timer) return IDNO;
     prompt = next;
     int result = MessageBoxW(nullptr, body, promptTitle, style | MB_ICONINFORMATION);
     KillTimer(nullptr, next.timer);
+    // A click racing with game exit, cancellation or Studio never grants consent.
+    bool accepted = prompt.active();
     prompt = {};
-    // A click racing with game exit or cancellation never grants consent.
-    return next.active() ? result : IDNO;
+    return accepted ? result : IDNO;
 }
 
 extern "C" int ct_desktop_update(const wchar_t* exe, const wchar_t* args, const wchar_t* folder) {

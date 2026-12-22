@@ -191,9 +191,11 @@ In Studio, open **Check for updates**. The Studio and Castle Crashers startup ch
 - **Check when Studio starts and ask before updating** looks for a release when you open Studio. Hover over **Studio updates** to see the result. Select **!** to review a failed check and retry.
 - **Check when Castle Crashers starts** lets the helper check in the background even if Studio is closed or recording is disabled. Open the original versioned Studio executable once with this setting enabled to register its location.
 
-With both game plugins on version 0.7.9 or later, the helper verifies the registered Studio executable against its GitHub release before offering to open it. Choose **No** to keep playing. **Yes** asks Castle Crashers to close normally and waits for it to exit before opening Studio. **Unsaved progress may be lost.** Older helpers can only show a notice. If the helper can’t verify Studio or the game stays open, close the game yourself when ready and open **Check for updates** manually.
+When the optional game startup check finds an update while Studio is open, **Studio updates ↑** appears in the toolbar. Select it when you are ready to review the update. The helper leaves the game in focus.
 
-**Windows launch issue** — [An unconfirmed report](https://github.com/JunkSphere/castle-telemetry/issues/2) describes Castle Crashers exiting before any prompt when Studio is open and an update is available. If this happens, try opening **Resource packs → Check for updates** in Studio and unticking **Check when Castle Crashers starts** before launching the game again.
+With Studio closed, the helper waits for the game window before offering to close Castle Crashers and open a verified copy of Studio. Choose **No** to keep playing. **Yes** asks the game to close normally. Unsaved progress may be lost. You still approve the download and installation separately.
+
+To get this behaviour, keep **Update game plugins** ticked when updating to 1.0.1. If [the launch issue](https://github.com/JunkSphere/castle-telemetry/issues/2) persists, untick **Check when Castle Crashers starts** and check manually in Studio.
 
 ### Review and install
 

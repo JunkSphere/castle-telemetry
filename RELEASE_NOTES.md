@@ -26,7 +26,7 @@ A fresh installation resets Studio preferences. Installing the recorder resets i
 
 When upgrading from 0.9.4–0.9.6, look for a **Castle Telemetry updates** window and let any artwork jobs finish. If Castle Crashers is closed and the old helper is stuck, end that helper in **Task Manager → Details** and retry.
 
-[One player reported](https://github.com/JunkSphere/castle-telemetry/issues/2) that Castle Crashers closed before showing an update prompt while Studio was open. If this happens, try opening **Resource packs → Check for updates** in Studio and unticking **Check when Castle Crashers starts** before launching the game again.
+When the optional game startup check finds an update while Studio is open, **Studio updates ↑** appears in the toolbar. Select it when you are ready to review the update. The helper leaves the game in focus. To get this behaviour, keep **Update game plugins** ticked when updating to 1.0.1. If [the launch issue](https://github.com/JunkSphere/castle-telemetry/issues/2) persists, untick **Check when Castle Crashers starts** and check manually in Studio.
 
 </details>
 

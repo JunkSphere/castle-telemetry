@@ -141,6 +141,47 @@ impl Source for Online {
     }
 }
 
+// Studio owns this session-local, auto-reset event. It carries no commands,
+// paths or release data. A signal can only mark the update button in Studio.
+const GAME_UPDATE: &str = r"Local\CastleTelemetryStudio.GameUpdate.1";
+
+#[derive(Default)]
+pub struct GameUpdateNotice(Option<OwnedHandle>);
+
+impl GameUpdateNotice {
+    pub fn listen() -> Self {
+        Self::named(GAME_UPDATE)
+    }
+
+    fn named(name: &str) -> Self {
+        let event = unsafe { CreateEventW(null(), 0, 0, wide(name).as_ptr()) };
+        Self((!event.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(event) }))
+    }
+
+    pub fn take(&self) -> bool {
+        self.0.as_ref().is_some_and(|event| unsafe {
+            WaitForSingleObject(event.as_raw_handle(), 0) == WAIT_OBJECT_0
+        })
+    }
+}
+
+fn signal_notice(name: &str) -> bool {
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide(name).as_ptr()) };
+    if handle.is_null() { return false; }
+    let event = unsafe { OwnedHandle::from_raw_handle(handle) };
+    unsafe { SetEvent(event.as_raw_handle()) != 0 }
+}
+
+/// Skip the helper dialog when an existing Studio can handle updates. Older
+/// builds have only the file-opening endpoint in windows/open.cpp. Never send
+/// that endpoint a path, bring a window forward or wait for a UI response.
+pub fn notify_running_studio() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, HWND_MESSAGE};
+    signal_notice(GAME_UPDATE) || unsafe {
+        !FindWindowExW(HWND_MESSAGE, null_mut(), wide("CastleTelemetryStudio.OpenRecording.1").as_ptr(), null()).is_null()
+    }
+}
+
 // Only automatic cache jobs and update notices opt into cancellation. The
 // signal grants no access to a process, a recording, or an installation.
 fn stop_name(pid: u32) -> Vec<u16> {
@@ -237,6 +278,20 @@ mod tests {
     use super::*;
     use crate::container::LoadControl;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn game_update_notice_is_quiet_coalesced_and_expires_with_studio() {
+        let name = format!(r"Local\CastleTelemetryStudio.TestGameUpdate.{}", std::process::id());
+        assert!(!GameUpdateNotice::default().take());
+        assert!(!signal_notice(&name));
+        let listener = GameUpdateNotice::named(&name);
+        assert!(!listener.take());
+        assert!(signal_notice(&name) && signal_notice(&name));
+        assert!(listener.take() && !listener.take());
+        assert!(signal_notice(&name) && listener.take());
+        drop(listener);
+        assert!(!signal_notice(&name));
+    }
 
     // A disposable copy of this test binary stands in for a helper or game.
     // It exits voluntarily on a stop request or when the test releases stdin.

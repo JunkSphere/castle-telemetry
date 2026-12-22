@@ -42,6 +42,8 @@ Recordings stay on your computer until you share them. Check names, private text
 
 Use **File → Extract for playback…** to make a faster local copy of a heavily compressed recording. Studio can suggest this before opening the timeline. Keep the smaller original for sharing.
 
+When a game startup check finds an update with Studio already open, look for **Studio updates ↑** in the toolbar. Keep **Update game plugins** ticked to get the new helper.
+
 Hide **Hitbox labels** to see the boxes on their own. In **Settings → Appearance**, preview colours with the arrow keys and confirm with **Enter** or a click.
 
 [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.1) · [Full changelog](CHANGELOG.md#101)

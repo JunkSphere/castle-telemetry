@@ -384,9 +384,13 @@ Installed and portable copies verify changed files from the release ZIP. If part
 The two optional startup checks are independent. Both start off by default.
 
 - **Studio** shows progress under **Studio updates**. Hover for details. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
-- **Castle Crashers** can check even if Studio is closed or recording is disabled. Open Studio once with **Check when Castle Crashers starts** ticked to register its location. With both game plugins on 0.7.9 or later, the helper can offer to close the game normally and open a verified copy of Studio for review. Choose **No** to keep playing. Earlier helpers only show a notice. If the helper cannot verify Studio or reach the desktop, check manually in Studio.
+- **Castle Crashers** can check even if Studio is closed or recording is disabled. Open Studio once with **Check when Castle Crashers starts** ticked to register its location.
 
-If Castle Crashers exits before showing an update prompt while Studio is open, try unticking **Check when Castle Crashers starts** before launching the game again. [This report remains unconfirmed.](https://github.com/JunkSphere/castle-telemetry/issues/2)
+When the optional game startup check finds an update while Studio is open, **Studio updates ↑** appears in the toolbar. Select it when you are ready to review the update. The helper leaves the game in focus.
+
+With Studio closed, the helper waits for the game window before offering to close Castle Crashers and open a verified copy of Studio. Choose **No** to keep playing. **Yes** asks the game to close normally. Unsaved progress may be lost. You still approve the download and installation separately.
+
+To get this behaviour, keep **Update game plugins** ticked when updating to 1.0.1. If [the launch issue](https://github.com/JunkSphere/castle-telemetry/issues/2) persists, untick **Check when Castle Crashers starts** and check manually in Studio.
 
 ### Older versions and Studio-only installations
 

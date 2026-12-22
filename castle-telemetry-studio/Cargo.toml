@@ -1,6 +1,7 @@
 [package]
 name = "castle-telemetry-studio"
 default-run = "castle-telemetry-studio"
+# Studio, the Windows helper, the recorder DLL and Setup share this release version.
 version = "1.0.1"
 edition = "2024"
 rust-version = "1.95"

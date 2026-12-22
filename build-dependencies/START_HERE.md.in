@@ -297,11 +297,13 @@ In **Check for updates**, choose whether to check when Studio or Castle Crashers
 
 When the Studio startup check is enabled, hover over **Studio updates** to see progress or the result. A tick means you are up to date. Select **!** to review a failed check and retry. Available updates open for review.
 
-The optional game startup check uses the helper even if Studio is closed or recording is disabled. If it finds an update and verifies your Studio executable, it can offer to close the game normally and open Studio for review. **Unsaved progress may be lost.** Choose **No** to keep playing. Choosing **Yes** still leaves the download and installation for you to approve. If the helper cannot verify Studio, use **Check for updates** in Studio.
+When the optional game startup check finds an update while Studio is open, **Studio updates ↑** appears in the toolbar. Select it when you are ready to review the update. The helper leaves the game in focus.
+
+With Studio closed, the helper waits for the game window before offering to close Castle Crashers and open a verified copy of Studio. Choose **No** to keep playing. **Yes** asks the game to close normally. Unsaved progress may be lost. You still approve the download and installation separately.
 
 ### If the game or helper blocks an update
 
-**Windows launch issue** — [An unconfirmed report](https://github.com/JunkSphere/castle-telemetry/issues/2) describes Castle Crashers exiting before any prompt when Studio is open and an update is available. If this happens, try opening **Resource packs → Check for updates** in Studio and unticking **Check when Castle Crashers starts** before launching the game again.
+To get this behaviour, keep **Update game plugins** ticked when updating to 1.0.1. If [the launch issue](https://github.com/JunkSphere/castle-telemetry/issues/2) persists, untick **Check when Castle Crashers starts** and check manually in Studio.
 
 If the game is closed and Studio is waiting, look for a **Castle Telemetry updates** window and let any manual artwork jobs finish. From 0.9.7, Studio asks matching automatic helpers to stop and waits up to ten seconds. If the warning remains, check the named process ID in **Task Manager → Details** and retry after it exits. A stuck helper from 0.9.4–0.9.6 may need to be ended there once.
 
