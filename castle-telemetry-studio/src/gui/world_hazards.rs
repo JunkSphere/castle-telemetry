@@ -212,8 +212,9 @@ impl Browser {
         scene: &assets::Scene,
         detail: &Detail,
         info: &Info,
-        styles: &overlays::Styles,
+        settings: &Settings,
     ) {
+        let styles = &settings.styles;
         if !styles.enabled[WORLD_HAZARD - MELEE] || scene.substitute {
             return;
         }
@@ -225,6 +226,11 @@ impl Browser {
         // incomplete display tree never reaches this path as guessed poses.
         let sample = self.prepare(scene, w, detail, info);
         let style = styles.items[WORLD_HAZARD];
+        let label = if settings.hitbox_labels {
+            i18n::tr("Hazard zone · tick sample")
+        } else {
+            ""
+        };
         if !sample.legacy && let Some(spike) = info.metadata.iter().find_map(|m| {
             if m["event"] != "art_source" || m["scene"].as_str() != Some(scene.name.as_str()) {
                 return None;
@@ -233,7 +239,7 @@ impl Browser {
         }) {
             for i in 0..sample.tree.nodes.len() {
                 if let Some(q) = industrial(w, &sample.tree, i, spike) {
-                    style.quad(painter, q.map(|[x,y]| transform(x,y)), i18n::tr("Hazard zone · tick sample"));
+                    style.quad(painter, q.map(|[x,y]| transform(x,y)), label);
                 }
             }
         }
@@ -241,7 +247,7 @@ impl Browser {
             style.quad(
                 painter,
                 [transform(l, t), transform(r, t), transform(r, b), transform(l, b)],
-                i18n::tr("Hazard zone · tick sample"),
+                label,
             );
         }
     }

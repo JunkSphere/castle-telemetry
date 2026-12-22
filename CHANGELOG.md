@@ -1,6 +1,15 @@
 # Castle Telemetry changelog
 
-[1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.0.1
+
+[Released 22 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.1)
+
+- Choose **File → Extract for playback…** to save a larger local copy that opens and seeks faster. You can also use **Export → Extract for playback…** on an open recording. The copy keeps every recorded stream and the original stays unchanged.
+- Studio offers extraction before opening a heavily compressed recording. Choose **Open as is** to continue without extracting. Tick **Do not ask again** to skip future prompts. You can turn them back on in **Settings → Recordings**.
+- Untick **Display → Guides → Hitbox labels** to hide attack names and ranges while keeping the boxes visible.
+- In **Settings → Appearance**, use **Up** and **Down** to preview colour presets. Press **Enter** or click a preset to keep it. **Esc** restores the last confirmed colours. Scrolling now highlights only one row.
 
 ## 1.0.0
 

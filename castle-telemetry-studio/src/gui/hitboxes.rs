@@ -497,10 +497,11 @@ pub(super) fn draw(
     d: &Detail,
     info: &Info,
     scene: Option<&assets::Scene>,
-    s: &overlays::Styles,
+    settings: &Settings,
     point: Option<Pos2>,
     rules: castle_telemetry_studio::reference::Baseline<'_>,
 ) -> Option<u64> {
+    let s = &settings.styles;
     let mut hit = None;
     let mut seen = BTreeSet::new();
     let mut missing = 0;
@@ -558,7 +559,7 @@ pub(super) fn draw(
             }) {
                 hit = call["call_id"].as_u64();
             }
-            let caption = if a.label.is_empty() {
+            let caption = if !settings.hitbox_labels || !style.label || a.label.is_empty() {
                 String::new()
             } else {
                 let name = eligibility::label(call, i18n::tr(a.label), vanilla);
@@ -566,6 +567,9 @@ pub(super) fn draw(
             };
             style.quad(p, quad, &caption);
         }
+    }
+    if !settings.hitbox_labels {
+        return hit;
     }
     let msg = if missing + empty_melee + blank_shots > 0 {
         bounds_summary(missing, empty_melee, blank_shots)
@@ -1148,6 +1152,45 @@ mod tests {
         call["args"][6]["status"] = "ok".into();
         call["args"][7]["value"] = 2.into();
         assert!(checks(&call).is_none());
+    }
+
+    #[test]
+    fn hiding_hitbox_labels_preserves_fills_outlines_and_picking() {
+        let ctx = egui::Context::default();
+        let d = Detail {
+            context: 1,
+            tick: 1,
+            records: vec![json!({
+                "event":"call_enter", "name":"f_MeleeCheckHit", "call_id":7,
+                "args":[{}, {}, {}, {}, {}, {}, {"status":"ok","value":20},
+                    {"status":"ok","value":70}, {"status":"ok","value":30},
+                    {"status":"ok","value":110}]
+            })],
+            rng: vec![],
+            state: None,
+            state_phase: String::new(),
+        };
+        let mut settings = Settings::default();
+        for show in [true, false, true] {
+            settings.hitbox_labels = show;
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let hit = draw(
+                    ui.painter(),
+                    &|x, y| Pos2::new(x as f32, y as f32),
+                    &d,
+                    &Info::default(),
+                    None,
+                    &settings,
+                    Some(Pos2::new(50., 50.)),
+                    Baseline::default(),
+                );
+                assert_eq!(hit, Some(7));
+            });
+            let shapes = || out.shapes.iter().map(|s| &s.shape);
+            assert_eq!(shapes().any(|s| matches!(s, egui::Shape::Text(_))), show);
+            assert!(shapes().any(|s| matches!(s, egui::Shape::Path(p) if p.points.len() == 4)));
+            assert_eq!(shapes().filter(|s| matches!(s, egui::Shape::LineSegment { .. })).count(), 4);
+        }
     }
 
     #[test]
