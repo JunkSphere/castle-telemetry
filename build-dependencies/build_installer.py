@@ -692,11 +692,14 @@ def check_default_rename(previous, current, root):
             # same handoff as a real release, without downloading more packs.
             env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe"), "CT_ERR":str(parent / "err.txt")}
             subprocess.run(["pwsh", "-NoProfile", "-Command", """
-                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--no-reopen' -PassThru -RedirectStandardError $env:CT_ERR
+                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--direct3d','--no-reopen' -PassThru -RedirectStandardError $env:CT_ERR
                 for ($i=0; $i -lt 90 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) {
                   Start-Sleep -Milliseconds 500
                   $p.Refresh()
                 }
+                Start-Sleep -Seconds 3
+                $p.Refresh()
+                Write-Output "Closing $($p.MainWindowTitle)"
                 if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {
                   throw 'Could not close the patched Studio normally'
                 }
@@ -710,6 +713,7 @@ def check_default_rename(previous, current, root):
                 time.sleep(.5)
             if old.exists():
                 print("Diagnostic stderr:",(parent / "err.txt").read_text(errors="replace")[-600:])
+                subprocess.run(["pwsh","-NoProfile","-Command","Get-Process castle* | Select-Object Id,Name,MainWindowTitle | Format-Table"])
                 import winreg
                 for key in [r"Software\CastleTelemetryStudio\Setup", r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7D904902-E2E8-43F3-A2B9-F7FFEA056B58}_is1"]:
                     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,key) as k:
