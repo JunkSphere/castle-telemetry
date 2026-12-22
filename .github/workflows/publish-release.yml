@@ -1,0 +1,26 @@
+name: Stop the superseded 1.0.1 draft build
+on:
+  push:
+    branches: [release/publish-1.0.1]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  superseded:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/publish-1.0.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Stop only the obsolete build that predates the game launch fix
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=51029598062
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$run" | jq -e '
+            .head_sha == "bdfe71d29f0cef358065d8afc6e5a2e4b810508a" and
+            .head_branch == "main" and .event == "push" and
+            .path == ".github/workflows/windows-release.yml" and
+            .status == "in_progress" and .run_attempt == 1'
+          gh run cancel "$run" --repo "$GITHUB_REPOSITORY"
