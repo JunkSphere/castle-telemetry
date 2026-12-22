@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 0.9.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v0.9.9). Features marked **1.0.0 preview** are still in development. See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.0). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -38,7 +38,6 @@ Choose **Open original** to skip cached artwork and its prompt, or to compare th
 
 ## Playback and camera
 
-[Try the illustrated walkthrough](castle-telemetry-studio/docs/first-clip.md) to follow a character outside the camera view and save one scene.
 In **Positions**, click the timeline or choose **Scene visit** to return to a particular visit to a map or level. Pause with **Space**, then tap **Left** or **Right** to inspect one tick at a time.
 
 Castle Crashers runs at 30 simulation ticks per second. Studio follows recorded timestamps and rebuilds the scene from recorded states and events. It cannot infer missing inputs. If visual details are missing, Studio may use fallback art or draw objects in a different order. Each game context has its own timeline.
@@ -137,7 +136,7 @@ Choose **Enabled only** or **Disabled only** to take a snapshot of the matching 
 
 **Hurtbox targets** marks the defender’s ground position at the check when captured. Older Logs can show a uniquely matched tick sample in a different colour. Click the cross to inspect the check. Its size carries no collision information.
 
-A **Depth unknown** label means Studio could not verify the ground range. For a Refracted geyser with an unknown target range, Studio shows only the known width. The **1.0.0 preview** omits the label and keeps attack names and verified ranges.
+Hitboxes show attack names and verified ranges. Studio 1.0.0 omits the **Depth unknown** label shown in earlier versions. For a Refracted geyser with an unknown target range, Studio shows only the known width.
 
 ### Choose what to display
 
@@ -178,7 +177,7 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 | Tool | Question it helps answer |
 | --- | --- |
 | **Analysis** | How much damage, healing or DPS occurred in a scene or selected range? |
-| **Analysis → Damage at 0 HP** (**Overjuggle** in the **1.0.0 preview**) | Which hits landed on enemies already at zero HP? |
+| **Analysis → Overjuggle** | Which hits landed on enemies already at zero HP? |
 | **Critical hits**, **Item drops** and **Weapon stats** | Which outcomes and equipment values were recorded? |
 | **Priority number**, **AI role** and **Current prey** | Which actor was the enemy targeting? How did its priority change? |
 | **Inputs** | Which buttons were held, and which ones did the game actually check? |
@@ -187,13 +186,13 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 | **Session** and **Unscoped / stats** | What did the recorder capture? Which diagnostics or events sit outside gameplay snapshots? |
 | **Custom analysis** | How can I apply my own analysis script to a recording? |
 
-The **At 0 HP** total uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit. The **1.0.0 preview** renames the report and its custom analysis preset to **Overjuggle** without changing the calculation.
+The **At 0 HP** total uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit. In Studio 1.0.0, **Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculation is unchanged.
 
 ### Choose a mod for analysis
 
 Open **Mod** to review the detected edition. Select an installed pack to compare recorded values with its rules. Changing the reference leaves the original recording and artwork unchanged. Choose **Auto-detect mod** to restore automatic detection.
 
-In the **1.0.0 preview**, Studio remembers the installed pack locally for Logs with the same set of movie names and PAK fingerprints. Duplicate entries and their order do not matter. Studio ignores the choice if the pack is missing. **Auto-detect mod** clears it. This choice also applies to [linked exports](#linked-code).
+Studio remembers the installed pack locally for Logs with the same set of movie names and PAK fingerprints. Duplicate entries and their order do not matter. Studio ignores the choice if the pack is missing. **Auto-detect mod** clears it. This choice also applies to [linked exports](#linked-code).
 
 ### Diagnose missing or skipped ticks
 
@@ -286,8 +285,10 @@ Before sending a file, check player names, private text and the mod author’s p
 
 If a script matches a playback pack, Studio can store a reference to that script. If it has changed, Studio can store the differences. It keeps the full block unless it can verify that the link saves space and restores the original bytes exactly.
 
-- **0.9.9** supports links to Vanilla scripts in Log selections. Open **Export selection** and choose **Save with linked code…**.
-- **1.0.0 preview** adds mod links for selections and **Export → Save with linked code…** for complete Logs with recorded scripts. For a complete Log, Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. In the [Mod menu](#choose-a-mod-for-analysis), select a pack or **Auto-detect mod**. **Embedded MAIN (from log)** and **Recorded only** disable new links.
+- For a clip, choose **Export selection → Save with linked code…**.
+- For a complete Log with recorded scripts, choose **Export → Save with linked code…**. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy.
+
+In the [Mod menu](#choose-a-mod-for-analysis), select a pack or **Auto-detect mod**. **Embedded MAIN (from log)** and **Recorded only** disable new links.
 
 Recipients without the matching playback packs can still play the Log but cannot read linked scripts. To avoid adding links, choose **Save with maximum compression…** or **Save selection…**.
 
@@ -312,7 +313,7 @@ Keep all `.cctpart` files in one folder and open any one. Studio 0.9.7 and later
 | Pack-linked copies with the Frost King teleport frames | 0.9.5 |
 | Inspecting recorded scripts or opening newly linked artwork | 0.9.7 |
 | Maximum-compression Logs and linked Vanilla scripts | 0.9.9 |
-| Linked mod scripts | 1.0.0 preview |
+| Linked mod scripts | 1.0.0 |
 
 A Log saved with maximum compression can still require Studio 0.9.9 after standard recompression. Keep the original if anyone uses an older version.
 

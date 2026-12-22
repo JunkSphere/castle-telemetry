@@ -1,12 +1,12 @@
 # Castle Telemetry Studio
 
-Open a Castle Crashers recording to inspect actors, graph their values and export clips. [Follow the illustrated walkthrough](docs/first-clip.md) for a first look at the timeline and camera controls.
+Open a Castle Crashers recording to inspect actors, graph their values and export clips.
 
 [Full feature list](../FEATURES.md) · [Installation and controls](../START_HERE.md) · [Build instructions](../BUILDING.md) · [Log format](FORMAT.md)
 
 ## Analysis
 
-To review hits on enemies that have already lost all their health, choose **Analysis → Damage at 0 HP** in 0.9.9 or **Analysis → Overjuggle** in the **1.0.0 preview**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit.
+To review hits on enemies that have already lost all their health, choose **Analysis → Overjuggle**. In Studio 0.9.9, this report was called **Damage at 0 HP**. The report and its custom analysis preset still use the same calculations. The **At 0 HP** total excludes the finishing hit.
 
 ### Graphs and custom analysis
 
@@ -82,9 +82,9 @@ For a smaller playback copy, open a finished Log and choose **Export → Save as
 
 **Export → Save with maximum compression…** can shrink a complete Log or an exported Log selection. Studio preserves all recorded data and checks that the original streams can be restored exactly. Allow extra time and memory for large Logs. **Use Studio 0.9.9 or newer to open the copy.** Keep the original for anyone using an older version.
 
-The **1.0.0 preview** adds **Export → Save with linked code…** for complete Logs with recorded scripts. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
+For a complete Log with recorded scripts, choose **Export → Save with linked code…**. Studio uses maximum compression and keeps the linked copy only if it is smaller than the ordinary compressed copy. For a clip, choose **Export selection → Save with linked code…**.
 
-In the preview, choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
+Choose an installed pack under **Mod** for Analysis and optional linked exports. Studio remembers your choice locally for Logs with the same set of movie names and PAK fingerprints, regardless of row order or duplicates. It ignores the choice if the pack is missing. **Auto-detect mod** forgets it. **Embedded MAIN** and **Recorded only** create no new links.
 
 Studio checks MAIN and level scripts against mod and Vanilla playback packs. It keeps the full block unless it can verify that a reference or patch saves space and restores the exact script.
 
