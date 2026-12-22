@@ -22,7 +22,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 LicenseFile=..\LICENSE
+#ifndef MoveOnly
 SetupIconFile={#PayloadDir}\studio.ico
+#endif
 UninstallDisplayName={#Product}
 UninstallDisplayIcon={app}\{#Studio}
 DisableProgramGroupPage=yes
@@ -103,6 +105,20 @@ Name: "{code:Folder|packs}"; Flags: uninsalwaysuninstall; Check: CreatedPacks
 Name: "{code:Folder|game}\plugins"; Flags: uninsalwaysuninstall; Check: CreatedPlugins
 Name: "{code:Folder|game}\CastleTelemetry"; Flags: uninsalwaysuninstall; Check: CreatedHelper
 
+#ifdef MoveOnly
+; The in-app updater already installed these files. Only refresh the
+; registered folder, links and uninstall information for the same version.
+[UninstallDelete]
+Type: files; Name: "{app}\{#Studio}"
+Type: files; Name: "{app}\NOTICES.txt"
+Type: files; Name: "{app}\cc-plugins\README.txt"
+Type: dirifempty; Name: "{app}\cc-plugins"
+#include AddBackslash(PayloadDir) + "moved-packs.isi"
+Type: dirifempty; Name: "{app}\resource_packs"; Check: MovedDefaultPacks
+Type: dirifempty; Name: "{app}"
+[Files]
+Source: "..\LICENSE"; DestDir: "{tmp}"; DestName: "studio-license.txt"; Flags: deleteafterinstall; AfterInstall: ApplyChoices
+#else
 [Files]
 Source: "{#PayloadDir}\castle-telemetry-studio-v{#AppVersion}.exe"; DestDir: "{app}"; DestName: "{#Studio}"; Flags: ignoreversion
 Source: "{#PayloadDir}\resource_packs\*.cctpack"; DestDir: "{code:Folder|packs}"; Flags: ignoreversion
@@ -114,6 +130,7 @@ Source: "{#PayloadDir}\cc-plugins\dinput8.dll"; DestDir: "{code:Folder|game}"; C
 Source: "{#PayloadDir}\cc-plugins\README.txt"; DestDir: "{app}\cc-plugins"; Flags: ignoreversion
 Source: "{#PayloadDir}\legacy-plugins.txt"; Flags: dontcopy
 Source: "{#PayloadDir}\NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: ApplyChoices
+#endif
 
 [Registry]
 ; 001. Persist Setup's own choices independently of recent-file browsing
@@ -266,6 +283,13 @@ begin
   if (Which = 'cache') and (CompareText(ExtractFileName(Result), 'artwork-cache') <> 0) then
     Result := AddBackslash(Result) + 'artwork-cache';
 end;
+
+#ifdef MoveOnly
+function MovedDefaultPacks: Boolean;
+begin
+  Result := CompareText(Folder('packs'),ExpandConstant('{app}\resource_packs')) = 0;
+end;
+#endif
 
 function ResetExistingIni: Boolean;
 begin
@@ -539,6 +563,9 @@ begin
   DataPage.Values[1] := Setting('Recordings', LogDefault);
   DataPage.Values[2] := Setting('Cache', ExpandConstant('{localappdata}\CastleTelemetryStudio\artwork-cache'));
   MigrateDefault := EligibleDefault;
+#ifdef MoveOnly
+  if not WizardSilent or not MigrateDefault or WithRecorder or AddingRecorder then Abort;
+#endif
   if MigrateDefault then begin
     WizardForm.DirEdit.Text := ExpandConstant('{#DefaultStudio}');
     if CompareText(Folder('packs'), OldDir + '\resource_packs') = 0 then
@@ -856,12 +883,28 @@ begin
   end;
 end;
 
+#ifdef MoveOnly
+function SamePatchVersion: Boolean;
+var Installed, Candidate: Int64;
+begin
+  Result := GetPackedVersion(OldDir + '\{#Studio}', Installed) and
+    StrToVersion('{#AppVersion}', Candidate) and (ComparePackedVersion(Installed, Candidate) = 0);
+end;
+#endif
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var App, Packs, Logs, Cache, Game: String;
 begin
   StagedGame := '';
   UndoDefaultMove;
   RestorePrevious;
+#ifdef MoveOnly
+  { Allow the initiating Studio process to finish closing. No game files
+    are changed. If still busy, the next ordinary exit can try again. }
+  Sleep(1000);
+  Result := CustomMessage('BadFolder');
+  if not MigrateDefault or not SamePatchVersion then Exit;
+#endif
   Result := CustomMessage('CloseApps');
   if AppsRunning then Exit;
   Result := CustomMessage('BadFolder');

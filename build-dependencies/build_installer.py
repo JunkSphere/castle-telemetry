@@ -664,7 +664,7 @@ def check_default_rename(previous, current, root):
     def run(exe, *args):
         subprocess.run([exe, *quiet, *args], check=True, timeout=240)
 
-    for case in ("blocked", "same-name", "default", "fresh"):
+    for case in ("blocked", "same-name", "default", "fresh", "patched"):
         assert not old.exists() and not new.exists()
         parent = root / case
         parent.mkdir(parents=True)
@@ -678,7 +678,34 @@ def check_default_rename(previous, current, root):
         if case == "blocked":
             new.mkdir()
             (new / "note").write_bytes(b"Occupied")
-        run(current)
+        if case == "patched":
+            # The old installer and already-patched executable exercise the
+            # same handoff as a real release, without downloading more packs.
+            env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe")}
+            subprocess.run(["pwsh", "-NoProfile", "-Command", """
+                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--no-reopen' -PassThru
+                for ($i=0; $i -lt 90 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) {
+                  Start-Sleep -Milliseconds 500
+                  $p.Refresh()
+                }
+                if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {
+                  throw 'Could not close the patched Studio normally'
+                }
+            """], check=True, env=env, timeout=100)
+            until = time.monotonic() + 60
+            while time.monotonic() < until:
+                if (new / "unins000.exe").is_file() and not old.exists():
+                    receipt = json.loads((local / "CastleTelemetryStudio/installation.json").read_bytes())
+                    if Path(receipt["studio"]) == new:
+                        break
+                time.sleep(.5)
+            assert not old.exists() and (new / "unins000.exe").is_file()
+            app = new
+            time.sleep(3)
+            # Tiny CI stand-in is deliberately outside the official pack list.
+            (app / "resource_packs/test.cctpack").unlink()
+        else:
+            run(current)
         if case == "default":
             assert not old.exists()
             app = new

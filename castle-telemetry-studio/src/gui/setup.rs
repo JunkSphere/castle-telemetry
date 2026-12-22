@@ -9,6 +9,8 @@ use std::{fs, path::{Path, PathBuf}};
 #[cfg(any(windows, test))]
 mod uninstall;
 mod migration;
+#[cfg(all(windows, ct_default_move))]
+pub(crate) use migration::finish_patch;
 
 #[derive(clap::Args)]
 pub(crate) struct Options {
