@@ -1011,9 +1011,10 @@ mod tests {
             assert_eq!(panel.prefs, before);
         }
         for compact in [false, true] {
-            let out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
                 assert!(!panel.toolbar_button(ui, compact));
             });
+            out.textures_delta.clear();
             let expected = if compact { "↑" } else { "Studio updates  ↑" };
             assert!(out.shapes.iter().any(|s| matches!(&s.shape,
                 egui::Shape::Text(t) if t.galley.text() == expected)));
