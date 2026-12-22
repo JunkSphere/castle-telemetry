@@ -354,7 +354,8 @@ begin
   if DeleteLogs and (OldVersion = '0.9.1') then FinishRecordingCleanup(Logs);
   if Legacy then FinishAppCleanup(OldDir);
   if SafeUninstallPath(OldDir) and DirExists(OldDir) then begin
-    if CompareText(OldDir, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) = 0 then
+    if (CompareText(OldDir, ExpandConstant('{#DefaultStudio}')) = 0) or
+       (CompareText(OldDir, ExpandConstant('{#PreviousDefault}')) = 0) then
       RemoveDir(OldDir);
     if DirExists(OldDir) then MsgBox(CustomMessage('Leftovers') + #13#10 + OldDir, mbInformation, MB_OK);
   end;

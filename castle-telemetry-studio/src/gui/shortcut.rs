@@ -5,7 +5,7 @@ use std::path::Path;
 
 #[derive(Clone, Copy)]
 #[repr(i32)]
-enum Action { Query, Create, Remove, Refresh, RemoveInstalled }
+enum Action { Query, Create, Remove, Refresh, RemoveInstalled, MigrateDefault }
 
 fn shortcut(path: &Path, action: Action) -> Result<bool, String> {
     use std::os::windows::ffi::OsStrExt;
@@ -14,7 +14,7 @@ fn shortcut(path: &Path, action: Action) -> Result<bool, String> {
     }
     let target = path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     let icon = match action {
-        Action::Create | Action::Refresh => logo::icon_path(),
+        Action::Create | Action::Refresh | Action::MigrateDefault => logo::icon_path(),
         _ => None,
     }
         .map(|p| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>());
@@ -25,6 +25,10 @@ fn shortcut(path: &Path, action: Action) -> Result<bool, String> {
         1 => Ok(true),
         _ => Err("Could not access the Start menu shortcut. Check folder permissions and whether another shortcut already uses this name.".into()),
     }
+}
+
+pub(super) fn migrate_default(exe: &Path) -> Result<bool, String> {
+    shortcut(exe, Action::MigrateDefault)
 }
 
 pub(super) fn refresh(exe: &Path) -> Result<bool, String> {

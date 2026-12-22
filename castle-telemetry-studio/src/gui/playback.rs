@@ -184,6 +184,46 @@ impl Playback {
     }
 }
 impl App {
+    pub(super) fn jump_playback(&mut self, backwards: bool, percent: bool) {
+        let Some(info) = &self.info else { return };
+        let Some(&current) = self.indices.get(self.cursor) else { return };
+        let last = self.indices.len() - 1;
+        let time = |pos: usize| info.ticks[self.indices[pos]].qpc;
+        let delta = if percent {
+            let duration = time(last).saturating_sub(time(0));
+            ((u128::from(duration) * u128::from(self.settings.ui.jump_percent) + 50) / 100) as u64
+        } else {
+            info.frequency.saturating_mul(u64::from(self.settings.ui.jump_seconds))
+        };
+        let now = info.ticks[current].qpc;
+        let target = if backwards { now.saturating_sub(delta) } else { now.saturating_add(delta) };
+        // Use the nearest recorded sample in the active context. Always
+        // advance at least one tick across a gap or identical timestamps.
+        let right = self.indices.partition_point(|&i| info.ticks[i].qpc < target);
+        let nearest = if right == 0 {
+            0
+        } else if right > last || target >= time(last) {
+            last
+        } else if time(right - 1).abs_diff(target) < time(right).abs_diff(target) {
+            right - 1
+        } else {
+            right
+        };
+        let next = if backwards {
+            nearest.min(self.cursor.saturating_sub(1))
+        } else {
+            nearest.max((self.cursor + 1).min(last))
+        };
+        self.held = None;
+        if self.cursor == next { return }
+        // Reset prefetch and the dropped-frame baseline without toggling Play.
+        self.playback.pause();
+        self.audio.stop();
+        self.cursor = next;
+        self.play_cursor = next;
+        self.play_at = Instant::now();
+    }
+
     fn direction(&self) -> Option<bool> {
         if self.tab == 5 {
             return None;

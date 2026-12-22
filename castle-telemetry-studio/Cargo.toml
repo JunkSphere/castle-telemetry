@@ -2,7 +2,7 @@
 name = "castle-telemetry-studio"
 default-run = "castle-telemetry-studio"
 # Studio, the Windows helper, the recorder DLL and Setup share this release version.
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"

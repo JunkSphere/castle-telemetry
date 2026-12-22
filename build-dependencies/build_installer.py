@@ -652,6 +652,58 @@ def loader_marker():
             return None
 
 
+def check_default_rename(previous, current, root):
+    """Exercise migration only on a disposable Windows runner with a tiny payload."""
+    import time
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.name != "nt":
+        raise RuntimeError("Use a disposable GitHub-hosted Windows runner")
+    local = Path(os.environ["LOCALAPPDATA"])
+    old = local / "Programs/Castle Telemetry Studio"
+    new = local / "Programs/Castle-Telemetry-Studio"
+    quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LANG=enGB"]
+    def run(exe, *args):
+        subprocess.run([exe, *quiet, *args], check=True, timeout=240)
+
+    for case in ("blocked", "same-name", "default", "fresh"):
+        assert not old.exists() and not new.exists()
+        parent = root / case
+        parent.mkdir(parents=True)
+        app = parent / old.name if case == "same-name" else old
+        if case == "fresh":
+            app = new
+        run(current if case == "fresh" else previous, "/TASKS=startmenu,associations",
+            f"/CTRecordings={parent / 'logs'}", *([f"/DIR={app}"] if case == "same-name" else []))
+        assert (app / "castle-telemetry-studio.exe").is_file()
+        (app / "resource_packs/user.cctpack").write_bytes(b"Custom pack")
+        if case == "blocked":
+            new.mkdir()
+            (new / "note").write_bytes(b"Occupied")
+        run(current)
+        if case == "default":
+            assert not old.exists()
+            app = new
+        if case == "blocked":
+            assert (new / "note").read_bytes() == b"Occupied" and len(list(new.iterdir())) == 1
+            (new / "note").unlink()
+            new.rmdir()
+        if case == "same-name":
+            assert not new.exists()
+        receipt = json.loads((local / "CastleTelemetryStudio/installation.json").read_bytes())
+        assert Path(receipt["studio"]) == app and Path(receipt["packs"]) == app / "resource_packs"
+        assert (app / "resource_packs/user.cctpack").read_bytes() == b"Custom pack"
+        (app / "resource_packs/user.cctpack").unlink()
+        uninstaller = app / "unins000.exe"
+        run(uninstaller)
+        until = time.monotonic() + 25
+        while app.exists() and time.monotonic() < until:
+            time.sleep(.25)
+        assert not (app / "castle-telemetry-studio.exe").exists() and not uninstaller.exists()
+        for folder in (app / "resource_packs", app):
+            if folder.exists():
+                folder.rmdir()
+        print("Verified default Studio directory:", case, flush=True)
+
+
 def check_legacy_loader(previous, current, root):
     """Run the previous Inno removal code against a patched Studio on a disposable runner."""
     import time

@@ -1,5 +1,7 @@
 ﻿; ISCC /DAppVersion=... /DPayloadDir=... installer\setup.iss
 #define Product "Castle Telemetry Studio"
+#define DefaultStudio "{localappdata}\Programs\Castle-Telemetry-Studio"
+#define PreviousDefault "{localappdata}\Programs\Castle Telemetry Studio"
 ; Keep versioned sources in the published ZIP. After the 0.9.4 migration the
 ; updater replaces installed files without invalidating shortcuts or Inno's log.
 #define Studio "castle-telemetry-studio.exe"
@@ -15,7 +17,7 @@ VersionInfoTextVersion={#AppVersion}
 AppPublisher=Castle Crashers Community
 AppPublisherURL=https://github.com/JunkSphere/castle-telemetry
 AppSupportURL=https://github.com/JunkSphere/castle-telemetry/issues
-DefaultDirName={localappdata}\Programs\Castle Telemetry Studio
+DefaultDirName={#DefaultStudio}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
@@ -170,6 +172,7 @@ var
   AddLoader, LaunchBox, DefaultsBox: TNewCheckBox;
   OldVersion, OldUninstaller, OldDir, PackDefault, LogDefault: String;
   Existing, Removing, Configured: Boolean;
+  MigrateDefault, DefaultMoved: Boolean;
   OldRecorder, OldLoader, OldDesktop, OldAssociations: Boolean;
   StableStudio, StableRecorder: Boolean;
   StagedGame: String;
@@ -454,6 +457,39 @@ begin
   end;
 end;
 
+function FileAttributes(Name: String): Integer;
+ external 'GetFileAttributesW@kernel32.dll stdcall';
+
+{ Temporary upgrade path for installations using the pre-1.0.3 default.
+  Match the complete registered location. Never infer ownership from a name. }
+function UnderOldDefault(Path: String): Boolean;
+var Prefix: String;
+begin
+  Prefix := AddBackslash(OldDir);
+  Result := (CompareText(Path, OldDir) = 0) or
+    (CompareText(Copy(Path, 1, Length(Prefix)), Prefix) = 0);
+end;
+
+function EligibleDefault: Boolean;
+var Registered, NewDir, Packs: String;
+begin
+  Result := False;
+  NewDir := ExpandConstant('{#DefaultStudio}');
+  if not StableStudio or (CompareText(OldDir, ExpandConstant('{#PreviousDefault}')) <> 0)
+    or not RegQueryStringValue(HKCU, '{#InstallKey}', 'Studio', Registered)
+    or (CompareText(Registered, OldDir) <> 0)
+    or not IsLocal(OldDir,185) or (FileAttributes(NewDir) <> -1)
+    or not FileExists(OldDir + '\{#Studio}') or not IsLocal(OldDir + '\{#Studio}',255)
+    or not IsLocal(OldUninstaller,255) or not IsLocal(OldDir + '\unins000.dat',255)
+    or not IsLocal(OldDir + '\cc-plugins',255) then Exit;
+  { Custom data or game trees inside Studio would need their own migration. }
+  Packs := Folder('packs');
+  if UnderOldDefault(Packs) and (CompareText(Packs, OldDir + '\resource_packs') <> 0) then Exit;
+  if UnderOldDefault(Folder('logs')) or UnderOldDefault(Folder('cache'))
+    or (OldRecorder and UnderOldDefault(Folder('game'))) then Exit;
+  Result := IsLocal(Packs,181);
+end;
+
 procedure InitializeWizard;
 var Y: Integer; Mode: String;
 begin
@@ -502,6 +538,12 @@ begin
   DataPage.Values[0] := Setting('Packs', PackDefault);
   DataPage.Values[1] := Setting('Recordings', LogDefault);
   DataPage.Values[2] := Setting('Cache', ExpandConstant('{localappdata}\CastleTelemetryStudio\artwork-cache'));
+  MigrateDefault := EligibleDefault;
+  if MigrateDefault then begin
+    WizardForm.DirEdit.Text := ExpandConstant('{#DefaultStudio}');
+    if CompareText(Folder('packs'), OldDir + '\resource_packs') = 0 then
+      DataPage.Values[0] := WizardForm.DirEdit.Text + '\resource_packs';
+  end;
 end;
 
 { Preserve Inno's normal post-install actions. Let Windows paint the two
@@ -602,7 +644,7 @@ begin
   if (CurPageID = wpSelectDir) and not Existing and not WizardSilent then begin
     App := RemoveBackslashUnlessRoot(Trim(WizardForm.DirEdit.Text));
     if DirExists(App) and
-       ((CompareText(App, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) <> 0)
+       ((CompareText(App, ExpandConstant('{#DefaultStudio}')) <> 0)
         or not EmptyStudioFolder(App, True)) then
       Result := MsgBox(FmtMessage(SetupMessage(msgDirExists), [App]),
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
@@ -682,9 +724,6 @@ begin
   else SetPreviousData(PreviousDataKey, 'Associations', '0');
   if WithDesktop then SetPreviousData(PreviousDataKey, 'Desktop', '1');
 end;
-
-function FileAttributes(Name: String): Integer;
- external 'GetFileAttributesW@kernel32.dll stdcall';
 
 function IsLocal(Path: String; MaxLength: Integer): Boolean;
 var P: String; Attr: Integer;
@@ -808,10 +847,20 @@ begin
   end;
 end;
 
+procedure UndoDefaultMove;
+begin
+  if DefaultMoved then begin
+    if not RenameFile(ExpandConstant('{#DefaultStudio}'), OldDir) then
+      RaiseException(CustomMessage('CleanupFailed'));
+    DefaultMoved := False;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var App, Packs, Logs, Cache, Game: String;
 begin
   StagedGame := '';
+  UndoDefaultMove;
   RestorePrevious;
   Result := CustomMessage('CloseApps');
   if AppsRunning then Exit;
@@ -821,7 +870,14 @@ begin
   Logs := Folder('logs');
   Cache := Folder('cache');
   Game := Folder('game');
-  if Existing and (CompareText(OldDir,App) <> 0) then Exit;
+  if MigrateDefault then begin
+    if (CompareText(App, ExpandConstant('{#DefaultStudio}')) <> 0) or
+      (FileAttributes(App) <> -1) or not IsLocal(OldDir,185) or
+      UnderOldDefault(Game) then Exit;
+    Result := CheckBinary(OldDir + '\{#Studio}', True);
+    if Result <> '' then Exit;
+    Result := CustomMessage('BadFolder');
+  end else if Existing and (CompareText(OldDir,App) <> 0) then Exit;
   if not IsLocal(App,185) or not IsLocal(Packs,181) or not IsLocal(Logs,190) or not IsLocal(Cache,190) then Exit;
   if (CompareText(Packs,Logs)=0) or (CompareText(Packs,Cache)=0) or (CompareText(Logs,Cache)=0) or
      (CompareText(App,Logs)=0) or (CompareText(App,Cache)=0) or (CompareText(App,Packs)=0) then begin
@@ -832,7 +888,7 @@ begin
   if Result <> '' then Exit;
   Result := CustomMessage('BadFolder');
   NewApp := not DirExists(App) or
-    (CompareText(App, ExpandConstant('{localappdata}\Programs\Castle Telemetry Studio')) = 0);
+    (CompareText(App, ExpandConstant('{#DefaultStudio}')) = 0);
   NewPacks := not DirExists(Packs) or
     (CompareText(Packs, App + '\resource_packs') = 0);
   NewCache := not DirExists(Cache);
@@ -854,17 +910,33 @@ begin
        not CanWrite(Game + '\plugins') or not CanWrite(Game + '\CastleTelemetry') or
        (WithLoader and not FileExists(Game + '\dinput8.dll') and not CanWrite(Game)) then Exit;
   end;
-  if not CanWrite(App) or not CanWrite(Packs) or not CanWrite(Cache) or not CanWrite(Logs) then Exit;
+  { Move only after the application lock and path checks. RenameFile does
+    not replace an occupied directory. Keep the move reversible until commit. }
+  if MigrateDefault then begin
+    if not RenameFile(OldDir, App) then Exit;
+    DefaultMoved := True;
+    Log('Migrated the registered default Studio folder');
+  end;
+  if not CanWrite(App) or not CanWrite(Packs) or not CanWrite(Cache) or not CanWrite(Logs) then begin
+    UndoDefaultMove;
+    Exit;
+  end;
   if not ForgetLoaderOwnership then begin
+    UndoDefaultMove;
     Result := CustomMessage('CleanupFailed');
     Exit;
   end;
   if WithRecorder then begin
     ExtractTemporaryFile('legacy-plugins.txt');
-    if not LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'), KnownComponents) then Exit;
+    if not LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'), KnownComponents) then begin
+      UndoDefaultMove;
+      Exit;
+    end;
     Result := StageOldRecorder(Game + '\plugins', KnownComponents);
-    if Result <> '' then RestorePrevious
-    else StagedGame := Game;
+    if Result <> '' then begin
+      RestorePrevious;
+      UndoDefaultMove;
+    end else StagedGame := Game;
   end else Result := '';
 end;
 
@@ -893,6 +965,7 @@ begin
     if ReducedDemoChoice.Checked then Args := Args + ' --reduced-demo'
     else if DemoChoice.Checked then Args := Args + ' --demo';
   end;
+  if DefaultMoved then Args := Args + ' --migrate-default';
   Log('Studio configure-install started');
   if not Exec(ExpandConstant('{app}\{#Studio}'), Args, ExpandConstant('{app}'),
         SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then begin
@@ -942,7 +1015,10 @@ end;
 
 procedure DeinitializeSetup;
 begin
-  if not Configured then RestorePrevious;
+  if not Configured then begin
+    RestorePrevious;
+    UndoDefaultMove;
+  end;
 end;
 
 #include "uninstall.isi"
