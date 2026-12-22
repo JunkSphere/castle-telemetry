@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.3 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.3). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.4 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.4). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -22,6 +22,8 @@ Once the recorder is installed, play normally. Studio can stay closed. By defaul
 1. Choose **File → Open recording…** (**Ctrl+O**). Search by name or date, or filter by file type. The list shows session times in UTC, file size, artwork status and the estimated mod.
 2. Use **Up** and **Down** to highlight a recording and press **Enter**. Choose **Folder…** to search another directory or **File Explorer…** to browse on Windows. You can also drop a file into Studio.
 3. To compare runs, open a second recording with **+**. Each tab remembers its position, zoom and selected actor. Switching tabs pauses playback. Close unused tabs to free memory.
+
+Choose a Log in **Open recording…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name. The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Local names stay on this computer and are excluded from shared profiles and exports. A moved file keeps its name. A new export can have its own name.
 
 Choose **Open original** to skip cached artwork and its prompt, or to compare the original with an artwork copy. Each loading tab shows its progress. You can switch tabs while a file loads. **Cancel** stops the current operation. Cancelling artwork preparation leaves the recording open.
 
@@ -144,6 +146,8 @@ Hitboxes show attack names and verified ranges. Untick **Display → Guides → 
 
 Use the **Display** search field to find an option or attribute. New profiles show camera bounds, health bars and player inputs. **Display → Readouts → Player inputs** toggles the row above Positions. Studio keeps your saved choice.
 
+- Turn on **Display → Guides → Entity labels → Steady labels** to keep labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Studio starts a fresh layout after a large jump or a change of scene. Leave **Steady labels** off to recalculate positions from scratch on every tick.
+- Adjust **Label size** from 50% to 200% with the slider, the **−** and **+** buttons or **Alt + scroll** over the scene. You can assign keys in **Settings → Shortcuts → Camera**. Resizing affects the text and boxes together and leaves camera zoom unchanged.
 - **Guides → Entity labels** has **Enable all**, **Disable all** and separate categories. Click a label to change its whole category. Expand a category to filter by recorded type. Counts show distinct instances over the whole recording. You can hide animal orb labels while keeping the orbs, their shadows and health bars visible.
 - **Actors and items** separates players, enemies, bosses, allies, animal orbs, drops and inactive objects. **Animation and height** controls sprites, poses, facing, frame counters and the application of body height.
 - **Combat and effects** separates shots, impacts, explosions, splash magic, magic jumps, auras, trails, dust and damage numbers. Expand **Splash magic** to hide one recorded type. Switch the category off and back on to select all types.

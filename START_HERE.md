@@ -1,6 +1,6 @@
 # Getting started on Windows
 
-[Download 1.0.3 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
+[Download 1.0.4 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -30,6 +30,7 @@ If you already have Studio, see [Windows updates](#windows-updates). A fresh ins
 
 Choose **Open recording…** in Studio or double-click a file in File Explorer. Open a Log (`.cctlog`), Demo (`.cctdemo`) or any one part (`.cctpart`) of a complete [split set](#split-a-recording). Keep all parts together.
 
+- **Name a run.** The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Choose a Log in **Open recording…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
 - **Find a run.** Studio lists recordings newest first and groups originals with their artwork copies. Choose **File Explorer…** to browse elsewhere. Each file dialog remembers the last folder you used successfully. Cancelling leaves it unchanged.
 - **Check the time and mod.** Session times are in UTC. The ≈ symbol marks an estimate from the original filename and recording clock. Unknown times stay blank or show a dash. Studio estimates the mod from file fingerprints and installed packs, then checks it when you open the recording.
 - **Choose artwork.** If prompted, select **Cache artwork now** for pictures or **Continue without artwork** to inspect the gameplay data immediately. **Open original** skips the artwork cache and prompt. See [Loading artwork](#loading-artwork) if anything is missing.
@@ -234,6 +235,8 @@ In **Display → Guides**, tick **Attack hitboxes** (**H**) or **Camera bounds**
 - Open **Overlays** and choose a style such as **Camera bounds** or **Melee**. Preview its colours, line pattern and fill. Choose another style or click outside the menu to finish.
 
 ### Labels and actors
+
+Turn on **Display → Guides → Entity labels → Steady labels** to keep labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Adjust **Label size** from 50% to 200% with the slider, the **−** and **+** buttons or **Alt + scroll** over the scene. You can assign keys in **Settings → Shortcuts → Camera**.
 
 To see only player labels, choose **Display → Guides → Entity labels → Disable all** and tick **Players**. You can also click a label and untick **Show labels for all** for its category. These choices leave sprites and health bars unchanged. Assign keys for labels or **Gameplay only** in **Settings → Shortcuts**.
 
