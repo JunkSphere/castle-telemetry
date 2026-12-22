@@ -1016,7 +1016,7 @@ mod tests {
 {"event":"stopped","qpc":2100}
 "#).unwrap();
         std::fs::write(&path, writer.finish().unwrap()).unwrap();
-        std::fs::File::open(&path).unwrap().set_modified(UNIX_EPOCH).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH).unwrap();
         let mut browser = Browser {
             rows: scan(temp.path()).unwrap(),
             ..Default::default()
@@ -1057,7 +1057,7 @@ mod tests {
         let recent = dir.join("telemetry-20261112T010203-1.cctlog");
         fs::write(&recent, b"first").unwrap();
         fs::write(&older, b"second").unwrap();
-        fs::File::open(&recent)
+        fs::File::options().write(true).open(&recent)
             .unwrap()
             .set_modified(UNIX_EPOCH)
             .unwrap();

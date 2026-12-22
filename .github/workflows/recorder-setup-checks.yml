@@ -148,6 +148,8 @@ jobs:
           import os, shutil, subprocess, sys, tomllib, zipfile
           from pathlib import Path
           root = Path.cwd()
+          subprocess.run([root / "test-build/helper-tests.exe", "prompt_icon", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "--test-threads=1"], check=True)
           sys.path.insert(0, str(root / 'build-dependencies'))
           import build_installer as b
           version = tomllib.loads((root / 'castle-telemetry-studio/Cargo.toml').read_text())['package']['version']
@@ -178,8 +180,6 @@ jobs:
                           f'/O{legacy}', root / 'previous-setup/installer/setup.iss'], check=True)
           b.check_legacy_loader(legacy / b.SETUP, work / b.SETUP, work / "Loader tests")
           b.check_default_rename(legacy / b.SETUP, work / b.SETUP, work / "Default tests")
-          subprocess.run([root / "test-build/helper-tests.exe", "prompt_icon", "--test-threads=1"], check=True)
-          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "--test-threads=1"], check=True)
           # Allow testers to compare a standalone Studio with the Windows-tested payload.
           studio = payload / f"castle-telemetry-studio-v{version}.exe"
           print(f"{b.sha256(studio)}  {studio.name}")
