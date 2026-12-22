@@ -31,7 +31,7 @@ Choose **Open original** to skip cached artwork and its prompt, or to compare th
 
 | Default control | Action |
 | --- | --- |
-| Ctrl+O | Open a recording |
+| Ctrl+O | Manage recordings |
 | Ctrl+Tab or Ctrl+Shift+Tab | Switch to the next or previous recording |
 | Ctrl+W | Close the current recording |
 | Ctrl+1, Ctrl+2, Ctrl+3 or Ctrl+4 | Switch to Positions, Entities, AS calls or RNG |
