@@ -10,14 +10,18 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
   <a href="docs/screenshots/enemy-priorities.webp"><img src="docs/screenshots/enemy-priorities.webp" alt="Studio showing enemy health, targeting priorities and camera bounds" width="32%"></a>
 </p>
 
-## Get started
+**[Experimental Studio downloads](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.1)** · [Linux x86-64](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz) · [macOS (Intel)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) · [Setup and limitations](docs/desktop-preview.md)
+
+Use these builds to replay, analyse and export existing recordings. Recording and audio playback require Windows.
+
+## Get started on Windows
 
 Run `castle-telemetry-setup.exe` with Castle Crashers closed. The installer includes Studio and the official [resource packs](FEATURES.md#artwork-and-resource-packs).
 
 - **Watch a recording.** Choose **Studio only**. You don’t need the game installed. Open a Log (`.cctlog`) or Demo (`.cctdemo`) in Studio. For a split recording, put all the parts in one folder and open any `.cctpart`.
 - **Record a run.** Choose **Studio and game recorder**, select the folder containing `castle.exe` and leave **Log** selected. Play as usual, then exit the game and choose **Open recording…** in Studio. Studio can stay closed while you play.
 
-Already installed? Follow the [Windows update instructions](START_HERE.md#windows-updates) to keep your settings. [Linux and macOS previews](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) can open existing recordings. Recording requires Windows.
+Already installed? Follow the [Windows update instructions](START_HERE.md#windows-updates) to keep your settings.
 
 ## Features
 

@@ -1,29 +1,33 @@
-# Castle Telemetry Studio desktop preview
+# Castle Telemetry Studio 1.0.2 for Linux and macOS
 
-This development build is for opening, replaying, analysing and sharing existing recordings. The Windows release is separate. The game recorder, automatic artwork helper, installer and update service are Windows-only. You can inspect sound requests and jump to their ticks here. Audio playback is unavailable.
+**Experimental downloads** · [Linux x86-64](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz) · [macOS (Intel)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) · [Checksums and release notes](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.1)
+
+Use Studio to replay, analyse and export existing recordings. These builds can display sound requests and jump to their ticks. Recording new sessions, automatic artwork capture, audio playback, the installer and in-app updates require Windows.
 
 ## Start Studio
 
-Open [Studio desktop previews](https://github.com/JunkSphere/castle-telemetry/actions/workflows/desktop-preview.yml) on GitHub Actions. Sign in and select a run where the job for your platform passed. Download its **Studio-preview** artifact. Jobs for other platforms can finish separately. Extract the outer artifact ZIP first. It contains a distribution archive and its SHA-256 checksum. From that folder, run the commands for your system.
+Download the archive for your system above. To verify the download, save its matching `.sha256` file in the same folder. The example recording works without Castle Crashers or resource packs.
 
 ### Linux x86-64
 
-The reference system is Ubuntu 24.04 with an X11 or Wayland desktop, an OpenGL driver and a desktop file picker. For X11, make sure the XKB keyboard library is installed (on Ubuntu, `sudo apt install libxkbcommon-x11-0`). Check the archive, extract it and open the bundled example.
+The reference system is Ubuntu 24.04 with an X11 or Wayland desktop, an OpenGL driver and a desktop file picker. For X11, make sure the XKB keyboard library is installed (on Ubuntu, `sudo apt install libxkbcommon-x11-0`). In the download folder, check the archive, extract it and open the example.
 
 ```sh
-sha256sum -c *-linux-x86_64.tar.gz.sha256
-tar -xzf *-linux-x86_64.tar.gz
+sha256sum -c castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz.sha256
+tar -xzf castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz
 cd Castle-Telemetry-Studio
 ./castle-telemetry-studio examples/synthetic-scene-art-demo.cctlog
 ```
 
-Run `./castle-telemetry-studio` without arguments to open the viewer. Keep the whole extracted folder together. If the file picker is unavailable on your desktop, drop a recording onto Studio or pass its path on the command line.
+Run `./castle-telemetry-studio` without arguments to open the viewer. Keep the whole extracted folder together. If the file picker is unavailable, drop a recording onto Studio or pass its path on the command line.
 
 ### macOS
 
-Choose **macos-arm64** for Apple silicon or **macos-x86_64** for an Intel Mac. Check the archive with `shasum -a 256 -c *-macos-*.zip.sha256`. Expand the inner ZIP in Finder. Open **Castle Telemetry Studio.app** and drop the bundled example from the adjacent **examples** folder into its window. The app can move to Applications without the example.
+The available ZIP is for **Intel Macs**. Check **Apple menu → About This Mac** if you are unsure which Mac you have. A native Apple silicon build is still awaiting [verification](https://github.com/JunkSphere/castle-telemetry/issues/6).
 
-These preview apps have an ad hoc signature for build verification. They have no Developer ID signature or Apple notarisation. macOS may block downloaded copies. Leave system protections enabled. Building locally from the reviewed source is an option for developers.
+To verify the ZIP, run `shasum -a 256 -c *-macos-*.zip.sha256` from the download folder. Expand the ZIP in Finder. Open **Castle Telemetry Studio.app** and drop the bundled recording from the adjacent **examples** folder into its window. You can move the app to Applications separately.
+
+These builds have an ad hoc signature for build verification. They have no Developer ID signature or Apple notarisation. macOS may block the downloaded app. Leave system protections enabled. Developers can also build from the reviewed source.
 
 ## Try playback and sharing
 
@@ -33,7 +37,7 @@ Use **G** to toggle full screen for Studio or **F** to toggle full screen for pl
 
 ### Resource packs
 
-Embedded recordings carry their own artwork. Other recordings can need matching packs to display the original art. Packs are separate from these downloads. Use your existing Studio packs, or extract only the `resource_packs` folder of `castle-telemetry-windows.zip` from the project's official GitHub release. No Windows executable is needed. Keep the pack filenames intact.
+Embedded recordings carry their own artwork. Other recordings can need matching packs to display the original art. Packs are separate from these downloads. Use your existing Studio packs, or extract only the `resource_packs` folder from the [official Windows 1.0.2 ZIP](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2/castle-telemetry-windows.zip). No Windows executable is needed. Keep the pack filenames intact.
 
 - Linux defaults to `~/.local/share/castletelemetrystudio/resource_packs` when XDG_DATA_HOME is unset. A portable copy can also use `resource_packs` beside the executable.
 - macOS uses `~/Library/Application Support/org.CastleCrashersCommunity.CastleTelemetryStudio/resource_packs`. Keep your packs outside the signed app.
@@ -60,4 +64,4 @@ The workflow also checks architecture, permissions and file contents after packa
 
 Logs use the same format on Windows, Linux and macOS. No conversion is needed when changing platforms. Keep all parts together. A recording that references external artwork needs the matching packs on the receiving machine too.
 
-The desktop workflow exchanges test recordings among the published Windows version and all three native preview targets. Each reader checks the original gameplay and RNG bytes, subtick writes, embedded images, both compression levels, Demo timing and exact reassembly of the split Log.
+The desktop workflow exchanges test recordings between Windows and the available preview builds. Each reader checks the original gameplay and RNG bytes, subtick writes, embedded images, both compression levels, Demo timing and exact reassembly of the split Log.
