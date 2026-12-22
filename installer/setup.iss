@@ -122,8 +122,6 @@ Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Packs"; Valu
 Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Recordings"; ValueData: "{code:Folder|logs}"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "OwnedCache"; ValueData: "{code:Folder|cache}"; Check: CreatedCache; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "Game"; ValueData: "{code:Folder|game}"; Check: HasRecorder; Flags: uninsdeletevalue
-; The loader preference alone does not establish that Setup supplied this file.
-Root: HKCU; Subkey: "{#InstallKey}"; ValueType: string; ValueName: "OwnedLoader"; ValueData: "{code:Folder|game}\dinput8.dll"; Check: CreatedLoader; Flags: uninsdeletevalue
 ; Use stable identifiers so that Windows can keep the user's choice across versions.
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "CastleTelemetryStudio"; ValueData: "Software\CastleTelemetryStudio\Capabilities"; Flags: uninsdeletevalue; Check: WithAssociations
 Root: HKCU; Subkey: "Software\CastleTelemetryStudio\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Product}"; Flags: uninsdeletekey; Check: WithAssociations
@@ -175,7 +173,7 @@ var
   OldRecorder, OldLoader, OldDesktop, OldAssociations: Boolean;
   StableStudio, StableRecorder: Boolean;
   StagedGame: String;
-  NewApp, NewPacks, NewCache, NewPlugins, NewHelper, NewIni, NewLoader: Boolean;
+  NewApp, NewPacks, NewCache, NewPlugins, NewHelper, NewIni: Boolean;
   Retired, Originals, KnownComponents: TArrayOfString;
 
 { Keep command-line task names compatible with earlier unattended installs.
@@ -296,9 +294,13 @@ begin
   Result := WithRecorder and NewHelper;
 end;
 
-function CreatedLoader: Boolean;
+{ The cc-plugins loader is shared with other mods. Older uninstallers
+  decide whether to delete it by reading this value before calling Studio. }
+function ForgetLoaderOwnership: Boolean;
 begin
-  Result := WithRecorder and NewLoader;
+  Result := not RegValueExists(HKCU, '{#InstallKey}', 'OwnedLoader');
+  if not Result then
+    Result := RegDeleteValue(HKCU, '{#InstallKey}', 'OwnedLoader');
 end;
 
 function CreatedIni: Boolean;
@@ -847,13 +849,16 @@ begin
     NewPlugins := not DirExists(Game + '\plugins');
     NewHelper := not DirExists(Game + '\CastleTelemetry');
     NewIni := not FileExists(Game + '\plugins\castle-telemetry.ini');
-    NewLoader := WithLoader and not FileExists(Game + '\dinput8.dll');
     if not IsLocal(Game + '\plugins',205) or not IsLocal(Game + '\CastleTelemetry',212) or
        not IsLocal(Game + '\plugins\castle-telemetry.ini',240) or
        not CanWrite(Game + '\plugins') or not CanWrite(Game + '\CastleTelemetry') or
        (WithLoader and not FileExists(Game + '\dinput8.dll') and not CanWrite(Game)) then Exit;
   end;
   if not CanWrite(App) or not CanWrite(Packs) or not CanWrite(Cache) or not CanWrite(Logs) then Exit;
+  if not ForgetLoaderOwnership then begin
+    Result := CustomMessage('CleanupFailed');
+    Exit;
+  end;
   if WithRecorder then begin
     ExtractTemporaryFile('legacy-plugins.txt');
     if not LoadStringsFromFile(ExpandConstant('{tmp}\legacy-plugins.txt'), KnownComponents) then Exit;

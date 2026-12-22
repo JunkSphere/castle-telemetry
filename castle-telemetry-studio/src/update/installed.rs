@@ -19,7 +19,7 @@ pub(super) fn record_version(_: &Path, _: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-pub use win::binary_version;
+pub use win::{binary_version, forget_loader_ownership};
 #[cfg(windows)]
 pub(super) use win::{layout, record_version};
 
@@ -43,7 +43,7 @@ mod win {
         },
         System::Registry::{
             HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey,
-            RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+            RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
         },
     };
 
@@ -148,6 +148,25 @@ mod win {
         ensure!(studio == checked(Path::new(&setup.read("Studio")?))?,
             "This Studio is outside the registered installation");
         Ok((setup, studio))
+    }
+
+    // A direct Studio patch leaves the previous Inno uninstaller installed.
+    // Revoke only its loader marker. Never follow the path stored in it.
+    pub fn forget_loader_ownership() -> Result<bool> {
+        let exe = std::env::current_exe()?;
+        if !stable_name(&exe, STUDIO_EXE) { return Ok(false); }
+        let Ok(setup) = Key::open(SETUP, false) else { return Ok(false) };
+        if setup.read("OwnedLoader").is_err() { return Ok(false); }
+        let root = exe.parent().context("Missing Studio folder")?;
+        if checked(root)? != checked(Path::new(&setup.read("Studio")?))? {
+            return Ok(false);
+        }
+        let writable = Key::open(SETUP, true)?;
+        // SAFETY: the open key and NUL-terminated value name outlive this call.
+        let status = unsafe { RegDeleteValueW(writable.0, wide("OwnedLoader").as_ptr()) };
+        ensure!(status == 0 || status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND,
+            "Cannot clear the old loader registration ({status})");
+        Ok(true)
     }
 
     pub fn layout(root: &Path, plugins: Option<&Path>) -> Result<PathBuf> {

@@ -10,7 +10,8 @@ CastleCrashers\plugins. Replace the old telemetry pair when upgrading.
 Keep your other plugins and settings.
 
 The loader is unnecessary for opening recordings in Studio.
-The Studio updater leaves the game loader alone.
+The Studio updater leaves the game loader alone. From 1.0.2, uninstalling
+Castle Telemetry also keeps dinput8.dll, even if Setup installed it.
 
 This is the original third-party cc-plugins loader, also used by the
 ping fix. The ping fix itself is separate. Its plugin is not included.
