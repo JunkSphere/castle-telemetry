@@ -1587,7 +1587,7 @@ mod tests {
             let events = [true, false].into_iter().map(|pressed| egui::Event::Key {
                 key, pressed, modifiers, physical_key: None, repeat: false,
             }).collect();
-            let input = egui::RawInput { focused: true, modifiers, events, ..Default::default() };
+            let input = egui::RawInput { focused: true, events, ..Default::default() };
             ctx.run_ui(input, |ui| app.shortcuts(ui.ctx())).textures_delta.clear();
             assert!(app.held.is_none());
             assert_eq!(app.play_cursor, app.cursor);
