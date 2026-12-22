@@ -23,18 +23,22 @@ impl Wheel {
     pub(super) fn route(&mut self, events: &[egui::Event], scroll: f32, scale: &mut u16) -> f32 {
         for event in events {
             let egui::Event::MouseWheel { unit, delta, modifiers, .. } = event else { continue };
-            self.resizing = modifiers.alt && !modifiers.ctrl && !modifiers.command && !modifiers.shift;
-            if !self.resizing {
-                self.remainder = 0.;
-                continue;
-            }
             let lines = if *unit == egui::MouseWheelUnit::Point { delta.y / 40. } else { delta.y };
-            self.remainder += lines * 5.;
-            let whole = self.remainder.trunc();
-            resize(scale, whole as i16);
-            self.remainder -= whole;
+            self.turn(*modifiers, lines, scale);
         }
         if self.resizing { 0. } else { scroll }
+    }
+
+    fn turn(&mut self, modifiers: egui::Modifiers, lines: f32, scale: &mut u16) {
+        self.resizing = modifiers.alt && !modifiers.ctrl && !modifiers.command && !modifiers.shift;
+        if !self.resizing {
+            self.remainder = 0.;
+            return;
+        }
+        self.remainder += lines * 5.;
+        let whole = self.remainder.trunc();
+        resize(scale, whole as i16);
+        self.remainder -= whole;
     }
 }
 
@@ -623,14 +627,13 @@ fn steady_labels_ease_only_between_ticks_and_clear_obstacles() {
 fn label_scale_alt_wheel_keeps_camera_zoom_independent() {
     let mut wheel = Wheel::default();
     let mut scale = 100;
-    let event = |alt, y| egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0., y),
-        modifiers: egui::Modifiers { alt, ..Default::default() },
-    };
-    assert_eq!(wheel.route(&[event(true, 1.)], 12., &mut scale), 0.);
+    let alt = egui::Modifiers { alt: true, ..Default::default() };
+    wheel.turn(alt, 1., &mut scale);
+    assert_eq!(wheel.route(&[], 12., &mut scale), 0.);
     assert_eq!(scale, 105);
     assert_eq!(wheel.route(&[], 4., &mut scale), 0.);
-    assert_eq!(wheel.route(&[event(false, -1.)], -10., &mut scale), -10.);
+    wheel.turn(egui::Modifiers::NONE, -1., &mut scale);
+    assert_eq!(wheel.route(&[], -10., &mut scale), -10.);
     assert_eq!(scale, 105);
     resize(&mut scale, -100);
     assert_eq!(scale, MIN_SCALE);
