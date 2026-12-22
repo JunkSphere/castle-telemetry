@@ -1,6 +1,13 @@
 # Castle Telemetry changelog
 
-[1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.0.3
+
+[Released 22 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.3)
+
+- Press **Shift + Left** or **Shift + Right** to jump five seconds. Add **Ctrl** to jump 5% of the current timeline instead. Change either distance or reassign the keys in **Settings → Shortcuts**. Playback continues if it was running and stays paused if you were inspecting a tick.
+- The default Windows installation folder is now `Castle-Telemetry-Studio`. Setup moves existing installations from the old default automatically. Custom installation paths stay unchanged. If you update in Studio, the move takes place when you close the updated Studio with the game closed. If the destination is occupied, Studio keeps the original folder.
 
 ## 1.0.2
 
