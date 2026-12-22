@@ -8,14 +8,14 @@ Record Castle Crashers sessions, replay a fight one tick at a time and share sel
 
 **New installation** — Download only `castle-telemetry-setup.exe`. It includes Studio, the official resource packs and the optional recorder. Choose **Studio only** to watch recordings. To record, select **Studio and game recorder** and choose the folder containing `castle.exe`.
 
-**Updating from 0.9.4–1.0.1** — Close Castle Crashers, open **Resource packs → Check for updates** in Studio and choose **Download and install**. Leave **Update game plugins** ticked to update the recorder and helper too. Studio keeps your settings and recordings.
+**Updating from 0.9.4–1.0.1** — Close Castle Crashers, open **Resource packs → Check for updates** in Studio and choose **Download and install**. Leave **Update game plugins** ticked to update the recorder and helper too. Studio keeps your settings and recordings. Restart Studio once after updating to protect the shared loader if you uninstall later.
 
 **Updating from 0.9.0–0.9.3** — Close Studio, Castle Crashers and the artwork helper. Run Setup and select **Update this installation**. If you record, leave **Update game plugins** ticked so Setup can move the recorder and helper to their new filenames.
 
 <details>
 <summary>Installation folders, existing settings and removal</summary>
 
-Setup puts the recorder in `plugins` and its helper in `CastleTelemetry` under the game folder. Leave the loader selected to install `dinput8.dll` if missing. Setup keeps an existing loader. Uninstalling leaves `dinput8.dll` in place for other mods, including the ping plugin. After an in-app update, restart Studio once before uninstalling.
+Setup puts the recorder in `plugins` and its helper in `CastleTelemetry` under the game folder. Leave the loader selected to install `dinput8.dll` if missing. Setup keeps an existing loader. Uninstalling leaves `dinput8.dll` in place for other mods, including the ping plugin.
 
 A fresh installation resets Studio preferences. Installing the recorder resets its INI, so back up customised settings first. Uninstall keeps recordings by default. Check the displayed folder before choosing to delete any recordings.
 
