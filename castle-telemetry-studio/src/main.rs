@@ -155,6 +155,14 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Extract a lossless, independently seekable Log or Demo for local playback.
+    ExtractPlayback {
+        /// Recording or any part of a complete set.
+        file: PathBuf,
+        /// New .cctlog or .cctdemo file matching the original recording type.
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Create a smaller copy, sampling redundant non-gameplay markers.
     Compact {
         file: PathBuf,
@@ -360,6 +368,13 @@ fn run() -> Result<()> {
                 compression::copy_with_level(&file, &output, max_compression, progress)?
             };
             println!("{}", report.message(&output));
+        }
+        Some(Command::ExtractPlayback { file, output }) => {
+            let report = castle_telemetry_studio::compression::playback_copy(
+                &file, &output, |s| eprintln!("{s}"),
+            )?;
+            println!("Playback copy saved · {:.2} MiB → {:.2} MiB · {}",
+                report.before as f64 / 1048576., report.after as f64 / 1048576., output.display());
         }
         Some(Command::Compact { file, output }) => {
             let result =

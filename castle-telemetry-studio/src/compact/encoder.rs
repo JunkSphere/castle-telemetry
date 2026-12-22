@@ -1,5 +1,5 @@
-//! Independent 1 MiB frames for Compact copy and selections. Only the
-//! producer writes the container, always in submission order.
+//! Independent 1 MiB frames for Compact copy, selections and playback copies.
+//! Only the producer writes the container, always in submission order.
 use crate::container::{MAX_FRAME, Writer};
 use anyhow::{Context, Result};
 use std::{
@@ -26,10 +26,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn start() -> Result<Self> {
+    fn start(level: i32) -> Result<Self> {
         let (send, requests) = sync_channel::<Buffers>(1);
         let (replies, ready) = sync_channel(1);
-        let mut encoder = zstd::bulk::Compressor::new(LEVEL)?;
+        let mut encoder = zstd::bulk::Compressor::new(level)?;
         let thread = thread::Builder::new()
             .name("frame-compressor".into())
             .spawn(move || {
@@ -67,6 +67,7 @@ impl Drop for Worker {
 pub(crate) struct Blocks<'a, W: Write> {
     out: &'a mut Writer<W>,
     stream: u32,
+    level: i32,
     buf: Vec<u8>,
     limit: Option<usize>,
     pending: VecDeque<Worker>,
@@ -74,9 +75,14 @@ pub(crate) struct Blocks<'a, W: Write> {
 
 impl<'a, W: Write> Blocks<'a, W> {
     pub(crate) fn new(out: &'a mut Writer<W>, stream: u32) -> Self {
+        Self::with_level(out, stream, LEVEL)
+    }
+
+    pub(crate) fn with_level(out: &'a mut Writer<W>, stream: u32, level: i32) -> Self {
         Self {
             out,
             stream,
+            level,
             buf: Vec::with_capacity(MAX_FRAME),
             limit: None,
             pending: VecDeque::new(),
@@ -110,7 +116,7 @@ impl<'a, W: Write> Blocks<'a, W> {
             let buffers = worker.write(self.out, self.stream)?;
             (worker, buffers)
         } else {
-            (Worker::start()?, Buffers {
+            (Worker::start(self.level)?, Buffers {
                 raw: Vec::with_capacity(MAX_FRAME),
                 packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(MAX_FRAME)),
             })
@@ -128,7 +134,7 @@ impl<'a, W: Write> Blocks<'a, W> {
             worker.write(self.out, self.stream)?;
         }
         if !self.buf.is_empty() {
-            self.out.frame_at_level(self.stream, &self.buf, LEVEL)?;
+            self.out.frame_at_level(self.stream, &self.buf, self.level)?;
             self.buf.clear();
         }
         Ok(())

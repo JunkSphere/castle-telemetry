@@ -336,6 +336,16 @@ mod tests {
         for i in [3, 5, 0, 7, 6, 2, 4, 1] {
             assert_eq!(result.packet(i)?.decode()?, input.packet(i)?.decode()?);
         }
+        // Unpack both dense windows and retain the original artwork bytes.
+        let mut w = Writer::with_assets(Vec::new())?;
+        crate::compression::write_playback(&mut result, &mut w, |_| {})?;
+        let mut local = Container::from_source(Box::new(Cursor::new(w.finish()?)))?;
+        assert!(local.clean && local.frames.iter().all(|f| f.codec <= 1));
+        assert_eq!(local.lengths, input.lengths);
+        for stream in 0..3 {
+            let len = input.lengths[stream] as usize;
+            assert_eq!(local.read_stream(stream, 0, len)?, input.read_stream(stream, 0, len)?);
+        }
         for (id, member) in [(3, 1), (6, 4)] {
             let mut broken = after.clone();
             broken[result.frames[member].offset as usize] ^= 1;

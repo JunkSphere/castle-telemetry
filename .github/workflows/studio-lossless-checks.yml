@@ -63,6 +63,9 @@ jobs:
             "$cli" inspect "$log" > "$RUNNER_TEMP/original.json"
             "$cli" inspect "$out" > "$RUNNER_TEMP/compressed.json"
             cmp "$RUNNER_TEMP/original.json" "$RUNNER_TEMP/compressed.json"
+            "$cli" extract-playback "$out" -o "$out-playback.cctlog"
+            "$cli" inspect "$out-playback.cctlog" > "$RUNNER_TEMP/playback.json"
+            cmp "$RUNNER_TEMP/original.json" "$RUNNER_TEMP/playback.json"
           done
 
       - name: Check geometry, hazards and Frost King transitions against the pinned packs
@@ -79,7 +82,7 @@ jobs:
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib captured_script_paks -- --ignored --nocapture --test-threads=1
 
   windows-preview:
-    if: github.ref == 'refs/heads/development/log-compression'
+    if: github.ref == 'refs/heads/development/log-compression' || github.ref == 'refs/heads/development/1.0.1'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -125,6 +128,9 @@ jobs:
               run(exe, 'compress', log, '--max-compression', '-o', dest)
               assert dest.stat().st_size <= log.stat().st_size
               assert subprocess.check_output([exe, 'inspect', dest]) == subprocess.check_output([exe, 'inspect', log])
+              playback = dest.with_suffix('.playback.cctlog')
+              run(exe, 'extract-playback', dest, '-o', playback)
+              assert subprocess.check_output([exe, 'inspect', playback]) == subprocess.check_output([exe, 'inspect', log])
           sys.path.insert(0, 'build-dependencies')
           import package_desktop
           package_desktop.write_notices(out / 'PREVIEW-NOTICES.txt')

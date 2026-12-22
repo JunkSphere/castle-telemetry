@@ -168,6 +168,12 @@ For older Logs with missing code, try **File → Auto artwork** with the exact g
 
 **Check the contents first.** Recordings can include player names, text and private mod code. Even a short Log selection can include entire scripts. Both Demo formats omit captured gameplay code, but embedded artwork can still contain scripts. Check the mod author’s permissions before sharing.
 
+### Speed up a compressed recording
+
+Choose **File → Extract for playback…** and select a Log, a Demo or any part of a complete split set. You can do this before opening the recording. If it is already open, use **Export → Extract for playback…**.
+
+Choose a new filename. Studio extracts the recording once and opens the copy. This can take a while and use considerably more disk space. Use the copy for repeat viewing and keep the original for sharing. Both contain the same recorded data and need the same linked resources.
+
 ### Export a clip or smaller copy
 
 For a clip, choose **Export selection** and set the first and last ticks. Use **Save selection…** to keep the recording format. For the whole recording, use **Export**.
