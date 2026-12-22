@@ -1623,7 +1623,7 @@ impl App {
         let (bar, painter) =
             ui.allocate_painter(Vec2::new(track.width(), 26.), egui::Sense::click());
         let n = self.indices.len();
-        let tracks = self.settings.ui.timeline_colours();
+        let tracks = self.display_colours().timeline_colours();
         for (i, scene) in self.scenes.iter().enumerate() {
             let (fill, ink) = tracks[i % 2];
             let x = scene_edge(track, scene.start, n);
@@ -2205,7 +2205,7 @@ impl App {
             }
         }
         let scale = rect.width() as f64 / self.span;
-        painter.rect_filled(rect, 0, preferences::rgb(self.settings.ui.canvas));
+        painter.rect_filled(rect, 0, preferences::rgb(self.display_colours().canvas));
         let rect = exact.filter(|_| self.fit_camera).map_or(rect, |(r, _)| r);
         let painter = painter.with_clip_rect(rect);
         let stationary = |x: f64, y: f64| {
@@ -2237,7 +2237,7 @@ impl App {
                 .unwrap_or(10. * base);
             let xmin = self.center[0] - rect.width() as f64 / scale * 0.5;
             let ymin = self.center[1] - rect.height() as f64 / scale * 0.5;
-            let grid = Stroke::new(1., preferences::rgb(self.settings.ui.grid));
+            let grid = Stroke::new(1., preferences::rgb(self.display_colours().grid));
             for n in 0..=256 {
                 let x = (xmin / spacing).ceil() * spacing + n as f64 * spacing;
                 let a = stationary(x, ymin);
@@ -3190,6 +3190,7 @@ impl App {
                 self.present(&info);
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport(ui));
                 self.sync_playback_mute();
+                self.finish_colour_preview(ui.ctx());
                 self.finish_settings_frame(ui.ctx());
                 return;
             }
@@ -3270,6 +3271,7 @@ impl App {
             self.prefs.shortcut.prompt(ui.ctx());
         }
         self.preferences(ui.ctx());
+        self.finish_colour_preview(ui.ctx());
         self.recorder.show(ui.ctx(), self.info.as_deref());
         self.sync_playback_mute();
         self.file_guide(ui.ctx());
@@ -4278,22 +4280,30 @@ mod tests {
         assert!(visible(&out, last));
         assert!(!visible(&out, "Light"));
         assert_eq!(app.settings.ui, original);
+        assert_eq!(app.display_colours().accent, last_palette[3]);
         press(&mut app, ArrowUp, 1);
+        assert_eq!(app.display_colours().accent, previous_palette[3]);
+        assert_eq!(app.settings.ui, original);
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, previous_palette[3]);
+        assert_eq!(app.display_colours(), &app.settings.ui);
         press(&mut app, ArrowDown, 1);
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, last_palette[3]);
+        let confirmed = app.settings.ui.clone();
         press(&mut app, ArrowUp, choices.len());
         let out = draw(&mut app);
         assert!(visible(&out, "Light"));
         assert!(visible(&out, "Dark"));
-        assert_eq!(app.settings.ui.accent, last_palette[3]);
+        assert_eq!(app.display_colours().accent, choices[0].1[3]);
+        assert_eq!(app.settings.ui, confirmed);
         frame(&ctx, &mut app, vec![Event::Key {
             key: Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
         }]);
         assert!(app.prefs.open && !egui::Popup::is_any_open(&ctx));
         let out = draw(&mut app);
+        assert_eq!(app.display_colours(), &confirmed);
+        assert_eq!(app.settings.ui, confirmed);
         click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
         let out = draw(&mut app);
         assert!(visible(&out, previous));
@@ -4313,7 +4323,61 @@ mod tests {
             click(&ctx, &mut app, label_pos(&out, name));
             assert_eq!(app.settings.ui.panel, panel);
             assert_eq!(app.settings.ui.text, text);
+            assert_eq!(app.display_colours(), &app.settings.ui);
+            assert!(egui::Popup::is_any_open(&ctx));
         }
+    }
+
+    #[test]
+    fn rapid_preset_arrows_keep_focus_on_preview_and_outside_click_restores_edits() {
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.prefs.open = true;
+        app.settings.ui.custom = true;
+        app.settings.ui.accent = [123, 211, 178];
+        app.settings.ui.grid = [14, 33, 41];
+        let swatches = |u: &preferences::Layout| {
+            [u.panel, u.window, u.text, u.accent, u.canvas, u.grid, u.plot, u.inactive]
+        };
+        let settle = |app: &mut App| {
+            for _ in 0..20 { frame(&ctx, app, vec![]); }
+            frame(&ctx, app, vec![])
+        };
+        let out = settle(&mut app);
+        let edited = app.settings.ui.clone();
+        let choices = preferences::preset_choices(Some(swatches(&edited)));
+        let index = |name: &str| choices.iter().position(|c| c.0 == name).unwrap();
+        click(&ctx, &mut app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
+        settle(&mut app);
+
+        // Key repeat arrives on consecutive frames, with no idle pass for a
+        // newly focused row to acquire egui's arrow-key lock.
+        let down = |pressed, repeat| Event::Key {
+            key: egui::Key::ArrowDown, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE,
+        };
+        let first = index("Custom") + 1;
+        let target = index("Graphite");
+        assert!(target > first);
+        for (i, &(name, palette)) in choices[first..=target].iter().enumerate() {
+            frame(&ctx, &mut app, vec![down(true, i > 0)]);
+            assert_eq!(swatches(app.display_colours()), palette, "{name}");
+            assert_eq!(app.settings.ui, edited);
+        }
+        frame(&ctx, &mut app, vec![down(false, false)]);
+        let out = settle(&mut app);
+        let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))
+            .expect("preset row has keyboard focus");
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "Graphite"
+                && s.clip_rect.contains_rect(t.visual_bounding_rect())
+                && focused.rect.contains(t.visual_bounding_rect().center())
+        )));
+        assert_eq!(swatches(app.display_colours()), choices[target].1);
+        click(&ctx, &mut app, label_pos(&out, "Studio settings"));
+        settle(&mut app);
+        assert!(app.prefs.open && !egui::Popup::is_any_open(&ctx));
+        assert_eq!(app.settings.ui, edited);
+        assert_eq!(app.display_colours(), &edited);
     }
 
     #[test]

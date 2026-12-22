@@ -356,7 +356,9 @@ Use **Default** beside a setting to restore just that value. **Undo** or **Ctrl+
 
 ### Colours and presets
 
-Open **Settings → Appearance → Presets** to browse 65 built-in palettes. **Dark** and **Light** come first, followed by the other palettes in alphabetical order. Try **Green Knight** for deep green panels and a bright green helmet, or **Lethal** for white text on burgundy with a rose timeline. The list stays open while you compare presets. Click outside it or press **Escape** to keep the last choice.
+Open **Settings → Appearance → Presets** or **View → Presets** to browse 65 built-in palettes. **Dark** and **Light** come first, followed by the other palettes in alphabetical order.
+
+Use **Up** and **Down** to preview colours throughout Studio. Press **Enter** or click a preset to keep it. The list stays open so you can compare more colours. **Escape** or a click outside the list restores the last confirmed choice.
 
 - Changing a colour marks the preset **(modified)**. **Revert** beside a colour restores just that colour. **Revert** beside the preset and **Reset colours** restore all eight colours.
 - **Intelligent randomise** generates light or dark palettes and checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment.
