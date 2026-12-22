@@ -18,7 +18,7 @@ use std::{
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::automatic_helper_stop;
+pub use windows::{GameUpdateNotice, automatic_helper_stop, notify_running_studio};
 mod startup;
 mod setup;
 mod installed;

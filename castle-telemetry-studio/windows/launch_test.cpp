@@ -4,14 +4,21 @@
 #include <windows.h>
 #include <cwchar>
 
-extern "C" int ct_update_prompt(HANDLE, HANDLE, const wchar_t*, UINT);
+extern "C" int ct_update_prompt(HANDLE, HANDLE, const wchar_t*, UINT, int (*)());
 
 namespace {
-HANDLE game, stop;
-constexpr UINT question = MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+HANDLE game, stop, studio;
+constexpr UINT question = MB_YESNO | MB_DEFBUTTON2;
+LONG notices;
+
+int notifyStudio() {
+    if (WaitForSingleObject(studio, 0) != WAIT_OBJECT_0) return 0;
+    InterlockedIncrement(&notices);
+    return 1;
+}
 
 DWORD WINAPI ask(void* style) {
-    return ct_update_prompt(game, stop, L"Test update prompt", *static_cast<UINT*>(style));
+    return ct_update_prompt(game, stop, L"Test update prompt", *static_cast<UINT*>(style), notifyStudio);
 }
 
 BOOL CALLBACK findDialog(HWND window, LPARAM data) {
@@ -26,6 +33,8 @@ BOOL CALLBACK findDialog(HWND window, LPARAM data) {
 bool exercise(UINT style, HANDLE signal, int expected, bool late = false) {
     ResetEvent(game);
     ResetEvent(stop);
+    ResetEvent(studio);
+    InterlockedExchange(&notices, 0);
     if (late && !SetEvent(signal)) return false;
     DWORD id = 0;
     HANDLE thread = CreateThread(nullptr, 0, ask, &style, 0, &id);
@@ -38,6 +47,11 @@ bool exercise(UINT style, HANDLE signal, int expected, bool late = false) {
         if (dialog) return false;
     } else {
         if (!dialog) return false;
+        if (style == question) {
+            DWORD_PTR button = 0;
+            if (!SendMessageTimeoutW(dialog, DM_GETDEFID, 0, 0, SMTO_ABORTIFHUNG, 1000, &button)
+                || HIWORD(button) != DC_HASDEFID || LOWORD(button) != IDNO) return false;
+        }
         if (signal) SetEvent(signal);
         else PostMessageW(dialog, WM_COMMAND, expected, reinterpret_cast<LPARAM>(GetDlgItem(dialog, expected)));
     }
@@ -45,20 +59,28 @@ bool exercise(UINT style, HANDLE signal, int expected, bool late = false) {
     bool ok = WaitForSingleObject(thread, 3000) == WAIT_OBJECT_0 &&
               GetExitCodeThread(thread, &result) && result == DWORD(expected);
     CloseHandle(thread);
-    return ok;
+    return ok && notices == (signal == studio ? 1 : 0);
 }
 }
 
 int main() {
     game = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!game || !stop) return 1;
+    studio = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!game || !stop || !studio) return 1;
     if (!exercise(question, game, IDNO, true)) return 2;
     if (!exercise(question, game, IDNO)) return 3;
     if (!exercise(MB_OK, game, IDNO)) return 4;
     if (!exercise(question, stop, IDNO)) return 5;
     if (!exercise(question, nullptr, IDNO)) return 6;
     if (!exercise(question, nullptr, IDYES)) return 7;
+    // A running Studio gets the notice instead of either standalone dialog.
+    if (!exercise(question, studio, IDNO, true)) return 8;
+    if (!exercise(MB_OK, studio, IDNO, true)) return 9;
+    // Starting Studio while either dialog is visible must also cancel it.
+    if (!exercise(question, studio, IDNO)) return 10;
+    if (!exercise(MB_OK, studio, IDNO)) return 11;
+    CloseHandle(studio);
     CloseHandle(game);
     CloseHandle(stop);
     return 0;

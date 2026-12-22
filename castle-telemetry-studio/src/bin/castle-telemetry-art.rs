@@ -210,6 +210,38 @@ fn matches_game(helper: &std::path::Path, image: &std::path::Path) -> bool {
         })
 }
 
+// Offer an update outside Studio only after the same game window has been
+// visible and enabled for two seconds. The helper waits in 250 ms steps
+// for at most 30 seconds. The game never waits on this loop.
+#[cfg(any(windows, test))]
+fn standalone_window<W: Copy + Eq>(
+    mut notify_studio: impl FnMut() -> bool,
+    mut window: impl FnMut() -> Option<W>,
+    mut wait: impl FnMut() -> bool,
+) -> Option<W> {
+    let mut previous = None;
+    let mut stable = 0;
+    for _ in 0..120 {
+        if notify_studio() {
+            return None;
+        }
+        let current = window();
+        if current.is_some() && current == previous {
+            stable += 1;
+            if stable == 8 {
+                return current;
+            }
+        } else {
+            previous = current;
+            stable = 0;
+        }
+        if !wait() {
+            return None;
+        }
+    }
+    None
+}
+
 #[cfg(any(windows, test))]
 fn handoff(
     consent: bool,
@@ -489,6 +521,32 @@ mod tests {
         assert!(!matches_game(&root.path().join("plugins").join(INSTALLED_HELPER), &game));
         assert!(!matches_game(&helper, &another));
         assert!(!matches_game(&root.path().join("other/helper.exe"), &game));
+    }
+
+    #[test]
+    fn running_studio_skips_the_game_window_and_standalone_prompt() {
+        let never = || -> Option<u32> { panic!("unexpected window lookup") };
+        assert_eq!(standalone_window(|| true, never, || panic!("unexpected wait")), None);
+        let mut checks = 0;
+        let result = standalone_window(|| { checks += 1; checks == 3 }, || Some(1), || true);
+        assert_eq!(result, None);
+        assert_eq!(checks, 3);
+    }
+
+    #[test]
+    fn standalone_prompt_requires_a_stable_game_window_and_honours_cancellation() {
+        // A transient startup window must not count towards the real window's wait.
+        let mut windows = [None, Some(1), Some(1), None, Some(2), Some(3)].into_iter();
+        let mut waits = 0;
+        let result = standalone_window(
+            || false, || windows.next().unwrap_or(Some(3)), || { waits += 1; true },
+        );
+        assert_eq!(result, Some(3));
+        assert_eq!(waits, 5 + 8);
+        assert_eq!(standalone_window(|| false, || Some(1), || false), None);
+        let mut waits = 0;
+        assert_eq!(standalone_window(|| false, || None::<u32>, || { waits += 1; true }), None);
+        assert_eq!(waits, 120);
     }
 
     #[test]

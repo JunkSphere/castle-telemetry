@@ -6,6 +6,7 @@
 
 [Released 22 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.1)
 
+- With Studio open, the game helper now shows an available update on the **Studio updates ↑** button and leaves Castle Crashers running. With Studio closed, the helper waits for the game window to settle before prompting. Keep **Update game plugins** ticked to install the new helper.
 - Choose **File → Extract for playback…** to save a larger local copy that opens and seeks faster. You can also use **Export → Extract for playback…** on an open recording. The copy keeps every recorded stream and the original stays unchanged.
 - Studio offers extraction before opening a heavily compressed recording. Choose **Open as is** to continue without extracting. Tick **Do not ask again** to skip future prompts. You can turn them back on in **Settings → Recordings**.
 - Untick **Display → Guides → Hitbox labels** to hide attack names and ranges while keeping the boxes visible.

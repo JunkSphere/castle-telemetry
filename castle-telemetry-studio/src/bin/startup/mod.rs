@@ -1,5 +1,5 @@
 //! Runs entirely in the helper. The game never waits on the dialog or network.
-use super::{MANUAL, handoff, matches_game, update};
+use super::{MANUAL, handoff, matches_game, standalone_window, update};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -18,7 +18,10 @@ use windows_sys::Win32::{
 
 unsafe extern "C" {
     fn ct_desktop_update(exe: *const u16, args: *const u16, folder: *const u16) -> i32;
-    fn ct_update_prompt(game: HANDLE, stop: HANDLE, body: *const u16, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT;
+    fn ct_update_prompt(
+        game: HANDLE, stop: HANDLE, body: *const u16, style: MESSAGEBOX_STYLE,
+        notify_studio: extern "C" fn() -> i32,
+    ) -> MESSAGEBOX_RESULT;
 }
 
 fn desktop_update(exe: &Path, args: &OsStr, folder: &Path) -> bool {
@@ -31,10 +34,13 @@ fn desktop_update(exe: &Path, args: &OsStr, folder: &Path) -> bool {
 }
 
 fn message(game: Option<&Game>, stop: HANDLE, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    extern "C" fn notify_studio() -> i32 {
+        i32::from(update::notify_running_studio())
+    }
     let process = game.map_or(null_mut(), |game| game.process.as_raw_handle());
     let body: Vec<u16> = text.encode_utf16().chain([0]).collect();
     // Both handles and the message outlive this synchronous, ownerless dialog.
-    unsafe { ct_update_prompt(process, stop, body.as_ptr(), style) }
+    unsafe { ct_update_prompt(process, stop, body.as_ptr(), style, notify_studio) }
 }
 
 fn parent_pid() -> Option<u32> {
@@ -99,7 +105,7 @@ impl Game {
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
 
-    fn request_close(&self) -> bool {
+    fn window(&self) -> Option<HWND> {
         struct Search {
             pid: u32,
             window: HWND,
@@ -127,32 +133,45 @@ impl Game {
             window: null_mut(),
         };
         let mut pid = 0;
-        // Recheck ownership and liveness immediately before one normal close request.
+        // Never prompt for or close an ambiguous, disabled or stale window.
         unsafe {
-            EnumWindows(Some(find), (&mut search as *mut Search) as LPARAM) != 0
+            (EnumWindows(Some(find), (&mut search as *mut Search) as LPARAM) != 0
                 && !search.window.is_null()
                 && GetWindowThreadProcessId(search.window, &mut pid) != 0
                 && pid == self.pid
                 && GetWindowLongW(search.window, GWL_STYLE) as u32 & WS_DISABLED == 0
-                && self.running()
-                && PostMessageW(search.window, WM_CLOSE, 0, 0) != 0
+                && self.running()).then_some(search.window)
         }
+    }
+
+    fn request_close(&self, window: HWND) -> bool {
+        // Recheck ownership and require the very window for which consent was given.
+        self.window() == Some(window) && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) != 0 }
     }
 }
 
 pub(super) fn offer(release: &update::Release, notice: &str, stop: HANDLE) {
     // The game may already have exited while the release check was running.
     let Some(game) = Game::parent().filter(Game::running) else { return };
-    let Ok(studio) = update::startup_studio(&update::Online, release) else {
+    let handles = [game.process.as_raw_handle(), stop];
+    let active = |ms| unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, ms) == WAIT_TIMEOUT };
+    if !active(0) { return; }
+    // Give an existing Studio the notice before any standalone work. Studio
+    // can also start while the game is initialising or checks are in flight.
+    let Some(window) = standalone_window(
+        update::notify_running_studio, || game.window(), || active(250),
+    ) else { return };
+    let still_needed = || active(0) && !update::notify_running_studio() && game.window() == Some(window);
+    let studio = update::startup_studio(&update::Online, release);
+    if !still_needed() { return; }
+    // Null arguments check that the desktop can take the request without
+    // opening anything. Never fall back to launching a child of the game.
+    let studio = studio.ok().filter(|_| unsafe { ct_desktop_update(null(), null(), null()) != 0 });
+    if !still_needed() { return; }
+    let Some(studio) = studio else {
         message(Some(&game), stop, notice, MB_OK);
         return;
     };
-    // Null arguments check that the desktop can take the request without
-    // opening anything. Never fall back to launching a child of the game.
-    if unsafe { ct_desktop_update(null(), null(), null()) } == 0 {
-        message(Some(&game), stop, notice, MB_OK);
-        return;
-    }
     let prompt = format!(
         "Castle Telemetry {} is available. Your game plugins are version {}.\n\n\
          Close Castle Crashers and open Studio to review the update?\n\n\
@@ -160,15 +179,16 @@ pub(super) fn offer(release: &update::Release, notice: &str, stop: HANDLE) {
          No — Keep playing.",
         release.version, update::PRODUCT
     );
-    let consent = message(Some(&game), stop, &prompt, MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES;
+    let consent = message(Some(&game), stop, &prompt, MB_YESNO | MB_DEFBUTTON2) == IDYES
+        && active(0) && !update::notify_running_studio();
     let mut launch_attempted = false;
     if let Err(why) = handoff(
         consent,
-        || game.request_close(),
-        || unsafe { WaitForSingleObject(game.process.as_raw_handle(), 30_000) == WAIT_OBJECT_0 },
+        || game.request_close(window),
+        || unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 30_000) == WAIT_OBJECT_0 },
         || {
             launch_attempted = true;
-            studio.open_update(desktop_update).is_ok()
+            update::notify_running_studio() || studio.open_update(desktop_update).is_ok()
         },
     ) {
         // Only a failed post-close launch needs a notice after the game exits.
