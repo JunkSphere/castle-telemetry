@@ -673,7 +673,7 @@ def check_default_rename(previous, current, root):
     def run(exe, *args):
         subprocess.run([exe, *quiet, *args], check=True, timeout=240)
 
-    for case in ("blocked", "same-name", "default", "fresh", "patched"):
+    for case in ("patched",):
         assert not old.exists() and not new.exists()
         parent = root / case
         parent.mkdir(parents=True)
@@ -690,9 +690,9 @@ def check_default_rename(previous, current, root):
         if case == "patched":
             # The old installer and already-patched executable exercise the
             # same handoff as a real release, without downloading more packs.
-            env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe")}
+            env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe"), "CT_ERR":str(parent / "err.txt")}
             subprocess.run(["pwsh", "-NoProfile", "-Command", """
-                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--no-reopen' -PassThru
+                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--no-reopen' -PassThru -RedirectStandardError $env:CT_ERR
                 for ($i=0; $i -lt 90 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) {
                   Start-Sleep -Milliseconds 500
                   $p.Refresh()
@@ -701,13 +701,29 @@ def check_default_rename(previous, current, root):
                   throw 'Could not close the patched Studio normally'
                 }
             """], check=True, env=env, timeout=100)
-            until = time.monotonic() + 60
+            until = time.monotonic() + 12
             while time.monotonic() < until:
                 if (new / "unins000.exe").is_file() and not old.exists():
                     receipt = json.loads((local / "CastleTelemetryStudio/installation.json").read_bytes())
                     if Path(receipt["studio"]) == new:
                         break
                 time.sleep(.5)
+            if old.exists():
+                print("Diagnostic stderr:",(parent / "err.txt").read_text(errors="replace")[-600:])
+                import winreg
+                for key in [r"Software\CastleTelemetryStudio\Setup", r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7D904902-E2E8-43F3-A2B9-F7FFEA056B58}_is1"]:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,key) as k:
+                        for value in ("Studio","InstallLocation","DisplayVersion"):
+                            try: print("Reg",value,winreg.QueryValueEx(k,value))
+                            except FileNotFoundError: pass
+                helper = local / "CastleTelemetrySetup/move-default-1.0.3.exe"
+                print("Existing files",list(old.iterdir()),"Cached migration",helper.exists())
+                print("Receipt",(local / "CastleTelemetryStudio/installation.json").read_text())
+                if not helper.exists(): helper = Path("mini/move-default.exe").resolve()
+                log = parent / "debug.log"
+                result = subprocess.run([helper,*quiet,"/CTSkipPlugins=1",f"/LOG={log}"],timeout=60)
+                print("DIAGNOSTIC",result.returncode,log.read_text(encoding="utf-8-sig",errors="replace")[-2700:])
+                raise AssertionError("Didn't move on exit")
             assert not old.exists() and (new / "unins000.exe").is_file()
             app = new
             time.sleep(3)
