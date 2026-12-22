@@ -1,0 +1,112 @@
+name: Verify 1.0.3 Windows installation with the built candidate
+on:
+  push:
+    branches: [checks/retest-1.0.3]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch the uninstaller left behind by a Studio 1.0.1 patch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b70b127f8c6aa52b5482b502fff5c3ff62320608
+          path: previous-setup
+          sparse-checkout: installer
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: setup-test-binaries
+          path: test-build
+          run-id: 51069159484
+          github-token: ${{ github.token }}
+      - name: Exercise first install, adding the recorder, repair and removal
+        shell: python
+        run: |
+          import os, shutil, subprocess, sys, tomllib, zipfile
+          from pathlib import Path
+          root = Path.cwd()
+          sys.path.insert(0, str(root / 'build-dependencies'))
+          import build_installer as b
+          version = tomllib.loads((root / 'castle-telemetry-studio/Cargo.toml').read_text())['package']['version']
+          work = Path(os.environ['RUNNER_TEMP']) / 'Installer checks'
+          (work.parent / 'ct_release.h').write_text(
+              f'#define CT_RELEASE_VERSION L"{version}"\n#define CT_ARTWORK_HELPER L"castle-telemetry-art-v{version}.exe"\n',
+              encoding='ascii')
+          payload = work / 'payload'
+          with zipfile.ZipFile(next((root / 'test-build').rglob('*-without-packs.zip'))) as z:
+              z.extractall(payload)
+          # The release job checks real packs. Use a tiny stand-in here so we can
+          # repeat the complete installation cycle for independent player choices.
+          (payload / 'resource_packs').mkdir()
+          (payload / 'resource_packs/test.cctpack').write_bytes(b'setup test')
+          shutil.copyfile(root / 'castle-telemetry/castle-telemetry.ini', payload / 'castle-telemetry.ini')
+          b.stage_icon(version, payload)
+          b.language_file(payload)
+          b.previous_plugins(version, payload / 'legacy-plugins.txt')
+          subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
+                          f'/O{work}', root / 'installer/setup.iss'], check=True)
+          os.environ["CT_PATCH_LAYOUT_TEST"] = str(root / "test-build/installed-layout-test.exe")
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "--test-threads=1"], check=True)
+          b.smoke_test(version, work / b.SETUP, payload, verify_choices=True)
+          # Direct updates replace Studio but leave the existing Inno uninstaller.
+          # Compile the old Inno code with the same patched Studio and tiny pack.
+          legacy = work / "Legacy"
+          legacy.mkdir()
+          subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
+                          f'/O{legacy}', root / 'previous-setup/installer/setup.iss'], check=True)
+          b.check_legacy_loader(legacy / b.SETUP, work / b.SETUP, work / "Loader tests")
+          b.check_default_rename(legacy / b.SETUP, work / b.SETUP, work / "Default tests")
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "--test-threads=1"], check=True)
+          # Allow testers to compare a standalone Studio with the Windows-tested payload.
+          studio = payload / f"castle-telemetry-studio-v{version}.exe"
+          print(f"{b.sha256(studio)}  {studio.name}")
+
+      - name: Verify background helper cancellation and game detection
+        shell: pwsh
+        run: |
+          & .\test-build\installed-layout-test.exe --exact update::windows::tests::game_update_notice_is_quiet_coalesced_and_expires_with_studio --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & .\test-build\installed-layout-test.exe --ignored --exact update::windows::tests::update_waits_for_automatic_helpers_only --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Exercise Explorer handoff, update prompts and native taskbar notifications
+        if: github.ref != 'refs/heads/development/0.9.0'
+        shell: cmd
+        working-directory: castle-telemetry-studio/windows
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /std:c++17 /EHsc open_test.cpp open.cpp /Fe:open-test.exe /link user32.lib || exit /b 1
+          open-test.exe || exit /b 1
+          cl /nologo /std:c++17 /EHsc launch_test.cpp launch.cpp /Fe:launch-test.exe /link user32.lib ole32.lib oleaut32.lib shell32.lib uuid.lib || exit /b 1
+          launch-test.exe || exit /b 1
+          cl /nologo /std:c++17 /EHsc /DCT_SHELL_TEST shell_test.cpp shortcut.cpp /Fe:shell-test.exe /link user32.lib gdi32.lib ole32.lib oleaut32.lib shell32.lib uuid.lib propsys.lib || exit /b 1
+          shell-test.exe || exit /b 1
+
+      - name: Exercise the 32-bit recorder's script capture pipe
+        shell: cmd
+        working-directory: castle-telemetry
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars32.bat"
+          cl /nologo /std:c++17 /EHsc /D_WIN32_WINNT=0x0602 /DNOMINMAX /I"%RUNNER_TEMP%" tests\script_capture.cpp src\artwork.cpp /Fe:script-capture.exe /link version.lib || exit /b 1
+          script-capture.exe || exit /b 1
+
+      - name: Round trip script archives through the packaged Windows helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release download --pattern castle-telemetry-windows.zip --dir "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python build-dependencies/restore_packs.py "$env:RUNNER_TEMP/castle-telemetry-windows.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CT_PACK_DIR = "$pwd/resource_packs"
+          $env:CT_SCRIPT_BRIDGE = "$pwd/castle-telemetry/script-capture.exe"
+          $env:CT_SCRIPT_PLUGINS = "$env:RUNNER_TEMP/Installer checks/payload/plugins"
+          & .\test-build\installed-layout-test.exe captured_script_paks --ignored --nocapture --test-threads=1
