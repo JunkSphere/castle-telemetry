@@ -1,0 +1,179 @@
+name: Publish experimental Studio 1.0.2 for Linux and macOS
+on:
+  push:
+    branches: [release/desktop-1.0.2]
+    paths: [.github/workflows/publish-desktop.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: experimental-studio-1.0.2
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/desktop-1.0.2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the tested archives and publish only the experimental pre-release
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          """Publish exact verified native artifacts to a separate, explicitly experimental pre-release."""
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          from zipfile import ZipFile
+          repo = "JunkSphere/castle-telemetry"
+          target = "2cea2e41c0d2e67da70e20d8737797ae854bbd9f"
+          stable = "b123a1ce8b91fcf3a831c8691654a3500d05178e"
+          tag = "v1.0.2-desktop.1"
+          title = "Castle Telemetry Studio 1.0.2 for Linux and macOS (Experimental)"
+          windows = {
+              "castle-telemetry-setup.exe": "b44e1e604823422df88b06628069d33610f042863c66fcece92595710ab16107",
+              "castle-telemetry-windows.zip": "3ff71a5cc2cc37a05c5434f6950b86b0862996d7c907de26b1d7e8d88bc0f677",
+              "castle-telemetry-installed.json": "6c2455c01a2b49c21f187d26ac0b82222d4cfb752907719604def10e37574989",
+          }
+          # platform, workflow, run, immutable artifact ID and archive digest
+          sources = [['linux-x86_64', 'desktop-preview.yml', 51052812762, 17544558744, 'sha256:77ac7a7c58f95bd0d78877982900ff3a8a2af5f53b30f8681b625c1723ff5b12'], ['macos-x86_64', 'desktop-preview.yml', 51052812762, 17544503611, 'sha256:5ccfb5ff4b4fcf11bcb84357422bc488737a45daf5689c04402b1f591cf27190']]
+          body = """**Experimental Studio builds for Linux and macOS.** Use them to open, replay, analyse and export existing Castle Telemetry recordings. Each archive includes a sample Log with artwork so you can try playback without the game.
+
+          ## Downloads
+
+          - [Linux x86-64 (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz) · [SHA-256](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz.sha256)
+          - [macOS for Intel Macs (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) · [SHA-256](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip.sha256)
+
+          Download the archive for your system. The matching `.sha256` file is optional and lets you verify your download. See the [setup and playback guide](https://github.com/JunkSphere/castle-telemetry/blob/v1.0.2-desktop.1/docs/desktop-preview.md) for instructions and resource pack locations.
+
+          ## Platform support
+
+          - **Linux** was tested on Ubuntu 24.04 x86-64. It requires a graphical desktop and OpenGL.
+          - **macOS** builds use an ad hoc signature. They have no Developer ID signature or Apple notarisation, so macOS may block them. Leave system protections enabled.
+          - **Apple silicon** has no verified native package in this preview. Follow [issue #6](https://github.com/JunkSphere/castle-telemetry/issues/6) for updates.
+          - **Windows** is required to record gameplay, automatically capture artwork, play audio and use the built-in updater. [Windows 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2) is still the stable release.
+
+          ## Artwork
+
+          Recordings with embedded artwork are self-contained. For other recordings, use the matching Studio packs or extract the `resource_packs` folder from the [Windows ZIP](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2/castle-telemetry-windows.zip). The preview archives omit the packs.
+
+          [Playback and cross-platform checks](https://github.com/JunkSphere/castle-telemetry/actions/runs/51052812762) · [Report a problem](https://github.com/JunkSphere/castle-telemetry/issues/new)"""
+          assert __debug__ and os.environ["GITHUB_REPOSITORY"] == repo
+          assert os.environ["GITHUB_REF"] == "refs/heads/release/desktop-1.0.2"
+
+          def api(path, payload=None, method="POST"):
+              args = ["gh", "api", "repos/" + repo + "/" + path]
+              if payload is not None:
+                  args += ["--method", method, "--input", "-"]
+              return json.loads(subprocess.check_output(args, input=json.dumps(payload).encode() if payload is not None else None))
+
+          def check_windows():
+              latest = api("releases/latest")
+              assert latest["tag_name"] == "v1.0.2" and latest["target_commitish"] == stable
+              assert len(latest["assets"]) == len(windows)
+              assert {a["name"]:a["digest"] for a in latest["assets"]} == {k:"sha256:"+v for k,v in windows.items()}
+              print("Verified latest Windows release and all three asset digests", flush=True)
+
+          def digest(path):
+              with path.open("rb") as f:
+                  return "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+
+          check_windows()
+          assert api("commits/v1.0.2")["sha"] == stable
+          assert api("commits/" + target)["parents"][0]["sha"] == stable
+          assert api("git/ref/heads/release/desktop-1.0.2")["object"]["sha"] == os.environ["GITHUB_SHA"]
+          files = {}
+          for platform, workflow, run_id, artifact_id, artifact_sha in sources:
+              assert platform in ("linux-x86_64", "macos-x86_64", "macos-arm64")
+              run = api(f"actions/runs/{run_id}")
+              assert run["head_branch"] == "release/desktop-1.0.2" and run["head_sha"] == target
+              assert run["path"] == ".github/workflows/" + workflow and run["event"] == "push"
+              assert run["head_repository"]["full_name"] == repo
+              jobs = {j["name"]: j["conclusion"] for j in api(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]}
+              assert jobs["Studio on " + platform] == "success"
+              if platform != "macos-arm64":
+                  assert jobs["windows"] == "success"
+                  assert jobs["Read all recordings on " + platform] == "success"
+                  assert jobs["Read all recordings on windows"] == "success"
+              asset = api(f"actions/artifacts/{artifact_id}")
+              assert not asset["expired"] and asset["workflow_run"]["id"] == run_id
+              assert asset["name"] == "Studio-preview-" + platform and asset["digest"] == artifact_sha
+              bundle = Path(platform + ".artifact")
+              with bundle.open("xb") as f:
+                  subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}/zip"], stdout=f, check=True)
+              assert digest(bundle) == artifact_sha
+              name = "castle-telemetry-studio-v1.0.2-" + platform + (".zip" if platform.startswith("macos") else ".tar.gz")
+              with ZipFile(bundle) as archive:
+                  assert sorted(archive.namelist()) == [name, name + ".sha256"]
+                  for item in archive.namelist():
+                      out = Path(item)
+                      assert not out.exists() and item not in files
+                      out.write_bytes(archive.read(item))
+                      files[item] = (out.stat().st_size, digest(out))
+              assert Path(name + ".sha256").read_text("ascii").split() == [files[name][1][7:], name]
+              print("Verified", name, files[name], flush=True)
+
+          def verify_draft(release):
+              assert release["draft"] and release["prerelease"] and release["target_commitish"] == target
+              assert release["tag_name"] == tag and release["name"] == title
+              assert release["body"].replace("\r\n","\n").strip() == body
+              assets = {a["name"]:(a["size"],a["digest"]) for a in release["assets"]}
+              assert len(assets) == len(release["assets"])
+              assert all(a["state"]=="uploaded" for a in release["assets"])
+              assert all(files[name] == value for name, value in assets.items())
+              return assets
+
+          releases = [x for x in api("releases?per_page=100") if x["tag_name"] == tag]
+          if releases:
+              [draft] = releases
+          else:
+              assert not api("git/matching-refs/tags/" + tag)
+              Path("notes.md").write_text(body,encoding="utf8")
+              subprocess.run(["gh","release","create",tag,"--repo",repo,"--target",target,
+                              "--title",title,"--notes-file","notes.md","--draft","--prerelease",
+                              "--latest=false",*sorted(files)],check=True)
+              [draft] = [x for x in api("releases?per_page=100") if x["tag_name"]==tag]
+          existing = verify_draft(draft)
+          path = "releases/" + str(int(draft["id"]))
+          for name in sorted(files.keys() - existing.keys()):
+              subprocess.run(["gh", "release","upload",tag,name,"--repo",repo],check=True)
+          assert verify_draft(api(path)) == files
+          check_windows()
+          live = api(path,dict(draft=False,prerelease=True,make_latest="false"),"PATCH")
+          assert not live["draft"] and live["prerelease"] and live["tag_name"] == tag
+          assert api("commits/" + tag)["sha"] == target
+          check_windows()
+          print(live["html_url"])
+          Path("expected.json").write_text(json.dumps(dict(id=live["id"],assets=files)))
+      - name: Verify all public downloads without signing in and confirm Windows remains latest
+        shell: python
+        run: |
+          import json, time, urllib.request, hashlib
+          from pathlib import Path
+          repo = "JunkSphere/castle-telemetry"
+          tag = "v1.0.2-desktop.1"
+          expected = json.loads(Path("expected.json").read_text())
+          def get(path):
+              request = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/{path}",headers={"User-Agent":"CastleTelemetry-Release-Check","Cache-Control":"no-cache"})
+              with urllib.request.urlopen(request, timeout=30) as r:
+                  return json.load(r)
+          for attempt in range(15):
+              try:
+                  release = get("tags/"+tag)
+                  if release["id"] == expected["id"] and not release["draft"] and release["prerelease"]:
+                      break
+              except OSError as e:
+                  print("Discovery", type(e).__name__, getattr(e, "code", "unavailable"))
+              time.sleep(5)
+          else:
+              raise RuntimeError("Preview not visible without sign-in")
+          assert get("latest")["tag_name"] == "v1.0.2"
+          assert {a["name"]:[a["size"],a["digest"]] for a in release["assets"]} == expected["assets"]
+          for name, (size, digest) in expected["assets"].items():
+              url=f"https://github.com/{repo}/releases/download/{tag}/{name}"
+              with urllib.request.urlopen(url, timeout=120) as r:
+                  content = r.read(size+1)
+              assert len(content) == size and "sha256:"+hashlib.sha256(content).hexdigest() == digest
+              print("Verified public download", name, size, digest)
