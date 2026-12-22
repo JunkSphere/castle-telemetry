@@ -274,6 +274,10 @@ begin
        'dfd48fa955216b217e2be350de13d704e4344ab51a67a4804994fc5304e96dd1') = 0) then
     DeleteFile(Preview);
   { 0.9.0 deliberately retained this directory. RemoveDir never deletes files. }
+  { A folder moved with the pre-1.0.3 installation existed before
+    this pass of Setup. Remove only its empty notice directory. }
+  if (CompareText(App, ExpandConstant('{#DefaultStudio}')) = 0) and
+     SafeUninstallPath(App + '\cc-plugins') then RemoveDir(App + '\cc-plugins');
   if SafeUninstallPath(App + '\resource_packs') then RemoveDir(App + '\resource_packs');
 end;
 

@@ -83,6 +83,8 @@ fn remove_setup_download(local: &Path) -> Result<()> {
         return Ok(());
     }
     let dir = local.with_file_name("CastleTelemetrySetup");
+    #[cfg(all(windows, ct_default_move))]
+    let _ = super::migration::remove_cached(&dir);
     let file = dir.join("castle-telemetry-setup.exe");
     if folder(&dir) && regular(&file) && let Err(error) = fs::remove_file(&file) {
         // The cached installer may itself be running the maintenance wizard.
