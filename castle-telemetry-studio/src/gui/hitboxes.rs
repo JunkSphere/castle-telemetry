@@ -1173,7 +1173,7 @@ mod tests {
         let mut settings = Settings::default();
         for show in [true, false, true] {
             settings.hitbox_labels = show;
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let hit = draw(
                     ui.painter(),
                     &|x, y| Pos2::new(x as f32, y as f32),
@@ -1186,6 +1186,7 @@ mod tests {
                 );
                 assert_eq!(hit, Some(7));
             });
+            out.textures_delta.clear();
             let shapes = || out.shapes.iter().map(|s| &s.shape);
             assert_eq!(shapes().any(|s| matches!(s, egui::Shape::Text(_))), show);
             assert!(shapes().any(|s| matches!(s, egui::Shape::Path(p) if p.points.len() == 4)));

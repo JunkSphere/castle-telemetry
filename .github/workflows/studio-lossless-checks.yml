@@ -77,6 +77,7 @@ jobs:
         run: |
           gh release download --pattern castle-telemetry-windows.zip --dir "$RUNNER_TEMP"
           python3 build-dependencies/restore_packs.py "$RUNNER_TEMP/castle-telemetry-windows.zip"
+          CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib medusa_face_respects_style_layers -- --ignored --nocapture
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib issues_007_009_level_inventory -- --ignored --nocapture
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib frost_king -- --ignored --nocapture --test-threads=1
           CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --lib captured_script_paks -- --ignored --nocapture --test-threads=1
