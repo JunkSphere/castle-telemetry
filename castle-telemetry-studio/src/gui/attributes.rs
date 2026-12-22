@@ -293,7 +293,7 @@ impl Field {
 
 /// A missing UID permits inspecting just that sample. A reused slot cannot
 /// inherit a selection, appearance or mapping from a different actor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Identity {
     Tracked {
         context: u32,
