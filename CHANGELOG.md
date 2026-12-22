@@ -4,6 +4,9 @@
 
 ## 1.0.5 (unreleased)
 
+- **Open recording…** is now **Manage recordings…** (**Ctrl+O**). Split a Log or Demo for sharing or extract a playback copy directly from the list. Your current tab and playback position stay the same.
+- The **Entity labels** checkbox shows or hides your chosen labels while the list is collapsed. **Enable all** and **Disable all** remain available inside. The redundant **Default** button has been removed from the group.
+- In **Settings → Appearance → Colours**, press **Enter** or click a preset to apply it and close the list. Arrow keys still preview colours without saving them.
 - **Steady labels** is on by default for new profiles and profiles without a saved preference. Studio keeps your existing choice. You can change it under **Display → Guides → Entity labels**.
 
 ## 1.0.4
