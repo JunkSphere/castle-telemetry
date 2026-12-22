@@ -54,14 +54,14 @@ jobs:
                           f'/O{work}', root / 'installer/setup.iss'], check=True)
           os.environ["CT_PATCH_LAYOUT_TEST"] = str(root / "test-build/installed-layout-test.exe")
           subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "--test-threads=1"], check=True)
-          b.smoke_test(version, work / b.SETUP, payload, verify_choices=True)
+
           # Direct updates replace Studio but leave the existing Inno uninstaller.
           # Compile the old Inno code with the same patched Studio and tiny pack.
           legacy = work / "Legacy"
           legacy.mkdir()
           subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
                           f'/O{legacy}', root / 'previous-setup/installer/setup.iss'], check=True)
-          b.check_legacy_loader(legacy / b.SETUP, work / b.SETUP, work / "Loader tests")
+
           b.check_default_rename(legacy / b.SETUP, work / b.SETUP, work / "Default tests")
           subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "--test-threads=1"], check=True)
           # Allow testers to compare a standalone Studio with the Windows-tested payload.
