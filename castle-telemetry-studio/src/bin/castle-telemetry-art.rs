@@ -1,6 +1,6 @@
 //! Script capture, manual artwork copies, optional exit caching and game startup updates.
 //! Startup never accepts paths or process IDs from command-line arguments.
-#![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 use castle_telemetry_studio::{artwork, demo, update};
 use std::{
     env, ffi::OsString, fs::File, io::Read,

@@ -1,4 +1,4 @@
-#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, feature = "gui", not(test)), windows_subsystem = "windows")]
 
 use anyhow::{Context, Result};
 use castle_telemetry_studio::{container, parts, session::Session};
