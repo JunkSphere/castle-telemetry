@@ -247,12 +247,22 @@ fn code_choice(name: Option<&str>) -> Result<castle_telemetry_studio::reference:
 }
 
 fn run() -> Result<()> {
+    #[cfg(all(windows, feature = "gui"))]
+    let old_loader = castle_telemetry_studio::update::forget_loader_ownership();
     let args = Args::parse();
     match args.command {
         #[cfg(all(feature = "gui", not(windows)))]
         Some(Command::CheckDesktop { file }) => gui::desktop_check::run(file)?,
         #[cfg(all(windows, feature = "gui"))]
-        Some(Command::ConfigureInstall(options)) => options.run()?,
+        Some(Command::ConfigureInstall(options)) => {
+            // A legacy uninstaller may be the first thing to launch a patched
+            // Studio. It already cached the marker, so stop before any cleanup.
+            if options.uninstall {
+                anyhow::ensure!(!old_loader?,
+                    "The shared loader has been protected. Run uninstall again.");
+            }
+            options.run()?;
+        }
         #[cfg(feature = "gui")]
         Some(Command::AuditRender { file, output, jobs, ticks, context, preview_differences }) =>
             gui::audit(&file, &output, jobs, context, &ticks, &preview_differences)?,

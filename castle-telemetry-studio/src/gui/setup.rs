@@ -14,7 +14,7 @@ pub(crate) struct Options {
     #[arg(long, conflicts_with = "uninstall")]
     repair: bool,
     #[arg(long)]
-    uninstall: bool,
+    pub(crate) uninstall: bool,
     /// Exact folder confirmed in the uninstaller. Absence always keeps recordings.
     #[arg(long, requires = "uninstall", hide = true)]
     delete_recordings: Option<PathBuf>,

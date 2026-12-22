@@ -33,7 +33,7 @@ type
 #endif
 
 var
-  OwnedLoader, RemovedApp: String;
+  RemovedApp: String;
   HoldForm: TSetupForm;
   HoldButton: TNewButton;
   HoldBar: TNewProgressBar;
@@ -289,27 +289,6 @@ begin
      SafeUninstallPath(Parent) then RemoveDir(Parent);
 end;
 
-procedure RetireOwnedLoader;
-var Dir: String; Entry: TFindRec;
-begin
-  if (OwnedLoader = '') or not SafeUninstallPath(OwnedLoader) or not FileExists(OwnedLoader) then Exit;
-  Dir := ExtractFileDir(OwnedLoader) + '\plugins';
-  if not SafeUninstallPath(Dir) then Exit;
-  if DirExists(Dir) then begin
-    if not FindFirst(Dir + '\*', Entry) then Exit;
-    try
-      repeat
-        if (Entry.Name <> '.') and (Entry.Name <> '..') then Exit;
-      until not FindNext(Entry);
-    finally
-      FindClose(Entry);
-    end;
-  end;
-  if CompareText(GetSHA256OfFile(OwnedLoader),
-      'd3e40bab0073e0aa6714d3b462293ec4c411c19d4d80a4b6aff172a0f75484ab') = 0 then
-    DeleteFile(OwnedLoader);
-end;
-
 { Maintenance normally delegates to the installed uninstaller. The first
   two versions need this wizard to collect the hold confirmation instead. }
 procedure RemoveInstalledStudio;
@@ -339,6 +318,11 @@ begin
       Args := Args + ' /CTDeleteRecordings=1 /CTConfirmRecordingFolder="' + Logs + '"';
   end;
   if not SafeUninstallPath(OldUninstaller) or AppsRunning then Exit;
+  { Maintenance can launch an uninstaller from before 1.0.2. }
+  if not ForgetLoaderOwnership then begin
+    MsgBox(CustomMessage('CleanupFailed'), mbError, MB_OK);
+    Exit;
+  end;
   if not Exec(OldUninstaller, Args, ExpandConstant('{tmp}'), SW_SHOW, ewWaitUntilTerminated, Code) then begin
     MsgBox(SysErrorMessage(Code), mbError, MB_OK);
     Exit;
@@ -382,7 +366,6 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var Directory, CachePath, ProgramPath, Args: String; Code: Integer; DeleteLogs: Boolean;
 begin
   if Step = usPostUninstall then begin
-    RetireOwnedLoader;
     if RemovedApp <> '' then FinishAppCleanup(RemovedApp);
     Exit;
   end;
@@ -392,9 +375,6 @@ begin
     Abort;
   end;
   RemovedApp := ExpandConstant('{app}');
-  OwnedLoader := InstalledFolder('OwnedLoader');
-  if (InstalledFolder('Game') = '') or
-     (CompareText(OwnedLoader, InstalledFolder('Game') + '\dinput8.dll') <> 0) then OwnedLoader := '';
   Directory := InstalledFolder('Recordings');
   CachePath := InstalledFolder('OwnedCache');
   ProgramPath := ExpandConstant('{app}\{#Studio}');

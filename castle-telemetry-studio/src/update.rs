@@ -23,6 +23,8 @@ mod startup;
 mod setup;
 mod installed;
 pub use installed::binary_version;
+#[cfg(windows)]
+pub use installed::forget_loader_ownership;
 pub use setup::{InstalledUpdate, Setup, VerifiedSetup, available};
 pub use startup::{game_check_path, remember_studio, startup_studio, StartupStudio};
 pub const OWNER: &str = "JunkSphere/castle-telemetry";

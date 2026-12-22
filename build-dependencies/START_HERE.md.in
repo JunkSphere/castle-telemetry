@@ -345,7 +345,9 @@ For a missing official pack, try [Check for updates](#windows-updates) first. Fo
 - **Repair.** Run the installer matching your Studio version. Choose **Repair this installation**, or **Update this installation** if you last ran Setup for an earlier version. Both preserve your settings.
 - **Remove.** Choose **Uninstall Studio** in Setup or remove **Castle Telemetry Studio** in **Windows Settings → Apps**. To use the current recording removal controls with an older installation, run the latest installer and choose **Uninstall Studio**.
 
-Setup removes Studio, its managed resource packs, settings and caches, the recorder and the artwork helper. It removes the recorder INI if Setup created it. It removes its own unchanged loader when no other plugins remain. It keeps pre-existing or shared loaders, custom files and other mods. Older releases did not track ownership of the loader, so an earlier loader can remain.
+Setup removes Studio, its managed resource packs, settings and caches, the recorder and the artwork helper. It removes the recorder INI if Setup created it. It keeps custom files and other mods. From 1.0.2, uninstalling always leaves `dinput8.dll` beside `castle.exe`, even if Setup installed it and the plugins folder is empty.
+
+After an in-app update from an older version, restart Studio once before uninstalling. If the older uninstaller runs first, it may stop before removing anything to protect the shared loader. Run uninstall again to finish.
 
 **Recordings are kept by default.** To permanently remove them, check the folder shown in the dialog and tick **Also delete recordings and remove the folder if empty**. Choose **Uninstall Studio**, then hold **Hold to delete recordings** for two seconds. You can also focus that button and hold Space. Release early or move off the button to stop the countdown. Cancel to leave the recordings in place.
 

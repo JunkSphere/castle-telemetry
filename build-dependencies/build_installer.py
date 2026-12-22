@@ -614,8 +614,8 @@ def issue_001_uninstall(exe, folder, quiet, studio, payload):
     assert (moved / original.name).read_bytes() == captures[original]
     print("001: retained, reinstalled, rejected legacy switches, mismatched and redirected paths")
 
-    # Setup may remove only a loader that it installed and that no other mod needs.
-    for case in ("owned", "shared", "pre-existing"):
+    # The cc-plugins loader is shared even if no other plugin is currently installed.
+    for case in ("installed", "shared", "pre-existing"):
         clean = root / case
         clean.mkdir()
         (clean / "castle.exe").write_bytes(b"Game")
@@ -625,21 +625,68 @@ def issue_001_uninstall(exe, folder, quiet, studio, payload):
         subprocess.run([exe, *quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={clean}",
                         f"/CTRecordings={clean / 'telemetry-logs'}"], check=True, timeout=600)
         assert sha256(loader) == LOADER_SHA256
+        assert not loader_marker()
         if case == "shared":
-            (clean / "plugins/another.dll").write_bytes(b"Keep")
+            (clean / "plugins/cc-ping.dll").write_bytes(b"Keep")
+            (clean / "ping.json").write_bytes(b"{}")
         subprocess.run([app / "unins000.exe", *quiet], check=True, timeout=300)
         # Inno's detached worker can still be finishing usPostUninstall.
         until = time.monotonic() + 20
-        while time.monotonic() < until and (app.exists() or (case == "owned" and loader.exists())):
+        while time.monotonic() < until and app.exists():
             time.sleep(.2)
         assert not app.exists()
-        if case == "owned":
-            assert not loader.exists() and not (clean / "plugins").exists(), list(clean.rglob("*"))
-        else:
-            assert sha256(loader) == LOADER_SHA256
+        assert sha256(loader) == LOADER_SHA256
+        assert (clean / "plugins").exists() == (case == "shared")
         if case == "shared":
-            assert (clean / "plugins/another.dll").read_bytes() == b"Keep"
-    print("001: removed own unused loader, kept shared and pre-existing loaders")
+            assert (clean / "plugins/cc-ping.dll").read_bytes() == b"Keep"
+            assert (clean / "ping.json").read_bytes() == b"{}"
+    print("Verified uninstall keeps dinput8.dll with empty plugins, a ping plugin or a pre-existing loader")
+
+
+def loader_marker():
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\CastleTelemetryStudio\Setup") as key:
+        try:
+            return winreg.QueryValueEx(key, "OwnedLoader")[0]
+        except FileNotFoundError:
+            return None
+
+
+def check_legacy_loader(previous, current, root):
+    """Run the previous Inno removal code against a patched Studio on a disposable runner."""
+    import time
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.name != "nt":
+        raise RuntimeError("Use a disposable GitHub-hosted Windows runner")
+    quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+    for case in ("restart", "uninstall-first", "setup-upgrade"):
+        game = root / case / "Game"
+        game.mkdir(parents=True)
+        (game / "castle.exe").write_bytes(b"Mock game")
+        loader = game / "dinput8.dll"
+        app = root / case / "Studio"
+        studio = app / "castle-telemetry-studio.exe"
+        remove = [app / "unins000.exe", *quiet]
+        args = [*quiet, "/LANG=enGB", f"/DIR={app}", f"/CTGame={game}",
+                f"/CTRecordings={game / 'telemetry-logs'}"]
+        subprocess.run([previous, *args], check=True, timeout=300)
+        assert sha256(loader) == LOADER_SHA256 and Path(loader_marker()).samefile(loader)
+        if case == "setup-upgrade":
+            subprocess.run([current, *args, "/CTRepair"], check=True, timeout=300)
+        elif case == "restart":
+            subprocess.run([studio, "--version"], check=True, timeout=30)
+        else:
+            # The old uninstaller has already cached the marker. It must stop
+            # before removing a single component, then succeed on retry.
+            subprocess.run(remove, timeout=300)
+            assert studio.exists() and (game / "plugins/castle-telemetry.dll").exists()
+        assert not loader_marker() and sha256(loader) == LOADER_SHA256
+        subprocess.run(remove, check=True, timeout=300)
+        until = time.monotonic() + 20
+        while app.exists() and time.monotonic() < until:
+            time.sleep(.2)
+        assert not app.exists() and not (game / "plugins").exists()
+        assert sha256(loader) == LOADER_SHA256
+        print("Verified dinput8.dll after legacy uninstall:", case)
 
 
 def build(version, assets, test=False):
