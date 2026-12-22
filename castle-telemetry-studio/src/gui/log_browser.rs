@@ -9,7 +9,7 @@ mod tail;
 use castle_telemetry_studio::{container::LoadControl, demo};
 use compatibility::Issue;
 pub(super) use compatibility::Review;
-use super::{egui, list_focus};
+use super::{egui, list_focus, navigation::{PLAYBACK_COPY, PLAYBACK_HINT}};
 use crate::gui::dialogs::Operation;
 use std::{
     fs,
@@ -80,6 +80,14 @@ impl Entry {
         if let Some(r) = &self.review { return Some(r.issue); }
         if self.kind == Kind::Legacy { return Some(Issue::Json); }
         self.original.as_ref().map(|_| Issue::Art)
+    }
+
+    fn can_extract(&self) -> bool {
+        !self.unavailable() && matches!(self.kind, Kind::Original | Kind::Art | Kind::Part)
+    }
+
+    fn can_split(&self) -> bool {
+        self.can_extract() && self.kind != Kind::Part
     }
 
     fn unavailable(&self) -> bool {
@@ -352,6 +360,14 @@ fn list_recordings(
 struct Listing(LoadControl);
 impl Drop for Listing {
     fn drop(&mut self) { self.0.cancel(); }
+}
+
+/// An export always carries the selected file. It never falls back to the active tab.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Open { path: PathBuf, original: bool, source: Source },
+    Extract(PathBuf),
+    Split(PathBuf),
 }
 
 #[derive(Default)]
@@ -702,9 +718,7 @@ impl Browser {
         }
     }
 
-    /// The flag is set only when the user explicitly requests the original
-    /// of a paired recording. Ordinary gameplay logs use the opening preference.
-    pub(super) fn show(&mut self, ctx: &egui::Context) -> Option<(PathBuf, bool, Source)> {
+    pub(super) fn show(&mut self, ctx: &egui::Context, can_export: bool) -> Option<Action> {
         if self.editor.is_some() {
             self.edit_name(ctx);
             return None;
@@ -722,6 +736,7 @@ impl Browser {
         }
         let mut close = false;
         let mut choice = None;
+        let mut export = None;
         let mut explicit_original = false;
         let mut unsupported = None;
         let mut browse = false;
@@ -731,7 +746,7 @@ impl Browser {
             ui.set_width((rect.width()-54.).clamp(230.,780.));
             ui.spacing_mut().item_spacing.y=6.;
             ui.horizontal_wrapped(|ui|{
-                ui.heading(crate::gui::i18n::tr("Open recording"));
+                ui.heading(crate::gui::i18n::tr("Manage recordings"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     let label = if cfg!(windows) { "File Explorer…" } else { "Open recording…" };
                     browse = ui.button(crate::gui::i18n::tr(label))
@@ -881,6 +896,19 @@ impl Browser {
                 {
                     self.editor = Some(names::Editor::new(&row.path, key, self.names.get(Some(key)), false));
                 }
+                if let Some(row) = selected.filter(|row| row.can_extract()) {
+                    if ui.add_enabled(can_export, egui::Button::new(crate::gui::i18n::tr(PLAYBACK_COPY)))
+                        .on_hover_text(crate::gui::i18n::tr(PLAYBACK_HINT)).clicked()
+                    {
+                        export = Some(Action::Extract(row.path.clone()));
+                    }
+                    if row.can_split() && ui.add_enabled(can_export,
+                        egui::Button::new(crate::gui::i18n::tr("Split for sharing…")))
+                        .on_hover_text(crate::gui::i18n::tr("Set the maximum size in MiB and choose where to save the parts.")).clicked()
+                    {
+                        export = Some(Action::Split(row.path.clone()));
+                    }
+                }
                 close=ui.button(crate::gui::i18n::tr("Cancel")).clicked();
             });
         });
@@ -901,10 +929,14 @@ impl Browser {
                 return None;
             }
         }
+        // Let cancelling the native save dialog return to this selection.
+        if export.is_some() { return export; }
         if close || choice.is_some() || modal.should_close() {
             self.reset();
         }
-        choice.map(|p| (p, explicit_original, if browse { Source::File } else { Source::List }))
+        choice.map(|path| Action::Open {
+            path, original: explicit_original, source: if browse { Source::File } else { Source::List },
+        })
     }
 }
 
@@ -1229,6 +1261,52 @@ mod tests {
     }
 
     #[test]
+    fn manage_recordings_offers_exports_for_the_selected_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("selected.cctlog");
+        fs::write(&log, sample(false, false)).unwrap();
+        fs::write(dir.path().join("another.cctlog"), sample(false, false)).unwrap();
+        fs::write(dir.path().join("part.cctpart"), b"CCTPART1").unwrap();
+        fs::write(dir.path().join("old.jsonl"), b"{}").unwrap();
+        let rows = scan(dir.path()).unwrap();
+        let part = rows.iter().find(|e| e.kind == Kind::Part).unwrap();
+        assert!(part.can_extract() && !part.can_split());
+        let old = rows.iter().find(|e| e.kind == Kind::Legacy).unwrap();
+        assert!(!old.can_extract() && !old.can_split());
+        let mut browser = Browser { open: true, rows, query: "selected".into(), ..Default::default() };
+        browser.filter_rows();
+        assert_eq!(browser.matches.len(), 1);
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let mut action = None;
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 800.))),
+                events, ..Default::default()
+            }, |ui| {
+                if let Some(a) = browser.show(ui.ctx(), true) { action = Some(a); }
+            });
+            output.textures_delta.clear();
+            (output, action)
+        };
+        frame(vec![]);
+        for (label, expected) in [
+            (PLAYBACK_COPY, Action::Extract(log.clone())),
+            ("Split for sharing…", Action::Split(log.clone())),
+        ] {
+            let (out, _) = frame(vec![]);
+            let pos = out.shapes.iter().find_map(|shape| {
+                let egui::Shape::Text(t) = &shape.shape else { return None };
+                (t.galley.text() == label).then(|| t.visual_bounding_rect().center())
+            }).expect("visible export button");
+            let button = |pressed| egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            assert_eq!(frame(vec![button(false)]).1, Some(expected));
+        }
+    }
+
+    #[test]
     fn keyboard_selects_and_opens_the_requested_file() {
         let temp = tempfile::tempdir().unwrap();
         let first = temp.path().join("telemetry-20261116T000000-2.cctlog");
@@ -1264,7 +1342,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if let Some(p) = browser.show(ui.ctx()) {
+                    if let Some(p) = browser.show(ui.ctx(), true) {
                         result = Some(p)
                     }
                 },
@@ -1275,7 +1353,7 @@ mod tests {
         assert_eq!(frame(None), None);
         assert_eq!(frame(None), None);
         assert_eq!(frame(Some(egui::Key::ArrowDown)), None);
-        assert_eq!(frame(Some(egui::Key::Enter)), Some((second, false, Source::List)));
+        assert_eq!(frame(Some(egui::Key::Enter)), Some(Action::Open { path: second, original: false, source: Source::List }));
         assert!(!browser.is_open());
     }
 }

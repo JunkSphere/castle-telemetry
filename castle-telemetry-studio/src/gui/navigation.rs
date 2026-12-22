@@ -3,8 +3,8 @@ use super::*;
 use castle_telemetry_studio::vanilla::Edition;
 mod packs;
 
-const PLAYBACK_COPY: &str = "Extract for playback…";
-const PLAYBACK_HINT: &str = "Save a larger copy for faster playback and seeking. Keep all recorded data and leave the original unchanged.";
+pub(super) const PLAYBACK_COPY: &str = "Extract for playback…";
+pub(super) const PLAYBACK_HINT: &str = "Save a larger copy for faster playback and seeking. Keep all recorded data and leave the original unchanged.";
 
 // Only track open toolbar menus. Colour previews, context menus and other
 // popups elsewhere in the app retain their own dismissal rules.
@@ -134,10 +134,10 @@ impl App {
             else { return };
             (path, None)
         };
-        self.save_for_playback(input, ext);
+        self.save_for_playback(input, ext, true);
     }
 
-    fn save_for_playback(&mut self, input: PathBuf, ext: Option<&str>) -> bool {
+    pub(super) fn save_for_playback(&mut self, input: PathBuf, ext: Option<&str>, open_after: bool) -> bool {
         // Split and renamed inputs get their real extension from the embedded header.
         let ext = ext.unwrap_or_else(|| {
             if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("cctdemo")) { "cctdemo" } else { "cctlog" }
@@ -154,17 +154,17 @@ impl App {
         self.playback.pause();
         self.audio.stop();
         self.documents.loading = None;
-        self.work(Work::PlaybackCopy { input, output, progress: i18n::tr("Extracting recording") });
+        self.work(Work::PlaybackCopy { input, output, open_after, progress: i18n::tr("Extracting recording") });
         true
     }
 
     pub(super) fn playback_prompt(&mut self, ctx: &egui::Context) {
         use super::i18n::tr;
         let width = (ctx.content_rect().width() - 64.).clamp(160., 475.);
-        if let Some(path) = &self.extracting {
+        if let Some((path, title)) = &self.file_progress {
             egui::Modal::new(egui::Id::unique("extracting_playback")).show(ctx, |ui| {
                 ui.set_width(width);
-                ui.heading(tr("Extracting recording"));
+                ui.heading(tr(title));
                 ui.add(egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy().into_owned()).truncate())
                     .on_hover_text(path.display().to_string());
                 ui.horizontal_wrapped(|ui| {
@@ -209,7 +209,7 @@ impl App {
             self.work(Work::Open { request, suggest_playback: false });
         } else if cancel || modal.should_close() {
             self.finish_cancellation(ctx);
-        } else if !extract || !self.save_for_playback(request.path.clone(), None) {
+        } else if !extract || !self.save_for_playback(request.path.clone(), None, true) {
             // Cancelling the save dialog lets the user choose how to open the original.
             self.playback_offer = Some(request);
         }
@@ -341,9 +341,9 @@ impl App {
             ui.spacing_mut().interact_size.y = if self.settings.ui.compact { 21. } else { 26. };
             // Leave room for longer translated top-level captions.
             let (toolbar_min, actions_min) = if super::i18n::english() {
-                (765., 229.)
+                (765., 265.)
             } else {
-                (1000., 380.)
+                (1000., 415.)
             };
             let compact_menu = width < toolbar_min;
             egui::MenuBar::new().ui(ui, |ui| {
@@ -354,8 +354,8 @@ impl App {
                     for (key, name, why) in [
                         (
                             "open",
-                            "Open recording…",
-                            "Open a log or any one part of a complete set.",
+                            "Manage recordings…",
+                            "Open, rename, extract or split a recording.",
                         ),
                         ("playback-file", PLAYBACK_COPY, PLAYBACK_HINT),
                         (
@@ -492,7 +492,7 @@ impl App {
                         ui.separator();
                         self.selection_button(ui, None);
                         if ui
-                            .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Open recording…")))
+                            .add_enabled(!self.busy, egui::Button::new(crate::gui::i18n::tr("Manage recordings…")))
                             .clicked()
                         {
                             action = Some("open")
@@ -655,7 +655,7 @@ impl App {
         }
     }
     pub(super) fn home(&mut self, ui: &mut egui::Ui) {
-        if self.busy && self.load.active() && self.extracting.is_none() {
+        if self.busy && self.load.active() && self.file_progress.is_none() {
             let height = ui.available_height();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -692,7 +692,7 @@ impl App {
             if ui
                 .add_sized(
                     [200., 34.],
-                    egui::Button::new(egui::RichText::new(crate::gui::i18n::tr("Open recording…")).strong())
+                    egui::Button::new(egui::RichText::new(crate::gui::i18n::tr("Manage recordings…")).strong())
                         .selected(true),
                 )
                 .clicked()
