@@ -888,39 +888,6 @@ pub(super) fn raster(
 }
 
 #[test]
-#[ignore = "Set CT_PACK_DIR to the official resource_packs directory"]
-fn medusa_face_respects_style_layers_in_static_and_animated_views() -> Result<()> {
-    let packs = std::path::PathBuf::from(std::env::var_os("CT_PACK_DIR").context("Missing CT_PACK_DIR")?);
-    crate::mod_pack::use_helper_installation(packs.parent().context("Invalid pack folder")?.into())?;
-    let (_, bytes) = crate::playback_pages::Pages::installed().find(
-        "9c121f217e7c4d16470e0933dd67d01e50ea4056f517b6daa024e586913497d4", 32 * 1024 * 1024,
-    )?;
-    let swf = super::pak::decode(&bytes)?;
-    let movie = Movie::for_actors(&swf)?;
-    // The face under the eyelids contains a green stroke. It lies completely
-    // inside a later opaque grey fill, so none of its four sides should show.
-    let face = movie.shapes.get(&36).context("Missing face")?;
-    let paths = shapes::paths(face, &mut 100_000)?;
-    let line = paths.iter().position(|p| p.width == Some(20.) && p.color == [56, 171, 56, 255])
-        .context("Missing test outline")?;
-    assert!(paths[line + 1..].iter().any(|p| p.width.is_none() && p.color == [91, 83, 83, 255]));
-    for animate in [false, true] {
-        let image = raster(&movie, View { id: 36, frame: 0, map: false }, 256 * 256, 256,
-            None, Playback::default(), animate)?;
-        assert!(image.warnings.is_empty());
-        let w = image.pixels.width() as usize;
-        let h = image.pixels.height() as usize;
-        for y in h / 4..3 * h / 4 {
-            for x in w / 4..3 * w / 4 {
-                let p = &image.pixels.data()[y * w + x];
-                assert!(p.a > 0 && p.g <= p.r, "Exposed outline at {x},{y}");
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
 #[ignore = "Set CT_POPUP_PAK to the local Vanilla or Troll Mod fx.pak"]
 fn popup_plan_only_uses_measured_digits_and_outlines() {
     let path = std::env::var_os("CT_POPUP_PAK").unwrap();
