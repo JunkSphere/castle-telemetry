@@ -1,0 +1,41 @@
+name: Package and test experimental portable Studio 1.0.2
+on:
+  push:
+    branches: [release/desktop-1.0.2-2]
+    paths:
+      - .github/workflows/desktop-portable.yml
+      - build-dependencies/package_portable_preview.py
+      - docs/desktop-preview.md
+permissions:
+  contents: read
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: linux
+          - runner: macos-15-intel
+            system: macos
+    name: Portable ${{ matrix.system }} x86-64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare an X11 desktop and software OpenGL
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y libxkbcommon-x11-0 libgl1-mesa-dri xvfb xauth
+      - name: Verify original downloads, assemble portable bundle and test extracted Studio
+        run: python3 -B -u build-dependencies/package_portable_preview.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: portable-${{ matrix.system }}
+          path: dist/*
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
