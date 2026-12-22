@@ -1,6 +1,6 @@
 # Getting started on Windows
 
-[Download 1.0.2 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
+[Download 1.0.3 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -64,13 +64,15 @@ Press **Space** to start playback. Pause near an event, step through it with the
 | Leave full screen playback or Studio full screen | Esc |
 | Step back or forward | Left or Right |
 | Play backwards or forwards | Hold Left or Right |
+| Jump back or forward by 5 seconds | Shift + Left or Right |
+| Jump back or forward by 5% of the timeline | Ctrl + Shift + Left or Right |
 | Pan or zoom | Drag or scroll |
 | Inspect an entity | Select its label |
 | Select a scene | Scene visit |
 
 **Fit camera** follows the recorded camera and preserves its aspect ratio. Drag or zoom to move freely. **Gameplay only** above the Positions view hides Studio annotations while keeping the game’s HUD and camera framing. Turn it off to see your overlays again.
 
-Set your own keys in **Settings → Shortcuts**. When upgrading from 0.9.5, Studio replaces the default **F11** with **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
+Set your own keys and adjust the two jump distances independently in **Settings → Shortcuts**. A jump keeps playback running or paused and stops at either end of the current timeline. When upgrading from 0.9.5, Studio replaces the default **F11** with **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
 
 ### Music and sound effects
 
@@ -311,6 +313,8 @@ If the game is closed and Studio is waiting, look for a **Castle Telemetry updat
 
 ### Moving from older versions
 
+Version 1.0.3 changes the default folder from `%LOCALAPPDATA%\Programs\Castle Telemetry Studio` to `%LOCALAPPDATA%\Programs\Castle-Telemetry-Studio`. Setup handles the move automatically. After an in-app update, close the updated Studio with Castle Crashers closed to finish the move. If the destination already exists, Studio leaves both folders alone. Portable copies and custom installations keep their paths.
+
 **Upgrading from 0.9.0–0.9.3** — Close Castle Crashers and the artwork helper. Choose **Download and run Setup** to move to the latest stable version. Studio verifies the installer before opening it. Choose **Update this installation** to keep your settings and recordings. If you use the recorder, leave **Update game plugins** ticked for this upgrade so that Setup can move both game components to their new filenames.
 
 **Moving from 0.8** resets all Studio preferences, including shortcuts, colours and folder choices. Installing the recorder also resets its INI. Save a copy of any settings you want to refer to later. Setup leaves recordings, custom packs and existing cached artwork where they are. Choose their existing folders to reuse them.
@@ -323,7 +327,7 @@ Setup suggests separate, writable folders on a local drive. You can change them 
 
 | Contents | Default location | Purpose |
 | --- | --- | --- |
-| Studio | `%LOCALAPPDATA%\Programs\Castle Telemetry Studio` | The program, notices and uninstaller for your Windows account |
+| Studio | `%LOCALAPPDATA%\Programs\Castle-Telemetry-Studio` | The program, notices and uninstaller for your Windows account |
 | Resource packs | `resource_packs` under the Studio folder | Graphics, sounds and analysis data for Vanilla and supported mods |
 | Recordings with the recorder | `CastleCrashers\telemetry-logs` | Original gameplay files to keep, back up or share |
 | Recordings for playback only | `Documents\Castle Telemetry\telemetry-logs` | First folder Studio browses for recordings |

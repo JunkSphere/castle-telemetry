@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.2 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.3 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.3). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -39,6 +39,8 @@ Choose **Open original** to skip cached artwork and its prompt, or to compare th
 ## Playback and camera
 
 In **Positions**, click the timeline or choose **Scene visit** to return to a particular visit to a map or level. Pause with **Space**, then tap **Left** or **Right** to inspect one tick at a time.
+
+Press **Shift + Left** or **Shift + Right** to jump five seconds. Add **Ctrl** to jump 5% of the current timeline instead. Change either distance or reassign the keys in **Settings → Shortcuts**. Jumps use recorded time, stop at either end and preserve the play or pause state.
 
 Castle Crashers runs at 30 simulation ticks per second. Studio follows recorded timestamps and rebuilds the scene from recorded states and events. It cannot infer missing inputs. If visual details are missing, Studio may use fallback art or draw objects in a different order. Each game context has its own timeline.
 
