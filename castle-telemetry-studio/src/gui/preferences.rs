@@ -2160,6 +2160,7 @@ impl Layout {
                 if let Some(choice) = picked {
                     self.choose_scheme(choice);
                     *preview = None;
+                    ui.close();
                     ui.ctx().request_repaint();
                 } else if let Some(choice) = browse {
                     let mut layout = self.clone();
@@ -2257,7 +2258,7 @@ fn schemes_retain_controls() {
 }
 
 #[test]
-fn preview_multiple_schemes_and_escape_only_closes_the_list() {
+fn preset_click_commits_and_closes_only_the_list() {
     let ctx = egui::Context::default();
     let mut app = App::from_context(ctx.clone(), None);
     app.prefs.open = true;
@@ -2286,14 +2287,17 @@ fn preview_multiple_schemes_and_escape_only_closes_the_list() {
         let _ = frame(app, vec![egui::Event::PointerMoved(pos), button(true)]);
         let _ = frame(app, vec![button(false)]);
     };
-    click(&mut app, "Presets", -72.);
     for name in ["Abyss", "Arcade"] {
+        click(&mut app, "Presets", -72.);
+        assert!(egui::Popup::is_any_open(&ctx));
         click(&mut app, name, 0.);
         let _ = frame(&mut app, vec![]);
         assert_eq!(app.settings.ui.preset().unwrap().0, name);
         assert_eq!(app.prefs.applied.unwrap().panel, app.settings.ui.panel);
-        assert!(egui::Popup::is_any_open(&ctx));
+        assert!(!egui::Popup::is_any_open(&ctx) && app.prefs.open);
     }
+    click(&mut app, "Presets", -72.);
+    let _ = frame(&mut app, vec![]);
     let _ = frame(&mut app, vec![egui::Event::Key {
         key: egui::Key::Escape, physical_key: None, pressed: true,
         repeat: false, modifiers: egui::Modifiers::NONE,

@@ -4368,6 +4368,13 @@ mod tests {
             for _ in 0..20 { frame(&ctx, app, vec![]); }
             frame(&ctx, app, vec![])
         };
+        let reopen = |app: &mut App| {
+            assert!(app.prefs.open && !egui::Popup::is_any_open(&ctx));
+            let out = draw(app);
+            click(&ctx, app, label_pos(&out, "Presets") - Vec2::new(72., 0.));
+            let _ = draw(app);
+            assert!(egui::Popup::is_any_open(&ctx));
+        };
         let press = |app: &mut App, key, count| {
             let events = (0..count).map(|i| Event::Key {
                 key, physical_key: None, pressed: true, repeat: i > 0, modifiers: Modifiers::NONE,
@@ -4375,7 +4382,8 @@ mod tests {
                 key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE,
             })).collect();
             frame(&ctx, app, events);
-            assert!(egui::Popup::is_any_open(&ctx));
+            assert_eq!(egui::Popup::is_any_open(&ctx), key != Enter);
+            assert!(app.prefs.open);
         };
         let visible = |out: &egui::FullOutput, label: &str| out.shapes.iter().any(|s| {
             matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label
@@ -4392,6 +4400,10 @@ mod tests {
         click(&ctx, &mut app, label_pos(&out, "Abyss"));
         let _ = draw(&mut app);
         let original = app.settings.ui.clone();
+        reopen(&mut app);
+        press(&mut app, Enter, 1);
+        assert_eq!(app.settings.ui, original);
+        reopen(&mut app);
         press(&mut app, ArrowDown, choices.len());
         let out = draw(&mut app);
         assert!(visible(&out, last));
@@ -4404,10 +4416,12 @@ mod tests {
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, previous_palette[3]);
         assert_eq!(app.display_colours(), &app.settings.ui);
+        reopen(&mut app);
         press(&mut app, ArrowDown, 1);
         press(&mut app, Enter, 1);
         assert_eq!(app.settings.ui.accent, last_palette[3]);
         let confirmed = app.settings.ui.clone();
+        reopen(&mut app);
         press(&mut app, ArrowUp, choices.len());
         let out = draw(&mut app);
         assert!(visible(&out, "Light"));
@@ -4432,6 +4446,7 @@ mod tests {
             ("Green Knight", [0x19, 0x67, 0x3b], [0xf6, 0xff, 0xf7]),
             ("Open Face Gray Knight", [0xd9, 0xdb, 0xe2], [0; 3]),
         ] {
+            reopen(&mut app);
             let index = choices.iter().position(|c| c.0 == name).unwrap();
             press(&mut app, ArrowUp, choices.len());
             press(&mut app, ArrowDown, index);
@@ -4441,7 +4456,7 @@ mod tests {
             assert_eq!(app.settings.ui.panel, panel);
             assert_eq!(app.settings.ui.text, text);
             assert_eq!(app.display_colours(), &app.settings.ui);
-            assert!(egui::Popup::is_any_open(&ctx));
+            assert!(app.prefs.open && !egui::Popup::is_any_open(&ctx));
         }
     }
 
