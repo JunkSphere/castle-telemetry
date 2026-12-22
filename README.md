@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.0.4 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.0.5 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="32%"></a>
@@ -45,13 +45,15 @@ Press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.0.4
+## What’s new in 1.0.5
 
-Turn on **Display → Guides → Entity labels → Steady labels** to keep labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Hold **Alt** and scroll over the scene to resize them.
+**Manage recordings…** replaces **Open recording…**. Press **Ctrl+O** to open, rename, split or extract a recording.
 
-You can give a Log a local display name with **Rename…**. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
+Use the **Entity labels** checkbox to hide and restore your chosen labels without expanding the list. **Steady labels** is on by default for new profiles. Studio keeps your saved preference.
 
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.4) · [Full changelog](CHANGELOG.md#104)
+Preview colours with the arrow keys in **Settings → Appearance**. Press **Enter** or click a preset to apply it and close the list.
+
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.5) · [Full changelog](CHANGELOG.md#105)
 
 ## Development
 

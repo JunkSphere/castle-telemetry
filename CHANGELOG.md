@@ -1,10 +1,12 @@
 # Castle Telemetry changelog
 
-[1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## 1.0.5 (unreleased)
+## 1.0.5
 
-- **Open recording…** is now **Manage recordings…** (**Ctrl+O**). Split a Log or Demo for sharing or extract a playback copy directly from the list. Your current tab and playback position stay the same.
+[Released 22 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.5)
+
+- **Open recording…** is now **Manage recordings…** (**Ctrl+O**). Select a Log or Demo and choose **Split for sharing…** or **Extract for playback…** without opening it. You can also extract from any part of a complete split set. Your current tab and playback position stay the same.
 - The **Entity labels** checkbox shows or hides your chosen labels while the list is collapsed. **Enable all** and **Disable all** remain available inside. The redundant **Default** button has been removed from the group.
 - In **Settings → Appearance → Colours**, press **Enter** or click a preset to apply it and close the list. Arrow keys still preview colours without saving them.
 - **Steady labels** is on by default for new profiles and profiles without a saved preference. Studio keeps your existing choice. You can change it under **Display → Guides → Entity labels**.
