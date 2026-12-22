@@ -10,9 +10,9 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
   <a href="docs/screenshots/enemy-priorities.webp"><img src="docs/screenshots/enemy-priorities.webp" alt="Studio showing enemy health, targeting priorities and camera bounds" width="32%"></a>
 </p>
 
-**[Experimental Studio downloads](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.1)** · [Linux x86-64](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz) · [macOS (Intel)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) · [Setup and limitations](docs/desktop-preview.md)
+**[Experimental portable downloads](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.2)** · [Linux x86-64](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) · [macOS (Intel)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup](docs/desktop-preview.md)
 
-Use these builds to replay, analyse and export existing recordings. Recording and audio playback require Windows.
+Each archive includes native Studio, all 18 resource packs and an optional Windows recorder. There is no installer. You can watch recordings without the game. [Recording with Proton or Wine](docs/desktop-preview.md#record-a-session-experimental) is unverified. The native Mac game cannot load the Windows plugin.
 
 ## Get started on Windows
 
