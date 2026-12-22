@@ -46,7 +46,7 @@ pub struct Frame {
     codec: u32,
     crc: u32,
 }
-/// Each tab has a single reader. Only open and cache operations are
+/// Each tab has a single reader. Open, playback extraction and cache operations are
 /// cancellable. Ending a job and accepting Cancel are mutually exclusive.
 #[derive(Clone, Default)]
 pub struct LoadControl {

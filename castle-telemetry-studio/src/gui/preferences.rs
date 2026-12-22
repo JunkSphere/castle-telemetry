@@ -666,6 +666,10 @@ impl App {
                     let current = self.info.as_ref().map(|i| i.path.as_path());
                     ui.heading(crate::gui::i18n::tr("Opening recordings"));
                     self.opening.reopen_options(ui, current);
+                    reset::checkbox(
+                        ui, &mut self.settings.suggest_playback, reset::settings().suggest_playback,
+                        crate::gui::i18n::tr("Suggest extraction for slow recordings"),
+                    );
                     ui.separator();
                     ui.heading(crate::gui::i18n::tr("Artwork"));
                     self.opening.options(ui, false, current);

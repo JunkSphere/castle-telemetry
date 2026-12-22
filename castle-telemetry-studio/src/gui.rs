@@ -82,6 +82,7 @@ struct Settings {
     match_sound_speed: bool,
     restart_music_mid_level: bool,
     show_artwork_notice: bool,
+    suggest_playback: bool,
     audio_gain:f32,
     ui: preferences::Layout,
     limit: u64,
@@ -159,6 +160,7 @@ impl Default for Settings {
             match_sound_speed: false,
             restart_music_mid_level: false,
             show_artwork_notice: true,
+            suggest_playback: true,
             audio_gain:0.55,
             limit: parts::DEFAULT_LIMIT,
             hidden: BTreeSet::new(),
@@ -509,8 +511,14 @@ impl DemoExport {
     }
 }
 
+struct OpenRequest {
+    path: PathBuf,
+    use_cache: bool,
+    source: log_browser::Source,
+}
+
 enum Work {
-    Open(PathBuf, bool, log_browser::Source),
+    Open { request: OpenRequest, suggest_playback: bool },
     Seek(usize),
     Ahead(playback::Batch),
     PauseFrame(usize),
@@ -547,10 +555,11 @@ enum Work {
 }
 impl Work {
     fn cancellable(&self) -> bool {
-        matches!(self, Self::Open(..) | Self::Convert(..) | Self::PackArt(..))
+        matches!(self, Self::Open { .. } | Self::PlaybackCopy { .. } | Self::Convert(..) | Self::PackArt(..))
     }
 }
 enum Reply {
+    OfferPlayback(OpenRequest),
     Cancelled(egui::Context),
     Progress(String),
     Opened(Arc<Info>, Option<Box<artwork::Report>>),
@@ -616,12 +625,20 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                 let result = (|| -> anyhow::Result<Reply> {
                     use dialogs::Operation;
                     Ok(match work {
-                        Work::Open(path, use_cache, source) => {
+                        Work::Open { request, suggest_playback } => {
                             let mut progress = |s: &str| {
                                 let _ = otx.send(Reply::Progress(s.to_owned()));
                                 ctx.request_repaint();
                             };
-                            let mut next = match Session::open_for_load(&path, &load, &mut progress) {
+                            // Inspect only frame headers on the reader thread. Pass the
+                            // same handle to the indexer on the ordinary open path.
+                            progress("Checking container and split parts…");
+                            let checked = container::Container::open_with_load(&request.path, &load);
+                            if suggest_playback && checked.as_ref().is_ok_and(|c| c.suggest_playback_copy()) {
+                                return Ok(Reply::OfferPlayback(request));
+                            }
+                            let OpenRequest { path, use_cache, source } = request;
+                            let mut next = match checked.and_then(|c| Session::from_container(&path, c, &mut progress)) {
                                 Ok(next) => next,
                                 Err(e) if load.cancelled() => return Err(e),
                                 Err(e) => {
@@ -781,8 +798,8 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                         Work::PlaybackCopy { input, output, progress } => {
                             // Read the source directly. Opening a Session first would
                             // index the entire compressed file before extraction.
-                            let (path, report) = castle_telemetry_studio::compression::playback_copy_auto(
-                                &input, &output, |s| {
+                            let Some((path, report)) = castle_telemetry_studio::compression::playback_copy_for_load(
+                                &input, &output, &load, |s| {
                                     let text = match s.strip_prefix("Extracting recording") {
                                         Some(suffix) => format!("{progress}{suffix}"),
                                         None => s.to_owned(),
@@ -790,7 +807,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                     let _ = otx.send(Reply::Progress(text));
                                     ctx.request_repaint();
                                 },
-                            )?;
+                            )? else { return Ok(Reply::Cancelled(ctx.clone())); };
                             Operation::PlaybackInput.file(&input);
                             Operation::PlaybackOutput.file(&path);
                             Reply::PlaybackReady(path, report.after, ctx.clone())
@@ -1017,6 +1034,8 @@ pub struct App {
     recorder: recorder::Editor,
     guide: Option<file_guide::Guide>,
     artwork_notice: Option<file_guide::Notice>,
+    playback_offer: Option<OpenRequest>,
+    extracting: Option<PathBuf>,
     documents: documents::Tabs,
     log_browser: log_browser::Browser,
     opening: recording_folder::Opening,
@@ -1170,6 +1189,8 @@ impl App {
             recorder: Default::default(),
             guide: None,
             artwork_notice: None,
+            playback_offer: None,
+            extracting: None,
             documents: Default::default(),
             log_browser: Default::default(),
             opening: recording_folder::Opening::load(),
@@ -1198,7 +1219,7 @@ impl App {
             return;
         }
         let stage = match job {
-            Work::Open(..) => "Checking container and split parts…",
+            Work::Open { .. } => "Checking container and split parts…",
             Work::Convert(..) => "Converting legacy recording…",
             Work::Demo { .. } => crate::gui::i18n::tr("Converting to Demo…"),
             Work::Compress { progress, .. } | Work::PlaybackCopy { progress, .. } => progress,
@@ -1206,7 +1227,12 @@ impl App {
             Work::PackArt(_, None) => "Checking for cached artwork…",
             _ => "Working…",
         };
+        let extracting = match &job {
+            Work::PlaybackCopy { input, .. } => Some(input.clone()),
+            _ => None,
+        };
         if self.tx.try_send(job).is_ok() {
+            self.extracting = extracting;
             self.busy = true;
             self.error = false;
             self.status = stage.into();
@@ -1218,6 +1244,7 @@ impl App {
         }
     }
     fn open_mode(&mut self, path: PathBuf, original: bool, source: log_browser::Source) {
+        self.playback_offer = None;
         self.skip_artwork_prompt = original;
         self.documents.loading = Some(path.clone());
         self.artwork_notice = None;
@@ -1249,7 +1276,10 @@ impl App {
                 self.documents.loading = None;
             }
         } else {
-            self.work(Work::Open(path, !original && self.opening.artwork, source));
+            self.work(Work::Open {
+                request: OpenRequest { path, use_cache: !original && self.opening.artwork, source },
+                suggest_playback: self.settings.suggest_playback,
+            });
         }
     }
     fn select_context(&mut self, c: u32) {
@@ -1328,6 +1358,17 @@ impl App {
                     return;
                 }
                 Reply::Progress(s) => self.status = s,
+                Reply::OfferPlayback(request) => {
+                    self.busy = false;
+                    // A different tab may have turned suggestions off in the meantime.
+                    if self.settings.suggest_playback {
+                        self.status = i18n::tr("Faster playback").into();
+                        self.playback_offer = Some(request);
+                    } else {
+                        self.work(Work::Open { request, suggest_playback: false });
+                    }
+                    return;
+                }
                 Reply::Unsupported(review) => {
                     self.documents.loading = None;
                     self.busy = false;
@@ -1441,6 +1482,7 @@ impl App {
                     self.status = "Ready".into();
                 }
                 Reply::PlaybackReady(path, bytes, ctx) => {
+                    self.extracting = None;
                     self.busy = false;
                     self.status = format!("{} · {:.2} MiB · {}", i18n::tr("Playback copy saved"),
                         bytes as f64 / 1048576., path.display());
@@ -1464,6 +1506,7 @@ impl App {
                     self.status = s;
                 }
                 Reply::Error(e) => {
+                    self.extracting = None;
                     self.caching_art = false;
                     if let Some(guide) = &mut self.guide {
                         guide.fail(&e);
@@ -3197,13 +3240,13 @@ impl App {
         self.theme(ui.ctx());
         self.sync_fullscreen(ui.ctx());
         list_focus::begin(ui.ctx(), self);
-        if self.split.is_none() && !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && !self.updates.working() {
+        if self.split.is_none() && !self.log_browser.is_open() && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none() && self.playback_offer.is_none() && self.extracting.is_none() && !self.updates.working() {
             self.shortcuts(ui.ctx());
         } else {
             self.prefs.call.clear();
         }
         self.poll();
-        if self.split.is_none() && !self.log_browser.is_open() && !self.busy && self.guide.is_none() && self.artwork_notice.is_none() {
+        if self.split.is_none() && !self.log_browser.is_open() && !self.busy && self.guide.is_none() && self.artwork_notice.is_none() && self.playback_offer.is_none() {
             let drop = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
             if let Some(p) = drop {
                 self.open_tab(ui.ctx(), p);
@@ -3293,6 +3336,7 @@ impl App {
         #[cfg(windows)]
         if self.split.is_none() && !self.updates.reviewing_update() && !self.log_browser.is_open()
             && !self.recorder.open && self.guide.is_none() && self.artwork_notice.is_none()
+            && self.playback_offer.is_none() && self.extracting.is_none()
         {
             self.prefs.shortcut.prompt(ui.ctx());
         }
@@ -3301,13 +3345,14 @@ impl App {
         self.recorder.show(ui.ctx(), self.info.as_deref());
         self.sync_playback_mute();
         self.file_guide(ui.ctx());
+        self.playback_prompt(ui.ctx());
         self.artwork_prompt(ui.ctx());
         if let Some((path, original, source)) = self.log_browser.show(ui.ctx()) {
             self.open_tab_mode(ui.ctx(), path, original, source);
         }
         self.split_dialog(ui.ctx());
         self.pack_editor(ui.ctx());
-        self.updates.show(ui.ctx(),self.busy||self.split.is_some()||self.background_loading()||self.playing||self.guide.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
+        self.updates.show(ui.ctx(),self.busy||self.split.is_some()||self.background_loading()||self.playing||self.guide.is_some()||self.playback_offer.is_some()||self.artwork_notice.is_some()||self.log_browser.is_open(), self.info.as_ref().map(|i| i.path.as_path()));
         self.capture_details(ui.ctx());
         if self.show_help {
             egui::Window::new(crate::gui::i18n::tr("Using Telemetry Studio"))
@@ -4633,6 +4678,49 @@ mod tests {
         assert_eq!(tick_center(rect, 0, 5), 16.);
         assert_eq!(tick_center(rect, 4, 5), 760.);
     }
+    #[test]
+    fn slow_recording_prompt_precedes_decoding_and_remembers_the_opt_out() {
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx.clone(), None, false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slow.cctlog");
+        let mut file = container::Writer::new(Vec::new()).unwrap();
+        file.frame(1, b"{\"event\":\"session\"}\n").unwrap();
+        let mut bytes = file.finish().unwrap();
+        // The header advertises dense data. Any premature attempt to decode
+        // this ordinary frame as a dense window would fail before the prompt.
+        bytes[20..24].copy_from_slice(&8u32.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        app.open_mode(path.clone(), true, log_browser::Source::File);
+        loop {
+            let reply = app.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if matches!(reply, Reply::Progress(_)) { continue; }
+            assert!(matches!(reply, Reply::OfferPlayback(_)));
+            app.documents.pending = Some(reply);
+            break;
+        }
+        let (tx, jobs) = mpsc::sync_channel(2);
+        app.tx = tx;
+        for _ in 0..3 { frame(&ctx, &mut app, vec![]); }
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Faster playback");
+        label_pos(&out, "Extract for playback…");
+        click(&ctx, &mut app, label_pos(&out, "Do not ask again"));
+        assert!(jobs.try_recv().is_err());
+        assert!(!app.settings.suggest_playback && app.settings.show_artwork_notice);
+        let saved = serde_json::to_vec(&app.settings).unwrap();
+        assert!(!serde_json::from_slice::<Settings>(&saved).unwrap().suggest_playback);
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().suggest_playback);
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "Open as is"));
+        assert!(app.playback_offer.is_none() && app.busy);
+        assert!(matches!(jobs.try_recv(), Ok(Work::Open {
+            request: OpenRequest { path: p, use_cache: false, source: log_browser::Source::File },
+            suggest_playback: false,
+        }) if p == path));
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
     #[test]
     fn playback_extraction_is_available_before_and_after_opening_a_recording() {
         for menu in ["File", "Export"] {

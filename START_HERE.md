@@ -170,6 +170,8 @@ For older Logs with missing code, try **File → Auto artwork** with the exact g
 
 ### Speed up a compressed recording
 
+When Studio detects compression that can slow down seeking, it offers **Extract for playback…** before it loads the timeline. Choose **Open as is** to continue with the compressed recording. Tick **Do not ask again** to skip this prompt in future. To restore it, enable **Settings → Recordings → Suggest extraction for slow recordings**.
+
 Choose **File → Extract for playback…** and select a Log, a Demo or any part of a complete split set. You can do this before opening the recording. If it is already open, use **Export → Extract for playback…**.
 
 Choose a new filename. Studio extracts the recording once and opens the copy. This can take a while and use considerably more disk space. Use the copy for repeat viewing and keep the original for sharing. Both contain the same recorded data and need the same linked resources.

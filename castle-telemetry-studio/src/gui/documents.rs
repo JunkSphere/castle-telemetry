@@ -95,12 +95,15 @@ impl App {
         }
     }
     pub(super) fn finish_cancellation(&mut self, ctx: &egui::Context) {
+        let extracting = self.extracting.take().is_some();
         self.busy = false;
         self.error = false;
         self.caching_art = false;
         self.guide = None;
         self.documents.loading = None;
-        if self.info.is_some() {
+        if extracting && self.info.is_some() {
+            self.status = crate::gui::i18n::tr("Cancelled").into();
+        } else if self.info.is_some() {
             self.status = crate::gui::i18n::tr("Artwork loading cancelled. The recording is still open.").into();
         } else if self.documents.others.is_empty() {
             self.status = crate::gui::i18n::tr("Opening cancelled.").into();
@@ -319,6 +322,7 @@ impl App {
             && self.split.is_none()
             && self.guide.is_none()
             && self.artwork_notice.is_none()
+            && self.playback_offer.is_none()
             && !self.recorder.open;
         let (mut select, mut close, mut add) = (None, None, false);
         // These shortcuts bypass the normal command dispatcher. Respect the
@@ -509,6 +513,46 @@ mod tests {
     }
 
     #[test]
+    fn playback_copy_opens_without_indexing_the_source_and_preserves_existing_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.cctlog");
+        let mut file = container::Writer::new(Vec::new()).unwrap();
+        file.frame(1, b"{\"event\":\"session\",\"schema\":1}\n{\"event\":\"tick_end\",\"context\":1,\"tick\":1}\n").unwrap();
+        let original = file.finish().unwrap();
+        std::fs::write(&input, &original).unwrap();
+        for loaded in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::create(ctx.clone(), None, false);
+            if loaded {
+                app.info = Some(Arc::new(Info { path: input.clone(), ..Default::default() }));
+                app.cursor = 27;
+            }
+            let output = dir.path().join(format!("play-{loaded}.cctlog"));
+            app.work(Work::PlaybackCopy {
+                input: input.clone(), output: output.clone(), progress: "Extracting recording",
+            });
+            loop {
+                let reply = app.rx.recv_timeout(Duration::from_secs(10)).expect("no playback copy reply");
+                match reply {
+                    Reply::Progress(_) => continue,
+                    Reply::PlaybackReady(..) => app.documents.pending = Some(reply),
+                    Reply::Error(error) => panic!("{error}"),
+                    _ => panic!("unexpected reply while extracting"),
+                }
+                break;
+            }
+            app.poll();
+            assert_eq!(app.documents.loading.as_ref(), Some(&output));
+            assert_eq!(app.documents.others.len(), usize::from(loaded));
+            if loaded {
+                assert_eq!(app.document(0).doc_path(), Some(input.as_path()));
+                assert_eq!(app.document(0).cursor, 27);
+            }
+            assert_eq!(std::fs::read(&input).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn cancelled_worker_does_not_offer_recovery_or_attach_stale_artwork() {
         let ctx = egui::Context::default();
         let load = container::LoadControl::default();
@@ -521,14 +565,18 @@ mod tests {
             if !matches!(r, Reply::Progress(_)) { break r; }
         };
         assert!(load.begin() && load.cancel());
-        tx.send(Work::Open(path.clone(), false, log_browser::Source::External)).unwrap();
+        let open = || Work::Open {
+            request: OpenRequest { path: path.clone(), use_cache: false, source: log_browser::Source::External },
+            suggest_playback: true,
+        };
+        tx.send(open()).unwrap();
         assert!(matches!(receive(), Reply::Cancelled(_)));
         assert!(!load.active());
         let mut file = container::Writer::new(Vec::new()).unwrap();
         file.frame(1, b"{\"event\":\"tick_end\",\"tick\":1,\"context\":1}\n").unwrap();
         std::fs::write(&path, file.finish().unwrap()).unwrap();
         assert!(load.begin());
-        tx.send(Work::Open(path.clone(), false, log_browser::Source::External)).unwrap();
+        tx.send(open()).unwrap();
         assert!(matches!(receive(), Reply::Loaded(..)));
         assert!(load.begin() && load.cancel());
         tx.send(Work::PackArt(path, None)).unwrap();

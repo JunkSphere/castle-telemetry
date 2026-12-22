@@ -123,33 +123,96 @@ impl App {
     }
     fn extract_for_playback(&mut self, current: bool) {
         use super::dialogs::Operation;
-        let title = i18n::tr(PLAYBACK_COPY);
         let (input, ext) = if current {
             let Some(info) = self.info.as_ref().filter(|s| s.closed && !s.incomplete_container) else { return };
-            (info.path.clone(), info.recording_extension())
+            (info.path.clone(), Some(info.recording_extension()))
         } else {
             let Some(path) = Operation::PlaybackInput.dialog(None)
-                .set_title(title)
+                .set_title(i18n::tr(PLAYBACK_COPY))
                 .add_filter(i18n::tr("Telemetry"), &["cctlog", "cctdemo", "cctpart"])
                 .pick_file()
             else { return };
-            // This is only a suggestion. Split and renamed inputs get
-            // their real extension from the embedded session header.
-            let demo = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("cctdemo"));
-            (path, if demo { "cctdemo" } else { "cctlog" })
+            (path, None)
         };
+        self.save_for_playback(input, ext);
+    }
+
+    fn save_for_playback(&mut self, input: PathBuf, ext: Option<&str>) -> bool {
+        // Split and renamed inputs get their real extension from the embedded header.
+        let ext = ext.unwrap_or_else(|| {
+            if input.extension().is_some_and(|e| e.eq_ignore_ascii_case("cctdemo")) { "cctdemo" } else { "cctlog" }
+        });
         let stem = input.file_stem().unwrap_or_default().to_string_lossy();
-        let Some(output) = Operation::PlaybackOutput.dialog(input.parent())
-            .set_title(title)
+        let Some(output) = dialogs::Operation::PlaybackOutput.dialog(input.parent())
+            .set_title(i18n::tr(PLAYBACK_COPY))
             .set_file_name(format!("{stem}-playback.{ext}"))
             .add_filter(i18n::tr("Telemetry"), &[ext])
             .save_file()
-        else { return };
+        else { return false };
         self.playing = false;
         self.held = None;
         self.playback.pause();
         self.audio.stop();
+        self.documents.loading = None;
         self.work(Work::PlaybackCopy { input, output, progress: i18n::tr("Extracting recording") });
+        true
+    }
+
+    pub(super) fn playback_prompt(&mut self, ctx: &egui::Context) {
+        use super::i18n::tr;
+        let width = (ctx.content_rect().width() - 64.).clamp(160., 475.);
+        if let Some(path) = &self.extracting {
+            egui::Modal::new(egui::Id::unique("extracting_playback")).show(ctx, |ui| {
+                ui.set_width(width);
+                ui.heading(tr("Extracting recording"));
+                ui.add(egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy().into_owned()).truncate())
+                    .on_hover_text(path.display().to_string());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    if self.load.cancelled() {
+                        ui.label(tr("Cancelling…"));
+                    } else {
+                        ui.label(&self.status);
+                        if ui.add_enabled(self.load.active(), egui::Button::new(tr("Cancel"))).clicked() {
+                            self.load.cancel();
+                        }
+                    }
+                });
+            });
+            return;
+        }
+        let Some(request) = self.playback_offer.take() else { return };
+        let mut hide = !self.settings.suggest_playback;
+        let (mut extract, mut open, mut cancel) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("suggest_playback")).show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 8.;
+            ui.heading(tr("Faster playback"));
+            ui.add(egui::Label::new(request.path.file_name().unwrap_or_default().to_string_lossy().into_owned()).truncate())
+                .on_hover_text(request.path.display().to_string());
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 230.).max(76.)).show(ui, |ui| {
+                ui.label(tr("This recording uses heavy compression. Opening it and jumping between ticks may be slow."));
+                ui.label(tr("Extract a larger copy once for faster playback. All recorded data is preserved and the original stays unchanged."));
+            });
+            ui.separator();
+            if ui.checkbox(&mut hide, tr("Do not ask again")).changed() {
+                self.settings.suggest_playback = !hide;
+                self.settings.save();
+            }
+            ui.horizontal_wrapped(|ui| {
+                extract = ui.add(egui::Button::new(tr(PLAYBACK_COPY)).fill(ui.visuals().selection.bg_fill)).clicked();
+                open = ui.button(tr("Open as is")).clicked();
+                cancel = ui.button(tr("Cancel")).clicked();
+            });
+        });
+        if open {
+            self.work(Work::Open { request, suggest_playback: false });
+        } else if cancel || modal.should_close() {
+            self.finish_cancellation(ctx);
+        } else if !extract || !self.save_for_playback(request.path.clone(), None) {
+            // Cancelling the save dialog lets the user choose how to open the original.
+            self.playback_offer = Some(request);
+        }
     }
 
     fn file_action(&mut self, cmd: &str) {
@@ -592,7 +655,7 @@ impl App {
         }
     }
     pub(super) fn home(&mut self, ui: &mut egui::Ui) {
-        if self.busy && self.load.active() {
+        if self.busy && self.load.active() && self.extracting.is_none() {
             let height = ui.available_height();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
