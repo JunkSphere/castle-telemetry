@@ -49,6 +49,17 @@ pub(super) fn retarget(exe: &Path, local: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(windows, ct_default_move))]
+pub(super) fn remove_cached(folder: &Path) -> Result<()> {
+    let helper = folder.join(concat!("move-default-", env!("CARGO_PKG_VERSION"), ".exe"));
+    if cache::check_local_folder(folder, false)?
+        && saved(&helper)?.as_deref() == Some(include_bytes!(concat!(env!("OUT_DIR"), "/move-default.exe")).as_slice())
+    {
+        std::fs::remove_file(helper)?;
+    }
+    Ok(())
+}
+
 /// Released clients up to 1.0.2 patch files in place. At ordinary GUI
 /// shutdown let a small, bundled build of Setup refresh the uninstall log.
 /// No network, installer download, plugin change or extra prompt is needed.
@@ -58,15 +69,13 @@ pub(crate) fn finish_patch() -> Result<()> {
     let local = PathBuf::from(env::var_os("LOCALAPPDATA").context("Missing local app data")?);
     let exe = env::current_exe()?;
     let folder = local.join("CastleTelemetrySetup");
-    let helper = folder.join("move-default-1.0.3.exe");
+    let helper = folder.join(concat!("move-default-", env!("CARGO_PKG_VERSION"), ".exe"));
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/move-default.exe"));
     if !update::previous_default(&exe, &local)? {
         // Retire only our own cached file after a successful move.
         if exe == local.join("Programs/Castle-Telemetry-Studio").join(update::STUDIO_EXE)
-            && cache::check_local_folder(&folder, false)?
-            && saved(&helper)?.as_deref() == Some(bytes.as_slice())
         {
-            fs::remove_file(helper)?;
+            remove_cached(&folder)?;
         }
         return Ok(());
     }

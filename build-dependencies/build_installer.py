@@ -173,7 +173,11 @@ def icon_bytes(group, read_image):
 
 
 def executable_icon(path, *, setup=False):
-    """Read Studio's group 1, or the first shell icon from the compiled installer."""
+    return executable_resource(path, setup=setup)
+
+
+def executable_resource(path, *, setup=False, version=False):
+    """Read the outer PE resource, excluding any packaged helper executable."""
     import ctypes as ct
     from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR
 
@@ -205,13 +209,15 @@ def executable_icon(path, *, setup=False):
                 raise ct.WinError(ct.get_last_error())
             size = size_of(module, resource)
             if not 0 < size <= 1024 * 1024:
-                raise ValueError(f"Unexpected icon resource size in {path.name}")
+                raise ValueError(f"Unexpected PE resource size in {path.name}")
             handle = load_resource(module, resource)
             address = lock(handle) if handle else None
             if not address:
                 raise ct.WinError(ct.get_last_error())
             return ct.string_at(address, size)
 
+        if version:
+            return read(16, 1)  # RT_VERSION
         # Inno can use a named group. Copy the name before returning from the callback.
         groups = []
 
@@ -403,9 +409,12 @@ def smoke_test(version, exe, payload, verify_choices=False):
         header = struct.pack("<4I", 0xFEEF04BD, 0x10000, (major << 16) | minor, patch << 16)
         newer = struct.pack("<4I", 0xFEEF04BD, 0x10000, (major << 16) | minor, (patch + 1) << 16)
         original = (app / studio).read_bytes()
-        if original.count(header) != 1:
+        # A bundled installer can have the same version. Only change the
+        # version resource of the outer Studio executable for this test.
+        resource = executable_resource(app / studio, version=True)
+        if resource.count(header) != 1 or original.count(resource) != 1:
             raise ValueError("Expected one Studio VS_FIXEDFILEINFO record")
-        updated = original.replace(header, newer)
+        updated = original.replace(resource, resource.replace(header, newer))
         (app / studio).write_bytes(updated)
         result = subprocess.run([*install, "/CTRepair"], timeout=600)
         if not result.returncode or (app / studio).read_bytes() != updated:
@@ -683,11 +692,13 @@ def check_default_rename(previous, current, root):
             # same handoff as a real release, without downloading more packs.
             env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe")}
             subprocess.run(["pwsh", "-NoProfile", "-Command", """
-                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--no-reopen' -PassThru
+                $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--direct3d','--no-reopen' -PassThru
                 for ($i=0; $i -lt 90 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) {
                   Start-Sleep -Milliseconds 500
                   $p.Refresh()
                 }
+                Start-Sleep -Seconds 3
+                $p.Refresh()
                 if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {
                   throw 'Could not close the patched Studio normally'
                 }
