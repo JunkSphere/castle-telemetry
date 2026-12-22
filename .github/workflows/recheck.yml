@@ -1,0 +1,42 @@
+name: Verify 1.0.4 Windows installation with the built candidate
+on:
+  push:
+    branches: [checks/retest-1.0.4]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: setup-test-binaries
+          path: test-build
+          run-id: 51094573861
+          github-token: ${{ github.token }}
+      - name: Identify failing Windows tests
+        shell: python
+        run: |
+          import subprocess
+          from pathlib import Path
+          seen = []
+          for binary, filters in (("helper", ["prompt_icon"]), ("studio", ["default_move_", "display_name_", "gui::log_browser::", "jump_", "gui::labels::", "label_options::"])):
+              for name in filters:
+                  cmd = [Path(f"test-build/{binary}-tests.exe"), name, "--test-threads=1"]
+                  result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf8", errors="replace")
+                  print(name, result.returncode, result.stdout, result.stderr, flush=True)
+                  if result.returncode:
+                      seen.append(name)
+                      if not result.stdout:
+                          for file in Path("castle-telemetry-studio/src/gui").rglob("*.rs"):
+                              if "log_browser" not in str(file) and file.name not in ("migration.rs","labels.rs","preferences.rs"): continue
+                              import re
+                              for fn in re.findall(r"#\[test\]\s*fn (\w+)",file.read_text(encoding="utf8")):
+                                  if subprocess.run([cmd[0],fn,"--test-threads=1"]).returncode:
+                                      print("FAILED",fn,flush=True)
+          assert not seen,seen
