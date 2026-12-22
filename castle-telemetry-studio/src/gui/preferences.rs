@@ -45,6 +45,8 @@ pub(super) struct Layout {
     pub compact: bool,
     pub speed: f64,
     pub delay_ms: u32,
+    pub jump_seconds: u32,
+    pub jump_percent: u32,
     pub light: bool,
     pub custom: bool,
     pub intelligent_randomise: bool,
@@ -89,6 +91,8 @@ impl Default for Layout {
             compact: false,
             speed: 1.,
             delay_ms: 180,
+            jump_seconds: 5,
+            jump_percent: 5,
             light: false,
             custom: false,
             intelligent_randomise: true,
@@ -108,7 +112,13 @@ impl Default for Layout {
         }
     }
 }
-const SHORTCUT_VERSION: u8 = 2;
+const SHORTCUT_VERSION: u8 = 3;
+const JUMP_KEYS: [(&str, &str); 4] = [
+    ("jump_back", "Shift+Left"),
+    ("jump_forward", "Shift+Right"),
+    ("jump_percent_back", "Ctrl+Shift+Left"),
+    ("jump_percent_forward", "Ctrl+Shift+Right"),
+];
 const FULLSCREEN_KEYS: [(&str, &str); 2] = [
     ("fullscreen", "G"),
     ("fullscreen_playback", "F"),
@@ -143,6 +153,7 @@ fn defaults() -> BTreeMap<String, String> {
     ]
     .into_iter()
     .chain(FULLSCREEN_KEYS)
+    .chain(JUMP_KEYS)
     .map(|(a, b)| (a.into(), b.into()))
     .collect()
 }
@@ -150,6 +161,10 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Playback", "play", "Play or pause"),
     ("Playback", "back", "Previous tick / hold to reverse"),
     ("Playback", "next", "Next tick / hold to advance"),
+    ("Playback", "jump_back", "Jump back by seconds"),
+    ("Playback", "jump_forward", "Jump forward by seconds"),
+    ("Playback", "jump_percent_back", "Jump back by percentage"),
+    ("Playback", "jump_percent_forward", "Jump forward by percentage"),
     ("Playback", "prev_scene", "Previous scene"),
     ("Playback", "next_scene", "Next scene"),
     ("Playback", "first", "First tick"),
@@ -392,6 +407,8 @@ impl Settings {
         self.audio_gain=self.audio_gain.clamp(0.,1.);
         self.ui.speed = self.ui.speed.clamp(0.25, 8.);
         self.ui.delay_ms = self.ui.delay_ms.clamp(50, 1000);
+        self.ui.jump_seconds = self.ui.jump_seconds.clamp(1, 300);
+        self.ui.jump_percent = self.ui.jump_percent.clamp(1, 100);
         self.ui.zoom = self.ui.zoom.clamp(0.75, 1.75);
         self.ui.art_width = self.ui.art_width.clamp(176., 760.);
         // Add the new defaults to older profiles once. Preserve both occupied
@@ -411,6 +428,14 @@ impl Settings {
                 && !bindings.values().any(|v| v == "G")
             {
                 bindings.insert("fullscreen".into(), "G".into());
+            }
+        }
+        if self.ui.shortcut_version < 3 {
+            let bindings = &mut self.ui.bindings;
+            for (action, key) in JUMP_KEYS {
+                if !bindings.contains_key(action) && !bindings.values().any(|v| v == key) {
+                    bindings.insert(action.into(), key.into());
+                }
             }
         }
         self.ui.shortcut_version = self.ui.shortcut_version.max(SHORTCUT_VERSION);
@@ -854,6 +879,13 @@ impl App {
         #[cfg(windows)]
         self.prefs.shortcut.show(ui);
         ui.horizontal_wrapped(|ui| {
+            let u = &mut self.settings.ui;
+            ui.add(egui::Slider::new(&mut u.jump_seconds, 1..=300)
+                .text(crate::gui::i18n::tr("Jump (seconds)")));
+            ui.add(egui::Slider::new(&mut u.jump_percent, 1..=100)
+                .text(crate::gui::i18n::tr("Jump (% of timeline)")));
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.prefs.search)
                     .hint_text(crate::gui::i18n::tr("Search commands or attribute names"))
@@ -865,6 +897,8 @@ impl App {
             ui.checkbox(&mut self.prefs.assigned_only, crate::gui::i18n::tr("Assigned only"));
             if ui.button(crate::gui::i18n::tr("Reset shortcuts")).clicked() {
                 self.settings.ui.bindings = defaults();
+                self.settings.ui.jump_seconds = reset::settings().ui.jump_seconds;
+                self.settings.ui.jump_percent = reset::settings().ui.jump_percent;
                 self.prefs.listen = None;
             }
         });
@@ -1124,6 +1158,9 @@ impl App {
                 }
                 "mark_in" | "mark_out" if loaded => {
                     self.mark_endpoint(cmd == "mark_in");
+                }
+                "jump_back" | "jump_forward" | "jump_percent_back" | "jump_percent_forward" if loaded => {
+                    self.jump_playback(cmd.ends_with("_back"), cmd.starts_with("jump_percent_"));
                 }
                 "back" | "next" if loaded => {
                     self.playing = false;
@@ -1513,6 +1550,63 @@ mod tests {
         for c in defaults().values() {
             assert!(valid_chord(c), "{c}");
         }
+    }
+
+    #[test]
+    fn jump_defaults_respect_custom_bindings_and_unbound_commands() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{"ui":{"shortcut_version":2,"bindings":{"fit":"Shift+Left","next":"Right"}}}"#,
+        ).unwrap();
+        s.sanitize().unwrap();
+        assert_eq!(s.ui.bindings["fit"], "Shift+Left");
+        assert!(!s.ui.bindings.contains_key("jump_back"));
+        assert_eq!(s.ui.bindings["jump_forward"], "Shift+Right");
+        assert_eq!(s.ui.bindings["jump_percent_back"], "Ctrl+Shift+Left");
+        s.ui.bindings.remove("jump_forward");
+        s.ui.jump_seconds = 12;
+        s.ui.jump_percent = 3;
+        let restored = Settings::decode_profile(&s.encode_profile().unwrap()).unwrap();
+        assert_eq!(restored.ui, s.ui);
+    }
+
+    #[test]
+    fn jump_shortcuts_follow_recorded_time_and_keep_play_state() {
+        use egui::Key::{ArrowLeft, ArrowRight};
+        let ctx = egui::Context::default();
+        let mut app = App::from_context(ctx.clone(), None);
+        app.settings = Settings::default();
+        app.info = Some(Arc::new(Info {
+            frequency: 1000,
+            ticks: [0, 100, 5100, 5400, 6100, 20100, 90000].into_iter()
+                .map(|qpc| session::Tick { qpc, ..Default::default() }).collect(),
+            ..Default::default()
+        }));
+        app.indices = (1..=5).collect();
+        let jump = |app: &mut App, key, ctrl| {
+            let modifiers = egui::Modifiers { ctrl, shift: true, ..Default::default() };
+            let events = [true, false].into_iter().map(|pressed| egui::Event::Key {
+                key, pressed, modifiers, physical_key: None, repeat: false,
+            }).collect();
+            let input = egui::RawInput { focused: true, modifiers, events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.shortcuts(ui.ctx())).textures_delta.clear();
+            assert!(app.held.is_none());
+            assert_eq!(app.play_cursor, app.cursor);
+        };
+        jump(&mut app, ArrowRight, false);
+        assert_eq!(app.cursor, 1);
+        assert!(!app.playing);
+        app.playing = true;
+        jump(&mut app, ArrowRight, true);
+        assert_eq!(app.cursor, 3);
+        jump(&mut app, ArrowLeft, true);
+        assert_eq!(app.cursor, 1);
+        app.settings.ui.jump_seconds = 12;
+        jump(&mut app, ArrowLeft, false);
+        assert_eq!(app.cursor, 0);
+        app.settings.ui.jump_percent = 100;
+        jump(&mut app, ArrowRight, true);
+        assert_eq!(app.cursor, 4);
+        assert!(app.playing);
     }
 
     #[test]

@@ -15,7 +15,7 @@
 namespace {
 constexpr wchar_t Name[] = L"\\Castle Telemetry Studio.lnk";
 constexpr wchar_t Marker[] = L"Open Castle Telemetry Studio (managed by Castle Telemetry)";
-enum Action { Query, Install, Remove, Refresh, RemoveInstalled, RefreshIcon };
+enum Action { Query, Install, Remove, Refresh, RemoveInstalled, MigrateDefault, RefreshIcon };
 constexpr int Unmanaged = -2;
 
 constexpr wchar_t AppID[] = L"CastleCrashersCommunity.CastleTelemetryStudio";
@@ -130,7 +130,7 @@ int manage(const wchar_t* programs, const wchar_t* target, int action, const wch
     icon = shell_path(icon, expandedIcon);
     int state = inspect(path, old, owner, icon, &currentIcon);
     if (action == RemoveInstalled && state != 1) return 0;
-    if (state == Unmanaged) return action == RefreshIcon || action == Refresh ? 0 : -1;
+    if (state == Unmanaged) return action == RefreshIcon || action == Refresh || action == MigrateDefault ? 0 : -1;
     if (state < 0 || action == Query || (!state && action != Install)) return state;
     target = shell_path(target, expandedTarget);
     if (action == RemoveInstalled && (!target || _wcsicmp(target, old))) return 0;
@@ -144,6 +144,14 @@ int manage(const wchar_t* programs, const wchar_t* target, int action, const wch
     wchar_t folder[MAX_PATH] = {};
     if (!studio(target, folder)) return -1;
     if (action == Refresh && CompareStringOrdinal(owner, -1, folder, -1, TRUE) != CSTR_EQUAL) return 0;
+    if (action == MigrateDefault) {
+        // Retarget only a managed link to this user's previous full default.
+        wchar_t previous[MAX_PATH], current[MAX_PATH];
+        DWORD n = ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Programs\\Castle Telemetry Studio", previous, MAX_PATH);
+        if (!n || n > MAX_PATH || _wcsicmp(owner, previous)) return 0;
+        n = ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\Programs\\Castle-Telemetry-Studio", current, MAX_PATH);
+        if (!n || n > MAX_PATH || _wcsicmp(folder, current)) return 0;
+    }
     if (!regular_file(target) || (icon && (wcslen(icon) >= MAX_PATH || !regular_file(icon)))) return -1;
     if (state && !_wcsicmp(old, target) && (!icon || currentIcon)) {
         if (action == RefreshIcon)
@@ -210,7 +218,7 @@ static int in_programs(const wchar_t* target, int action, const wchar_t* icon) {
 }
 
 extern "C" int ct_studio_shortcut(const wchar_t* target, int action, const wchar_t* icon) {
-    if (action < Query || action > RemoveInstalled) return -1;
+    if (action < Query || action > MigrateDefault) return -1;
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(init) && init != RPC_E_CHANGED_MODE) return -1;
     int result = in_programs(target, action, icon);

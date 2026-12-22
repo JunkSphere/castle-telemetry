@@ -8,11 +8,15 @@ use std::{fs, path::{Path, PathBuf}};
 
 #[cfg(any(windows, test))]
 mod uninstall;
+mod migration;
 
 #[derive(clap::Args)]
 pub(crate) struct Options {
     #[arg(long, conflicts_with = "uninstall")]
     repair: bool,
+    /// Setup moved the previous default folder before handing off maintenance.
+    #[arg(long, hide = true, conflicts_with = "uninstall")]
+    migrate_default: bool,
     #[arg(long)]
     pub(crate) uninstall: bool,
     /// Exact folder confirmed in the uninstaller. Absence always keeps recordings.
@@ -270,6 +274,8 @@ impl Options {
     #[cfg(windows)]
     pub(crate) fn run(self) -> Result<()> {
         use super::{settings_path, shortcut};
+        ensure!(!self.migrate_default || self.repair || self.add_recorder,
+            "Folder migration requires maintenance of an existing installation");
         let exe = std::env::current_exe()?;
         let marker = update::game_check_path().context("Missing local settings path")?;
         if self.uninstall {
@@ -290,21 +296,29 @@ impl Options {
             return uninstall::remove(&owner, &marker, profile, self.cache.as_deref(),
                 self.delete_recordings.as_deref());
         }
-        if self.repair {
-            maintain(&exe, &marker, false)?;
-            shortcut::refresh(&exe).map_err(anyhow::Error::msg)?;
-            return Ok(());
-        }
         let studio = exe.parent().context("Missing Studio folder")?;
         let settings = settings_path().context("Missing Studio settings path")?;
         let profile = settings.parent().context("Missing settings folder")?;
         let local = marker.parent().context("Missing local settings folder")?;
-        if self.add_recorder {
-            return self.attach_recorder(profile, local, || {
+        let finish_maintenance = || -> Result<()> {
+            if self.migrate_default {
+                migration::retarget(&exe, local)?;
+                shortcut::migrate_default(&exe).map_err(anyhow::Error::msg)?;
+            } else {
                 maintain(&exe, &marker, false)?;
                 shortcut::refresh(&exe).map_err(anyhow::Error::msg)?;
-                Ok(())
-            });
+            }
+            Ok(())
+        };
+        if self.repair {
+            return if self.migrate_default {
+                with_rollback(profile, local, None, finish_maintenance)
+            } else {
+                finish_maintenance()
+            };
+        }
+        if self.add_recorder {
+            return self.attach_recorder(profile, local, finish_maintenance);
         }
         if let Some(plugins) = &self.plugins {
             update::plugin_pair(plugins)?;
