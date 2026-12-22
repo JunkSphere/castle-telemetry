@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.0.3 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.0.4 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="32%"></a>
@@ -43,13 +43,13 @@ Press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.0.3
+## What’s new in 1.0.4
 
-Press **Shift + Left** or **Shift + Right** to jump five seconds. Add **Ctrl** to jump 5% of the current timeline instead. Change either distance or reassign the keys in **Settings → Shortcuts**.
+Turn on **Display → Guides → Entity labels → Steady labels** to keep labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Hold **Alt** and scroll over the scene to resize them.
 
-The default Windows installation folder is now `Castle-Telemetry-Studio`. Setup moves existing installations from the old default automatically. Custom installation paths stay unchanged.
+Choose a Log in **Open recording…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
 
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.3) · [Full changelog](CHANGELOG.md#103)
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.4) · [Full changelog](CHANGELOG.md#104)
 
 ## Development
 
