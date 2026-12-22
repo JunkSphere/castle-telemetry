@@ -1,8 +1,8 @@
-name: Studio desktop previews
+name: Experimental Studio 1.0.2 on Linux and Intel Mac
 on:
   push:
-    branches: [development/desktop-preview, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1]
-  workflow_dispatch:
+    branches: [release/desktop-1.0.2]
+    paths: [.github/workflows/desktop-preview.yml]
 permissions:
   contents: read
 concurrency:
@@ -18,9 +18,6 @@ jobs:
           - runner: ubuntu-24.04
             platform: linux-x86_64
             arch: x86_64
-          - runner: macos-26
-            platform: macos-arm64
-            arch: arm64
           - runner: macos-15-intel
             platform: macos-x86_64
             arch: x86_64
@@ -51,6 +48,8 @@ jobs:
       - name: Check native architecture and build the GUI with its CLI
         run: |
           set -euo pipefail
+          uname -a
+          if [[ "$RUNNER_OS" == "macOS" ]]; then sw_vers; fi
           test "$(uname -m)" = "${{ matrix.arch }}"
           python3 -c 'import tomllib'
           mkdir -p "$RUNNER_TEMP/studio-tests"
@@ -122,6 +121,11 @@ jobs:
         run: |
           python3 build-dependencies/check_portability.py write "$BINARY" corpus
           python3 build-dependencies/check_portability.py read "$BINARY" corpus
+          "$BINARY" extract-playback corpus/maximum.cctlog -o "$TMPDIR/fast.cctlog"
+          "$BINARY" extract corpus/maximum.cctlog -o "$TMPDIR/streams"
+          "$BINARY" extract "$TMPDIR/fast.cctlog" -o "$TMPDIR/fast-streams"
+          diff -rq "$TMPDIR/streams" "$TMPDIR/fast-streams"
+          echo "Playback extraction preserved all streams"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: corpus-${{ matrix.platform }}
@@ -143,6 +147,7 @@ jobs:
         run: |
           gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" > stable.json
           $tag = (Get-Content -Raw stable.json | ConvertFrom-Json).tag_name
+          if ($tag -ne "v1.0.2") { throw "Expected the Windows 1.0.2 release" }
           gh release download $tag -p castle-telemetry-windows.zip
       - name: Check the release digest and extract Studio
         shell: python
@@ -152,6 +157,7 @@ jobs:
           release = json.loads(Path('stable.json').read_bytes())
           path = Path('castle-telemetry-windows.zip')
           asset, = [a for a in release['assets'] if a['name'] == path.name]
+          assert asset['digest'] == 'sha256:3ff71a5cc2cc37a05c5434f6950b86b0862996d7c907de26b1d7e8d88bc0f677'
           with path.open('rb') as f:
               assert 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest() == asset['digest']
           with zipfile.ZipFile(path) as archive, open('studio.exe', 'xb') as out:
@@ -184,7 +190,6 @@ jobs:
         include:
           - {runner: windows-2025, platform: windows, artifact: reference-reader}
           - {runner: ubuntu-24.04, platform: linux-x86_64, artifact: Studio-preview-linux-x86_64}
-          - {runner: macos-26, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
           - {runner: macos-15-intel, platform: macos-x86_64, artifact: Studio-preview-macos-x86_64}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -198,7 +203,7 @@ jobs:
         with:
           pattern: corpus-*
           path: recordings
-      - name: Check Log bytes, RNG, artwork, Demo timing and split sets from every platform
+      - name: Check Log bytes, RNG, artwork, Demo timing and split sets from Windows, Linux and Intel Mac
         shell: python
         run: |
           from pathlib import Path
@@ -212,7 +217,7 @@ jobs:
                   archive, = Path('reader').glob('*.tar.gz')
                   subprocess.run(['tar','-xzf',archive,'-C','reader'], check=True)
               binary, = Path('reader').rglob('castle-telemetry-studio')
-          for platform in ['windows','linux-x86_64','macos-arm64','macos-x86_64']:
+          for platform in ['windows','linux-x86_64','macos-x86_64']:
               if platform == '${{ matrix.platform }}':
                   continue  # Already verified on the producing runner.
               subprocess.run([sys.executable, 'build-dependencies/check_portability.py', 'read',
