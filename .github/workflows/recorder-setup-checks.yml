@@ -7,6 +7,9 @@ on:
       - castle-telemetry-studio/src/gui/playback.rs
       - castle-telemetry-studio/src/gui.rs
       - castle-telemetry-studio/src/gui/documents.rs
+      - castle-telemetry-studio/src/gui/labels.rs
+      - castle-telemetry-studio/src/gui/label_options.rs
+      - castle-telemetry-studio/src/gui/attributes.rs
       - castle-telemetry-studio/src/gui/log_browser.rs
       - castle-telemetry-studio/src/gui/log_browser/**
       - castle-telemetry-studio/src/gui/recording_folder.rs
@@ -176,7 +179,7 @@ jobs:
           b.check_legacy_loader(legacy / b.SETUP, work / b.SETUP, work / "Loader tests")
           b.check_default_rename(legacy / b.SETUP, work / b.SETUP, work / "Default tests")
           subprocess.run([root / "test-build/helper-tests.exe", "prompt_icon", "--test-threads=1"], check=True)
-          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "--test-threads=1"], check=True)
           # Allow testers to compare a standalone Studio with the Windows-tested payload.
           studio = payload / f"castle-telemetry-studio-v{version}.exe"
           print(f"{b.sha256(studio)}  {studio.name}")

@@ -129,6 +129,8 @@ struct Settings {
     health: bool,
     labels: bool,
     hide_labels: bool,
+    steady_labels: bool,
+    label_scale: u16,
     gameplay_only: bool,
     hidden_labels: BTreeSet<String>,
     #[serde(skip)]
@@ -207,6 +209,8 @@ impl Default for Settings {
             health: true,
             labels: true,
             hide_labels: true,
+            steady_labels: false,
+            label_scale: 100,
             gameplay_only: false,
             hidden_labels: BTreeSet::new(),
             hidden_types: Default::default(),
@@ -1046,6 +1050,8 @@ pub struct App {
     random: random_view::Panel,
     live: live::Live,
     world: world::Browser,
+    label_layout: labels::Layout,
+    label_wheel: labels::Wheel,
     settings: Settings,
     tx: mpsc::SyncSender<Work>,
     rx: mpsc::Receiver<Reply>,
@@ -1201,6 +1207,8 @@ impl App {
             random: Default::default(),
             live: Default::default(),
             world: Default::default(),
+            label_layout: Default::default(),
+            label_wheel: Default::default(),
             selection: None,
             split: None,
             updates: if primary { update_view::Panel::new() } else { Default::default() },
@@ -1411,6 +1419,7 @@ impl App {
                     game_font::restore(&ctx, font);
                     self.busy = false;
                     self.world.clear_tiles();
+                    self.label_layout = Default::default();
                     self.info = Some(info);
                     self.textures.clear();
                     self.requested = None;
@@ -1460,6 +1469,7 @@ impl App {
                     self.display_pin_filter.clear();
                     self.inspect_pin_filter.clear();
                     self.world.clear_tiles();
+                    self.label_layout = Default::default();
                     self.info = Some(info);
                     self.global_requested = None;
                     self.global.clear();
@@ -2276,7 +2286,9 @@ impl App {
             self.fit_camera = false;
         }
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let scroll = ui.input(|i| self.label_wheel.route(
+                &i.events, i.smooth_scroll_delta.y, &mut self.settings.label_scale,
+            ));
             if scroll != 0. {
                 self.fit_camera = false;
                 self.span = (self.span * (-scroll as f64 * 0.002).exp()).clamp(10., 1e9);
@@ -2750,6 +2762,9 @@ impl App {
             ),
             selected,
             click,
+            self.settings.label_scale,
+            self.label_layout.begin(cards && self.settings.steady_labels, detail.context,
+                detail.tick, scene_name, self.settings.label_scale),
         );
         if !clean && self.settings.view_legend {
             painter.text(
@@ -5153,6 +5168,8 @@ mod tests {
                 (true, true, true),
                 Some(orb.id),
                 Some(Pos2::new(180., 180.)),
+                100,
+                None,
             );
             assert_eq!(hit, Some(orb.id));
             assert_eq!(skipped, 0);

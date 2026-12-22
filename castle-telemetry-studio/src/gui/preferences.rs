@@ -208,6 +208,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Camera", "fit", "Fit entities"),
     ("Camera", "zoom_in", "Zoom in"),
     ("Camera", "zoom_out", "Zoom out"),
+    ("Camera", "labels_larger", "Increase entity label size"),
+    ("Camera", "labels_smaller", "Decrease entity label size"),
     ("Camera", "pan_left", "Pan left"),
     ("Camera", "pan_right", "Pan right"),
     ("Camera", "pan_up", "Pan up"),
@@ -414,6 +416,7 @@ impl Settings {
         self.ui.jump_seconds = self.ui.jump_seconds.clamp(1, 300);
         self.ui.jump_percent = self.ui.jump_percent.clamp(1, 100);
         self.ui.zoom = self.ui.zoom.clamp(0.75, 1.75);
+        self.label_scale = self.label_scale.clamp(labels::MIN_SCALE, labels::MAX_SCALE);
         self.ui.art_width = self.ui.art_width.clamp(176., 760.);
         // Add the new defaults to older profiles once. Preserve both occupied
         // keys and deliberate unbindings when the updated profile is reopened.
@@ -1219,6 +1222,9 @@ impl App {
                     self.fit_camera = false;
                     self.follow = false;
                     self.fit = true;
+                }
+                "labels_larger" | "labels_smaller" => {
+                    labels::resize(&mut self.settings.label_scale, if cmd == "labels_larger" { 5 } else { -5 });
                 }
                 "zoom_in" | "zoom_out" => {
                     self.fit_camera = false;

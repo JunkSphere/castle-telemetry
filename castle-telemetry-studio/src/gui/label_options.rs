@@ -1,5 +1,6 @@
 use super::{Actor, Info, Settings, attributes, defaults, egui, session, type_filters};
 use super::inspect::CheckRows;
+use super::{i18n::tr, labels};
 
 pub(super) const TYPES: [(&str, &str); 16] = [
     ("player", "Players"),
@@ -199,7 +200,9 @@ impl Settings {
         let mut filtered = rows.iter().copied().filter(|(_, _, name, terms, _)| {
             guide_query.is_empty() || attributes::matches_words(&guide_query, &format!("{name} {terms} {}", crate::gui::i18n::tr(name)))
         }).peekable();
-        if groups.is_empty() && filtered.peek().is_none() { return false; }
+        let steady = attributes::matches_words(&filter, "Steady labels smooth movement playback frame advance");
+        let scale = attributes::matches_words(&filter, "Label size scale font text alt scroll");
+        if !steady && !scale && groups.is_empty() && filtered.peek().is_none() { return false; }
         let mut changed = false;
         let mut header = egui::CollapsingHeader::new(egui::RichText::new(crate::gui::i18n::tr("Guides")).strong())
             .id_salt(("display-guides", !query.is_empty())).default_open(true);
@@ -210,7 +213,7 @@ impl Settings {
                 nav.add(("guide", name), &r);
                 changed |= r.changed();
             }
-            if groups.is_empty() { return; }
+            if !steady && !scale && groups.is_empty() { return; }
             let mut labels = egui::CollapsingHeader::new(crate::gui::i18n::tr("Entity labels"))
                 .id_salt(("entity-labels", !guide_query.is_empty()));
             if !guide_query.is_empty() { labels = labels.open(Some(true)); }
@@ -221,6 +224,32 @@ impl Settings {
                     ui.weak(crate::gui::i18n::tr("These controls change text only. Expand a category to choose recorded types."))
                         .on_hover_text(type_filters::COUNT_HELP);
                 }
+                if steady {
+                    let r = defaults::compact_checkbox(ui, &mut self.steady_labels, d.steady_labels, tr("Steady labels"))
+                        .on_hover_text(tr("Keep labels still where possible during playback and single-tick steps. Values update every tick."));
+                    nav.add(("guide", "Steady labels"), &r);
+                    changed |= r.changed();
+                }
+                if scale {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Label size"));
+                        let old = self.label_scale;
+                        if ui.add_enabled(old > labels::MIN_SCALE, egui::Button::new("−")).clicked() {
+                            labels::resize(&mut self.label_scale, -5);
+                        }
+                        ui.spacing_mut().slider_width = 85.;
+                        ui.add(egui::Slider::new(&mut self.label_scale, labels::MIN_SCALE..=labels::MAX_SCALE).suffix("%"));
+                        if ui.add_enabled(old < labels::MAX_SCALE, egui::Button::new("+")).clicked() {
+                            labels::resize(&mut self.label_scale, 5);
+                        }
+                        if defaults::compact(ui, self.label_scale != d.label_scale, tr("Restore 100% label size")) {
+                            self.label_scale = d.label_scale;
+                        }
+                        changed |= self.label_scale != old;
+                    });
+                    ui.small(tr("Alt + scroll over the scene to resize labels."));
+                }
+                if groups.is_empty() { return; }
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button(crate::gui::i18n::tr("Enable all")).clicked() {
                         self.show_all_labels();
@@ -233,10 +262,13 @@ impl Settings {
                     if defaults::button(
                         ui,
                         self.hide_labels != d.hide_labels || self.hidden_labels != d.hidden_labels
-                            || !self.hidden_label_types.is_empty(),
+                            || !self.hidden_label_types.is_empty() || self.steady_labels != d.steady_labels
+                            || self.label_scale != d.label_scale,
                         "Restore all entity label choices",
                     ) {
                         self.hide_labels = d.hide_labels;
+                        self.steady_labels = d.steady_labels;
+                        self.label_scale = d.label_scale;
                         self.hidden_labels.clone_from(&d.hidden_labels);
                         self.hidden_label_types.clear();
                         changed = true;
