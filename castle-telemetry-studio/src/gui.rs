@@ -209,7 +209,7 @@ impl Default for Settings {
             health: true,
             labels: true,
             hide_labels: true,
-            steady_labels: false,
+            steady_labels: true,
             label_scale: 100,
             gameplay_only: false,
             hidden_labels: BTreeSet::new(),
