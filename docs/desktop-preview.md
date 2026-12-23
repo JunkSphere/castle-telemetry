@@ -7,7 +7,7 @@
 | Linux x86-64 | [Studio, packs and plugins (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) | [Viewer (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz) |
 | macOS on Intel | [Studio, packs and plugins (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) | [Viewer (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) |
 
-**To watch a recording**, extract the archive and open Studio. You can replay, inspect, analyse and export recordings without installing the game. The full downloads include all 18 resource packs and a sample recording. Neither download includes an installer.
+**To watch a recording**, use the [Linux terminal installer](#linux-x86-64) or extract a portable archive and open Studio. You can replay, inspect, analyse and export recordings without installing the game. The full downloads include all 18 resource packs and a sample recording. The archives are portable.
 
 **To record a session**, follow the [optional recorder instructions](#record-a-session-experimental). The recorder and helper are Windows binaries. Recording with Proton or Wine is unverified. The native macOS game cannot load the Windows plugin. Native Studio supports inspection of sound requests but has no audio playback or in-app updater.
 
@@ -15,7 +15,17 @@
 
 ### Linux x86-64
 
-Extract the archive with your file manager, open the `Castle-Telemetry-Studio` folder and run `castle-telemetry-studio`. Keep `resource_packs` beside the executable. If you prefer the terminal, run these commands from the download folder.
+**Install from the terminal.** With Python 3.10 or newer and curl installed, run the following command as your normal user. You can [review the installer](../install-linux.py) first.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/JunkSphere/castle-telemetry/main/install-linux.py | python3 -
+```
+
+Open **Castle Telemetry Studio** from your applications menu or run `~/.local/bin/castle-telemetry-studio`. The installer uses the experimental native 1.0.2 viewer and the official packs from the latest stable release. It leaves the game and its plugins alone. You do not need Wine, Proton or administrator privileges.
+
+Run the same command again to refresh the packs. Studio’s installer verifies each pack against its published checksum and skips matching files. If a different file has the same name, it stops so you can move that file aside. Custom packs and recordings are kept. See [pack locations](#resource-packs-and-checksums) if you use a custom folder.
+
+**Portable alternative.** Extract the archive with your file manager, open the `Castle-Telemetry-Studio` folder and run `castle-telemetry-studio`. Keep `resource_packs` beside the executable. If you prefer the terminal, run these commands from the download folder.
 
 ```sh
 tar -xzf castle-telemetry-v1.0.2-linux-x86_64.tar.gz
@@ -33,7 +43,7 @@ The app has an ad hoc signature for build verification. It has no Apple Develope
 
 ### Try a Log
 
-Drop `examples/synthetic-scene-art-demo.cctlog` onto Studio. Use **Space** to play or pause, **Left** and **Right** to step, and the timeline to seek. For a split recording, put all the parts in one folder and open any part. If **Faster playback** appears, select **Extract for playback…** for a faster local copy. Select **Open as is** to split the original compressed file for sharing.
+Open your own recording or drop `examples/synthetic-scene-art-demo.cctlog` from a portable archive onto Studio. Use **Space** to play or pause, **Left** and **Right** to step, and the timeline to seek. For a split recording, put all the parts in one folder and open any part. If **Faster playback** appears, select **Extract for playback…** for a faster local copy. Select **Open as is** to split the original compressed file for sharing.
 
 ## Record a session (experimental)
 

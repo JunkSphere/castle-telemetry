@@ -12,7 +12,13 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
 
 **[Experimental portable downloads](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.2)** · [Linux x86-64](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) · [macOS (Intel)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup](docs/desktop-preview.md)
 
-Each archive includes native Studio, all 18 resource packs and an optional Windows recorder. There is no installer. You can watch recordings without the game. [Recording with Proton or Wine](docs/desktop-preview.md#record-a-session-experimental) is unverified. The native Mac game cannot load the Windows plugin.
+Each archive includes native Studio, all 18 resource packs and an optional Windows recorder. You can watch recordings without the game. [Recording with Proton or Wine](docs/desktop-preview.md#record-a-session-experimental) is unverified. The native Mac game cannot load the Windows plugin.
+
+**[Install Studio on Linux](docs/desktop-preview.md#linux-x86-64)** · On x86-64 Linux, run this in a terminal to install native Studio and the latest official packs for your account. No Wine, Proton or game installation is needed.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/JunkSphere/castle-telemetry/main/install-linux.py | python3 -
+```
 
 ## Get started on Windows
 
