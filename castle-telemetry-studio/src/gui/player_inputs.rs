@@ -87,11 +87,13 @@ mod tests {
 
     fn render(detail: &Detail, width: f32, visible: bool) -> (egui::FullOutput, f32) {
         let mut top = 0.;
-        let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(width);
             show(ui, detail, visible);
             top = ui.available_rect_before_wrap().top();
         });
+        // This test inspects shapes without a renderer to apply texture updates.
+        output.textures_delta.clear();
         (output, top)
     }
 
