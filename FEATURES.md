@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.5 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.5). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.6 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.6). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -23,7 +23,7 @@ Once the recorder is installed, play normally. Studio can stay closed. By defaul
 2. Use **Up** and **Down** to highlight a recording and press **Enter**. Choose **Folder…** to search another directory or **File Explorer…** to browse on Windows. You can also drop a file into Studio.
 3. To compare runs, open a second recording with **+**. Each tab remembers its position, zoom and selected actor. Switching tabs pauses playback. Close unused tabs to free memory.
 
-In **Manage recordings…** (**Ctrl+O**), select a Log or Demo and choose **Split for sharing…** or **Extract for playback…**. To extract a split recording, select any part of the complete set. Studio saves the result without opening a tab or changing your playback position.
+In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. To export just part of a recording, open it and press **Ctrl+E** to select a range on the timeline.
 
 Choose a Log in **Manage recordings…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name. The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Local names stay on this computer and are excluded from shared profiles and exports. A moved file keeps its name. A new export can have its own name.
 
@@ -146,7 +146,7 @@ Hitboxes show attack names and verified ranges. Untick **Display → Guides → 
 
 ### Choose what to display
 
-Use the **Display** search field to find an option or attribute. New profiles show camera bounds, health bars and player inputs. **Display → Readouts → Player inputs** toggles the row above Positions. Studio keeps your saved choice.
+Use the **Display** search field to find an option or attribute. New profiles show camera bounds, health bars and player inputs. **Display → Readouts → Player inputs** shows each player’s inputs on a separate row above Positions. Long combinations wrap in narrow windows. Hover over a row to read the full list. Studio keeps your saved choice.
 
 - **Display → Guides → Entity labels → Steady labels** keeps labels in place where possible during playback and single-tick steps. The values and connecting lines still follow each tick. Studio starts a fresh layout after a large jump or a change of scene. Turn off **Steady labels** to recalculate positions from scratch on every tick.
 - Adjust **Label size** from 50% to 200% with the slider, the **−** and **+** buttons or **Alt + scroll** over the scene. You can assign keys in **Settings → Shortcuts → Camera**. Resizing affects the text and boxes together and leaves camera zoom unchanged.
@@ -369,7 +369,7 @@ Use **Default** beside a setting to restore just that value. **Undo** or **Ctrl+
 
 Open **Settings → Appearance → Presets** or **View → Presets** to browse 65 built-in palettes. **Dark** and **Light** come first, followed by the other palettes in alphabetical order.
 
-Use **Up** and **Down** to preview colours throughout Studio. Press **Enter** or click a preset to apply it and close the list. **Escape** or a click outside the list restores the last confirmed choice.
+In **Colours**, a rounded outline follows the pointer without changing the palette. Use **Up** and **Down** to preview colours throughout Studio. Press **Enter** or click a preset to apply it and close the list. **Escape** or a click outside the list restores the last confirmed choice.
 
 - Changing a colour marks the preset **(modified)**. **Revert** beside a colour restores just that colour. **Revert** beside the preset and **Reset colours** restore all eight colours.
 - **Intelligent randomise** generates light or dark palettes and checks text contrast against panels, windows, buttons and selected rows. Timeline labels adapt to each segment.

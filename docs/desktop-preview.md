@@ -1,11 +1,11 @@
-# Castle Telemetry 1.0.2 for Linux and macOS
+# Castle Telemetry for Linux and macOS
 
-**Experimental portable builds** · [Downloads and SHA-256 checksums](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.2)
+**Experimental portable builds** · [Linux 1.0.6 and checksum](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.6-desktop.1) · [1.0.2 bundles and checksums](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.2)
 
-| System | Full download | Studio only |
+| System | Full download (1.0.2) | Studio only |
 | --- | --- | --- |
-| Linux x86-64 | [Studio, packs and plugins (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) | [Viewer (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz) |
-| macOS on Intel | [Studio, packs and plugins (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) | [Viewer (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) |
+| Linux x86-64 | [Studio, packs and plugins (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) | [1.0.6 viewer (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.6-desktop.1/castle-telemetry-studio-v1.0.6-linux-x86_64.tar.gz) |
+| macOS on Intel | [Studio, packs and plugins (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) | [1.0.2 viewer (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) |
 
 **To watch a recording**, use the [Linux terminal installer](#linux-x86-64) or extract a portable archive and open Studio. You can replay, inspect, analyse and export recordings without installing the game. The full downloads include all 18 resource packs and a sample recording. The archives are portable.
 
@@ -21,14 +21,15 @@
 curl -fsSL https://raw.githubusercontent.com/JunkSphere/castle-telemetry/main/install-linux.py | python3 -
 ```
 
-Open **Castle Telemetry Studio** from your applications menu or run `~/.local/bin/castle-telemetry-studio`. The installer uses the experimental native 1.0.2 viewer and the official packs from the latest stable release. It leaves the game and its plugins alone. You do not need Wine, Proton or administrator privileges.
+Open **Castle Telemetry Studio** from your applications menu or run `~/.local/bin/castle-telemetry-studio`. The installer selects the latest published native Linux x86-64 viewer and the official packs from the latest stable release. It leaves the game and its plugins alone. You do not need Wine, Proton or administrator privileges.
 
-Run the same command again to refresh the packs. Studio’s installer verifies each pack against its published checksum and skips matching files. If a different file has the same name, it stops so you can move that file aside. Custom packs and recordings are kept. See [pack locations](#resource-packs-and-checksums) if you use a custom folder.
+Run the same command again to update Studio and refresh the packs. The installer verifies the Studio archive and each pack against its published checksum and skips matching files. If a different file has the same name, it stops so you can move that file aside. Custom packs and recordings are kept. See [pack locations](#resource-packs-and-checksums) if you use a custom folder.
 
-**Portable alternative.** Extract the archive with your file manager, open the `Castle-Telemetry-Studio` folder and run `castle-telemetry-studio`. Keep `resource_packs` beside the executable. If you prefer the terminal, run these commands from the download folder.
+**Portable alternative.** Download the [1.0.6 viewer](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.6-desktop.1/castle-telemetry-studio-v1.0.6-linux-x86_64.tar.gz) and its [checksum](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.6-desktop.1/castle-telemetry-studio-v1.0.6-linux-x86_64.tar.gz.sha256) into the same folder. Run these commands there to verify the archive and open the sample Log. The viewer archive omits the packs and recorder. If you already have packs, keep `resource_packs` beside the executable or use the [user pack folder](#resource-packs-and-checksums).
 
 ```sh
-tar -xzf castle-telemetry-v1.0.2-linux-x86_64.tar.gz
+sha256sum -c castle-telemetry-studio-v1.0.6-linux-x86_64.tar.gz.sha256
+tar -xzf castle-telemetry-studio-v1.0.6-linux-x86_64.tar.gz
 cd Castle-Telemetry-Studio
 ./castle-telemetry-studio examples/synthetic-scene-art-demo.cctlog
 ```
@@ -47,7 +48,7 @@ Open your own recording or drop `examples/synthetic-scene-art-demo.cctlog` from 
 
 ## Record a session (experimental)
 
-Use the **full download** and the supported [Windows game executable](https://github.com/JunkSphere/castle-telemetry/blob/v1.0.2/castle-telemetry/README.md#supported-executable). On Linux, run the Windows game through Steam Proton. On macOS, you need a Wine environment that can run the Windows game. The recorder is 32-bit and its artwork helper is 64-bit. Native Studio can remain closed.
+Use the **1.0.2 full download** and the supported [Windows game executable](https://github.com/JunkSphere/castle-telemetry/blob/v1.0.2/castle-telemetry/README.md#supported-executable). On Linux, run the Windows game through Steam Proton. On macOS, you need a Wine environment that can run the Windows game. The recorder is 32-bit and its artwork helper is 64-bit. Native Studio can remain closed.
 
 1. Launch the game once without the recorder to check it works, then close it. Find the game folder containing `castle.exe`. In Steam, use **Castle Crashers → Properties → Installed Files → Browse**. For Wine, use the game folder inside the same environment where you play.
 2. Open `Windows-recorder` in the extracted download. If the game already has `dinput8.dll` beside `castle.exe`, **keep it**. The ping mod uses the same loader. Only if the loader is missing, copy `cc-plugins/dinput8.dll` beside `castle.exe`.
@@ -68,4 +69,4 @@ Existing user pack folders take priority over the included packs. If you already
 
 To verify a full archive, save its matching `.sha256` file in the same folder. On Linux run `sha256sum -c castle-telemetry-v1.0.2-linux-x86_64.tar.gz.sha256`. On macOS run `shasum -a 256 -c castle-telemetry-v1.0.2-macos-x86_64.zip.sha256`.
 
-[Feature guide](https://github.com/JunkSphere/castle-telemetry/blob/main/FEATURES.md) · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2) · [Studio-only archives](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.1)
+[Feature guide](https://github.com/JunkSphere/castle-telemetry/blob/main/FEATURES.md) · [Windows release](https://github.com/JunkSphere/castle-telemetry/releases/latest) · [Older Studio-only archives](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.1)

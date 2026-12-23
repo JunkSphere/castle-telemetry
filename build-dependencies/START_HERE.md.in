@@ -29,7 +29,7 @@ If you already have Studio, see [Windows updates](#windows-updates). A fresh ins
 Choose **Manage recordings…** in Studio or double-click a file in File Explorer. Open a Log (`.cctlog`), Demo (`.cctdemo`) or any one part (`.cctpart`) of a complete [split set](#split-a-recording). Keep all parts together.
 
 - **Name a run.** The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Choose a Log in **Manage recordings…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
-- **Export without opening.** In **Manage recordings…** (**Ctrl+O**), select a Log or Demo and choose **Split for sharing…** or **Extract for playback…**. To extract a split recording, select any part of the complete set. Studio saves the result without opening a tab or changing your playback position.
+- **Export without opening.** In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. To export just part of a recording, open it and press **Ctrl+E** to select a range on the timeline.
 - **Find a run.** Studio lists recordings newest first and groups originals with their artwork copies. Choose **File Explorer…** to browse elsewhere. Each file dialog remembers the last folder you used successfully. Cancelling leaves it unchanged.
 - **Check the time and mod.** Session times are in UTC. The ≈ symbol marks an estimate from the original filename and recording clock. Unknown times stay blank or show a dash. Studio estimates the mod from file fingerprints and installed packs, then checks it when you open the recording.
 - **Choose artwork.** If prompted, select **Cache artwork now** for pictures or **Continue without artwork** to inspect the gameplay data immediately. **Open original** skips the artwork cache and prompt. See [Loading artwork](#loading-artwork) if anything is missing.
@@ -222,7 +222,7 @@ For Demo exports, `save-demo --max-compression` tries stronger lossless compress
 
 ## Recorded display and overlays
 
-**Display** controls visibility and **Inspect** shows details for the selected actor. On a fresh installation, camera bounds and health bars appear over gameplay, with **Player inputs** above Positions. A repair preserves your settings.
+**Display** controls visibility and **Inspect** shows details for the selected actor. On a fresh installation, camera bounds and health bars appear over gameplay, with a separate **Player inputs** row for each player above Positions. A repair preserves your settings.
 
 ### Hitboxes and guides
 

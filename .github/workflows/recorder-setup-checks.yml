@@ -12,6 +12,10 @@ on:
       - castle-telemetry-studio/src/gui/label_options.rs
       - castle-telemetry-studio/src/gui/attributes.rs
       - castle-telemetry-studio/src/gui/log_browser.rs
+      - castle-telemetry-studio/src/gui/recording_export.rs
+      - castle-telemetry-studio/src/gui/player_inputs.rs
+      - castle-telemetry-studio/src/gui/dropdown.rs
+      - castle-telemetry-studio/src/gui/desktop_check.rs
       - castle-telemetry-studio/src/gui/log_browser/**
       - castle-telemetry-studio/src/gui/recording_folder.rs
       - castle-telemetry-studio/src/parts.rs

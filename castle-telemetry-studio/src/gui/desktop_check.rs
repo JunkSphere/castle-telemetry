@@ -37,6 +37,14 @@ impl Check {
             Stage::Opening if tick == Some(1) => {
                 ensure!(app.indices.len() == 300 && app.context == 1, "Wrong sample timeline");
                 ensure!(app.info.as_ref().is_some_and(|i| i.assets.is_some()), "No sample artwork");
+                // A fresh profile offers to name a new Log. Check that it blocks
+                // fullscreen, then dismiss it without saving a synthetic Log name.
+                if app.log_browser.has_name_editor() {
+                    ensure!(!app.can_expand_playback(), "Playback would hide the naming prompt");
+                    app.log_browser.reset();
+                    println!("Dismissed first-open naming prompt for the synthetic Log");
+                }
+                ensure!(app.can_expand_playback(), "Playback is still blocked after opening the sample");
                 app.toggle_play();
                 self.stage = Stage::Playing;
             }

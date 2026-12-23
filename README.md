@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.0.5 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.0.6 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="32%"></a>
@@ -10,11 +10,9 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
   <a href="docs/screenshots/enemy-priorities.webp"><img src="docs/screenshots/enemy-priorities.webp" alt="Studio showing enemy health, targeting priorities and camera bounds" width="32%"></a>
 </p>
 
-**[Experimental portable downloads](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.2)** · [Linux x86-64](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) · [macOS (Intel)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup](docs/desktop-preview.md)
+**Experimental downloads** · [Linux x86-64 viewer 1.0.6](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.6-desktop.1/castle-telemetry-studio-v1.0.6-linux-x86_64.tar.gz) · [macOS Intel bundle 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup and older bundles](docs/desktop-preview.md)
 
-Each archive includes native Studio, all 18 resource packs and an optional Windows recorder. You can watch recordings without the game. [Recording with Proton or Wine](docs/desktop-preview.md#record-a-session-experimental) is unverified. The native Mac game cannot load the Windows plugin.
-
-**[Install Studio on Linux](docs/desktop-preview.md#linux-x86-64)** · On x86-64 Linux, run this in a terminal to install native Studio and the latest official packs for your account. No Wine, Proton or game installation is needed.
+**[Install or update Studio on Linux](docs/desktop-preview.md#linux-x86-64)** · Run this command on x86-64 Linux to get the latest published native Studio build and the latest official resource packs. Run it again to update both. Watching recordings requires no game, Wine or Proton.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/JunkSphere/castle-telemetry/main/install-linux.py | python3 -
@@ -43,23 +41,21 @@ Studio reconstructs gameplay from recorded states and events. Jump to any record
 
 ## Sharing recordings
 
-In **Manage recordings…** (**Ctrl+O**), select a Log or Demo and choose **Split for sharing…** or **Extract for playback…**. To extract a split recording, select any part of the complete set. Studio saves the result without opening a tab or changing your playback position.
+In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same.
 
-Press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-copy). Choose **Save selection…** to keep the recorded detail for that range. For a smaller playback file, export a Demo and keep the original Log for analysis.
+Open the recording and press **Ctrl+E** to [export a selection](START_HERE.md#export-a-clip-or-smaller-copy). Choose **Save selection…** to keep the recorded detail for that range. For a smaller playback file, export a Demo and keep the original Log for analysis.
 
 **Save with maximum compression…** preserves the recorded data. If the file is still too large, [split it into parts](START_HERE.md#split-a-recording). The default limit is **20 MiB** per part.
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.0.5
+## What’s new in 1.0.6
 
-**Manage recordings…** replaces **Open recording…**. Press **Ctrl+O** to open, rename, split or extract a recording.
+- Export whole recordings from **Manage recordings…** without loading them for playback.
+- Follow each player’s inputs on a separate row during multiplayer playback.
+- See which colour preset is under the pointer without moving the text or swatches.
 
-Use the **Entity labels** checkbox to hide and restore your chosen labels without expanding the list. **Steady labels** is on by default for new profiles. Studio keeps your saved preference.
-
-Preview colours with the arrow keys in **Settings → Appearance**. Press **Enter** or click a preset to apply it and close the list.
-
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.5) · [Full changelog](CHANGELOG.md#105)
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.6) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.6-desktop.1) · [Full changelog](CHANGELOG.md#106)
 
 ## Development
 
