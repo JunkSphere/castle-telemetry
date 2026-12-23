@@ -1,7 +1,8 @@
 [package]
 name = "castle-telemetry-studio"
 default-run = "castle-telemetry-studio"
-# Changes to this manifest on main trigger the Windows release workflow.
+# Changes to this manifest on main trigger the Windows draft build.
+# An existing tag or release for this version skips the build.
 # Studio, the Windows helper, the recorder DLL and Setup share this release version.
 version = "1.0.6"
 edition = "2024"
