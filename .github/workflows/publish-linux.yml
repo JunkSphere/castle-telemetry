@@ -1,0 +1,121 @@
+name: Publish Linux Studio 1.0.6 and verify the public installer
+on:
+  push:
+    branches: [release/publish-linux-1.0.6]
+permissions:
+  contents: read
+env:
+  TARGET: 'eb88f745f9c214aee655f90ad55c1a37a86addad'
+  LINUX_RUN: '51360564156'
+  ARCHIVE: castle-telemetry-studio-v1.0.6-linux-x86_64.tar.gz
+  TAG: v1.0.6-desktop.1
+jobs:
+  publish:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/publish-linux-1.0.6'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check the tested source and release target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$LINUX_RUN" | jq -e --arg sha "$TARGET" '
+            .head_sha == $sha and .head_branch == "development/1.0.6" and .event == "push" and
+            .path == ".github/workflows/linux-studio.yml" and .conclusion == "success"'
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          gh api "$repo/releases?per_page=100" --paginate --jq '.[].tag_name' > releases
+          gh api "$repo/tags?per_page=100" --paginate --jq '.[].name' > tags
+          if grep -Fxq "$TAG" tags releases; then echo "Tag or release already exists"; exit 1; fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Studio-preview-linux-x86_64
+          run-id: ${{ env.LINUX_RUN }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Publish the tested native viewer and checksum
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(find . -mindepth 1 | wc -l)" = 2
+          test -f "$ARCHIVE"
+          test -f "$ARCHIVE.sha256"
+          sha256sum "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
+          cat > ../notes.md <<'NOTES'
+          **Experimental native viewer for x86-64 Linux.** You can replay and analyse Logs without installing Castle Crashers, Wine or Proton.
+
+          To install Studio and the latest official resource packs, run this command as your normal user with curl and Python 3.10 or newer. Run it again to update both.
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/JunkSphere/castle-telemetry/main/install-linux.py | python3 -
+          ```
+
+          Launch **Castle Telemetry Studio** from Applications or run `~/.local/bin/castle-telemetry-studio`.
+
+          In 1.0.6 you can export whole recordings from **Manage recordings…** without opening a playback tab. Multiplayer inputs stay on separate rows and a rounded outline shows which colour preset is under the pointer.
+
+          The portable archive includes Studio and a sample Log. The terminal installer also downloads the packs. Neither installs the game recorder. Native audio playback and in-app updates are unavailable.
+
+          [Linux guide and optional recorder instructions](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) · [Changelog](https://github.com/JunkSphere/castle-telemetry/blob/main/CHANGELOG.md#106)
+          NOTES
+          repo="repos/$GITHUB_REPOSITORY"
+          latest=$(gh api "$repo/releases/latest" --jq .tag_name)
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --repo "$GITHUB_REPOSITORY" \
+            --prerelease --target "$TARGET" --title "Castle Telemetry Studio 1.0.6 for Linux (experimental)" --notes-file ../notes.md
+          test "$(gh api "$repo/commits/$TAG" --jq .sha)" = "$TARGET"
+          gh api "$repo/releases/tags/$TAG" > ../assets.json
+          jq -e '.prerelease and (.draft == false) and (.assets | length == 2)' ../assets.json
+          for name in "$ARCHIVE" "$ARCHIVE.sha256"; do
+            digest="sha256:$(sha256sum "$name" | cut -d' ' -f1)"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+            jq -e --arg name "$name" --arg digest "$digest" --arg url "$url" '
+              any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest and .browser_download_url == $url)' ../assets.json
+            echo "Verified $name $digest"
+          done
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "$latest"
+  verify:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.TARGET }}
+          persist-credentials: false
+      - name: Install from the public URL with a clean user profile
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/New Studio user"
+          mkdir -p "$HOME"
+          unset CT_PACK_DIR XDG_DATA_HOME
+          for attempt in {1..14}; do
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install-linux.py" -o "$RUNNER_TEMP/command.py"
+            if cmp -s install-linux.py "$RUNNER_TEMP/command.py" && python3 -B - <<'PY'
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("installer", "install-linux.py")
+          install = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(install)
+          version, url, checksum = install.studio_release()
+          print(version, url, checksum)
+          assert version == "1.0.6" and "/v1.0.6-desktop.1/" in url
+          PY
+            then break; fi
+            sleep 12
+          done
+          cmp install-linux.py "$RUNNER_TEMP/command.py"
+          python3 - < "$RUNNER_TEMP/command.py" | tee "$RUNNER_TEMP/install.log"
+          grep -F "Downloading native Linux Studio 1.0.6" "$RUNNER_TEMP/install.log"
+          grep -F "18 official packs verified" "$RUNNER_TEMP/install.log"
+          "$HOME/.local/bin/castle-telemetry-studio" --version | grep -F '1.0.6'
+          test -s "$HOME/.local/share/applications/castle-telemetry-studio.desktop"
+          test -z "$(find "$HOME/.local" -type f \( -iname '*.dll' -o -iname '*.exe' \))"
+          python3 - < "$RUNNER_TEMP/command.py" | tee "$RUNNER_TEMP/update.log"
+          grep -F '(0 new)' "$RUNNER_TEMP/update.log"
+          echo "Verified public terminal install and repeat update"
