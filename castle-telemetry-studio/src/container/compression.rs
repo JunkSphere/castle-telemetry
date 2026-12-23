@@ -198,6 +198,7 @@ fn transcode(
             let mut jobs = VecDeque::new();
             let mut slot = 0;
             while cursor < count || !jobs.is_empty() {
+                source.load.check()?;
                 while jobs.len() < lanes && cursor < count {
                     let packets = next_group(source, stream, &mut cursor)?;
                     ensure!(!packets.is_empty(), "Invalid compression group");
@@ -209,7 +210,9 @@ fn transcode(
                     jobs.push_back((size, job));
                 }
                 let (size, job) = jobs.pop_front().context("Missing compression group")?;
-                match job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?? {
+                let group = job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))??;
+                source.load.check()?;
+                match group {
                     Group::Encoded(codec, raw, stored) => writer.emit(id, codec, &raw, &stored)?,
                     Group::Original(packets, raw) => {
                         // The worker has already decoded and checked each CRC.
@@ -242,7 +245,7 @@ pub fn copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<R
 pub fn copy_with_level(
     input: &Path, output: &Path, maximum: bool, progress: impl FnMut(&str),
 ) -> Result<Report> {
-    compress_copy(input, output, maximum, None, progress)
+    compress_for_load(input, output, maximum, None, &LoadControl::default(), progress)
 }
 
 /// Compare a pack-linked Log with the ordinary compressed copy. Keep the
@@ -258,13 +261,13 @@ pub fn copy_with_code_choice(
     input: &Path, output: &Path, maximum: bool, choice: crate::reference::Select,
     progress: impl FnMut(&str),
 ) -> Result<Report> {
-    compress_copy(input, output, maximum, Some(choice), progress)
+    compress_for_load(input, output, maximum, Some(LinkChoice::Fixed(choice)), &LoadControl::default(), progress)
 }
 
 fn open_recording(input: &Path, load: &LoadControl) -> Result<(Container, u64, &'static str)> {
     let mut source = Container::open_with_load(input, load)?;
     ensure!(source.clean && source.lengths[0] > 0, "Close or recover the recording before saving a copy.");
-    let before = source.source.seek(SeekFrom::End(0))?;
+    let before = source.source_len()?;
     // Split parts and renamed files need the embedded type, not the input filename.
     let head = source.read_stream(0, 0, source.lengths[0].min(MAX_FRAME as u64) as usize)?;
     let line = head.split(|&b| b == b'\n').next().context("Missing session header")?;
@@ -410,11 +413,21 @@ fn save_playback(
     Ok(Some((output, Report { before, after, linked_code: None })))
 }
 
-fn compress_copy(
-    input: &Path, output: &Path, maximum: bool, link_code: Option<crate::reference::Select>,
-    mut progress: impl FnMut(&str),
+/// Resolve the GUI preference only after reading this recording's fingerprints.
+/// CLI callers always use their explicit choice.
+#[derive(Clone, Copy)]
+pub enum LinkChoice {
+    Fixed(crate::reference::Select),
+    Recording(fn(&crate::session::Info) -> crate::reference::Select),
+}
+
+/// Compress into a staging path. Only an explicit choice enables script
+/// linking. The caller finishes the job before publishing the result.
+pub fn compress_for_load(
+    input: &Path, output: &Path, maximum: bool, link_code: Option<LinkChoice>,
+    load: &LoadControl, mut progress: impl FnMut(&str),
 ) -> Result<Report> {
-    let (mut source, before, ext) = open_recording(input, &LoadControl::default())?;
+    let (mut source, before, ext) = open_recording(input, load)?;
     let demo = ext == "cctdemo";
     ensure!(link_code.is_none() || !demo, "Only Logs can link recorded scripts to playback packs.");
     let dir = destination_dir(output, ext)?;
@@ -428,40 +441,41 @@ fn compress_copy(
         super::group::verify(&mut source)?;
         progress("Copying compressed recording…");
         source.source.seek(SeekFrom::Start(0))?;
-        let copied = std::io::copy(&mut source.source, file.as_file_mut())?;
-        ensure!(copied == before, "Recording changed while copying");
+        super::copy_for_load(&mut source.source, file.as_file_mut(), before, load)?;
+        ensure!(source.source_len()? == before, "Recording changed while copying");
         source.group = None;
         source.dense = None;
         source.rng_group = None;
         if maximum && !demo {
-            super::group::dense::repack(&mut file, dir, true, dense, &mut progress)?;
+            super::group::dense::repack(&mut file, dir, true, dense, load, &mut progress)?;
         }
         // The normal optimiser works on individual RNG packets. Only
         // the dense pass can replace a complete shared RNG window.
         if !dense {
-            super::group::optimise(&mut file, dir, maximum, &mut progress)?;
+            super::group::optimise(&mut file, dir, maximum, load, &mut progress)?;
         }
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
         transcode(&mut source, &mut writer, &mut progress)?;
         writer.finish()?.flush()?;
-        super::group::optimise(&mut file, dir, maximum, &mut progress)?;
+        super::group::optimise(&mut file, dir, maximum, load, &mut progress)?;
     }
     if maximum && !dense {
         source.group = None;
         if !demo {
-            super::group::dense::repack(&mut file, dir, !grouped, true, &mut progress)?;
+            super::group::dense::repack(&mut file, dir, !grouped, true, load, &mut progress)?;
         }
-        super::group::strong::repack(&mut file, dir, &mut progress)?;
+        super::group::strong::repack(&mut file, dir, load, &mut progress)?;
     }
     let mut after = file.as_file().metadata()?.len();
-    let check = Container::from_source(Box::new(file.reopen()?))?;
+    let check = Container::from_source_with_load(Box::new(file.reopen()?), load.clone())?;
     ensure!(check.clean && check.lengths == source.lengths && after <= before,
         "Incomplete compressed recording");
     drop(source);
     let linked_code = if let Some(choice) = link_code {
         let count = linked::try_link(check, &mut file, dir, maximum, choice, &mut progress)?;
+        load.check()?;
         after = file.as_file().metadata()?.len();
         progress(&linked::status(count));
         Some(count)
@@ -469,7 +483,9 @@ fn compress_copy(
         drop(check);
         None
     };
+    load.check()?;
     file.as_file().sync_all()?;
+    load.check()?;
     file.persist_noclobber(output).context("Could not save compressed copy")?;
     Ok(Report { before, after, linked_code })
 }
@@ -491,6 +507,33 @@ mod tests {
                 assert!(bytes == page, "Mismatch in stream {stream}, page {i}");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_compression_or_script_linking_discards_the_staged_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("input.cctlog");
+        let output = dir.path().join("output.cctlog");
+        let mut writer = Writer::new(Vec::new())?;
+        writer.frame(1, b"{\"event\":\"session\"}\n{\"event\":\"stopped\"}\n")?;
+        fs::write(&input, writer.finish()?)?;
+        let load = LoadControl::default();
+        let auto = Some(LinkChoice::Fixed(crate::reference::Select::Auto));
+        for (stage, choice) in [("Compressing recording · 100%", None), ("Checking recorded scripts", auto)] {
+            assert!(load.begin());
+            let result = compress_for_load(&input, &output, true, choice, &load, |message| {
+                if message.starts_with(stage) { assert!(load.cancel()); }
+            });
+            assert_eq!(result.err().unwrap().to_string(), "Loading cancelled");
+            assert!(load.cancelled() && !load.finish());
+            assert!(!output.exists());
+            assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        }
+        assert!(load.begin());
+        let report = compress_for_load(&input, &output, false, auto, &load, |_| {})?;
+        assert_eq!(report.linked_code, Some(0));
+        assert!(load.active() && load.finish());
         Ok(())
     }
 
@@ -909,7 +952,7 @@ mod tests {
         w.frame(1, &raw[header + rows.len()..])?;
         w.frame(3, b"embedded artwork")?;
         w.finish()?.flush()?;
-        crate::container::group::optimise(&mut file, dir.path(), false, |_| {})?;
+        crate::container::group::optimise(&mut file, dir.path(), false, &LoadControl::default(), |_| {})?;
         let mut c = Container::open(file.path())?;
         assert!(c.frames.iter().filter(|f| matches!(f.codec, 5 | 6)).count() >= 2);
         let boundary = (header + 64 * rows.len()) as u64;

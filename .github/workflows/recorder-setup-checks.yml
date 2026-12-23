@@ -1,7 +1,7 @@
 name: Windows recorder setup checks
 on:
   push:
-    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1, development/1.0.2, development/1.0.3, development/1.0.4, development/1.0.5]
+    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1, development/1.0.2, development/1.0.3, development/1.0.4, development/1.0.5, development/1.0.6]
     paths:
       - installer/**
       - castle-telemetry-studio/src/gui/playback.rs
@@ -151,7 +151,7 @@ jobs:
           root = Path.cwd()
           subprocess.run([root / "test-build/installed-layout-test.exe", "parts::", "--test-threads=1"], check=True)
           subprocess.run([root / "test-build/helper-tests.exe", "prompt_icon", "--test-threads=1"], check=True)
-          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "manage_recordings_", "playback_copy_opens_without_", "entity_label_controls_work_", "preset_arrows_", "preset_click_", "settings_colour_dropdown_", "plum_to_base_", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "manage_recordings_", "playback_copy_opens_without_", "entity_label_controls_work_", "preset_", "player_inputs::", "recording_export::", "settings_colour_dropdown_", "plum_to_base_", "--test-threads=1"], check=True)
           sys.path.insert(0, str(root / 'build-dependencies'))
           import build_installer as b
           version = tomllib.loads((root / 'castle-telemetry-studio/Cargo.toml').read_text())['package']['version']

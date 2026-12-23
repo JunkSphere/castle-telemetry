@@ -4,7 +4,7 @@ mod art;
 mod filter;
 mod timing;
 
-use crate::container::{COMPRESSED_BLOCK, Container, MAX_FRAME, Writer};
+use crate::container::{COMPRESSED_BLOCK, Container, LoadControl, MAX_FRAME, Writer};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{collections::BTreeSet, io::{BufWriter, Write}, path::Path};
@@ -116,7 +116,7 @@ enum Source<'a> {
 
 fn project(
     source: &mut Source<'_>, properties: &BTreeSet<String>,
-    options: Options, progress: &mut impl FnMut(&str),
+    options: Options, load: &LoadControl, progress: &mut impl FnMut(&str),
     flush: &mut dyn FnMut(&mut Vec<u8>) -> Result<()>,
 ) -> Result<u64> {
     let mut timing = timing::Timing::default();
@@ -126,6 +126,7 @@ fn project(
     let mut block = Vec::with_capacity(COMPRESSED_BLOCK);
     let mut line = Vec::new();
     let mut emit = |mut row: Value, final_offset: Option<u64>| -> Result<()> {
+        load.check()?;
         let kind = row["event"].as_str().context("Missing event type")?;
         if kind == "session" {
             ensure!(!started && row["schema"] == 1 && row["qpc_frequency"].as_u64().unwrap_or(0) > 0,
@@ -205,12 +206,28 @@ pub fn copy(input: &Path, output: &Path, extra: &[String], progress: impl FnMut(
 }
 
 pub fn copy_with_options(
-    input: &Path, output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
+    input: &Path, output: &Path, extra: &[String], options: Options, progress: impl FnMut(&str),
 ) -> Result<Report> {
+    copy_recording(input, output, extra, options, &LoadControl::default(), progress)
+}
+
+/// Convert a whole recording with the default actor fields. The caller owns
+/// the staging path and finishes the job after validation.
+pub fn copy_for_load(
+    input: &Path, output: &Path, options: Options, load: &LoadControl, progress: impl FnMut(&str),
+) -> Result<Report> {
+    copy_recording(input, output, &[], options, load, progress)
+}
+
+fn copy_recording(
+    input: &Path, output: &Path, extra: &[String], options: Options, load: &LoadControl,
+    mut progress: impl FnMut(&str),
+) -> Result<Report> {
+    load.check()?;
     check_output(output)?;
     let props = properties(extra)?;
     progress("Checking source recording…");
-    let c = Container::open(input)?;
+    let c = Container::open_with_load(input, load)?;
     ensure!(c.clean, "Wait for the recording to close or recover the unfinished file first.");
     save(Source::Recording(Box::new(c)), output, &props, options, progress)
 }
@@ -231,9 +248,9 @@ fn save(
     mut source: Source<'_>, output: &Path, props: &BTreeSet<String>, options: Options,
     mut progress: impl FnMut(&str),
 ) -> Result<Report> {
-    let lengths = match &source {
-        Source::Recording(c) => c.lengths,
-        Source::Selection { session, .. } => session.container.lengths,
+    let (lengths, load) = match &source {
+        Source::Recording(c) => (c.lengths, c.load.clone()),
+        Source::Selection { session, .. } => (session.container.lengths, session.container.load.clone()),
     };
     let parallel = lengths[0] > COMPRESSED_BLOCK as u64
         && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
@@ -241,8 +258,9 @@ fn save(
     let sink = BufWriter::new(file.as_file_mut());
     let mut writer = if lengths[2] > 0 { Writer::with_assets(sink)? } else { Writer::new(sink)? };
     let ticks = write_blocks(&mut writer, parallel, |flush| {
-        project(&mut source, props, options, &mut progress, flush)
+        project(&mut source, props, options, &load, &mut progress, flush)
     })?;
+    load.check()?;
     // Release the recording's decoded group, recent text chunk and frame
     // cache before allocating the destination columns.
     let linked = match source {
@@ -250,14 +268,15 @@ fn save(
         Source::Selection { .. } => false,
     };
     writer.finish()?.flush()?;
-    crate::container::group::optimise(&mut file, folder(output), options.max_compression, &mut progress)?;
+    crate::container::group::optimise(&mut file, folder(output), options.max_compression, &load, &mut progress)?;
     if options.max_compression {
-        crate::container::group::strong::repack(&mut file, folder(output), &mut progress)?;
+        crate::container::group::strong::repack(&mut file, folder(output), &load, &mut progress)?;
     }
+    load.check()?;
     file.as_file().sync_all()?;
     progress("Checking the finished Demo…");
     {
-        let mut check = Container::from_source(Box::new(std::fs::File::open(file.path())?))?;
+        let mut check = Container::from_source_with_load(Box::new(file.reopen()?), load.clone())?;
         ensure!(check.clean && check.lengths[0] > 0 && check.lengths[1] == 0,
             "Demo stream validation failed");
         for id in check.stream_frames(0).to_vec() { check.packet(id)?.decode()?; }
@@ -268,6 +287,7 @@ fn save(
         }
     }
     let bytes = file.as_file().metadata()?.len();
+    load.check()?;
     file.persist_noclobber(output).context("Could not save Demo. Choose a new filename.")?;
     Ok(Report { bytes, ticks, linked })
 }
@@ -283,6 +303,7 @@ pub fn selection_with_options(
     source: &mut crate::session::Session, ctx: u32, first: u64, last: u64,
     output: &Path, extra: &[String], options: Options, mut progress: impl FnMut(&str),
 ) -> Result<Report> {
+    source.container.load.check()?;
     check_output(output)?;
     // With no embedded artwork, feed the rebased rows directly to the Demo
     // filter. Local preview and cached artwork stay on this machine.
@@ -295,7 +316,7 @@ pub fn selection_with_options(
     let staging = tempfile::Builder::new().prefix(".cct-range-").tempdir_in(folder(output))?;
     let range = staging.path().join("selected.cctlog");
     source.stage_demo_selection(ctx, first, last, &range, &mut progress)?;
-    copy_with_options(&range, output, extra, options, progress)
+    copy_recording(&range, output, extra, options, &source.container.load, progress)
 }
 
 #[cfg(test)]
@@ -338,6 +359,34 @@ mod tests {
         writer.frame(1, &data[..28])?;
         writer.frame(1, &data[28..])?;
         writer.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_recording_and_selection_leave_no_demo_and_keep_the_caller_in_control() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("run.cctlog");
+        let out = dir.path().join("demo.cctdemo");
+        fixture(&src, true)?;
+        let mut session = Session::open(&src, |_| {})?;
+        let load = session.container.load.clone();
+        for stage in ["Converting gameplay", "Checking the finished Demo"] {
+            assert!(load.begin());
+            let result = copy_for_load(&src, &out, Options::default(), &load, |msg| {
+                if msg.starts_with(stage) { assert!(load.cancel()); }
+            });
+            assert_eq!(result.err().unwrap().to_string(), "Loading cancelled");
+            assert!(load.cancelled() && !load.finish());
+            assert!(!out.exists());
+        }
+        assert!(load.begin());
+        let result = selection(&mut session, 2, 7, 8, &out, &[], |msg| {
+            if msg.starts_with("Checking the finished Demo") { assert!(load.cancel()); }
+        });
+        assert_eq!(result.err().unwrap().to_string(), "Loading cancelled");
+        assert!(load.cancelled() && !load.finish());
+        assert!(!out.exists());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
     }
 

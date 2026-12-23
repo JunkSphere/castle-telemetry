@@ -31,6 +31,7 @@ mod logo;
 mod overlays;
 mod pages;
 mod playback;
+mod player_inputs;
 mod preferences;
 mod cleanup;
 mod cache_location;
@@ -45,6 +46,7 @@ mod external;
 mod defaults;
 mod settings_undo;
 mod log_browser;
+mod recording_export;
 mod mod_estimate;
 mod selection;
 mod split;
@@ -530,6 +532,8 @@ enum Work {
     PauseFrame(usize),
     Reference(Slot, Occupant),
     Global(usize),
+    InspectExport(PathBuf),
+    ExportFile(recording_export::Job),
     Split(PathBuf, PathBuf, u64),
     Selection { context: u32, first: u64, last: u64, out: PathBuf, link_code: Option<ModChoice> },
     ScriptExport(Arc<Info>, PathBuf),
@@ -561,7 +565,7 @@ enum Work {
 }
 impl Work {
     fn cancellable(&self) -> bool {
-        matches!(self, Self::Open { .. } | Self::PlaybackCopy { .. } | Self::Split(..) | Self::Convert(..) | Self::PackArt(..))
+        matches!(self, Self::Open { .. } | Self::PlaybackCopy { .. } | Self::Split(..) | Self::InspectExport(_) | Self::ExportFile(_) | Self::Convert(..) | Self::PackArt(..))
     }
 }
 enum Reply {
@@ -580,6 +584,7 @@ enum Reply {
     PauseFrame(usize, Option<Detail>),
     Reference(Slot, Occupant, Arc<Detail>),
     Global(Vec<Value>),
+    ExportOptions(recording_export::Options),
     Done(String),
     SavedCopy(String, Option<usize>, PathBuf),
     PlaybackReady(PathBuf, u64, egui::Context, bool),
@@ -857,6 +862,16 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             session = Some(next);
                             Operation::Compact.file(&out);
                             Reply::Opened(info, None)
+                        }
+                        Work::InspectExport(path) => {
+                            Reply::ExportOptions(recording_export::Options::read(path, &load)?)
+                        }
+                        Work::ExportFile(job) => {
+                            let Some(status) = job.run(&load, |s| {
+                                let _ = otx.send(Reply::Progress(s.into()));
+                                ctx.request_repaint();
+                            })? else { return Ok(Reply::Cancelled(ctx.clone())); };
+                            Reply::Done(status)
                         }
                         Work::Split(path, out, limit) => {
                             let paths = parts::split_for_load(&path, &out, limit, &load, |message| {
@@ -1235,7 +1250,7 @@ impl App {
             return;
         }
         let stage = match job {
-            Work::Open { .. } => "Checking container and split parts…",
+            Work::Open { .. } | Work::InspectExport(_) => "Checking container and split parts…",
             Work::Convert(..) => "Converting legacy recording…",
             Work::Demo { .. } => crate::gui::i18n::tr("Converting to Demo…"),
             Work::Compress { progress, .. } | Work::PlaybackCopy { progress, .. } => progress,
@@ -1245,6 +1260,8 @@ impl App {
         };
         let file_progress = match &job {
             Work::PlaybackCopy { input, .. } => Some((input.clone(), "Extracting recording")),
+            Work::InspectExport(input) => Some((input.clone(), "Export")),
+            Work::ExportFile(job) => Some((job.input.clone(), "Export")),
             Work::Split(input, ..) => Some((input.clone(), "Split for sharing")),
             _ => None,
         };
@@ -1524,13 +1541,21 @@ impl App {
                     }
                     self.status = format!("{summary} · {}", output.display());
                 }
+                Reply::ExportOptions(options) => {
+                    self.file_progress = None;
+                    self.busy = false;
+                    self.status = i18n::tr("Ready").into();
+                    self.log_browser.export_options = Some(options);
+                }
                 Reply::Done(s) => {
                     if self.file_progress.take().is_none() { self.audio = Default::default(); }
                     self.busy = false;
                     self.status = s;
                 }
                 Reply::Error(e) => {
-                    self.file_progress = None;
+                    if self.file_progress.take().is_some() && self.log_browser.is_open() {
+                        self.log_browser.reset();
+                    }
                     self.caching_art = false;
                     if let Some(guide) = &mut self.guide {
                         guide.fail(&e);
@@ -2208,23 +2233,7 @@ impl App {
             self.center = [(b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5];
         }
         if self.settings.player_inputs && !map && !(expanded && clean) {
-            let rows = session::input_summary(detail);
-            let mut message = rows
-                .iter()
-                .map(|p| match names::at(&detail.records,p.slot){Some(n)=>format!("P{}   {}   {}",p.slot,n,p.summary()),None=>format!("P{}   {}", p.slot, p.summary())})
-                .collect::<Vec<_>>()
-                .join("     ·     ");
-            if message.is_empty() {
-                message = "No active player on this tick".to_string();
-            }
-            ui.add_visible(
-                !clean,
-                egui::Label::new(
-                    egui::RichText::new(&message).color(ui.visuals().hyperlink_color),
-                )
-                .truncate(),
-            )
-            .on_hover_text(message);
+            player_inputs::show(ui, detail, !clean);
         }
         let (response, painter) = ui.allocate_painter(
             ui.available_size().max(Vec2::splat(20.)),
@@ -3379,11 +3388,17 @@ impl App {
         // Give artwork and recovery dialogs priority over the optional name.
         if (!self.log_browser.has_name_editor() || (self.guide.is_none() && self.artwork_notice.is_none()
             && self.playback_offer.is_none() && self.file_progress.is_none() && !self.updates.visible()))
+            && self.file_progress.is_none()
             && let Some(action) = self.log_browser.show(ui.ctx(), !self.busy)
         {
             match action {
                 log_browser::Action::Open { path, original, source } => {
                     self.open_tab_mode(ui.ctx(), path, original, source);
+                }
+                log_browser::Action::InspectExport(path) => self.work(Work::InspectExport(path)),
+                log_browser::Action::Export(job) => {
+                    self.log_browser.reset();
+                    self.work(Work::ExportFile(job));
                 }
                 log_browser::Action::Split(path) => {
                     self.log_browser.reset();

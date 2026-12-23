@@ -366,12 +366,15 @@ impl Drop for Listing {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Open { path: PathBuf, original: bool, source: Source },
+    InspectExport(PathBuf),
+    Export(super::recording_export::Job),
     Extract(PathBuf),
     Split(PathBuf),
 }
 
 #[derive(Default)]
 pub(super) struct Browser {
+    pub(super) export_options: Option<super::recording_export::Options>,
     names: names::Names,
     editor: Option<names::Editor>,
     open: bool,
@@ -719,6 +722,11 @@ impl Browser {
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context, can_export: bool) -> Option<Action> {
+        if let Some(options) = self.export_options.as_mut() {
+            let (close, job) = options.show(ctx);
+            if close { self.export_options = None; }
+            return job.map(Action::Export);
+        }
         if self.editor.is_some() {
             self.edit_name(ctx);
             return None;
@@ -897,6 +905,9 @@ impl Browser {
                     self.editor = Some(names::Editor::new(&row.path, key, self.names.get(Some(key)), false));
                 }
                 if let Some(row) = selected.filter(|row| row.can_extract()) {
+                    if ui.add_enabled(can_export, egui::Button::new(format!("{}…", crate::gui::i18n::tr("Export")))).clicked() {
+                        export = Some(Action::InspectExport(row.path.clone()));
+                    }
                     if ui.add_enabled(can_export, egui::Button::new(crate::gui::i18n::tr(PLAYBACK_COPY)))
                         .on_hover_text(crate::gui::i18n::tr(PLAYBACK_HINT)).clicked()
                     {
@@ -1290,6 +1301,7 @@ mod tests {
         };
         frame(vec![]);
         for (label, expected) in [
+            ("Export…", Action::InspectExport(log.clone())),
             (PLAYBACK_COPY, Action::Extract(log.clone())),
             ("Split for sharing…", Action::Split(log.clone())),
         ] {

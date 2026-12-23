@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use liblzma::stream::{Action, Check, Filters, LzmaOptions, Status, Stream};
 use std::{io::Write, thread};
 
-fn compress(data: &[u8], index: usize) -> Result<Vec<u8>> {
+fn compress(data: &[u8], index: usize, control: &LoadControl) -> Result<Vec<u8>> {
     let mut options = LzmaOptions::new_preset(6 | (1 << 31))?;
     let dict = data.len().clamp(4096, 1 << 24).next_power_of_two();
     let (lc, pb) = match index {
@@ -18,20 +18,30 @@ fn compress(data: &[u8], index: usize) -> Result<Vec<u8>> {
     filters.lzma2(&options);
     let stream = Stream::new_stream_encoder(&filters, Check::Crc32)?;
     let mut writer = liblzma::write::XzEncoder::new_stream(Vec::new(), stream);
-    writer.write_all(data)?;
+    // Keep a single XZ stream, but allow cancellation inside large columns.
+    for chunk in data.chunks(crate::container::CHUNK) {
+        control.check()?;
+        writer.write_all(chunk)?;
+    }
     Ok(writer.finish()?)
 }
 
 pub(super) fn pack(data: &[u8], index: usize) -> Result<Vec<u8>> {
+    pack_for_load(data, index, &LoadControl::default())
+}
+
+pub(super) fn pack_for_load(data: &[u8], index: usize, control: &LoadControl) -> Result<Vec<u8>> {
+    control.check()?;
     ensure!(data.len() <= WINDOW, "Column too large");
     let mut out = Vec::new();
     let mut packed = Vec::new();
     if data.len() > 80 && index != 16 {
-        packed = compress(data, index)?;
+        packed = compress(data, index, control)?;
     }
     let coded = !packed.is_empty() && packed.len() < data.len();
     let stored = if coded { &packed[..] } else { data };
     if index != 4 && mix::eligible(index, data.len()) {
+        control.check()?;
         let alternate = mix::encode(data, index)?;
         if alternate.len() + 2 < stored.len() {
             put(&mut out, 1);
@@ -145,13 +155,15 @@ fn restore_split(src: &mut &[u8], size: usize, index: usize, layouts: &[Layout])
     Ok(data)
 }
 
-fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
+fn field(data: &[u8], i: usize, layouts: &[Layout], control: &LoadControl) -> Result<Vec<u8>> {
+    control.check()?;
     let mut best = if i == 1 && layouts.iter().all(|g| g.flags & (1 << 52) != 0) {
         let mut out = Vec::new();
         put(&mut out, data.len() as u64 * 2);
         out.extend_from_slice(data);
         out
-    } else { pack(data, i)? };
+    } else { pack_for_load(data, i, control)? };
+    control.check()?;
     if matches!(i, 5 | 23 | 42) && data.len() > 256 {
         let candidate = if i == 5 {
             let lengths: Vec<_> = layouts.iter().map(|g| g.encoded[i]).collect();
@@ -165,7 +177,7 @@ fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
         if let Ok(transformed) = candidate && transformed.len() <= WINDOW {
             let mut out = vec![3];
             put(&mut out, transformed.len() as u64);
-            let packed = compress(&transformed, i)?;
+            let packed = compress(&transformed, i, control)?;
             if packed.len() < transformed.len() {
                 put(&mut out, packed.len() as u64 * 2 + 1);
                 out.extend_from_slice(&packed);
@@ -181,12 +193,14 @@ fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
             best.extend_from_slice(&bytes);
         }
     }
+    control.check()?;
     if sorted::eligible(i, data.len()) && let Ok(bytes) = sorted::encode(data)
         && bytes.len() + 6 < best.len() {
         best = vec![5];
         put(&mut best, bytes.len() as u64);
         best.extend_from_slice(&bytes);
     }
+    control.check()?;
     let mut src = best.as_slice();
     let decoded = match src.first() {
         Some(7 | 9) => restore_split(&mut src, data.len(), i, layouts)?,
@@ -202,7 +216,7 @@ fn field(data: &[u8], i: usize, layouts: &[Layout]) -> Result<Vec<u8>> {
     Ok(best)
 }
 
-pub(super) fn encode(columns: &[Vec<u8>], layouts: &[Layout]) -> Result<Vec<Vec<u8>>> {
+pub(super) fn encode(columns: &[Vec<u8>], layouts: &[Layout], control: &LoadControl) -> Result<Vec<Vec<u8>>> {
     // Limit independent match finders to four. Schedule larger columns
     // first and write in field order regardless of completion order.
     let lanes = thread::available_parallelism().map_or(1, usize::from).min(4);
@@ -211,14 +225,14 @@ pub(super) fn encode(columns: &[Vec<u8>], layouts: &[Layout]) -> Result<Vec<Vec<
     let mut order: Vec<_> = (0..columns.len()).filter(|&i| i != 9).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(columns[i].len()));
     let mut stored = vec![Vec::new(); columns.len()];
-    stored[9] = field(&columns[9], 9, layouts)?;
+    stored[9] = field(&columns[9], 9, layouts, control)?;
     thread::scope(|scope| -> Result<()> {
         let mut workers = Vec::new();
         for lane in 0..lanes {
             let jobs = order.iter().skip(lane).step_by(lanes);
             workers.push(thread::Builder::new().spawn_scoped(scope, move || -> Result<Vec<_>> {
                 jobs.map(|&i| {
-                    Ok((i, field(&columns[i], i, layouts)?))
+                    Ok((i, field(&columns[i], i, layouts, control)?))
                 }).collect()
             })?);
         }

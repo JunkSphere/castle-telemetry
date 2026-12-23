@@ -371,6 +371,7 @@ fn align_rng(
     let mut pos = 0;
     let mut bytes = 0;
     for id in first..first + count {
+        c.load.check()?;
         let f = &c.frames[id];
         let end = f.logical + f.raw as u64;
         if end < HEADER { return Ok(()); }
@@ -388,7 +389,7 @@ fn align_rng(
     ensure!(pos == c.lengths[1], "Incomplete aligned RNG stream");
     candidate.rewind()?;
     sink.seek(SeekFrom::Start(begin))?;
-    ensure!(std::io::copy(&mut candidate, sink)? == bytes, "Short aligned RNG copy");
+    super::copy_for_load(&mut candidate, sink, bytes, &c.load)?;
     sink.flush()?;
     sink.get_ref().set_len(begin + bytes)?;
     Ok(())
@@ -398,9 +399,10 @@ fn align_rng(
 // embedded artwork. An aligned RNG run keeps the same frame count and
 // receives new lengths and checksums for the exact original stream.
 pub(crate) fn optimise(
-    file: &mut NamedTempFile, dir: &Path, maximum: bool, mut progress: impl FnMut(&str),
+    file: &mut NamedTempFile, dir: &Path, maximum: bool, load: &super::LoadControl,
+    mut progress: impl FnMut(&str),
 ) -> Result<()> {
-    let mut c = Container::from_source(Box::new(file.reopen()?))?;
+    let mut c = Container::from_source_with_load(Box::new(file.reopen()?), load.clone())?;
     ensure!(c.clean, "Incomplete recording before grouping");
     if c.stream_frames(1).is_empty() && !c.frames.windows(2).any(|p| matches!(p[0].codec, 5 | 6) || (p[0].codec == 4 && p[1].codec == 4)) { return Ok(()); }
     let mut dest = tempfile::Builder::new().prefix(".cct-group-").tempfile_in(dir)?;
@@ -418,6 +420,7 @@ pub(crate) fn optimise(
             progress(&format!("Compressing recording columns · {percent}%"));
             last = Some(percent);
         }
+        load.check()?;
         if let Ok(i) = c.stream_frames(1).binary_search(&start) {
             if i == 0 { rng_begin = sink.stream_position()?; }
             if !compress_rng(&mut c, start, &mut sink, maximum)? {
@@ -439,6 +442,7 @@ pub(crate) fn optimise(
             let mut old = Cache::read(&mut c, start)?;
             ensure!(old.first == start, "Invalid group start");
             for i in 0..old.rows.len() {
+                load.check()?;
                 if !batch.add(&old.restore(start+i, c.frames[start+i].raw)?)? { break; }
             }
             old.rows.len()
@@ -454,10 +458,12 @@ pub(crate) fn optimise(
         };
         let frames = &c.frames[start..start+count];
         let budget = frames.iter().map(|f| f.stored).sum::<usize>();
+        load.check()?;
         let data = if count >= 2 && count == batch.rows.len() { batch.pack(budget)? } else { None };
         c.source.seek(SeekFrom::Start(frames[0].offset - 32))?;
         if let Some((codec, payload)) = data {
             for (i, f) in frames.iter().enumerate() {
+                load.check()?;
                 let piece = &payload[payload.len()*i/count..payload.len()*(i+1)/count];
                 let mut h = [0u8; 32];
                 c.source.seek(SeekFrom::Start(f.offset - 32))?;
@@ -470,7 +476,7 @@ pub(crate) fn optimise(
             }
         } else {
             let n = (budget + 32 * count) as u64;
-            ensure!(std::io::copy(&mut c.source.by_ref().take(n), &mut sink)? == n, "Short Demo copy");
+            super::copy_for_load(&mut c.source, &mut sink, n, load)?;
         }
         start += count;
     }
@@ -481,6 +487,7 @@ pub(crate) fn optimise(
     sink.flush()?;
     drop(sink);
     drop(c);
+    load.check()?;
     if dest.as_file().metadata()?.len() < file.as_file().metadata()?.len() {
         *file = dest;
     }
