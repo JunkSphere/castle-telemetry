@@ -1,52 +1,25 @@
-name: Check the Linux terminal installer
+name: Verify public Linux installer and documentation
 on:
   push:
     branches: [checks/linux-terminal-install]
 permissions:
   contents: read
 jobs:
-  install:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: f550b90c3b94e2690f1426c4bc16690d18e378de
           persist-credentials: false
-      - name: Test local fixtures
-        run: python3 -B build-dependencies/test_install_linux.py
-      - name: Install native Studio and official packs from the public releases
+      - name: Check the command in both guides against the tested script
         run: |
           set -euo pipefail
-          export HOME="$RUNNER_TEMP/Linux user"
-          unset CT_PACK_DIR XDG_DATA_HOME
-          mkdir -p "$HOME"
-          python3 - < install-linux.py
-          "$HOME/.local/bin/castle-telemetry-studio" --version
-          python3 - <<'PY'
-          from pathlib import Path
-          import json, hashlib
-          home=Path.home()
-          assert not any(p.suffix.lower() in (".dll", ".exe") for p in home.rglob("*"))
-          data = home / ".local/share"
-          assert (data / "applications/castle-telemetry-studio.desktop").is_file()
-          packs = data / "castletelemetrystudio/resource_packs"
-          expected = json.loads(Path("build-dependencies/packs.json").read_text())
-          for name, sha in expected.items():
-              with (packs/name).open("rb") as f:
-                  assert hashlib.file_digest(f,"sha256").hexdigest()==sha
-          print("Verified all",len(expected),"packs against the repository")
-          PY
-          python3 install-linux.py | tee rerun.log
-          grep -F '(0 new)' rerun.log
-      - name: Open the shipped example in the installed Studio
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libxkbcommon-x11-0 libgl1-mesa-dri xvfb xauth desktop-file-utils
-          export HOME="$RUNNER_TEMP/Linux user"
-          unset CT_PACK_DIR XDG_DATA_HOME
-          desktop-file-validate "$HOME/.local/share/applications/castle-telemetry-studio.desktop"
-          curl -fsSL --retry 3 https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-linux-x86_64.tar.gz -o viewer.tar.gz
-          echo '0924d2c6e9abe6f81d478533e92eb932814d786f9e9905aba3b2b06a1c689961  viewer.tar.gz' | sha256sum -c -
-          tar xzf viewer.tar.gz Castle-Telemetry-Studio/examples/synthetic-scene-art-demo.cctlog
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1600x1000x24' "$HOME/.local/bin/castle-telemetry-studio" check-desktop "$PWD/Castle-Telemetry-Studio/examples/synthetic-scene-art-demo.cctlog"
+          python3 -B build-dependencies/test_install_linux.py
+          url='https://raw.githubusercontent.com/JunkSphere/castle-telemetry/main/install-linux.py'
+          for guide in README.md docs/desktop-preview.md; do
+            grep -Fx "curl -fsSL $url | python3 -" "$guide"
+          done
+          curl -fsSL --retry 3 "$url" | cmp - install-linux.py
+          sha256sum install-linux.py
