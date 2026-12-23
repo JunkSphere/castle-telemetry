@@ -1,6 +1,15 @@
 # Castle Telemetry changelog
 
-[1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.0.6
+
+[Released 23 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.6)
+
+- In **Manage recordings…** (**Ctrl+O**), choose **Export…** to compress a recording, save a linked or compact copy, convert to a Demo or export original streams. Select any part of a complete split set to export the whole recording. You can cancel an export without disturbing playback. For a shorter clip, open the recording and press **Ctrl+E** to select a range on the timeline.
+- Each player’s inputs stay on a separate row during multiplayer playback. Hover over a row to read the full combination.
+- In **Settings → Appearance → Colours**, a single rounded outline follows the pointer. The text and swatches stay in place. Arrow keys preview a preset, and **Enter** or a click applies it.
+- The [Linux terminal installer](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md#linux-x86-64) now finds the latest published x86-64 Studio build and the official packs from the latest stable release. Run the same command to update both.
 
 ## 1.0.5
 
