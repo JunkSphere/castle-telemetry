@@ -95,6 +95,21 @@ impl LoadControl {
     }
 }
 
+pub(crate) fn copy_for_load(
+    input: &mut impl Read, output: &mut impl Write, bytes: u64, load: &LoadControl,
+) -> Result<()> {
+    let mut remaining = bytes;
+    let mut buffer = vec![0; 64 * 1024];
+    while remaining > 0 {
+        load.check()?;
+        let size = remaining.min(buffer.len() as u64) as usize;
+        input.read_exact(&mut buffer[..size])?;
+        output.write_all(&buffer[..size])?;
+        remaining -= size as u64;
+    }
+    Ok(())
+}
+
 pub struct Container {
     pub load: LoadControl,
     source: Box<dyn ReadSeek>,
@@ -182,6 +197,12 @@ impl Container {
                 .map(|f| 32 + f.stored as u64)
                 .sum::<u64>(),
         )
+    }
+    pub(crate) fn source_len(&mut self) -> Result<u64> {
+        let pos = self.source.stream_position()?;
+        let length = self.source.seek(SeekFrom::End(0))?;
+        self.source.seek(SeekFrom::Start(pos))?;
+        Ok(length)
     }
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with_load(path, &LoadControl::default())
@@ -514,8 +535,7 @@ impl<W: Write> Writer<W> {
         ensure!(self.seq == 0 && input.clean, "Expected a closed recording");
         let len = input.recording_size().context("Artwork is interleaved")? - 48;
         input.source.seek(SeekFrom::Start(16))?;
-        let copied = std::io::copy(&mut input.source.by_ref().take(len), &mut self.output)?;
-        ensure!(copied == len, "Recording changed while copying");
+        copy_for_load(&mut input.source, &mut self.output, len, &input.load)?;
         self.seq = (input.streams[0].len() + input.streams[1].len()) as u64;
         Ok(())
     }

@@ -7,14 +7,14 @@ mod encoder;
 pub(crate) use encoder::Blocks;
 
 use crate::{
-    container::{Container, MAX_FRAME, Writer, u32le},
+    container::{Container, LoadControl, MAX_FRAME, Writer, u32le},
     rng::{Model, Record},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    io::{BufWriter, Seek, SeekFrom, Write},
+    io::{BufWriter, Write},
     path::Path,
 };
 
@@ -55,7 +55,9 @@ fn tracks(c: &mut Container) -> Result<(BTreeMap<u32, Track>, bool)> {
     let mut seq = 0;
     let mut header = false;
     let mut demo = false;
+    let load = c.load.clone();
     c.visit_lines(|offset, line| {
+        load.check()?;
         let row: Row = serde_json::from_slice(line)?;
         if offset == 0 {
             let meta: serde_json::Value = serde_json::from_slice(line)?;
@@ -101,6 +103,7 @@ fn tracks(c: &mut Container) -> Result<(BTreeMap<u32, Track>, bool)> {
     map.retain(|_, t| !demo && t.diagnostic && !t.busy && t.ticks > 33);
     if c.lengths[1] > 0 {
         for tr in map.values_mut() {
+            load.check()?;
             let n = 1 + tr.ticks / 8;
             tr.pairs
                 .try_reserve_exact(usize::try_from(n)?)
@@ -132,6 +135,7 @@ fn rng(
     w: &mut Writer<impl Write>,
     verify_only: bool,
 ) -> Result<u64> {
+    c.load.check()?;
     let bytes = c.lengths[1];
     if bytes == 0 {
         return Ok(0);
@@ -154,6 +158,7 @@ fn rng(
     let mut model = Model::default();
     let mut dropped = 0;
     while pos < bytes {
+        c.load.check()?;
         let chunk = c.read_stream(1, pos, (bytes - pos).min(MAX_FRAME as u64) as usize)?;
         for raw in chunk.as_chunks::<128>().0 {
             let rec = Record::parse(raw)?;
@@ -207,9 +212,11 @@ fn events(
     let mut dest = Blocks::new(w, 1);
     let mut skipped = 0u64;
     let has_rng = c.lengths[1] > 0;
+    let load = c.load.clone();
     let mut ids = map.keys().copied().collect::<Vec<_>>();
     ids.retain(|id| !has_rng || map[id].pairs.iter().any(|b| *b != 0));
     c.visit_lines(|offset,line|{
+        load.check()?;
         if offset==0 {
             let mut header:serde_json::Value=serde_json::from_slice(line)?;
             header["compact_copy"]=serde_json::json!({"version":1,"sampled_contexts":ids,"removed_rng_markers":removed,"stats_basis":"original_capture"});
@@ -292,15 +299,20 @@ impl Report {
         )
     }
 }
-pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Result<Report> {
+pub fn copy(input: &Path, output: &Path, progress: impl FnMut(&str)) -> Result<Report> {
+    copy_for_load(input, output, &LoadControl::default(), progress)
+}
+
+/// Write to the caller's staging path without finishing its cancellable job.
+pub fn copy_for_load(
+    input: &Path, output: &Path, load: &LoadControl, mut progress: impl FnMut(&str),
+) -> Result<Report> {
     ensure!(
         !output.exists(),
         "Choose a new filename. Original recordings are never overwritten"
     );
-    let mut source = crate::parts::open_source(input)?;
-    let original_bytes = source.seek(SeekFrom::End(0))?;
-    source.rewind()?;
-    let mut c = Container::from_source(source)?;
+    let mut c = Container::open_with_load(input, load)?;
+    let original_bytes = c.source_len()?;
     ensure!(c.clean, "Wait for the recording to close");
     progress("Checking the recording and its capture settings…");
     let (mut map, demo) = tracks(&mut c)?;
@@ -325,12 +337,14 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
         progress("Verifying the original Demo streams…");
         rng(&mut c, &mut map, &mut w, true)?;
         progress("Comparing embedded artwork with installed resource packs…");
+        load.check()?;
         let (manifest, remaining) = crate::artwork::Playback::compact_demo(&mut c, &mut progress)
             .context("No smaller verified Demo copy was created. The original artwork is unchanged.")?;
         progress("Copying original streams and verified artwork references…");
         w.copy_recording(&mut c)?;
         w.manifest(&manifest)?;
         for page in remaining {
+            load.check()?;
             w.stream(3, page.as_slice())?;
         }
         (0, 0)
@@ -349,6 +363,7 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
     let bytes = temp.as_file().metadata()?.len();
     ensure!(!demo || bytes < original_bytes,
         "The verified Demo would be no smaller. Share the original recording.");
+    load.check()?;
     temp.persist_noclobber(output)
         .context("Could not save compact copy")?;
     Ok(Report {
@@ -363,6 +378,26 @@ pub fn copy(input: &Path, output: &Path, mut progress: impl FnMut(&str)) -> Resu
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn cancelling_compact_during_the_second_pass_discards_the_temporary_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("original.cctlog");
+        let output = dir.path().join("compact.cctlog");
+        let mut writer = Writer::new(Vec::new())?;
+        writer.frame(1, b"{\"event\":\"session\",\"schema\":1}\n{\"event\":\"stopped\"}\n")?;
+        fs::write(&input, writer.finish()?)?;
+        let load = LoadControl::default();
+        assert!(load.begin());
+        let result = copy_for_load(&input, &output, &load, |msg| {
+            if msg.starts_with("Compressing gameplay") { assert!(load.cancel()); }
+        });
+        assert_eq!(result.err().unwrap().to_string(), "Loading cancelled");
+        assert!(load.cancelled() && !load.finish());
+        assert!(!output.exists());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn compact_log_repacks_interleaved_artwork_and_checks_its_crc() -> Result<()> {

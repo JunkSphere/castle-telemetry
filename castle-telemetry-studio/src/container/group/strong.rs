@@ -3,10 +3,10 @@
 use super::{artopt, density, refs};
 use crate::container::qpc;
 use super::{COLUMNS, DIRECTORY, LIMIT, MAX_FRAME, MEMBERS, section};
-use crate::container::u32le;
+use crate::container::{LoadControl, copy_for_load, u32le};
 use anyhow::{Context, Result, ensure};
 use std::{
-    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
     thread,
 };
@@ -79,7 +79,8 @@ fn directory_bytes(dir: &Section<'_>, bits: u8) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec<u8>> {
+fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool, load: &LoadControl) -> Result<Vec<u8>> {
+    load.check()?;
     let art = artopt::repack(data, codec, count)?;
     let data = art.as_deref().unwrap_or(data);
     let mut src = data;
@@ -87,6 +88,7 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
     let directory = DIRECTORY + if codec == 6 { count + 1 } else { 0 };
     let mut columns = vec![Section::read(&mut src, directory)?];
     for _ in 0..COLUMNS - 1 {
+        load.check()?;
         let part = Section::read(&mut src, remaining)?;
         remaining -= part.plain.len();
         columns.push(part);
@@ -103,13 +105,16 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
         density::layout(&dir.plain, count)?
     } else { (Vec::new(), Vec::new(), 0) };
     let text_job = move || -> Result<_> {
+        load.check()?;
         let regrouped = if modes & 1 != 0 {
             density::regroup(&text.plain, count, limit, modes & 4 != 0)?
         } else { None };
         let alternative = if modes & 5 == 1 { density::text(&text.plain, count, limit)? } else { None };
+        load.check()?;
         let (best, flag) = choose(text, alternative)?;
         let mut trial = None;
         if let Some(plain) = regrouped {
+            load.check()?;
             let mut bytes = Vec::new();
             Section { original: &best, plain }.append(&mut bytes)?;
             if bytes.len() < best.len() { trial = Some(bytes); }
@@ -127,6 +132,7 @@ fn stronger(data: &[u8], codec: u32, count: usize, parallel: bool) -> Result<Vec
         }
         let (mut output, mut mode) = choose(times, alternative)?;
         for (index, part) in columns.into_iter().enumerate() {
+            load.check()?;
             // The directory and clock have already been removed.
             if index + 1 == 6 && modes & 8 == 0 && !lengths.is_empty()
                 && let Some(packed) = refs::encode(&part.plain, &lengths)
@@ -198,11 +204,12 @@ pub(super) fn read_group(
 
 // Copy untouched intervals verbatim, including non-grouped gameplay, RNG,
 // embedded artwork, the recording header, and its final end marker.
-pub(super) fn copy(src: &mut (impl Read + Seek), dst: &mut impl Write, start: u64, end: u64) -> Result<()> {
+pub(super) fn copy(
+    src: &mut (impl Read + Seek), dst: &mut impl Write, start: u64, end: u64, load: &LoadControl,
+) -> Result<()> {
     if end > start {
         src.seek(SeekFrom::Start(start))?;
-        let n = end - start;
-        ensure!(io::copy(&mut src.take(n), dst)? == n, "Short recording copy");
+        copy_for_load(src, dst, end - start, load)?;
     }
     Ok(())
 }
@@ -228,19 +235,20 @@ struct Group {
 }
 
 impl Group {
-    fn pack(&self, parallel: bool) -> Result<Vec<u8>> {
-        stronger(&self.data, u32le(&self.headers[0], 4), self.headers.len(), parallel)
+    fn pack(&self, parallel: bool, load: &LoadControl) -> Result<Vec<u8>> {
+        stronger(&self.data, u32le(&self.headers[0], 4), self.headers.len(), parallel, load)
     }
 
     fn write(&self, packed: Vec<u8>, src: &mut (impl Read + Seek), sink: &mut impl Write,
-             copied: &mut u64) -> Result<()> {
+             copied: &mut u64, load: &LoadControl) -> Result<()> {
         if packed.len() >= self.data.len() { return Ok(()); }
         let count = self.headers.len();
         ensure!(packed.len() >= count, "Empty group member");
-        copy(src, sink, *copied, self.start)?;
+        copy(src, sink, *copied, self.start, load)?;
         *copied = self.end;
         let mut at = 0;
         for (i, mut h) in self.headers.iter().copied().enumerate() {
+            load.check()?;
             let next = (packed.len() as u64 * (i + 1) as u64 / count as u64) as usize;
             let piece = &packed[at..next];
             h[12..16].copy_from_slice(&((piece.len() + 2) as u32).to_le_bytes());
@@ -254,14 +262,15 @@ impl Group {
 }
 
 pub(crate) fn repack(
-    file: &mut NamedTempFile, dir: &Path, progress: impl FnMut(&str),
+    file: &mut NamedTempFile, dir: &Path, load: &LoadControl, progress: impl FnMut(&str),
 ) -> Result<()> {
-    repack_with_cores(file, dir, progress, thread::available_parallelism().map_or(1, usize::from))
+    repack_with_cores(file, dir, load, progress, thread::available_parallelism().map_or(1, usize::from))
 }
 
 fn repack_with_cores(
-    file: &mut NamedTempFile, dir: &Path, mut progress: impl FnMut(&str), cores: usize,
+    file: &mut NamedTempFile, dir: &Path, load: &LoadControl, mut progress: impl FnMut(&str), cores: usize,
 ) -> Result<()> {
+    load.check()?;
     let size = file.as_file().metadata()?.len();
     let mut src = BufReader::new(file.reopen()?);
     let mut dest = tempfile::Builder::new().prefix(".cct-strong-").tempfile_in(dir)?;
@@ -271,6 +280,7 @@ fn repack_with_cores(
     let mut groups = Vec::with_capacity(2);
     src.seek(SeekFrom::Start(16))?;
     loop {
+        load.check()?;
         let start = src.stream_position()?;
         let mut header = [0; 32];
         src.read_exact(&mut header)?;
@@ -286,6 +296,7 @@ fn repack_with_cores(
             let percent = start.saturating_mul(100) / size;
             if last != Some(percent) {
                 progress(&format!("Applying highest compression · {percent}%"));
+                load.check()?;
                 last = Some(percent);
             }
             let (headers, data) = read_group(&mut src, header, codec)?;
@@ -296,31 +307,31 @@ fn repack_with_cores(
             }
         }
         let resume = src.stream_position()?;
-        let mut emit = |g: &Group, packed| g.write(packed, &mut src, &mut sink, &mut copied);
+        let mut emit = |g: &Group, packed| g.write(packed, &mut src, &mut sink, &mut copied, load);
         if let [a, b] = groups.as_slice()
             && let Some(left) = expanded(&a.data)
             && let Some(right) = expanded(&b.data)
             && left.checked_add(right).is_some_and(|n| n <= LIMIT)
         {
             thread::scope(|scope| -> Result<()> {
-                let Ok(worker) = thread::Builder::new().spawn_scoped(scope, || b.pack(true)) else {
-                    emit(a, a.pack(true)?)?;
-                    return emit(b, b.pack(true)?);
+                let Ok(worker) = thread::Builder::new().spawn_scoped(scope, || b.pack(true, load)) else {
+                    emit(a, a.pack(true, load)?)?;
+                    return emit(b, b.pack(true, load)?);
                 };
-                let first = a.pack(true);
+                let first = a.pack(true, load);
                 let second = worker.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))?;
                 emit(a, first?)?;
                 emit(b, second?)
             })?;
         } else {
-            for g in &groups { emit(g, g.pack(cores > 1)?)?; }
+            for g in &groups { emit(g, g.pack(cores > 1, load)?)?; }
         }
         groups.clear();
         if done { break; }
         src.seek(SeekFrom::Start(resume))?;
     }
     if copied != 0 {
-        copy(&mut src, &mut sink, copied, size)?;
+        copy(&mut src, &mut sink, copied, size, load)?;
         sink.flush()?;
         drop(sink);
         drop(src);
@@ -328,7 +339,7 @@ fn repack_with_cores(
         *file = dest;
     }
     if last.is_some() { progress("Applying highest compression · 100%"); }
-    Ok(())
+    load.check()
 }
 
 #[cfg(test)]
@@ -383,8 +394,9 @@ mod tests {
         file.write_all(&before)?;
         let mut serial = NamedTempFile::new_in(dir.path())?;
         serial.write_all(&before)?;
-        repack_with_cores(&mut serial, dir.path(), |_| {}, 1)?;
-        repack_with_cores(&mut file, dir.path(), |_| {}, 4)?;
+        let load = LoadControl::default();
+        repack_with_cores(&mut serial, dir.path(), &load, |_| {}, 1)?;
+        repack_with_cores(&mut file, dir.path(), &load, |_| {}, 4)?;
         let after = fs::read(file.path())?;
         assert_eq!(after, fs::read(serial.path())?);
         assert!(after.len() < before.len());
@@ -404,7 +416,7 @@ mod tests {
             }
         }
         let path = file.path().to_owned();
-        repack(&mut file, dir.path(), |_| {})?;
+        repack(&mut file, dir.path(), &load, |_| {})?;
         assert_eq!(file.path(), path);
         assert_eq!(fs::read(file.path())?, after);
         Ok(())
@@ -421,10 +433,11 @@ mod tests {
         }
         assert_eq!(expanded(&input), Some(MAX_FRAME));
         assert_eq!(expanded(&input[..input.len() - 1]), None);
-        assert_eq!(stronger(&input, 5, 2, true)?, stronger(&input, 5, 2, false)?);
-        assert!(stronger(&input[..input.len() - 1], 5, 2, false).is_err());
+        let load = LoadControl::default();
+        assert_eq!(stronger(&input, 5, 2, true, &load)?, stronger(&input, 5, 2, false, &load)?);
+        assert!(stronger(&input[..input.len() - 1], 5, 2, false, &load).is_err());
         input.push(0);
-        assert!(stronger(&input, 5, 2, false).is_err());
+        assert!(stronger(&input, 5, 2, false, &load).is_err());
 
         let dir = tempfile::tempdir()?;
         let mut file = NamedTempFile::new_in(dir.path())?;
@@ -435,7 +448,7 @@ mod tests {
         let c = Container::from_source(Box::new(Cursor::new(bad.clone())))?;
         bad[c.frames[3].offset as usize] = 0; // second member out of order
         file.write_all(&bad)?;
-        assert!(repack(&mut file, dir.path(), |_| {}).is_err());
+        assert!(repack(&mut file, dir.path(), &load, |_| {}).is_err());
         assert_eq!(fs::read(file.path())?, bad);
         Ok(())
     }

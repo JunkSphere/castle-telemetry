@@ -1,7 +1,7 @@
 //! Link only complete, supported script archives. Recorder chunks can be
 //! separated by arbitrary telemetry, cross frames, or belong to distinct
 //! revisions of the same PAK. Never export a range to make a whole Log.
-use super::{Container, MAX_FRAME, Writer};
+use super::{Container, LoadControl, MAX_FRAME, Writer};
 use crate::{artwork::scripts::{self, Collector, Linker}, session::Info};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -57,12 +57,14 @@ fn inspect(source: &mut Container, mut progress: impl FnMut(&str)) -> Result<(In
     let relevant = evidence_filter();
     let mut next = 0;
     let length = source.lengths[0].max(1);
+    let load = source.load.clone();
     source.visit_lines(|offset, line| {
         if offset >= next {
             let pct = (offset as u128 * 100 / length as u128) as u64;
             progress(&format!("Checking recorded scripts · {pct}%"));
             next = offset.saturating_add((length / 100).max(1));
         }
+        load.check()?;
         if !eligible || !relevant(offset, line) { return Ok(()); }
         let Ok(row) = serde_json::from_slice::<Value>(line) else { return Ok(()) };
         match row["event"].as_str() {
@@ -125,9 +127,11 @@ struct Plan {
 }
 
 impl Plan {
-    fn build(info: &Info, mut slots: Slots, mut pack: impl FnMut(&str, &scripts::Archive) -> Option<String>) -> Result<Self> {
+    fn build(info: &Info, mut slots: Slots, load: &LoadControl,
+             mut pack: impl FnMut(&str, &scripts::Archive) -> Option<String>) -> Result<Self> {
         let mut plan = Self::default();
         for (name, doc) in &info.recorded_scripts.scripts {
+            load.check()?;
             let movie = name.strip_suffix(&format!("@{}", doc.pak_sha256)).unwrap_or(name);
             let Some(positions) = slots.remove(&(movie.to_owned(), doc.pak_sha256.clone())) else { continue };
             // Collector has already validated order and part count. If any
@@ -184,6 +188,7 @@ impl Plan {
 // Copy complete untouched frames, including shared RNG and drawing windows.
 // Only the outer sequence may change when a script chunk disappears.
 fn copy_frame(source: &mut Container, id: usize, out: &mut Writer<impl Write>) -> Result<()> {
+    source.load.check()?;
     let frame = &source.frames[id];
     source.source.seek(SeekFrom::Start(frame.offset - 32))?;
     let mut header = [0; 32];
@@ -212,6 +217,7 @@ fn rewrite(
 ) -> Result<()> {
     let mut pos = 0;
     while pos < source.stream_frames(0).len() {
+        source.load.check()?;
         let first = source.stream_frames(0)[pos];
         let count = window(source, first)?;
         let last = &source.frames[first + count - 1];
@@ -241,12 +247,12 @@ fn rewrite(
         // No later window shares a dictionary with this one.
         source.group = None;
         source.dense = None;
-        crate::container::group::optimise(&mut file, dir, maximum, |_| {})?;
+        crate::container::group::optimise(&mut file, dir, maximum, &source.load, |_| {})?;
         if maximum || source.frames[first].codec == 8 {
-            crate::container::group::dense::repack(&mut file, dir, true, false, |_| {})?;
-            crate::container::group::strong::repack(&mut file, dir, |_| {})?;
+            crate::container::group::dense::repack(&mut file, dir, true, false, &source.load, |_| {})?;
+            crate::container::group::strong::repack(&mut file, dir, &source.load, |_| {})?;
         }
-        let mut group = Container::from_source(Box::new(file.reopen()?))?;
+        let mut group = Container::from_source_with_load(Box::new(file.reopen()?), source.load.clone())?;
         for id in 0..group.frames.len() { copy_frame(&mut group, id, out)?; }
     }
     for stream in 1..3 {
@@ -286,6 +292,7 @@ fn verify(
         for edit in edits.iter().map(Some).chain([None]) {
             let end = edit.map_or(source.lengths[stream], |e| e.start);
             while input < end {
+                source.load.check()?;
                 let n = (end - input).min(MAX_FRAME as u64) as usize;
                 scratch.clear();
                 actual.clear();
@@ -333,16 +340,27 @@ fn restored(before: &scripts::Recorded, after: &scripts::Recorded) -> bool {
 
 pub(super) fn try_link(
     mut source: Container, file: &mut NamedTempFile, dir: &Path, maximum: bool,
-    choice: crate::reference::Select, mut progress: impl FnMut(&str),
+    choice: super::LinkChoice, mut progress: impl FnMut(&str),
 ) -> Result<usize> {
     progress("Checking recorded scripts against installed playback packs…");
+    source.load.check()?;
     let (mut info, slots) = inspect(&mut source, &mut progress)?;
     if slots.is_empty() || info.recorded_scripts.scripts.is_empty() { return Ok(0); }
     source.group = None;
     source.dense = None;
-    info.references = crate::reference::Choices::for_linking(&info, choice);
+    let choice = match choice {
+        super::LinkChoice::Fixed(choice) => {
+            info.references = crate::reference::Choices::for_linking(&info, choice);
+            choice
+        }
+        super::LinkChoice::Recording(resolve) => {
+            info.references = crate::reference::Choices::inspect(&info);
+            resolve(&info)
+        }
+    };
+    source.load.check()?;
     let mut linker = Linker::for_choice(&info, choice);
-    let plan = Plan::build(&info, slots, |name, doc| linker.pack(name, doc))?;
+    let plan = Plan::build(&info, slots, &source.load, |name, doc| linker.pack(name, doc))?;
     drop(linker);
     let original = info.recorded_scripts.clone();
     drop(info);
@@ -357,7 +375,7 @@ pub(super) fn try_link(
     if candidate.as_file().metadata()?.len() >= file.as_file().metadata()?.len() { return Ok(0); }
 
     progress("Verifying linked scripts and recording streams…");
-    let mut check = Container::from_source(Box::new(candidate.reopen()?))?;
+    let mut check = Container::from_source_with_load(Box::new(candidate.reopen()?), source.load.clone())?;
     let reopened = verify(&mut source, &mut check, &plan, &mut progress)?;
     drop(source);
     // The matching pack may have disappeared, or the reader's aggregate
@@ -427,7 +445,7 @@ mod tests {
         let mut source = Container::from_source(Box::new(Cursor::new(writer.finish()?)))?;
         let (info, slots) = inspect(&mut source, |_| {})?;
         assert_eq!(info.recorded_scripts.scripts.len(), 2);
-        let plan = Plan::build(&info, slots, |_, _| Some(changed.packed.clone()))?;
+        let plan = Plan::build(&info, slots, &source.load, |_, _| Some(changed.packed.clone()))?;
         assert_eq!(plan.count, 1);
         let mut out = Writer::with_assets(Vec::new())?;
         rewrite(&mut source, &plan, dir.path(), false, &mut out)?;

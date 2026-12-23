@@ -2129,27 +2129,39 @@ impl Layout {
                     let size = ui.painter().layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color()).size();
                     size.x.ceil() + 100. + ui.spacing().button_padding.x * 2.
                 }).fold(ui.available_width().max(198.), f32::max);
+                // Give every preset the same padding and hit area. A button's
+                // hover/selection stroke would otherwise affect text layout.
+                let mut rows = Vec::with_capacity(choices.len());
                 for (label, palette) in choices {
                     let active = label == applied;
-                    let highlighted = nav.highlighted(active);
-                    // The pointer can be stationary over a different row
-                    // when the list scrolls. Paint only the cursor's frame.
-                    let button = egui::Button::selectable(highlighted, "")
-                        .left_text(crate::gui::i18n::tr(label));
-                    let button = if highlighted {
-                        button.fill(ui.visuals().selection.bg_fill).stroke(ui.visuals().selection.stroke)
-                    } else {
-                        button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
-                    };
-                    let response = ui.add_sized([width, 24.], button)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let (_, response) = ui.allocate_exact_size(Vec2::new(width, 24.), egui::Sense::click());
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let text = crate::gui::i18n::tr(label);
+                    response.widget_info(|| egui::WidgetInfo::selected(
+                        egui::Role::Button, response.enabled(), active, text,
+                    ));
                     if nav.preset(ui, &response, active) {
                         picked = Some(label);
                     }
-                    if highlighted && nav.navigated() {
-                        browse = Some(label);
+                    rows.push((response.rect, label, text, palette));
+                }
+                // Resolve the cursor before painting, even when the new
+                // hovered row follows the old one in display order.
+                for (index, (rect, label, text, palette)) in rows.into_iter().enumerate() {
+                    if index == nav.highlighted() {
+                        if nav.navigated() {
+                            browse = Some(label);
+                        }
+                        let selection = &ui.visuals().selection;
+                        ui.painter().rect(
+                            rect, 4., selection.bg_fill, selection.stroke, egui::StrokeKind::Inside,
+                        );
                     }
-                    let rect = response.rect;
+                    if !ui.is_rect_visible(rect) { continue; }
+                    ui.painter().text(
+                        rect.left_center() + Vec2::new(ui.spacing().button_padding.x, 0.),
+                        Align2::LEFT_CENTER, text, font.clone(), ui.visuals().text_color(),
+                    );
                     for (n, j) in [0, 1, 6, 3, 2].into_iter().enumerate() {
                         let centre = egui::pos2(rect.right() - 81. + 16. * n as f32, rect.center().y);
                         ui.painter().rect_filled(
@@ -2255,6 +2267,95 @@ fn schemes_retain_controls() {
         assert!(!s.0.is_empty() && s.0 == s.0.trim());
         assert!(!matches!(s.0, "Dark" | "Light" | "Custom"));
     }
+}
+
+#[test]
+fn preset_hover_keeps_rows_still_and_shares_one_outline_with_arrows() {
+    use egui::{Event, Key, Modifiers, Shape};
+
+    let ctx = egui::Context::default();
+    let mut layout = Layout::default();
+    let mut preview = None;
+    let mut frame = |events| {
+        let mut out = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640., 480.))),
+            events, focused: true, ..Default::default()
+        }, |ui| {
+            ui.horizontal(|ui| layout.schemes(ui, &mut preview));
+        });
+        out.textures_delta.clear();
+        (out, layout.swatches(), preview.as_ref().map(|p| p.layout.swatches()))
+    };
+    let label = |out: &egui::FullOutput, name: &str| out.shapes.iter().find_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == name => Some(t.visual_bounding_rect().center()),
+        _ => None,
+    }).unwrap_or_else(|| panic!("Missing {name}"));
+    let outline = |out: &egui::FullOutput| {
+        let frames: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Rect(r) if r.rect.height() == 24. && r.rect.width() >= 198. && r.stroke.width > 0. => {
+                assert!(r.corner_radius.nw > 0);
+                Some(r.rect)
+            }
+            _ => None,
+        }).collect();
+        assert_eq!(frames.len(), 1);
+        frames[0]
+    };
+    let swatches = |out: &egui::FullOutput| out.shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Rect(r) if r.rect.size() == Vec2::splat(14.) => Some(r.rect),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let press = |key| [true, false].map(|pressed| Event::Key {
+        key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+    }).to_vec();
+
+    let (closed, original, _) = frame(vec![]);
+    let pos = label(&closed, "Dark");
+    let button = |pressed| Event::PointerButton {
+        pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+    };
+    frame(vec![Event::PointerMoved(pos), button(true)]);
+    frame(vec![button(false)]);
+    for _ in 0..5 { frame(vec![]); }
+    let (open, _, _) = frame(vec![]);
+    let light = label(&open, "Light");
+    let abyss = label(&open, "Abyss");
+    assert!(swatches(&open).len() >= 15);
+    for pos in [light, abyss] {
+        let (out, saved, shown) = frame(vec![Event::PointerMoved(pos)]);
+        assert!(outline(&out).contains(pos));
+        assert_eq!(label(&out, "Light"), light);
+        assert_eq!(label(&out, "Abyss"), abyss);
+        assert_eq!(swatches(&out), swatches(&open));
+        assert_eq!((saved, shown), (original, None));
+    }
+
+    // Leave the pointer over Abyss. The keyboard owns the cursor until a
+    // new pointer event, including while the list is repainting.
+    frame(press(Key::ArrowUp));
+    let (out, saved, shown) = frame(vec![]);
+    assert!(outline(&out).contains(light));
+    assert_eq!((saved, shown), (original, Some(base_colours(true))));
+
+    frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0., -54.),
+        phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    }]);
+    for _ in 0..30 { frame(vec![]); }
+    let (out, saved, shown) = frame(vec![]);
+    let scrolled = outline(&out);
+    assert!(scrolled.contains(abyss));
+    assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+        if scrolled.contains(t.visual_bounding_rect().center()) && t.galley.text() != "Abyss"
+    )));
+    assert_eq!((saved, shown), (original, Some(base_colours(true))));
+
+    let (_, saved, shown) = frame(press(Key::ArrowDown));
+    assert_eq!(saved, original);
+    let (_, saved, preview) = frame(press(Key::Enter));
+    assert_eq!(Some(saved), shown);
+    assert!(preview.is_none() && !egui::Popup::is_any_open(&ctx));
 }
 
 #[test]

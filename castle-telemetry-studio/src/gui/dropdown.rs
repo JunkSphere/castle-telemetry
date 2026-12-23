@@ -7,6 +7,7 @@ struct Position {
     pass: u64,
     index: usize,
     count: usize,
+    follow_pointer: bool,
 }
 
 pub(super) struct Cursor {
@@ -80,16 +81,21 @@ impl Cursor {
                 ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
         }
+        // A stationary pointer must not take the cursor back while an arrow
+        // key scrolls the list. A real pointer or wheel event hands it back.
+        let follow_pointer = !reveal && (previous.is_some_and(|p| p.follow_pointer)
+            || ui.input(|i| i.events.iter().any(|e| matches!(e,
+                egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. }
+            ))));
         Self {
-            ctx: ctx.clone(), id, pos: Position { pass, index, count: 0 },
+            ctx: ctx.clone(), id, pos: Position { pass, index, count: 0, follow_pointer },
             opening: previous.is_none(), reveal, navigated, enter,
         }
     }
 
-    /// Presets paint the cursor themselves, including on the first pass
-    /// where the initial position comes from the committed palette.
-    pub(super) fn highlighted(&self, selected: bool) -> bool {
-        if self.opening { selected } else { self.pos.index == self.pos.count }
+    /// Read after registering the rows so a later hover replaces an earlier cursor.
+    pub(super) fn highlighted(&self) -> usize {
+        self.pos.index
     }
 
     pub(super) fn navigated(&self) -> bool {
@@ -97,6 +103,11 @@ impl Cursor {
     }
 
     pub(super) fn preset(&mut self, ui: &egui::Ui, r: &egui::Response, selected: bool) -> bool {
+        // Use this pass's clipped bounds as rows slide beneath the pointer.
+        // Hover alone must not request scrolling or preview a palette.
+        if self.pos.follow_pointer && r.enabled() && ui.rect_contains_pointer(r.rect) {
+            self.pos.index = self.pos.count;
+        }
         // egui also synthesises clicks for Space on a focused button.
         self.register(ui, r, selected, r.clicked_by(egui::PointerButton::Primary), false)
     }

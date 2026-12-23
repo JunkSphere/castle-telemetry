@@ -5,7 +5,7 @@ use super::{
     RNG_COUNT, STORED, LIMIT, MAX_FRAME, put,
 };
 use super::super::{Container, strong};
-use crate::container::rng_columns;
+use crate::container::{LoadControl, rng_columns};
 use anyhow::{Result, ensure};
 use std::{io::{BufWriter, Read, Seek, SeekFrom, Write}, path::Path, thread};
 use tempfile::NamedTempFile;
@@ -37,9 +37,10 @@ impl Sink<'_> {
             || data.len().div_ceil(count) + 4 > MAX_FRAME + 65536 { return Ok(()); }
         let start = frames[0].offset - 32;
         ensure!(start >= self.copied, "Overlapping compression windows");
-        strong::copy(&mut c.source, &mut self.output, self.copied, start)?;
+        strong::copy(&mut c.source, &mut self.output, self.copied, start, &c.load)?;
         let mut h = [0; 32];
         for (i, f) in frames.iter().enumerate() {
+            c.load.check()?;
             let offset = |index: usize| (data.len() as u64 * index as u64 / count as u64) as usize;
             let piece = &data[offset(i)..offset(i+1)];
             c.source.seek(SeekFrom::Start(f.offset - 32))?;
@@ -67,7 +68,10 @@ impl Sink<'_> {
                 put(&mut data, b as u64);
             }
         }
-        for field in blocks::encode(&batch.columns, &batch.layouts)? { data.extend_from_slice(&field); }
+        for field in blocks::encode(&batch.columns, &batch.layouts, &c.load)? {
+            c.load.check()?;
+            data.extend_from_slice(&field);
+        }
         self.replace(c, batch.first, batch.count, 8, &data)?;
         *batch = Batch::default();
         Ok(())
@@ -141,17 +145,19 @@ impl Sink<'_> {
     {
         let mut best = None;
         let mut consider = |version: u8, columns: &[Vec<u8>]| -> Result<()> {
+            c.load.check()?;
             let Ok(plain) = rng::encode(columns) else { return Ok(()) };
             if plain.len() > LIMIT { return Ok(()); }
             let mut data = vec![version];
             put(&mut data, plain.len() as u64);
-            data.extend_from_slice(&blocks::pack(&plain, FIELDS)?);
+            data.extend_from_slice(&blocks::pack_for_load(&plain, FIELDS, &c.load)?);
             if best.as_ref().is_none_or(|old: &Vec<u8>| data.len() < old.len()) {
                 best = Some(data);
             }
             Ok(())
         };
         if try_independent { consider(1, packets)?; }
+        c.load.check()?;
         let mut shared = packets.to_vec();
         rng_columns::continuous(&mut shared, false)?;
         consider(2, &shared)?;
@@ -174,9 +180,10 @@ fn trial(c: &mut Container, start: usize) -> Result<(usize, Vec<u8>)> {
 }
 
 pub(crate) fn repack(
-    file: &mut NamedTempFile, dir: &Path, gameplay: bool, random: bool, mut progress: impl FnMut(&str),
+    file: &mut NamedTempFile, dir: &Path, gameplay: bool, random: bool, control: &LoadControl,
+    mut progress: impl FnMut(&str),
 ) -> Result<()> {
-    let mut c = Container::from_source(Box::new(file.reopen()?))?;
+    let mut c = Container::from_source_with_load(Box::new(file.reopen()?), control.clone())?;
     ensure!(c.clean, "Unfinished maximum compression input");
     let size = file.as_file().metadata()?.len();
     let mut dest = tempfile::Builder::new().prefix(".cct-window-").tempfile_in(dir)?;
@@ -186,6 +193,7 @@ pub(crate) fn repack(
     let mut last = None;
     let lanes = thread::available_parallelism().map_or(1, usize::from).min(3);
     while start < c.frames.len() {
+        control.check()?;
         let codec = c.frames[start].codec;
         if !gameplay || codec != 6 {
             sink.flush(&mut c, &mut batch)?;
@@ -214,6 +222,7 @@ pub(crate) fn repack(
             let mut workers = Vec::new();
             let mut remaining = LIMIT;
             for _ in 0..lanes {
+                control.check()?;
                 if !c.frames.get(start).is_some_and(|f| f.codec == 6) { break; }
                 let first = start;
                 let (count, src) = trial(&mut c, start)?;
@@ -230,6 +239,7 @@ pub(crate) fn repack(
             }).collect()
         })?;
         for (first, trial) in trials {
+            control.check()?;
             let Ok((layout, columns)) = trial else {
                 sink.flush(&mut c, &mut batch)?;
                 continue;
@@ -247,8 +257,9 @@ pub(crate) fn repack(
         }
     }
     sink.flush(&mut c, &mut batch)?;
+    control.check()?;
     if sink.copied > 0 {
-        strong::copy(&mut c.source, &mut sink.output, sink.copied, size)?;
+        strong::copy(&mut c.source, &mut sink.output, sink.copied, size, control)?;
         sink.output.flush()?;
         drop(sink);
         drop(c);
@@ -321,7 +332,7 @@ mod tests {
         let mut sink = Sink { output: BufWriter::new(output.as_file_mut()), copied: 0 };
         sink.flush(&mut input, &mut batch)?;
         sink.rng(&mut input, 4, 3)?;
-        strong::copy(&mut input.source, &mut sink.output, sink.copied, original.len() as u64)?;
+        strong::copy(&mut input.source, &mut sink.output, sink.copied, original.len() as u64, &input.load)?;
         sink.output.flush()?;
         drop(sink);
         let after = fs::read(output.path())?;
@@ -331,7 +342,7 @@ mod tests {
         let version = result.frames[0].offset as usize + 4;
         assert_eq!(after[version], super::super::VERSION);
         assert!(matches!(after[result.frames[4].offset as usize + 4], 1 | 2));
-        repack(&mut output, dir.path(), true, false, |_| {})?;
+        repack(&mut output, dir.path(), true, false, &input.load, |_| {})?;
         assert_eq!(fs::read(output.path())?, after);
         for i in [3, 5, 0, 7, 6, 2, 4, 1] {
             assert_eq!(result.packet(i)?.decode()?, input.packet(i)?.decode()?);
@@ -363,7 +374,7 @@ mod tests {
         broken[version] = 1;
         broken[version + 1] = 0;
         fs::write(output.path(), &broken)?;
-        assert!(repack(&mut output, dir.path(), true, false, |_| {}).is_err());
+        assert!(repack(&mut output, dir.path(), true, false, &input.load, |_| {}).is_err());
         assert_eq!(fs::read(output.path())?, broken);
         Ok(())
     }

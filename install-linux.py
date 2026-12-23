@@ -13,16 +13,15 @@ import sys
 import tarfile
 import tempfile
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zlib
 
 
 REPO = "JunkSphere/castle-telemetry"
 RELEASES = f"https://github.com/{REPO}/releases"
+RELEASES_API = f"https://api.github.com/repos/{REPO}/releases"
 PROGRAM = "castle-telemetry-studio"
-VERSION = "1.0.2"
-STUDIO_URL = f"{RELEASES}/download/v{VERSION}-desktop.1/{PROGRAM}-v{VERSION}-linux-x86_64.tar.gz"
-STUDIO_SHA256 = "0924d2c6e9abe6f81d478533e92eb932814d786f9e9905aba3b2b06a1c689961"
 BLOCK = 256 * 1024
 
 
@@ -46,11 +45,65 @@ def download(url, **headers):
             time.sleep(2 ** attempt)
 
 
+def read_json(response, limit_mib):
+    limit = limit_mib * 1024 * 1024
+    data = response.read(limit + 1)
+    require(len(data) <= limit, f"Release metadata exceeds {limit_mib} MiB")
+    return json.loads(data)
+
+
 def metadata(url):
     with download(url) as response:
-        data = response.read(1024 * 1024)
-    require(len(data) < 1024 * 1024, "Release metadata exceeds 1 MiB")
-    return json.loads(data)
+        return read_json(response, 1)
+
+
+def published_releases():
+    # /latest excludes desktop previews. Check every page, even for backfilled tags.
+    page = 1
+    while True:
+        try:
+            with download(f"{RELEASES_API}?per_page=100&page={page}",
+                          Accept="application/vnd.github+json") as response:
+                releases = read_json(response, 16)
+                more = 'rel="next"' in response.headers.get("Link", "")
+        except HTTPError as error:
+            if error.code in (403, 429):
+                raise ValueError("GitHub blocked or rate-limited the Studio release check. "
+                                 "Run the same command again later.") from error
+            raise
+        require(isinstance(releases, list), "Invalid GitHub release list")
+        for release in releases:
+            if release["draft"] is False and release["published_at"]:
+                yield release
+        if not more:
+            break
+        page += 1
+
+
+def studio_release():
+    newest = None
+    for release in published_releases():
+        tag = release["tag_name"]
+        match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-desktop\.([0-9]+))?", tag)
+        if not match:
+            continue
+        version, revision = match.groups()
+        name = f"{PROGRAM}-v{version}-linux-x86_64.tar.gz"
+        # Prefer a stable build over desktop previews of the same version.
+        rank = (tuple(map(int, version.split("."))), revision is None, int(revision or 0))
+        for asset in release["assets"]:
+            if asset["name"] == name and (newest is None or rank > newest[0]):
+                newest = rank, version, f"{RELEASES}/download/{tag}/{name}", asset
+
+    # Do not silently downgrade if the newest matching archive cannot be verified.
+    require(newest is not None, "No published Linux x86-64 Studio archive found")
+    _, version, url, asset = newest
+    require(asset.get("state") == "uploaded" and asset.get("browser_download_url") == url,
+            f"Invalid Linux Studio {version} release asset")
+    digest = asset.get("digest") or ""
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
+            f"Missing or invalid SHA-256 for Linux Studio {version}")
+    return version, url, digest.removeprefix("sha256:")
 
 
 def sha256(path):
@@ -62,11 +115,12 @@ def sha256(path):
 
 
 def studio(folder):
+    version, url, checksum = studio_release()
     archive = folder / "studio.tar.gz"
-    print(f"Downloading native Linux Studio {VERSION} (experimental)…", flush=True)
-    with download(STUDIO_URL) as response, archive.open("wb") as output:
+    print(f"Downloading native Linux Studio {version}…", flush=True)
+    with download(url) as response, archive.open("wb") as output:
         shutil.copyfileobj(response, output, BLOCK)
-    require(sha256(archive) == STUDIO_SHA256, "Studio archive failed its checksum")
+    require(sha256(archive) == checksum, "Studio archive failed its checksum")
     with tarfile.open(archive, "r:gz") as bundle:
         for name in (PROGRAM, "Studio.png", "NOTICES.txt"):
             member = bundle.getmember(f"Castle-Telemetry-Studio/{name}")
