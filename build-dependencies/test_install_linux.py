@@ -1,0 +1,143 @@
+"""Offline integration tests for the standalone Linux installer."""
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+PACK = "castle-test.cctpack"
+DATA = b"test resource pack\n" * 64
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def studio_archive():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in ("castle-telemetry-studio", "Studio.png", "NOTICES.txt"):
+            entry = tarfile.TarInfo("Castle-Telemetry-Studio/" + name)
+            entry.mode = 0o755 if name == "castle-telemetry-studio" else 0o644
+            entry.size = len(DATA)
+            tar.addfile(entry, io.BytesIO(DATA))
+    return buf.getvalue()
+
+
+class InstallerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        env = patch.dict(os.environ, HOME=str(home))
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("CT_PACK_DIR", "XDG_DATA_HOME"):
+            os.environ.pop(key, None)
+        self.launcher = home / ".local/bin/castle-telemetry-studio"
+        self.packs = home / ".local/share/castletelemetrystudio/resource_packs"
+
+        path = Path(__file__).resolve().parents[1] / "install-linux.py"
+        spec = importlib.util.spec_from_file_location("install_linux", path)
+        self.install = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {spec.name: self.install}):
+            spec.loader.exec_module(self.install)
+        self.studio = studio_archive()
+        self.install.STUDIO_SHA256 = digest(self.studio)
+        self.install.urlopen = self.urlopen
+        self.full_zip = False
+        self.zip_requests = []
+        self.release()
+
+    def release(self, name=PACK, checksum=digest(DATA)):
+        buf = io.BytesIO()
+        files = []
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            for kind, filename, data in (("dll", "unused.dll", b"dll"), ("pack", name, DATA)):
+                archive.writestr(filename, data)
+                info = archive.getinfo(filename)
+                files.append(dict(kind=kind, name=filename, size=info.file_size,
+                                  compressed=info.compress_size,
+                                  sha256=checksum if kind == "pack" else digest(data),
+                                  offset=info.header_offset + 30 + len(filename.encode())))
+        self.windows = buf.getvalue()
+        self.index = json.dumps(dict(schema=1, version="1.0.5", files=files,
+                                     zip_size=len(self.windows),
+                                     zip_sha256=digest(self.windows))).encode()
+        self.hashes = json.dumps({name: checksum}).encode()
+        self.start = files[-1]["offset"]
+        self.end = self.start + files[-1]["compressed"] - 1
+
+    def urlopen(self, request, timeout):
+        self.assertEqual(request.get_method(), "GET")
+        url = request.full_url
+        status, headers = 200, {}
+        if url.endswith(".tar.gz"):
+            data = self.studio
+        elif url.endswith("/releases/latest/download/castle-telemetry-installed.json"):
+            data = self.index
+        elif url.endswith("/build-dependencies/packs.json"):
+            data = self.hashes
+        elif url.endswith("/castle-telemetry-windows.zip"):
+            self.zip_requests.append(request.get_header("Range"))
+            data = self.windows
+            if not self.full_zip:
+                status = 206
+                headers["Content-Range"] = f"bytes {self.start}-{self.end}/{len(data)}"
+                data = data[self.start:self.end + 1]
+        else:
+            self.fail(f"Unexpected download: {url}")
+        headers["Content-Length"] = str(len(data))
+        response = io.BytesIO(data)
+        response.status, response.headers, response.url = status, headers, url
+        return response
+
+    def test_install_and_rerun_preserves_custom_pack(self):
+        self.install.main()
+        self.assertTrue(os.access(self.launcher, os.X_OK))
+        self.assertEqual((self.packs / PACK).read_bytes(), DATA)
+        self.assertFalse((self.packs / "unused.dll").exists())
+        custom = self.packs / "custom.cctpack"
+        custom.write_bytes(b"local")
+        self.install.main()
+        self.assertEqual(custom.read_bytes(), b"local")
+        self.assertEqual((self.packs / PACK).read_bytes(), DATA)
+        self.assertEqual(self.zip_requests, [f"bytes={self.start}-{self.end}"])
+
+    def test_server_ignores_range(self):
+        self.full_zip = True
+        self.install.main()
+        self.assertEqual((self.packs / PACK).read_bytes(), DATA)
+
+    def assert_rejected(self):
+        with self.assertRaises((RuntimeError, ValueError, SystemExit)):
+            self.install.main()
+        self.assertFalse(os.path.lexists(self.launcher))
+        self.assertFalse((self.packs / PACK).exists())
+
+    def test_bad_studio_checksum(self):
+        self.install.STUDIO_SHA256 = "0" * 64
+        self.assert_rejected()
+
+    def test_bad_pack_checksum(self):
+        self.release(checksum="0" * 64)
+        self.assert_rejected()
+        self.assertTrue(self.zip_requests)
+
+    def test_path_traversal(self):
+        self.release(name="../" + PACK)
+        self.assert_rejected()
+        self.assertFalse((self.packs.parent / PACK).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
