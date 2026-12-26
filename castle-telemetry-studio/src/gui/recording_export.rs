@@ -1,8 +1,72 @@
-//! Whole-file exports from Manage recordings never depend on the current tab.
+//! Exports from Manage recordings never depend on the current tab.
 use super::{DemoExport, Info, dialogs::Operation, egui, i18n::tr, mods};
 use anyhow::{Context, Result, ensure};
-use castle_telemetry_studio::{compact, compression, container::{Container, LoadControl, MAX_FRAME}, demo};
+use castle_telemetry_studio::{
+    compact, compression, container::{Container, LoadControl, MAX_FRAME}, demo, session::Session,
+};
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectionFormat {
+    Original,
+    Linked,
+    Demo(DemoExport),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TickRange {
+    context: u32,
+    first: u64,
+    last: u64,
+}
+
+impl TickRange {
+    fn parse(values: &[String; 3]) -> Option<Self> {
+        // Keep typed tick IDs exact, including values above f64's integer precision.
+        let [context, first, last] = values.each_ref().map(|s| s.trim());
+        let range = Self {
+            context: context.parse().ok()?,
+            first: first.parse().ok()?,
+            last: last.parse().ok()?,
+        };
+        (range.first <= range.last).then_some(range)
+    }
+
+    fn save(
+        self, target: SelectionFormat, input: &Path, file: &Path, output: &Path,
+        load: &LoadControl, mut progress: impl FnMut(&str),
+    ) -> Result<String> {
+        let Self { context, first, last } = self;
+        let mut source = Session::open_for_selection(input, context, first, last, load, &mut progress)?;
+        if let SelectionFormat::Demo(mode) = target {
+            ensure!(mode.available(&source.info), "This Demo format is unavailable for the selected recording.");
+            return Ok(demo::selection_with_options(
+                &mut source, context, first, last, file, &[], mode.options(), progress,
+            )?.message(output));
+        }
+        if source.info.demo() {
+            ensure!(demo::extension(output) == demo::EXTENSION, "Choose a new filename ending in .cctdemo.");
+        } else {
+            ensure!(output.extension().is_some_and(|e| e.eq_ignore_ascii_case("cctlog")),
+                "Choose a new filename ending in .cctlog.");
+        }
+        let (bytes, links) = if target == SelectionFormat::Linked {
+            ensure!(!source.info.demo(), "Only Logs can be saved with linked code.");
+            let choice = mods::remember::recall(&source.info);
+            let (bytes, links) = source.export_linked_selection_report(context, first, last, file, choice, progress)?;
+            (bytes, Some(links))
+        } else {
+            (source.export_selection(context, first, last, file, progress)?, None)
+        };
+        let mut summary = format!("Saved ticks {first}–{last} · {:.2} MB", bytes as f64 / 1_000_000.);
+        match links {
+            Some(0) => summary.push_str(" · No new script links"),
+            Some(n) => summary.push_str(&format!(" · Linked scripts {n} · Matching playback packs required to read code")),
+            None => {}
+        }
+        Ok(format!("{summary} · {}", output.display()))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Format {
@@ -12,6 +76,7 @@ enum Format {
     Maximum,
     Linked,
     Compact,
+    Selection(TickRange, SelectionFormat),
 }
 
 impl Format {
@@ -23,17 +88,22 @@ impl Format {
             Self::Maximum => (Operation::Compress, "Save with maximum compression…", "max"),
             Self::Linked => (Operation::Compress, "Save with linked code…", "linked"),
             Self::Compact => (Operation::Compact, "Compact copy…", "compact"),
+            Self::Selection(_, SelectionFormat::Original) => (Operation::Selection, "Save selection…", "selection"),
+            Self::Selection(_, SelectionFormat::Linked) => (Operation::Selection, "Save with linked code…", "linked-selection"),
+            Self::Selection(_, SelectionFormat::Demo(mode)) => (Operation::SelectionDemo, mode.title(),
+                if mode == DemoExport::Reduced { "reduced-demo" } else { "demo" }),
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
             Self::Streams => "Write the original telemetry streams to a new folder.",
-            Self::Demo(mode) => mode.hint(),
+            Self::Demo(mode) | Self::Selection(_, SelectionFormat::Demo(mode)) => mode.hint(),
             Self::Compressed => "Keep all recorded data, including RNG data and embedded artwork. New compressed copies of Logs and Demos require Studio 0.9.2 or newer.",
             Self::Maximum => "Try slower lossless compression. Keep all gameplay, RNG and embedded artwork. Opening a maximum-compression Log may require Studio 0.9.9 or newer.",
-            Self::Linked => "Store only verified script differences when smaller. Reading linked code requires the matching mod or Vanilla playback packs.",
+            Self::Linked | Self::Selection(_, SelectionFormat::Linked) => "Store only verified script differences when smaller. Reading linked code requires the matching mod or Vanilla playback packs.",
             Self::Compact => "Reduce redundant timing records in auxiliary contexts.",
+            Self::Selection(_, SelectionFormat::Original) => "Save an inclusive range. The copy keeps recorded events and available verified artwork.",
         }
     }
 }
@@ -51,6 +121,8 @@ pub(super) struct Options {
     reduced: bool,
     compact: bool,
     closed: bool,
+    select: bool,
+    endpoints: [String; 3],
 }
 
 impl Options {
@@ -70,7 +142,10 @@ impl Options {
             .any(|line| serde_json::from_slice::<serde_json::Value>(line)
                 .is_ok_and(|row| row["event"] == "stopped"));
         let info = Info { metadata: vec![header], artwork_bytes: source.lengths[2], closed, ..Info::default() };
-        Ok(Self { input, closed, demo: info.demo(), reduced: info.reduced_demo(), compact: info.can_compact() })
+        Ok(Self {
+            input, closed, demo: info.demo(), reduced: info.reduced_demo(), compact: info.can_compact(),
+            select: false, endpoints: Default::default(),
+        })
     }
 
     fn available(&self, format: Format) -> bool {
@@ -79,7 +154,9 @@ impl Options {
             Format::Demo(DemoExport::Standard) | Format::Linked => self.closed && !self.demo,
             Format::Demo(DemoExport::Reduced) => self.closed && !self.reduced,
             Format::Compact => self.compact,
-            Format::Compressed | Format::Maximum => self.closed,
+            Format::Compressed | Format::Maximum | Format::Selection(_, SelectionFormat::Original) => self.closed,
+            Format::Selection(_, SelectionFormat::Demo(mode)) => self.available(Format::Demo(mode)),
+            Format::Selection(_, SelectionFormat::Linked) => self.available(Format::Linked),
         }
     }
 
@@ -90,8 +167,14 @@ impl Options {
             dialog.set_title(tr("Choose a destination for the original streams")).pick_folder()?
         } else {
             let stem = self.input.file_stem().unwrap_or_default().to_string_lossy();
-            let ext = if self.demo || matches!(format, Format::Demo(_)) { demo::EXTENSION } else { "cctlog" };
-            let mut path = dialog.set_title(tr(title)).set_file_name(format!("{stem}-{suffix}.{ext}"))
+            let ext = if self.demo || matches!(format, Format::Demo(_) | Format::Selection(_, SelectionFormat::Demo(_))) {
+                demo::EXTENSION
+            } else { "cctlog" };
+            let name = match format {
+                Format::Selection(TickRange { context, first, last }, _) => format!("{stem}-{suffix}-c{context}-{first}-{last}.{ext}"),
+                _ => format!("{stem}-{suffix}.{ext}"),
+            };
+            let mut path = dialog.set_title(tr(title)).set_file_name(name)
                 .add_filter(tr("Telemetry"), &[ext]).save_file()?;
             if path.extension().is_none() { path.set_extension(ext); }
             path
@@ -109,16 +192,45 @@ impl Options {
                 .to_string_lossy().into_owned()).truncate()).on_hover_text(self.input.display().to_string());
             ui.separator();
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 190.).max(80.)).show(ui, |ui| {
-                if !self.closed {
+                if self.closed {
+                    ui.checkbox(&mut self.select, tr("Export selection"));
+                    ui.separator();
+                } else {
                     ui.label(tr("Wait for the recording to close or recover the unfinished file first."));
                 }
-                for format in [Format::Compressed, Format::Maximum, Format::Linked, Format::Compact,
-                    Format::Demo(DemoExport::Standard), Format::Demo(DemoExport::Reduced), Format::Streams] {
+                let mut enabled = true;
+                let selected;
+                let formats: &[Format] = if self.select {
+                    ui.label(tr("Save an inclusive range. The copy keeps recorded events and available verified artwork."));
+                    for (name, text) in ["Context", "First tick", "Last tick"].into_iter().zip(&mut self.endpoints) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr(name));
+                            ui.add(egui::TextEdit::singleline(text).desired_width(190.));
+                        });
+                    }
+                    let range = TickRange::parse(&self.endpoints);
+                    enabled = range.is_some();
+                    if !enabled {
+                        ui.weak(tr("Choose a range with recorded ticks."));
+                    }
+                    let range = range.unwrap_or_default();
+                    selected = [
+                        Format::Selection(range, SelectionFormat::Original),
+                        Format::Selection(range, SelectionFormat::Linked),
+                        Format::Selection(range, SelectionFormat::Demo(DemoExport::Standard)),
+                        Format::Selection(range, SelectionFormat::Demo(DemoExport::Reduced)),
+                    ];
+                    &selected
+                } else {
+                    &[Format::Compressed, Format::Maximum, Format::Linked, Format::Compact,
+                      Format::Demo(DemoExport::Standard), Format::Demo(DemoExport::Reduced), Format::Streams]
+                };
+                for &format in formats {
                     if !self.available(format) { continue; }
                     let hint = if self.demo && format == Format::Compact {
                         "Replace embedded artwork with verified pack references in a new copy. Recipients need the same packs."
                     } else { format.hint() };
-                    if ui.button(tr(format.properties().1)).on_hover_text(tr(hint)).clicked() {
+                    if ui.add_enabled(enabled, egui::Button::new(tr(format.properties().1))).on_hover_text(tr(hint)).clicked() {
                         choice = Some(format);
                     }
                 }
@@ -156,6 +268,7 @@ impl Job {
         let file = work.path().join(output.file_name().context("Choose a filename")?);
         let message = match format {
             Format::Streams => unreachable!(),
+            Format::Selection(range, target) => range.save(target, &input, &file, &output, load, &mut progress)?,
             Format::Demo(mode) => demo::copy_for_load(&input, &file, mode.options(), load, &mut progress)?.message(&output),
             Format::Compact => compact::copy_for_load(&input, &file, load, &mut progress)?.message(&output),
             Format::Compressed | Format::Maximum | Format::Linked => {
@@ -196,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn manage_recordings_whole_exports_keep_the_active_tab() -> Result<()> {
+    fn manage_recordings_exports_keep_the_active_tab() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let log = dir.path().join("chosen.cctlog");
         source(&log)?;
@@ -223,6 +336,28 @@ mod tests {
             Ok(())
         };
         run(Work::InspectExport(part.clone()))?;
+        let range = TickRange { context: 1, first: 1, last: 1 };
+        for (target, name) in [
+            (SelectionFormat::Original, "selection.cctlog"),
+            (SelectionFormat::Linked, "linked.cctlog"),
+            (SelectionFormat::Demo(DemoExport::Standard), "selection.cctdemo"),
+            (SelectionFormat::Demo(DemoExport::Reduced), "reduced-selection.cctdemo"),
+        ] {
+            let output = dir.path().join(name);
+            run(Work::ExportFile(Job {
+                input: part.clone(), output: output.clone(), format: Format::Selection(range, target),
+            }))?;
+            let clip = Session::open(&output, |_| {})?;
+            assert_eq!(clip.info.ticks.len(), 1);
+            assert_eq!(clip.info.metadata[0]["selection"]["context"], 1);
+            assert_eq!(clip.info.demo(), matches!(target, SelectionFormat::Demo(_)));
+            assert_eq!(clip.info.reduced_demo(), target == SelectionFormat::Demo(DemoExport::Reduced));
+            let options = Options::read(output, &LoadControl::default())?;
+            assert!(options.available(Format::Selection(range, SelectionFormat::Original)));
+            assert_eq!(options.available(Format::Selection(range, SelectionFormat::Linked)), !clip.info.demo());
+            assert_eq!(options.available(Format::Selection(range, SelectionFormat::Demo(DemoExport::Reduced))),
+                !clip.info.reduced_demo());
+        }
         for (format, name) in [
             (Format::Compressed, "normal.cctlog"),
             (Format::Maximum, "max.cctlog"),
@@ -244,6 +379,44 @@ mod tests {
         assert_eq!(fs::read(folder.path().join("session.jsonl"))?, LOG);
         assert_eq!(fs::read(log)?, input);
         assert!(!active.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn range_inputs_reject_overflow_and_preserve_exact_ticks() {
+        let parse = |values: [&str; 3]| TickRange::parse(&values.map(str::to_owned));
+        assert_eq!(parse(["4294967295", "9007199254740993", "18446744073709551615"]),
+            Some(TickRange { context: u32::MAX, first: 9_007_199_254_740_993, last: u64::MAX }));
+        for values in [
+            ["", "1", "2"], ["4294967296", "1", "2"], ["1", "2", "1"],
+            ["1", "-1", "2"], ["1", "1", "18446744073709551616"], ["1", "1.5", "2"],
+        ] {
+            assert!(parse(values).is_none());
+        }
+    }
+
+    #[test]
+    fn selections_reject_missing_ticks_and_cancel_before_publication() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("chosen.cctlog");
+        source(&input)?;
+        let original = fs::read(&input)?;
+        let job = |context, last| Job {
+            input: input.clone(), output: dir.path().join("clip.cctlog"),
+            format: Format::Selection(TickRange { context, first: 1, last }, SelectionFormat::Original),
+        };
+        let load = LoadControl::default();
+        assert!(job(2, 1).run(&load, |_| {}).is_err());
+        assert!(job(1, 2).run(&load, |_| {}).is_err());
+        assert!(load.begin());
+        let result = job(1, 1).run(&load, |s| {
+            if s.starts_with("Saving selected RNG") { assert!(load.cancel()); }
+        });
+        assert!(!matches!(result, Ok(Some(_))));
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        let duplicate = Job { output: input.clone(), ..job(1, 1) };
+        assert!(duplicate.run(&LoadControl::default(), |_| {}).is_err());
+        assert_eq!(fs::read(input)?, original);
         Ok(())
     }
 

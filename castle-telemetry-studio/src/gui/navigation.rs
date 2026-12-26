@@ -711,79 +711,48 @@ impl App {
         let w = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            let labels = [
-                "Positions",
-                "Entities",
-                "AS calls",
-                "RNG",
-                "Session",
-                "Unscoped / stats",
-                "Inputs",
-                "Sounds",
-            ].map(crate::gui::i18n::tr);
-            for (i, s) in labels.into_iter().enumerate().take(if w < 675. {
-                if w < 355. { 1 } else { 3 }
-            } else {
-                8
-            }) {
-                if ui.selectable_label(self.tab == i, s).clicked() {
-                    self.tab = i
+            let labels = panels::TABS.map(panels::View::label);
+            let first = if w < 415. { 1 } else if w < 760. { 3 } else { labels.len() };
+            for (i, label) in labels.iter().take(first).enumerate() {
+                if ui.selectable_label(self.tab == i, *label).clicked() {
+                    self.centre_tab(i);
                 }
             }
-            if w < 675. {
-                let first = if w < 355. { 1 } else { 3 };
-                ui.menu_button(
-                    if self.tab >= first {
-                        labels[self.tab]
-                    } else {
-                        crate::gui::i18n::tr("More views")
-                    },
-                    |ui| {
-                        let mut nav = dropdown::Cursor::new(ui);
-                        for (i, s) in labels.into_iter().enumerate().skip(first) {
-                            nav.select_value(ui, &mut self.tab, i, s);
-                        }
-                    },
-                );
+            if first < labels.len() {
+                ui.menu_button(if self.tab >= first { labels[self.tab] } else { i18n::tr("More views") }, |ui| {
+                    let mut nav = dropdown::Cursor::new(ui);
+                    let mut next = self.tab;
+                    for (i, label) in labels.into_iter().enumerate().skip(first) {
+                        nav.select_value(ui, &mut next, i, label);
+                    }
+                    if next != self.tab { self.centre_tab(next); }
+                });
             }
+            self.closed_panel_menus(ui);
             if let Some(info) = &self.info {
                 ui.separator();
                 if recorder::badge(ui, info) {
-                    self.tab = 4;
+                    self.reveal(panels::View::Session);
                 }
             }
-            if self.tab == 0 {
+            if self.showing(panels::View::Positions) {
                 ui.separator();
-                let mut panels = |ui: &mut egui::Ui| {
-                    let mut nav = (w < 902.).then(|| dropdown::Cursor::new(ui));
-                    let mut checkbox = |value: &mut bool, label: &str| {
-                        if let Some(nav) = nav.as_mut() {
-                            nav.checkbox(ui, value, label)
-                        } else {
-                            ui.checkbox(value, label)
-                        }
-                    };
-                    checkbox(&mut self.world.open, crate::gui::i18n::tr("Art library"))
-                        .on_hover_text(crate::gui::i18n::tr(if self.windows_integration {
-                            "Preview sprites and sounds on the right."
-                        } else {
-                            "Show art and sound library"
-                        }));
+                if w >= 980. && self.sides.is_none() {
+                    let mut art = self.world.open;
+                    if ui.checkbox(&mut art, i18n::tr("Art library"))
+                        .on_hover_text(i18n::tr("Show art and sound library")).changed() {
+                        self.toggle_panel(panels::View::Art);
+                    }
                     let mut live = self.live_visible();
-                    if checkbox(&mut live, crate::gui::i18n::tr("Live values")).changed() {
-                        self.live.mode = Some(live)
+                    if ui.checkbox(&mut live, i18n::tr("Live values")).changed() {
+                        self.toggle_panel(panels::View::Live);
                     }
-                    if checkbox(&mut self.targets.open, crate::gui::i18n::tr("Hitbox targets"))
-                        .on_hover_text(crate::gui::i18n::tr("Check each candidate assuming contact."))
-                        .changed() && self.targets.open
-                    {
-                        self.settings.hitboxes = true;
-                    }
-                };
-                if w >= 902. {
-                    panels(ui)
-                } else {
-                    ui.menu_button(crate::gui::i18n::tr("Panels"), panels);
+                }
+                if ui.checkbox(&mut self.targets.open, i18n::tr("Hitbox targets"))
+                    .on_hover_text(i18n::tr("Check each candidate assuming contact."))
+                    .changed() && self.targets.open
+                {
+                    self.settings.hitboxes = true;
                 }
             }
         });

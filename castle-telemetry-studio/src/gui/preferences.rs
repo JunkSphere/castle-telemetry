@@ -36,6 +36,10 @@ pub(super) struct Layout {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) language: Option<String>,
     pub sidebar: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) sides: Option<panels::Pair>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) panel_routes: panels::Routes,
     pub status: bool,
     pub timeline: bool,
     pub file_tools: bool,
@@ -82,6 +86,8 @@ impl Default for Layout {
         Self {
             language: None,
             sidebar: true,
+            sides: None,
+            panel_routes: Default::default(),
             status: true,
             timeline: true,
             file_tools: true,
@@ -538,9 +544,12 @@ impl App {
         super::navigation::toolbar_menu(ui, crate::gui::i18n::tr("View"), |ui| {
             let mut nav = dropdown::Cursor::controls(ui);
             let d = &reset::settings().ui;
+            if self.sides.is_none() {
+                let row = reset::checkbox(ui, &mut self.settings.ui.sidebar, d.sidebar, i18n::tr("Display sidebar"));
+                nav.control(ui, &row);
+            }
             let u = &mut self.settings.ui;
             for (value, default, label) in [
-                (&mut u.sidebar, d.sidebar, "Display sidebar"),
                 (&mut u.timeline, d.timeline, "Timeline"),
                 (&mut u.file_tools, d.file_tools, "Quick actions"),
                 (&mut u.status, d.status, "Status bar"),
@@ -549,29 +558,34 @@ impl App {
                 nav.control(ui, &row);
             }
             ui.separator();
-            let art = reset::checkbox(ui, &mut self.world.open, d.art, crate::gui::i18n::tr("Art and sound library"));
-            nav.control(ui, &art);
-            if art.changed() && self.world.open {
-                self.tab = 0;
-            }
-            ui.horizontal(|ui| {
-                let live = ui.selectable_label(self.live_visible(), crate::gui::i18n::tr("Live values"));
-                if nav.activate(ui, &live, false) {
+            if self.sides.is_none() {
+                let art = reset::checkbox(ui, &mut self.world.open, d.art, crate::gui::i18n::tr("Art and sound library"));
+                nav.control(ui, &art);
+                if art.changed() && self.world.open {
                     self.tab = 0;
-                    self.live.mode = Some(!self.live_visible());
                 }
-                if reset::button(ui, self.live.mode != d.values, crate::gui::i18n::tr("Restore automatic visibility")) {
-                    self.live.mode = d.values;
-                }
-            });
+                ui.horizontal(|ui| {
+                    let live = ui.selectable_label(self.live_visible(), crate::gui::i18n::tr("Live values"));
+                    if nav.activate(ui, &live, false) {
+                        self.tab = 0;
+                        self.live.mode = Some(!self.live_visible());
+                    }
+                    if reset::button(ui, self.live.mode != d.values, crate::gui::i18n::tr("Restore automatic visibility")) {
+                        self.live.mode = d.values;
+                    }
+                });
+            }
             let targets = reset::checkbox(ui, &mut self.targets.open, false, crate::gui::i18n::tr("Hitbox targets"));
             nav.control(ui, &targets);
             if targets.changed() && self.targets.open {
-                self.tab = 0;
+                self.reveal(panels::View::Positions);
                 self.settings.hitboxes = true;
             }
             let swap = reset::checkbox(ui, &mut self.settings.ui.swap, d.swap, crate::gui::i18n::tr("Swap left and right panels"));
             nav.control(ui, &swap);
+            if swap.changed() && let Some([left, right]) = self.sides {
+                self.set_sides([right, left]);
+            }
             ui.separator();
             for (action, caption, playback) in [
                 ("fullscreen", i18n::tr("Full screen"), false),
@@ -597,7 +611,10 @@ impl App {
             }
         });
     }
-    fn reset_layout(&mut self) {
+    pub(super) fn reset_layout(&mut self) {
+        self.sides = None;
+        self.settings.ui.sides = None;
+        self.settings.ui.panel_routes.clear();
         let d = &reset::settings().ui;
         let s = &mut self.settings.ui;
         s.sidebar = d.sidebar;
@@ -615,6 +632,7 @@ impl App {
         self.targets.open = false;
     }
     pub(super) fn sync_layout(&mut self) {
+        self.settings.ui.sides = self.sides;
         self.settings.ui.speed = self.speed;
         self.settings.ui.art = self.world.open;
         self.settings.ui.sound_tab = self.world.sound_tab;
@@ -627,6 +645,8 @@ impl App {
         self.world.open = self.settings.ui.art;
         self.world.sound_tab = self.settings.ui.sound_tab;
         self.live.mode = self.settings.ui.values;
+        self.sides = self.settings.ui.sides;
+        if let Some(pair) = self.sides { self.set_sides(pair); }
     }
     pub(super) fn vanilla_copy(&mut self, pack: Option<Edition>) {
         if self.busy {
@@ -845,13 +865,19 @@ impl App {
             }
         });
         reset::checkbox(ui, &mut u.compact, d.compact, crate::gui::i18n::tr("Compact spacing"));
-        reset::checkbox(ui, &mut u.swap, d.swap, crate::gui::i18n::tr("Put the checklist on the right and art on the left"));
+        if self.sides.is_none() {
+            reset::checkbox(ui, &mut u.swap, d.swap, crate::gui::i18n::tr("Put the checklist on the right and art on the left"));
+        }
         reset::checkbox(ui, &mut u.art_click, d.art_click, crate::gui::i18n::tr("Select artwork by clicking it in Positions"));
-        reset::checkbox(ui, &mut u.sidebar, d.sidebar, crate::gui::i18n::tr("Show checklist panel"));
+        if self.sides.is_none() {
+            reset::checkbox(ui, &mut u.sidebar, d.sidebar, crate::gui::i18n::tr("Show checklist panel"));
+        }
         reset::checkbox(ui, &mut u.timeline, d.timeline, crate::gui::i18n::tr("Show timeline"));
         reset::checkbox(ui, &mut u.status, d.status, crate::gui::i18n::tr("Show status bar"));
         reset::checkbox(ui, &mut u.file_tools, d.file_tools, crate::gui::i18n::tr("Show quick actions"));
-        reset::checkbox(ui, &mut self.world.open, d.art, crate::gui::i18n::tr("Show art and sound library"));
+        if self.sides.is_none() {
+            reset::checkbox(ui, &mut self.world.open, d.art, crate::gui::i18n::tr("Show art and sound library"));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(crate::gui::i18n::tr("Library tab"));
             ui.selectable_value(&mut self.world.sound_tab, false, crate::gui::i18n::tr("Art"));
@@ -860,21 +886,24 @@ impl App {
                 self.world.sound_tab = d.sound_tab;
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut u.art_width, 176. ..=760.).integer().text(crate::gui::i18n::tr("Art library width")));
-            if reset::button(ui, u.art_width != d.art_width, format!("Restore {} points", d.art_width)) {
-                u.art_width = d.art_width;
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(crate::gui::i18n::tr("Live values"));
-            ui.selectable_value(&mut self.live.mode, None, crate::gui::i18n::tr("Auto"));
-            ui.selectable_value(&mut self.live.mode, Some(true), crate::gui::i18n::tr("Show"));
-            ui.selectable_value(&mut self.live.mode, Some(false), crate::gui::i18n::tr("Hide"));
-            if reset::button(ui, self.live.mode != d.values, crate::gui::i18n::tr("Restore automatic visibility")) {
-                self.live.mode = d.values;
-            }
-        });
+        if self.sides.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut u.art_width, 176. ..=760.).integer().text(crate::gui::i18n::tr("Art library width")));
+                if reset::button(ui, u.art_width != d.art_width, format!("Restore {} points", d.art_width)) {
+                    u.art_width = d.art_width;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::gui::i18n::tr("Live values"));
+                ui.selectable_value(&mut self.live.mode, None, crate::gui::i18n::tr("Auto"));
+                ui.selectable_value(&mut self.live.mode, Some(true), crate::gui::i18n::tr("Show"));
+                ui.selectable_value(&mut self.live.mode, Some(false), crate::gui::i18n::tr("Hide"));
+                if reset::button(ui, self.live.mode != d.values, crate::gui::i18n::tr("Restore automatic visibility")) {
+                    self.live.mode = d.values;
+                }
+            });
+        }
+        self.panel_preferences(ui);
         ui.separator();
         if ui.button(crate::gui::i18n::tr("Reset layout")).clicked() {
             self.reset_layout();
@@ -1098,7 +1127,7 @@ impl App {
                     {
                         if !self.command_supported(cmd)
                             || matches!(cmd.as_str(), "art_up" | "art_down")
-                            || cmd.starts_with("art_") && (!self.world.open || self.tab != 0)
+                            || cmd.starts_with("art_") && !self.showing(panels::View::Art)
                         {
                             return true;
                         }
@@ -1131,32 +1160,22 @@ impl App {
                 "recorder" if !self.busy => self.open_recorder(),
                 "help" => self.show_help = true,
                 "updates" => self.updates.check(ctx,true),
+                "view" if self.sides.is_some() => self.toggle_panel(panels::View::Display),
                 "view" => ui.sidebar ^= true,
                 "status" => ui.status ^= true,
                 "timeline" => ui.timeline ^= true,
                 "tools" => ui.file_tools ^= true,
-                "display" | "inspect" | "raw" => {
-                    ui.sidebar = true;
-                    self.sidebar = match cmd.as_str() {
-                        "inspect" => Sidebar::Inspect,
-                        "raw" => Sidebar::Raw,
-                        _ => Sidebar::Display,
-                    };
-                }
+                "display" => self.reveal(panels::View::Display),
+                "inspect" => self.reveal(panels::View::Inspect),
+                "raw" => self.reveal(panels::View::Raw),
                 "targets" => {
                     self.targets.open ^= true;
                     if self.targets.open {
                         self.settings.hitboxes = true;
                     }
                 }
-                "live" => {
-                    self.tab = 0;
-                    self.live.mode = Some(!self.live_visible());
-                }
-                "art" => {
-                    self.tab = 0;
-                    self.world.open ^= true;
-                }
+                "live" => self.toggle_panel(panels::View::Live),
+                "art" => self.toggle_panel(panels::View::Art),
                 "shared" => self.vanilla_copy(Some(Edition::Vanilla0614)),
                 "mod_pack" => self.vanilla_copy(Some(Edition::Troll512v0614)),
                 "restore" => self.vanilla_copy(None),
@@ -1269,7 +1288,7 @@ impl App {
                     if let Ok(v) = s[3..].parse::<usize>()
                         && v < 8
                     {
-                        self.tab = v;
+                        self.reveal(panels::TABS[v]);
                     }
                 }
                 s if s.starts_with("art_") => self.world.art_shortcut(s),

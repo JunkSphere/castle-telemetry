@@ -1616,3 +1616,7 @@ Zoom in		Acercar	Ampliar	Zoom avant	Vergrößern	Приблизить	放大	Aum
 Zoom out		Alejar	Reduzir	Zoom arrière	Verkleinern	Отдалить	缩小	Riduci zoom	縮小	축소	縮小	Reduzir	Alejar
 modified	modified	modificado	modificado	modifié	geändert	изменено	已修改	modificato	変更済み	수정됨	已修改	modificado	modificado
 wander was observed false during movement.		Durante el movimiento se registró wander = false.	Durante o movimento foi registado wander = false.	La valeur wander = false a été observée pendant le déplacement.	Während der Bewegung wurde wander = false erfasst.	При движении зафиксировано wander = false.	移动时记录到 wander = false。	Durante il movimento è stato osservato wander falso.	移動中に wander が false であることを確認しました。	이동 중 wander가 false로 관측되었습니다.	移動時記錄到 wander = false。	Durante o movimento, foi registrado wander = false.	Durante el movimiento se registró wander = false.
+Left		Izquierda	Esquerda	Gauche	Links	Слева	左侧	Sinistra	左	왼쪽	左側	Esquerda	Izquierda
+Right		Derecha	Direita	Droite	Rechts	Справа	右侧	Destra	右	오른쪽	右側	Direita	Derecha
+Where to open a view when following a link		Dónde abrir una vista al seguir un enlace	Onde abrir uma vista ao seguir uma ligação	Où ouvrir une vue en suivant un lien	Ansicht beim Folgen eines Links öffnen	Где открывать представление при переходе по ссылке	点击链接时视图的打开位置	Dove aprire una vista quando si segue un collegamento	リンクから開くビューの位置	링크를 따라갈 때 보기를 열 위치	按下連結時開啟檢視的位置	Onde abrir uma visualização ao seguir um link	Dónde abrir una vista al seguir un enlace
+Views		Vistas	Vistas	Vues	Ansichten	Представления	视图	Viste	ビュー	보기	檢視	Visualizações	Vistas

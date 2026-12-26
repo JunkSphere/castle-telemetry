@@ -157,6 +157,7 @@ fn events(
     for (i, t) in ticks.iter().enumerate() {
         if i.is_multiple_of(300) {
             progress(&format!("Exporting tick {} of {}…", i + 1, ticks.len()));
+            c.load.check()?;
         }
         if !used.scenes.contains(t.scene()) {
             used.scenes.insert(t.scene().to_string());
@@ -567,7 +568,7 @@ fn artwork(
     dest.flush()
 }
 
-fn selected_ticks(info: &Info, ctx: u32, first: u64, last: u64) -> Result<&[Tick]> {
+pub(super) fn selected_ticks(info: &Info, ctx: u32, first: u64, last: u64) -> Result<&[Tick]> {
     ensure!(first <= last, "Left endpoint must precede or equal the right endpoint");
     let locate = |tick| {
         info.ticks.binary_search_by_key(&(ctx, tick), |t| (t.context, t.tick))
@@ -701,6 +702,72 @@ impl Session {
             .context("Could not save selection")?;
         Ok((len, used.linked.len()))
     }
+}
+
+#[test]
+fn direct_selection_matches_a_full_index_with_shared_history() -> Result<()> {
+    use crate::container::LoadControl;
+
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("source.cctlog");
+    let mut writer = Writer::new(std::fs::File::create(&input)?)?;
+    for row in [
+        json!({"event":"session","schema":1,"qpc_frequency":1000,"pid":0}),
+        // The global dictionary entry was defined by a different context.
+        json!({"event":"entity","context":9,"tick":1,"uid":2,"attrs":{"reset":true,"count":1,
+            "names":[[1,"health"]],"changes":[[1,1,4,90]]}}),
+        json!({"event":"appearance","context":8,"tick":3,"uid":2,"properties":{"name":"green"}}),
+        json!({"event":"entity","context":8,"tick":3,"uid":2,"attrs":{"reset":true,"count":1,"changes":[[1,1,4,50]]}}),
+        json!({"event":"tick_end","context":8,"tick":3,"qpc":30}),
+        json!({"event":"entity","context":8,"tick":7,"uid":2,"attrs":{"count":1,"changes":[]}}),
+        json!({"event":"sound","context":8,"tick":7,"qpc":68}),
+        json!({"event":"tick_end","context":9,"tick":7,"qpc":69,"scene":"foreign"}),
+        json!({"event":"tick_end","context":8,"tick":7,"qpc":70,"scene":"cut"}),
+        json!({"event":"tick_end","context":8,"tick":10,"qpc":100}),
+        json!({"event":"stopped"}),
+    ] {
+        writer.frame(1, format!("{row}\n").as_bytes())?;
+    }
+    // The selected tick must inherit the state before its first RNG boundary.
+    let mut rng = [0u8; 64 + 4 * 128];
+    rng[..8].copy_from_slice(b"CCTRNG01");
+    rng[8] = 1;
+    rng[12] = 128;
+    rng[16..24].copy_from_slice(&1000u64.to_le_bytes());
+    for (i, kind) in [4, 6, 7, 8].into_iter().enumerate() {
+        let r = &mut rng[64 + i * 128..];
+        r[0] = (i + 1) as u8;
+        r[32] = kind;
+        match kind {
+            4 => r[56..60].copy_from_slice(&624u32.to_le_bytes()),
+            6 | 7 => {
+                r[16] = 7;
+                r[36] = 1;
+                r[40] = 8;
+                r[48..52].copy_from_slice(&624u32.to_le_bytes());
+            }
+            _ => r[64] = 1, // One seed in the original stream.
+        }
+    }
+    writer.frame(2, &rng)?;
+    drop(writer.finish()?);
+
+    let load = LoadControl::default();
+    let mut direct = Session::open_for_selection(&input, 8, 7, 7, &load, |_| {})?;
+    assert_eq!(direct.info.contexts, [8]);
+    assert_eq!(direct.info.ticks.len(), 1);
+    assert!(direct.info.fields.is_empty() && direct.info.audio.is_empty());
+    assert!(direct.info.rng_clean);
+    let actual = dir.path().join("direct.cctlog");
+    let expected = dir.path().join("timeline.cctlog");
+    direct.export_selection(8, 7, 7, &actual, |_| {})?;
+    Session::open(&input, |_| {})?.export_selection(8, 7, 7, &expected, |_| {})?;
+    assert_eq!(std::fs::read(&actual)?, std::fs::read(expected)?);
+    let clip = Session::open(&actual, |_| {})?;
+    assert_eq!(clip.info.verified_ticks, 2);
+    assert!(clip.info.attributes.observed.contains("health"));
+    assert!(clip.info.entity_metadata.contains_key(&(8, 2, 0)));
+    Ok(())
 }
 
 #[test]

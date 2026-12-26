@@ -2,6 +2,8 @@
 
 [Download 1.0.6 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
+**1.0.7 is an unreleased candidate.** The [panel layout](#side-by-side-views) and [direct clip export](#export-a-clip-or-smaller-copy) described below are new in that version.
+
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
 | What would you like to do? | Start here |
@@ -31,7 +33,7 @@ If you already have Studio, see [Windows updates](#windows-updates). A fresh ins
 Choose **Manage recordings…** in Studio or double-click a file in File Explorer. Open a Log (`.cctlog`), Demo (`.cctdemo`) or any one part (`.cctpart`) of a complete [split set](#split-a-recording). Keep all parts together.
 
 - **Name a run.** The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Choose a Log in **Manage recordings…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
-- **Export without opening.** In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. To export just part of a recording, open it and press **Ctrl+E** to select a range on the timeline.
+- **Export without opening.** In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. See [Export a clip](#export-a-clip-or-smaller-copy) for shorter ranges.
 - **Find a run.** Studio lists recordings newest first and groups originals with their artwork copies. Choose **File Explorer…** to browse elsewhere. Each file dialog remembers the last folder you used successfully. Cancelling leaves it unchanged.
 - **Check the time and mod.** Session times are in UTC. The ≈ symbol marks an estimate from the original filename and recording clock. Unknown times stay blank or show a dash. Studio estimates the mod from file fingerprints and installed packs, then checks it when you open the recording.
 - **Choose artwork.** If prompted, select **Cache artwork now** for pictures or **Continue without artwork** to inspect the gameplay data immediately. **Open original** skips the artwork cache and prompt. See [Loading artwork](#loading-artwork) if anything is missing.
@@ -75,6 +77,12 @@ Press **Space** to start playback. Pause near an event, step through it with the
 **Fit camera** follows the recorded camera and preserves its aspect ratio. Drag or zoom to move freely. **Gameplay only** above the Positions view hides Studio annotations while keeping the game’s HUD and camera framing. Turn it off to see your overlays again.
 
 Set your own keys and adjust the two jump distances independently in **Settings → Shortcuts**. A jump keeps playback running or paused and stops at either end of the current timeline. When upgrading from 0.9.5, Studio replaces the default **F11** with **G** if that key is free. It keeps custom shortcuts and leaves cleared shortcuts unassigned.
+
+### Side-by-side views
+
+**1.0.7** · Keep **Positions** playing in the centre and choose **Views → RNG** in the left panel. If the panel is closed, choose **Left → RNG** in the tab bar. To compare actors at the same tick, choose **Entities** from the right panel’s **Views** menu or from **Right** in the tab bar.
+
+Each side lists all views. Selecting a view marked **⇄** swaps the two sides. Drag a divider to resize a panel or choose **Close** to hide it. Set [where links open each view](FEATURES.md#side-by-side-views) in **Settings → Appearance → Panels**. Choose **View → Reset layout** to restore the original layout.
 
 ### Music and sound effects
 
@@ -182,7 +190,10 @@ Choose a new filename. Studio extracts the recording once and opens the copy. To
 
 ### Export a clip or smaller copy
 
-For a clip, choose **Export selection** and set the first and last ticks. Use **Save selection…** to keep the recording format. For the whole recording, use **Export**.
+- **On the timeline**, press **Ctrl+E** and set the first and last ticks with the handles or type their numbers.
+- **Without opening a tab (1.0.7)**, press **Ctrl+O**, select the recording or any part of its complete split set and choose **Export…**. Tick **Export selection** and enter **Context**, **First tick** and **Last tick**. Both endpoints must exist in the selected context.
+
+Choose **Save selection…** and a new filename to keep the original format and include both endpoints. For a single tick, enter its number in both fields. For the whole recording, leave **Export selection** unticked.
 
 | Goal | Choose | Result |
 | --- | --- | --- |

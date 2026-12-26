@@ -414,11 +414,8 @@ impl App {
             let actor = actors(detail).into_iter().find(|a| a.id == id)?;
             Slot::from_record(detail.context, actor.record)
         });
-        self.sidebar = if id.is_some() {
-            Sidebar::Inspect
-        } else {
-            Sidebar::Display
-        };
+        self.reveal_pick(if id.is_some() { super::panels::View::Inspect }
+            else { super::panels::View::Display });
     }
 
     pub(super) fn checklist(&mut self, parent: &mut egui::Ui) {
@@ -429,13 +426,13 @@ impl App {
         let mut content = parent.new_child(egui::UiBuilder::new().max_rect(area));
         content.shrink_clip_rect(area);
         let ui = &mut content;
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.sidebar, Sidebar::Display, crate::gui::i18n::tr("Display"));
-            ui.selectable_value(&mut self.sidebar, Sidebar::Inspect, crate::gui::i18n::tr("Inspect"));
-            ui.selectable_value(&mut self.sidebar, Sidebar::Raw, crate::gui::i18n::tr("Raw fields"));
-        });
-        ui.separator();
-        match self.sidebar {
+        let side = if self.settings.ui.swap { super::panels::Side::Right } else { super::panels::Side::Left };
+        self.default_header(ui, side);
+        self.checklist_contents(ui, self.sidebar);
+    }
+
+    pub(super) fn checklist_contents(&mut self, ui: &mut egui::Ui, bar: Sidebar) {
+        match bar {
             Sidebar::Raw => self.raw_fields(ui),
             Sidebar::Inspect => self.inspect_actor(ui),
             Sidebar::Display => {
@@ -887,6 +884,7 @@ impl App {
 
     pub(super) fn entity_table(&mut self, ui: &mut egui::Ui) {
         let Some(detail) = &self.detail else { return };
+        let mut choose_values = false;
         super::playback_row(ui, "entity-table-controls", |ui| {
             let last = self.indices.last()
                 .and_then(|&i| self.info.as_ref()?.ticks.get(i))
@@ -904,9 +902,13 @@ impl App {
             );
             ui.checkbox(&mut self.all_columns, crate::gui::i18n::tr("All attributes"));
             if ui.button(crate::gui::i18n::tr("Choose values")).clicked() {
-                self.sidebar = Sidebar::Display;
+                choose_values = true;
             }
         });
+        if choose_values {
+            self.reveal(super::panels::View::Display);
+            return;
+        }
         let search = self.entity_search.trim().to_lowercase();
         let mut rows = super::attributes::styled(detail, self.info.as_deref());
         rows.retain(|a| {

@@ -45,6 +45,7 @@ impl Check {
                     println!("Dismissed first-open naming prompt for the synthetic Log");
                 }
                 ensure!(app.can_expand_playback(), "Playback is still blocked after opening the sample");
+                app.assign(super::panels::Side::Left, super::panels::View::Rng);
                 app.toggle_play();
                 self.stage = Stage::Playing;
             }
@@ -60,6 +61,9 @@ impl Check {
                 self.stage = Stage::SeekingBack;
             }
             Stage::SeekingBack if tick == Some(1) => {
+                ensure!(app.showing(super::panels::View::Positions)
+                    && app.showing(super::panels::View::Rng), "RNG panel lost during playback");
+                println!("Verified RNG on the left beside Positions during playback and seeks");
                 ensure!(app.settings.player_inputs, "Fresh profile hid the input readout");
                 app.toggle_fullscreen(ctx, false);
                 self.stage = Stage::PlaybackOnly;

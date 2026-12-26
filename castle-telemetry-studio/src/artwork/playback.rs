@@ -1,6 +1,6 @@
 //! A small recording can identify the verified inputs instead of storing the
 //! entire render result. Never read paths or execute code from a recording.
-use super::{ScreenFont, auto, locate, pak};
+use super::{ScreenFont, auto, locate, pak, shapes};
 use crate::{
     assets::{self, Catalog, Linked, Manifest},
     container::{Container, hex},
@@ -53,6 +53,22 @@ fn signature(manifest: &Manifest) -> Result<String> {
     let mut sink = Sink(Sha256::new());
     serde_json::to_writer(&mut sink, manifest)?;
     Ok(hex(&sink.0.finalize()))
+}
+
+// Older pack links contain no paint-order flag. Retry at most once, only
+// when a stroke preceded a later fill and the full manifest differs.
+// Both callers still require verify_result before accepting the candidate.
+fn prepare_for_signature<T>(
+    expected: &str,
+    mut prepare: impl FnMut() -> Result<(auto::Builder, T)>,
+) -> Result<(auto::Builder, T)> {
+    let (current, changed) = shapes::rebuild_order(false, &mut prepare);
+    let current = current?;
+    if changed && signature(&current.0.manifest)? != expected {
+        drop(current);
+        return shapes::rebuild_order(true, prepare).0;
+    }
+    Ok(current)
 }
 
 impl Playback {
@@ -219,11 +235,13 @@ impl Playback {
         &self,
         c: &mut Container,
         extra: &BTreeMap<String, Vec<u8>>,
-        progress: impl FnMut(&str),
+        mut progress: impl FnMut(&str),
     ) -> Result<Catalog> {
-        let (inputs, linked) = self.with_attached(&mut Pages::installed(), extra)
-            .context("This recording requires matching resource packs with playback data")?;
-        let rebuilt = auto::prepare(c, inputs, self.automatic, false, progress)?;
+        let (rebuilt, linked) = prepare_for_signature(&self.result, || {
+            let (inputs, linked) = self.with_attached(&mut Pages::installed(), extra)
+                .context("This recording requires matching resource packs with playback data")?;
+            Ok((auto::prepare(c, inputs, self.automatic, false, &mut progress)?, linked))
+        })?;
         self.verify_result(&rebuilt.manifest)?;
         Catalog::generated(rebuilt.manifest, rebuilt.blobs, linked)
     }
@@ -283,8 +301,11 @@ impl Playback {
             let original = assets::unpack_catalog(c, source, start)?;
             let expected = signature(&original.manifest)?;
             drop(original);
-            let mut rebuilt = auto::prepare(c, Inputs::Installed(None), true, false, &mut progress)?;
-            let mut recipe = rebuilt.installed_recipe.take().context("No verified playback recipe")?;
+            let (rebuilt, mut recipe) = prepare_for_signature(&expected, || {
+                let mut rebuilt = auto::prepare(c, Inputs::Installed(None), true, false, &mut progress)?;
+                let recipe = rebuilt.installed_recipe.take().context("No verified playback recipe")?;
+                Ok((rebuilt, recipe))
+            })?;
             recipe.result = expected;
             match recipe.verify_result(&rebuilt.manifest) {
                 Ok(()) if rebuilt.needs_frost_poses => recipe.revision = 4,
@@ -312,6 +333,39 @@ mod tests {
     use super::*;
     use crate::{container::Writer, vanilla::{Edition, Pack}};
     use std::{fs, io::Cursor};
+
+    #[test]
+    fn linked_images_accept_only_an_exact_current_or_legacy_match() -> Result<()> {
+        use crate::artwork::{movie::Movie, render};
+        let draw = || -> Result<(auto::Builder, ())> {
+            let mut movie = Movie::default();
+            movie.shapes.insert(1, shapes::overlapping_styles());
+            let mut builder = auto::Builder::default();
+            builder.manifest.version = 1;
+            builder.sheet("motion-0".into(), render::sprite(&movie, 1, 0, 98)?.png)?;
+            Ok((builder, ()))
+        };
+        let current = signature(&draw()?.0.manifest)?;
+        let (legacy, _) = shapes::rebuild_order(true, draw);
+        let legacy = signature(&legacy?.0.manifest)?;
+        assert_ne!(current, legacy);
+        let mut recipe = Playback::from_index(Default::default());
+        for (expected, attempts, accepted) in [
+            (current, 1, true),
+            (legacy, 2, true),
+            ("00".repeat(32), 2, false),
+        ] {
+            recipe.result = expected;
+            let mut calls = 0;
+            let (candidate, ()) = prepare_for_signature(&recipe.result, || {
+                calls += 1;
+                draw()
+            })?;
+            assert_eq!(calls, attempts);
+            assert_eq!(recipe.verify_result(&candidate.manifest).is_ok(), accepted);
+        }
+        Ok(())
+    }
 
     #[test]
     fn playback_recipe_requires_a_verified_movie_and_preserves_both_streams() -> Result<()> {

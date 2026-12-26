@@ -213,10 +213,43 @@ pub(super) fn paths(shape: &Shape<'_>, budget: &mut usize) -> Result<Vec<Path>> 
     }
 }
 
+// A linked recording checks the bytes of every rasterised pose. An older
+// recipe may need the 1.0.6 order to reproduce those bytes. Rebuilding
+// is synchronous. Scope the override to that call, even on panic, so it
+// cannot affect a different playback worker or a later recording.
+#[derive(Clone, Copy, PartialEq)]
+enum PaintOrder {
+    Grouped,
+    Checking,
+    Changed,
+    Legacy,
+}
+thread_local! {
+    static ORDER: std::cell::Cell<PaintOrder> = const { std::cell::Cell::new(PaintOrder::Grouped) };
+}
+
+pub(super) fn rebuild_order<T>(legacy: bool, draw: impl FnOnce() -> T) -> (T, bool) {
+    struct Restore(PaintOrder);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ORDER.set(self.0);
+        }
+    }
+    let mode = if legacy {
+        PaintOrder::Legacy
+    } else {
+        PaintOrder::Checking
+    };
+    let _restore = Restore(ORDER.replace(mode));
+    let result = draw();
+    (result, ORDER.get() == PaintOrder::Changed)
+}
+
 fn vector_paths(shape: &Shape<'_>, budget: &mut usize, repair_scissors: bool) -> Result<Vec<Path>> {
     let mut r = Reader::new(&shape.bytes);
     let mut fills = Vec::new();
     let mut lines = Vec::new();
+    let mut groups = Vec::new();
     let (mut nf, mut nl) = styles(&mut r, shape.tag, &mut fills, &mut lines)?;
     let (mut fb, mut lb) = (0, 0);
     let (mut left, mut right, mut stroke): (Option<usize>, Option<usize>, Option<usize>) =
@@ -258,6 +291,11 @@ fn vector_paths(shape: &Shape<'_>, budget: &mut usize, repair_scissors: bool) ->
                     bail!("Invalid extended styles")
                 }
                 r.align();
+                // A selected style can still receive edges after NewStyles.
+                // Remember the group sizes but keep assembling those paths.
+                if (fb, lb) != (fills.len(), lines.len()) {
+                    groups.push((fills.len() - fb, lines.len() - lb));
+                }
                 fb = fills.len();
                 lb = lines.len();
                 (nf, nl) = styles(&mut r, shape.tag, &mut fills, &mut lines)?;
@@ -309,12 +347,99 @@ fn vector_paths(shape: &Shape<'_>, budget: &mut usize, repair_scissors: bool) ->
             lines.get_mut(i).context("Bad stroke index")?.edges.push(e);
         }
     }
-    Ok(fills
-        .into_iter()
-        .chain(lines)
-        .filter(|s| !s.edges.is_empty())
-        .map(Style::path)
-        .collect())
+    // Each group's strokes sit above its fills, below the next group's fills.
+    let last = if !groups.is_empty() && ORDER.get() == PaintOrder::Legacy {
+        groups.clear();
+        (fills.len(), lines.len())
+    } else {
+        (fills.len() - fb, lines.len() - lb)
+    };
+    let mut fills = fills.into_iter();
+    let mut lines = lines.into_iter();
+    let mut paths = Vec::new();
+    let mut saw_stroke = false;
+    for (nf, nl) in groups.into_iter().chain([last]) {
+        let group = fills.by_ref().take(nf).chain(lines.by_ref().take(nl));
+        for style in group.filter(|s| !s.edges.is_empty()) {
+            if style.width.is_some() {
+                saw_stroke = true;
+            } else if saw_stroke && ORDER.get() == PaintOrder::Checking {
+                ORDER.set(PaintOrder::Changed);
+            }
+            paths.push(style.path());
+        }
+    }
+    Ok(paths)
+}
+
+#[cfg(test)]
+pub(super) fn overlapping_styles() -> Shape<'static> {
+    // Synthetic DefineShape2. Start a green line at (4, 24) and switch
+    // style tables halfway through, leaving the old line style selected.
+    let bytes = vec![
+        0, 1, 8, 0, 0, 255, 0, 1, // no fills, one green stroke
+        37, 0, 131, 29, 130, 196, 0, // move, draw to (48, 24), NewStyles
+        1, 0, 255, 0, 0, 1, 8, 0, 0, 0, 255, 17, // red fill, blue stroke
+        216, 44, // finish the green line at (92, 24)
+        53, 4, 1, 30, 193, 6, 201, 6, 199, 6, 207, 0, 0, // box (32, 8)–(64, 40)
+    ];
+    Shape {
+        tag: 22,
+        bounds: vello_cpu::kurbo::Rect::new(0., 0., 96., 48.),
+        bytes: bytes.into(),
+    }
+}
+
+#[test]
+fn new_styles_preserve_inherited_edges_and_paint_order() {
+    let decoded = paths(&overlapping_styles(), &mut 12).unwrap();
+    assert_eq!(decoded.len(), 3);
+    let mut line = BezPath::new();
+    line.move_to((4., 24.));
+    line.line_to((48., 24.));
+    line.line_to((92., 24.));
+    assert_eq!(decoded[0].path, line);
+    assert_eq!(decoded[0].color, [0, 255, 0, 255]);
+    assert_eq!(decoded[1].color, [255, 0, 0, 255]);
+    assert_eq!(decoded[2].color, [0, 0, 255, 255]);
+}
+
+#[test]
+fn later_fill_covers_earlier_stroke_but_keeps_its_own_outline() {
+    use super::{
+        movie::{Movie, View},
+        render,
+    };
+
+    let mut movie = Movie::default();
+    movie.shapes.insert(1, overlapping_styles());
+    movie.paths.entry(1).or_default();
+    let view = View {
+        id: 1,
+        frame: 0,
+        map: false,
+    };
+    // Draw at one pixel per twip plus the renderer's one-pixel margin.
+    // The second draw reuses the decoded shape from the first.
+    for animate in [false, true] {
+        let frame = render::raster(&movie, view, 98 * 98, 98, None, Default::default(), animate)
+            .unwrap();
+        assert!(frame.warnings.is_empty());
+        let stride = frame.pixels.width() as usize;
+        let pixel = |x: usize| {
+            let p = &frame.pixels.data()[25 * stride + x + 1];
+            [p.r, p.g, p.b, p.a]
+        };
+        for x in [12, 84] {
+            assert_eq!(pixel(x), [0, 255, 0, 255]);
+        }
+        for x in [33, 62] {
+            assert_eq!(pixel(x), [0, 0, 255, 255]);
+        }
+        for x in 37..59 {
+            assert_eq!(pixel(x), [255, 0, 0, 255]);
+        }
+    }
 }
 
 #[test]

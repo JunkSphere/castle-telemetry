@@ -2,12 +2,13 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.6 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.6). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+The current Windows release is [1.0.6](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.6). Features marked **1.0.7** are in the unreleased candidate. See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
 | Record a session | [Choose a Log, Demo or Reduced Demo](#recording-rules) |
 | Find a fight | [Open a recording](#recordings-and-tabs) · [Play, step and zoom](#playback-and-camera) |
+| Watch playback beside a table | [Side-by-side views](#side-by-side-views) (1.0.7) |
 | Check what hit a player | [Hitboxes and targets](#display-and-hitboxes) · [Actors and attributes](#actors-and-attributes) |
 | Compare damage, inputs or RNG | [Analysis and diagnostics](#analysis-and-diagnostics) · [MAIN and level scripts](#main-and-level-scripts) |
 | Load or hide artwork | [Resource packs and versions](#artwork-and-resource-packs) · [Art library](#art-library) |
@@ -23,7 +24,7 @@ Once the recorder is installed, play normally. Studio can stay closed. By defaul
 2. Use **Up** and **Down** to highlight a recording and press **Enter**. Choose **Folder…** to search another directory or **File Explorer…** to browse on Windows. You can also drop a file into Studio.
 3. To compare runs, open a second recording with **+**. Each tab remembers its position, zoom and selected actor. Switching tabs pauses playback. Close unused tabs to free memory.
 
-In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. To export just part of a recording, open it and press **Ctrl+E** to select a range on the timeline.
+In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. For a clip, use **Ctrl+E** on an open timeline or [enter the range directly](#sharing-and-recovery) in 1.0.7.
 
 Choose a Log in **Manage recordings…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name. The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Local names stay on this computer and are excluded from shared profiles and exports. A moved file keeps its name. A new export can have its own name.
 
@@ -39,6 +40,18 @@ Choose **Open original** to skip cached artwork and its prompt, or to compare th
 | Ctrl+L | Show or hide the Art library |
 | Ctrl+Comma | Open Settings |
 | F1 | Open Help |
+
+## Side-by-side views
+
+**1.0.7** · With **Positions** playing in the centre, choose **Views → RNG** in the left panel. The RNG panel follows the current tick. Click the parent call of a roll to see it in **AS calls**.
+
+Each side has its own **Views** menu with the full list of views. When a side is closed, use **Left** or **Right** in the tab bar to open its list and choose a view.
+
+- To compare actors, choose **Views → Entities** in the right panel. Select a row to highlight the actor in the scene, or select an actor to highlight its row. Both views follow the same tick as you play, step or seek.
+- **⇄** marks the view on the opposite side. Hover for an explanation. Choose that view to swap the panels. For example, with **RNG** on the left and **Entities** on the right, choosing **Entities** on the left moves **RNG** to the right.
+- Drag a divider to resize a panel. Choose **Close** on either side to hide it. To bring a view back to the centre, choose its tab.
+
+Links use a view where it’s already open. For a closed view, set **Auto**, **Left** or **Right** under **Settings → Appearance → Panels**. For example, set **Session** to **Right** so clicking the recording type opens **Session** beside playback. Choose **View → Reset layout** to restore the original layout.
 
 ## Playback and camera
 
@@ -68,6 +81,8 @@ Castle Crashers runs at 30 simulation ticks per second. Studio follows recorded 
 - **Screen shake** applies the camera rotation recorded by the game. Turn it off for a steadier view.
 
 ## Artwork and resource packs
+
+**1.0.7** · In artwork with several groups of shapes, Studio draws each group’s fills and then its outlines before starting the next group. This lets later artwork cover earlier outlines, including the green square that could appear over Medusa’s eye.
 
 Keep **both Vanilla packs** installed alongside the packs for your mod. The Windows installer and ZIP include a regular pack and a playback pack for each of the nine editions below. Mod packs reuse resources from Vanilla.
 
@@ -277,6 +292,10 @@ Both Demo presets keep tick timing, timestamps for inputs, sounds and actors, an
 
 **If a recording was interrupted**, close the game and use **File → Recover log…** first. Studio saves a separate copy through the last recoverable tick. Open the recovered copy to export a selection.
 
+**Export a clip without opening a tab (1.0.7).** Press **Ctrl+O**, select a finished Log, Demo or any part of a complete split set and choose **Export…**. Check the filename, then tick **Export selection**. Enter **Context**, **First tick** and **Last tick**. Both ticks must exist in that context. To save one tick, enter its number in both fields.
+
+Choose **Save selection…** to keep the source format, or choose an available Demo or linked code option. Studio reads the selected recording to reconstruct the starting state. You can cancel while it works. Your original file, open tabs and playback positions stay unchanged.
+
 | Goal | What to use |
 | --- | --- |
 | Send one fight | Press **Ctrl+E** for **Export selection**. Adjust the handles, enter tick numbers or use **Set here**. **Save selection…** includes both endpoints and keeps the original tick numbers and starting actor state. |
@@ -358,7 +377,7 @@ Press **Ctrl+Comma** to open **Settings**. Drag an edge or corner to resize the 
 
 | Tab | What you can change |
 | --- | --- |
-| **Appearance** | Theme, individual colours, UI scale, compact spacing, panel visibility and Art library width |
+| **Appearance** | Theme, individual colours, UI scale, compact spacing, panel visibility, Art library width and [where links open views](#side-by-side-views) (1.0.7) |
 | **Shortcuts** | Key bindings for controls and individual display options. **Show Studio in Windows Search** adds a Start menu shortcut for your Windows account. |
 | **Sharing** | Import or export a JSON profile with pinned fields, filters, overlays, colours and shortcuts. Recordings, artwork and the recorder INI stay separate. |
 | **Recordings** | Reopen the previous Log, cache artwork on game exit, reuse the cache or prompt for missing art |
