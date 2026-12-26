@@ -2,6 +2,8 @@
 #include <windows.h>
 #include "captured.hpp"
 #include "player_ping.hpp"
+#include "ordered_inputs.hpp"
+#include "health_events.hpp"
 #include "native_text.hpp"
 #include "hit_state.hpp"
 #include "camera.hpp"
@@ -12,7 +14,7 @@
 #include "display_tree.hpp"
 namespace ct {
 static_assert(std::atomic<uint64_t>::is_always_lock_free,"Callback counters require lock-free x86 atomics");
-constexpr unsigned MaxProps=24,MaxArgs=12,MaxPlayers=16,MaxEnemies=512,MaxWanted=776,InlineContexts=64;
+constexpr unsigned MaxProps=24,MaxArgs=12,MaxPlayers=16,MaxEnemies=512,MaxWanted=800,InlineContexts=64;
 enum class Kind:uint32_t {Context=1,TickBegin,TickEnd,Entity,CallEnter,CallExit,Identity,Property,Diagnostic,SceneState,CameraState,Appearance,InputMapping,InputState,KeyQueries,AttributeName,DisplayPage,AttributePage,Writes,ScreenPage,VmPage,VmFields,VmAssignment,VmSummary,VmArgs,DisplayText,AttackPage,VisualPage,DropOrigin,PlayerName,Sound};
 struct Event {
     Kind kind=Kind::Diagnostic;
@@ -31,14 +33,17 @@ struct Event {
     BodyParts parts;
     WeaponTrace weapons{};
     PlayerPing ping{};
+    HealthEvent health{};
     union {
         Captured values[MaxProps>CameraFieldCount?MaxProps:CameraFieldCount];
+        QueryReport queries;
         DrawNode draw[DrawPage];
         DisplaySample display_text;
         PropertyWrite writes[WritesPerPage];
         AttrItem fields[AttrPerPage];
         char intern[AttrTextSize];
     };
+    static_assert(sizeof(QueryReport)<=sizeof(values),"ordered queries must fit in the existing event");
     Event():values{}{}
 
 };
@@ -58,6 +63,7 @@ struct Config {
     bool auxiliary_ticks=false;
     unsigned world_budget_us=0,placement_budget_us=0;
     bool diagnostic_properties=false,trace_all=false,diagnostic_only=false,rng_enabled=true;
+    bool ordered_inputs=false;
 };
 extern HMODULE self_module;
 extern const char* startup_origin;

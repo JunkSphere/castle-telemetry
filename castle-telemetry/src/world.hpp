@@ -371,6 +371,7 @@ struct FxStart {
     uint32_t cookie=0;
     uint16_t frame=0,frames=0,label=0,kind=0,burst=0;
     int32_t number=0;bool measured=false,critical=false,item_checkout=false;
+    bool animal_delivery=false;uint64_t delivery_uid=0;
     bool item_matches(const Memory& m,Addr o)const{
         if(!item_checkout||o!=object||!o||!cookie||!frame||frame>frames)return false;
         uint32_t current=0;uint16_t f=0,n=0;

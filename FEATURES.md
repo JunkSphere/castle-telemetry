@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.7 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.7). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.8 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.8). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -210,6 +210,18 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 | **Custom analysis** | How can I apply my own analysis script to a recording? |
 
 The **At 0 HP** total uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit. In Studio 1.0.0, **Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculation is unchanged.
+
+### Ordered input checks
+
+When the game checks the same button several times in one tick, the summary can show both pressed and released. To see which result came first, update the recorder to 1.0.8 or later, choose **Log** and open **File → Recording settings (INI)… → Standard rules → Gameplay**. Tick **Record input checks in order** (`ordered_inputs=1`), select **Save INI** and restart the game. The option starts off and is unavailable when recording a Demo.
+
+Open **Inputs → Raw button codes, checks and player names** on the tick you want to inspect. The `key_queries` record lists the first 128 checks in `query_trace`. Each entry gives the order, binding code and result. A missing reading is `null`. The player slot and actor ID appear only when the binding identifies one player. If the game makes more than 128 checks, `trace_omitted` gives the number left out. The existing summary still covers the entire tick.
+
+### Health changes and potion use
+
+Leave **Damage and healing** on under **Standard rules → Gameplay** when recording a detailed Log with the updated recorder. A player can take a hit and heal before a tick ends. Check the individual damage and healing calls in **AS calls** for that tick, even if the player ends it with the same HP.
+
+Where the game supplies the data, the Log associates each event with the player slot, actor ID, HP before and after, potions remaining and potions used. It identifies the source actor or item when known. An attempted heal at full HP can leave health unchanged. A change in inventory during a scene transition alone does not establish that a potion was used. If the evidence is incomplete, the cause remains unknown.
 
 ### Multiplayer ping
 

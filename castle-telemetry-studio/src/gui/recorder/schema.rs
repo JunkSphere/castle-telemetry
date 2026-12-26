@@ -93,6 +93,13 @@ pub(super) const FIELDS: &[Field] = &[
     ),
     field(
         "Gameplay",
+        "ordered_inputs",
+        Toggle,
+        "Record input checks in order",
+        "Logs only. Keep the first 128 input checks and their results in order each tick. The summary still covers all checks.",
+    ),
+    field(
+        "Gameplay",
         "combat",
         Toggle,
         "Damage and healing",

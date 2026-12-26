@@ -33,6 +33,7 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
                 | "properties"
                 | "world_path"
                 | "player_names"
+                | "ordered_inputs"
                 | "sounds"
                 | "flush_ms"
                 | "diagnostic_properties"
@@ -72,6 +73,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     let key = f.key;
     let default = &DEFAULTS[key];
     let mut reset = false;
+    let available = key != "ordered_inputs" || !d.on("demo");
     let value = d.values.get_mut(key).unwrap();
     ui.push_id(key, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -84,8 +86,9 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
                 .clicked();
             match f.kind {
                 Kind::Toggle => {
-                    let mut on = value == "1";
-                    if ui.checkbox(&mut on, tr(f.label)).changed() {
+                    // Switching the format alone preserves the saved Log setting.
+                    let mut on = available && value == "1";
+                    if ui.add_enabled(available, egui::Checkbox::new(&mut on, tr(f.label))).changed() {
                         *value = u8::from(on).to_string();
                     }
                 }
@@ -333,5 +336,6 @@ mod tests {
         d.values.insert("paranoid".into(), "1".into());
         assert!(hint(&d, "all_attributes").is_some());
         assert!(hint(&d, "sounds").is_none());
+        assert!(hint(&d, "ordered_inputs").is_none());
     }
 }

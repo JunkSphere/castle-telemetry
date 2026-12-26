@@ -67,6 +67,7 @@ void read_config(const wchar_t* ini) {
     config.call_budget=option(ini,L"call_budget",128,1,4096);
     config.snapshot_budget_us=option(ini,L"snapshot_budget_us",Config::DefaultSnapshotBudgetUs,100,10000);
     config.demo=option(ini,L"demo",0,0,1)!=0;
+    config.ordered_inputs=!config.demo&&option(ini,L"ordered_inputs",0,0,1)!=0;
     config.compact_timing=option(ini,L"compact_timing",0,0,1)!=0;
     config.intra_tick=option(ini,L"intra_tick",1,0,1)!=0;
     config.role_evidence=option(ini,L"role_evidence",1,0,1)!=0;
@@ -273,9 +274,14 @@ static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
         for(unsigned part=0;part<2;++part) {
             const char* label=e.kind==Kind::InputState?(part?"down_codes":"known_codes"):(part?"returned_false":"returned_true");
             r+=","+quoted(label)+":[";bool first=true;
-            for(unsigned code=1;code<=150;++code)if(e.values[part*5+(code-1)/32].bits&(1u<<((code-1)%32))){if(!first)r+=',';first=false;r+=num(code);}
+            for(unsigned code=1;code<=150;++code){
+                const unsigned word=part*5+(code-1)/32;
+                const auto mask=e.kind==Kind::InputState?e.values[word].bits:e.queries.masks[word];
+                if(mask&(1u<<((code-1)%32))){if(!first)r+=',';first=false;r+=num(code);}
+            }
             r+=']';
         }
+        if(e.kind==Kind::KeyQueries&&config.ordered_inputs)append_input_trace(r,e.queries,e.aux);
         break;
     case Kind::CallEnter:
         r+=",\"call_id\":"+num(e.call)+",\"parent_call_id\":"+num(e.parent_call)+",\"receiver\":"+addr(e.object)+",\"name\":"+quoted(e.name)+",\"name_id\":"+num(e.index)+",\"argc\":"+num(e.aux)+",\"args\":[";
@@ -302,7 +308,8 @@ static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
         break;
     case Kind::CallExit:
         r+=",\"call_id\":"+num(e.call)+",\"parent_call_id\":"+num(e.parent_call)+",\"name_id\":"+num(e.index)+",\"duration_qpc\":"+num(e.aux)+",\"return\":"+value(e.values[0]);
-        if(e.values[1].status==uint8_t(ReadStatus::Ok))r+=",\"hp_after\":"+value(e.values[1]);break;
+        if(e.values[1].status==uint8_t(ReadStatus::Ok))r+=",\"hp_after\":"+value(e.values[1]);
+        append_health_event(r,e.health);break;
     case Kind::Identity:r+=",\"source\":"+quoted(e.name)+",\"object\":"+addr(e.object)+",\"allocation_cookie\":"+num(e.cookie)+",\"uid\":"+num(e.uid);
         if(e.count==4)r+=",\"checkout_state\":"+evidence_state(e);break;
     case Kind::Property:r+=",\"object\":"+addr(e.object)+",\"name\":"+quoted(e.name)+",\"name_id\":"+num(e.index)+",\"value\":"+value(e.values[0]);break;
@@ -602,6 +609,8 @@ DWORD WINAPI worker(void*) {
     header+=",\"player_names\":"+std::string(config.player_names?"true":"false");
     header+=",\"paranoid\":"+std::string(config.paranoid?"true":"false")+",\"screens\":"+(config.screens?"true":"false")+",\"hitboxes\":"+(config.hitboxes?"true":"false")+",\"flush_ms\":"+num(config.flush_ms);
     header+=",\"intra_tick\":"+std::string(config.intra_tick?"true":"false");
+    if(config.combat&&!config.demo)header+=",\"health_events\":true";
+    if(config.ordered_inputs)header+=",\"ordered_inputs\":true,\"input_query_limit\":"+num(InputQueryLimit);
     header+=",\"demo\":"+std::string(config.demo?"true":"false");
     demo::Timing timing(config.demo,config.compact_timing,config.paranoid);
     timing.describe(header);

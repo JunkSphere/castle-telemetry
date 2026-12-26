@@ -31,7 +31,9 @@ static uint16_t text_key,ntext_key,zone_key,geyser_key,range_x_key,range_y_key,h
 static uint16_t pause_toggle_key,pause_select_key,pause_weapon_key,pause_weapon_bg_key;
 static bool pause_keys_ready=false;
 static uint16_t state_keys[4],walking_key,hp_key,attacker_key,owner_key,critical_key;
-enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue,NumericSetter};
+static uint16_t stock_key,uses_key,stats_key,pickup_key,player_ref_key;
+static bool detailed_health(){return config.combat&&!config.demo;}
+enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue,NumericSetter,ManualPot,AutoPot};
 static uint16_t prop_keys[MaxProps],path_keys[8],player_keys[MaxPlayers],enemy_keys[MaxEnemies];
 static uint16_t laser_key,container_key,active_key,enemy_count_key,loader_key,enemy_slot_key;
 static uint16_t map_key,main_key,level_path_key,level_id_key,loaded_key,main_function_key,load_function_key,main_state_key;
@@ -45,7 +47,7 @@ static uint16_t appearance_keys[12],input_keys[20],meter_key,meter_target_key,bo
 // Keep only numeric dispatch keys on the hot path. Parent arguments are
 // read while that dispatch is still on the stack. No game objects are retained.
 constexpr unsigned TraceDepth=64,DropNames=12;
-struct DropDispatch{uint16_t name;Addr arg;};
+struct Dispatch{uint16_t name,argc;Addr arg;};
 struct DropOrigin{
     uint64_t created=0,actor=0;
     uint32_t cookie=0;Addr object=0;
@@ -72,7 +74,9 @@ struct RuntimeTables {
     AttrScratch scratch{};
     AuditQueue audit{};
     unsigned depth=0;
-    DropDispatch dispatch[TraceDepth]{};
+    Dispatch dispatch[TraceDepth]{};
+    PotionScope potions[TraceDepth]{};
+    HealthEvent health[TraceDepth]{};
     DropOrigin origins[MaxEffects+1]{};
     uint8_t classification[65536]{};
     uint8_t evidence[65536]{};
@@ -82,6 +86,7 @@ struct RuntimeTables {
     uint16_t pools[65536]{};
     FxStart effects[MaxEffects+1]{};
     WorldLife lives[1+MaxAnimals+MaxEffects]{};
+    OrderedInputs ordered{};
 };
 
 struct Context {
@@ -158,6 +163,10 @@ static void prepare_names() {
     state_keys[0]=add_wanted("wander");state_keys[1]=add_wanted("priority");
     state_keys[2]=add_wanted("temp_speed_x");state_keys[3]=add_wanted("temp_speed_y");
     walking_key=add_wanted("walking");hp_key=add_wanted("health");
+    if(detailed_health()){
+        stock_key=add_wanted("healthpots");uses_key=add_wanted("potionsUsed");stats_key=add_wanted("stats");
+        pickup_key=add_wanted("pickup");player_ref_key=add_wanted("p_pt");
+    }
     attacker_key=add_wanted("hitby");owner_key=add_wanted("owner");critical_key=add_wanted("weapon_critical");
     x_key=add_wanted("x");y_key=add_wanted("y");
     meter_key=add_wanted("healthmeter");meter_target_key=add_wanted("u_boss");boss_key=add_wanted("boss");
@@ -300,7 +309,7 @@ static void new_identity(Context& c,Addr object,const char* source,bool from_new
     }
     x->actor_tick=c.tick;
     x->walk_tick=x->reset_tick=0;x->walk_priority=0;
-    x->weapons={};x->uid=next_uid.fetch_add(1);x->active=true;x->active_known=true;x->pending_new=from_new;x->family=family;
+    x->weapons={};x->observed_potion_uses=0;x->uid=next_uid.fetch_add(1);x->active=true;x->active_known=true;x->pending_new=from_new;x->family=family;
     auto e=event(Kind::Identity,&c);e.object=object;e.cookie=cookie;e.uid=x->uid;strncpy(e.name,source,63);
     if(config.role_evidence){e.count=4;role_state(c,object,e);}
     publish(e);
@@ -322,7 +331,7 @@ static uint8_t classify(Context& c,uint16_t id) {
     if(!strcmp(name,"f_InsertEnemy"))flag|=4;
     if(config.weapon_calls && !strcmp(name,"f_WeaponStats"))flag|=9;
     if(config.weapon_calls && !strcmp(name,"f_Weapon"))flag|=16;
-    if((config.effects||config.drops)&&(!strcmp(name,"f_FX")||!strcmp(name,"f_ExtraFX")))flag|=32;
+    if((config.effects||config.drops||detailed_health())&&(!strcmp(name,"f_FX")||!strcmp(name,"f_ExtraFX")))flag|=32;
     if((config.effects&ExplosionBit)&&!strcmp(name,"f_Explosion"))flag|=64;
     if(!strcmp(name,"f_Damage"))c.game=true;
     if(!strcmp(name,"f_ChangeLevel"))flag|=1; // Always retain the requested destination and return.
@@ -339,6 +348,12 @@ static uint8_t classify(Context& c,uint16_t id) {
         else if(!strcmp(name,"f_ShowVal"))code=ShowValue;
     }
     if(code>=Death)flag|=1;
+    // These parents provide a before-use sample. They do not consume a
+    // call trace slot or enable tracing of all player updates.
+    if(detailed_health()){
+        if(!strcmp(name,"f_CheckHealthPots"))code=AutoPot;
+        else if(!strcmp(name,"f_PlayerClock")||!strcmp(name,"f_Punch")||!strcmp(name,"f_HorseAttack"))code=ManualPot;
+    }
     if(!strcmp(name,"SetTextNumeric")||!strcmp(name,"SetTextboxAsInteger")){
         code=NumericSetter;
         if(config.screens)flag|=1;
@@ -435,12 +450,28 @@ static __declspec(noinline) void watch_assignment(Context& c,Identity& actor,voi
     if(!live||live->uid!=uid||live->cookie!=cookie||!read(obj+0xe8,now)||now!=cookie)return;
     note_write(c,*live,key,old,write_cell(memory,obj,key));
 }
+// A setter can re-enter Key.isDown. Discard the old map on entry and
+// discard any intermediate map on exit. Earlier query rows own their IDs.
+struct BindingWrite {
+    OrderedInputs* trace=nullptr;
+    BindingWrite(Context* c,uint16_t id){
+        if(!config.ordered_inputs||!c||!c->game||!id)return;
+        bool relevant=id==c->names[active_key]||id==c->names[appearance_keys[7]]
+            ||id==c->names[appearance_keys[9]];
+        for(unsigned i=0;!relevant&&i<4;++i)relevant=id==c->names[player_keys[i]];
+        for(unsigned i=0;!relevant&&i<config.path_count;++i)relevant=id==c->names[path_keys[i]];
+        for(unsigned i=0;!relevant&&i<20;++i)relevant=id==c->names[input_keys[i]];
+        if(relevant){trace=&c->tables->ordered;trace->cached=false;}
+    }
+    ~BindingWrite(){if(trace)trace->cached=false;}
+};
 static void __declspec(noinline) actor_set(void* self,void*,uint32_t name,const RawValue* input){
     if(!current_frame||!current_frame->advanced||!enabled.load(std::memory_order_relaxed)){
         original_set(self,name,input);return;
     }
     HookCount guard;
     auto* c=current_frame->context;
+    BindingWrite binding_write(c,uint16_t(name));
     if(c&&c->game&&enabled.load(std::memory_order_relaxed)&&uint16_t(name)){
         auto* actor=c->tables->identities.find(Addr(uintptr_t(self)));
         if(actor&&actor->actor_tick&&c->tick>=actor->actor_tick&&c->tick-actor->actor_tick<=1&&
@@ -541,6 +572,12 @@ static bool emit_entity(Context& c,Addr object,unsigned slot,bool player,uint64_
     }
     return ok;
 }
+static void publish_queries(Context& c,Event& e) {
+    e.kind=Kind::KeyQueries;e.count=10;e.aux=c.input.queries;e.call=c.input.invalid;
+    for(unsigned i=0;i<10;++i)e.queries.masks[i]=i<5?c.input.queried_true[i]:c.input.queried_false[i-5];
+    if(config.ordered_inputs)c.tables->ordered.detach(e.queries);
+    publish(e);
+}
 static void observe_inputs(Context& c,bool begin) {
     Addr provider=0,vt=0,pool=0;
     bool valid=read(c.vm,provider)&&provider&&provider<=UINT32_MAX-0x87c&&read(provider,vt)&&
@@ -550,11 +587,7 @@ static void observe_inputs(Context& c,bool begin) {
     if(!valid)e.flags|=1;
     for(unsigned i=0;i<10;++i){e.values[i].status=uint8_t(ReadStatus::Ok);e.values[i].type=Int;e.values[i].bits=i<5?bits.known[i]:bits.down[i-5];}
     publish(e);
-    if(!begin) {
-        e.kind=Kind::KeyQueries;e.count=10;e.aux=c.input.queries;e.call=c.input.invalid;
-        for(unsigned i=0;i<10;++i)e.values[i].bits=i<5?c.input.queried_true[i]:c.input.queried_false[i-5];
-        publish(e);
-    }
+    if(!begin)publish_queries(c,e);
 }
 static bool same_capture(const Captured& a,const Captured& b) {
     return a.type==b.type&&a.bits==b.bits&&a.object==b.object&&a.cookie==b.cookie&&a.uid==b.uid&&
@@ -847,20 +880,68 @@ static Advance original_advance;
 static CallMethod original_call;
 static CallMethod original_key;
 #include "sound.inc"
+// Read the current script bindings instead of assigning calls from the
+// *end* of the tick. A failed scan cannot rule out another player's code.
+// Do not allocate an actor ID from a query or equate port numbers to slots.
+static __declspec(noinline) bool query_bindings(Context& c,QueryBindings& mapping){
+    if(!c.game||c.names_done<c.names_count)return false;
+    Addr world=c.root;
+    for(unsigned i=0;i<config.path_count;++i){
+        const auto child=member(memory,world,c.names[path_keys[i]]);
+        if(child.status!=ReadStatus::Ok||!child.object)return false;
+        world=child.object;
+    }
+    for(unsigned i=0;i<4;++i){
+        const auto actor=member(memory,world,c.names[player_keys[i]]);
+        if(actor.status==ReadStatus::Missing)continue;
+        if(actor.status!=ReadStatus::Ok||!actor.object||!is_clip(actor.type)||
+           actor.object>UINT32_MAX-0x140)return false;
+        int32_t active=0,npc=0;
+        if(!integer(member(memory,actor.object,c.names[active_key]),active))return false;
+        if(!active)continue;
+        const auto role=member(memory,actor.object,c.names[appearance_keys[7]]);
+        if(role.status!=ReadStatus::Missing&&!integer(role,npc))return false;
+        if(npc)continue;
+        // Account for a newly spawned player in shared bindings even when
+        // the recorder has not established its identity yet.
+        const auto* life=c.tables->identities.find(actor.object);
+        uint32_t cookie=0;
+        if(life&&life->actor_tick&&c.tick>=life->actor_tick&&c.tick-life->actor_tick<=1&&
+           life->active_known&&life->active&&read(actor.object+0xe8,cookie)&&cookie==life->cookie)
+            mapping.uids[i]=life->uid;
+        for(auto key:input_keys){
+            const auto v=member(memory,actor.object,c.names[key]);
+            if(v.status==ReadStatus::Missing||(v.status==ReadStatus::Ok&&v.type==Undefined))continue;
+            int32_t code=0;
+            if(!integer(v,code))return false;
+            mapping.bind(code,i+1);
+        }
+    }
+    return true;
+}
 static void __fastcall hook_key(void* self,void*,void* vm,uint32_t name,int argc,void* args,void* result,void* abort_flag) {
     if(!enabled.load(std::memory_order_relaxed)||name!=8){original_key(self,vm,name,argc,args,result,abort_flag);return;}
-    HookCount use;Context* c=nullptr;int32_t code=-1;
+    HookCount use;Context* c=nullptr;int32_t code=-1;bool have_code=false;
     {ObserveScope saved;
         if(current_frame&&current_frame->advanced&&current_frame->context&&current_frame->context->vm==Addr(uintptr_t(vm))) {
             c=current_frame->context;
             Addr arg=0;RawValue raw{};
-            if(argc>0&&read(Addr(uintptr_t(args)),arg)&&arg&&read(arg,raw))integer(from_raw(raw),code);
+            if(argc>0&&read(Addr(uintptr_t(args)),arg)&&arg&&read(arg,raw))have_code=integer(from_raw(raw),code);
         }
     }
     original_key(self,vm,name,argc,args,result,abort_flag);
     if(c&&enabled.load(std::memory_order_relaxed)) {ObserveScope saved;RawValue raw{};
-        if(read(Addr(uintptr_t(result)),raw)&&raw.type==Bool)c->input.observed(unsigned(code),(raw.payload&255)!=0);
+        const bool have_result=read(Addr(uintptr_t(result)),raw)&&raw.type==Bool;
+        const bool down=have_result&&(raw.payload&255)!=0;
+        if(have_result)c->input.observed(unsigned(code),down);
         else {++c->input.invalid;++c->input.queries;}
+        if(config.ordered_inputs){
+            // Recognition can complete partway through the first gameplay
+            // tick. Keep all returns in order. Only gameplay publishes them.
+            // Without assignment tracking no cached binding is safe.
+            c->tables->ordered.record(have_code,code,have_result,down,config.intra_tick,
+                [&](QueryBindings& map){return query_bindings(*c,map);});
+        }
     }
 }
 // The PAUSE movie can initialise before its sound properties resolve at the
@@ -935,10 +1016,17 @@ static __declspec(noinline) void before_advance(void* self) {
     ObserveScope saved;Frame* f=current_frame;
     if(f&&f->context&&f->context->root==Addr(uintptr_t(self))) {
         auto& c=*f->context;
-        if(f->advanced){flush_writes(c);auto e=event(Kind::Diagnostic,&c);strcpy(e.name,"multiple_root_advances_in_node_update");publish(e);}
+        if(f->advanced){
+            flush_writes(c);
+            // A second advance would otherwise discard the first trace
+            // before the enclosing node has a chance to flush it.
+            if(config.ordered_inputs&&c.game){auto queries=event(Kind::KeyQueries,&c);publish_queries(c,queries);}
+            auto e=event(Kind::Diagnostic,&c);strcpy(e.name,"multiple_root_advances_in_node_update");publish(e);
+        }
         c.tables->writes.begin();c.vm_order=0;
         ++c.tick;++f->advances;c.calls_this_tick=0;c.calls_skipped=0;f->advanced=true;f->start=qpc();index_names(c);
         c.input={};
+        if(config.ordered_inputs)c.tables->ordered.begin();
         if(c.game)observe_inputs(c,true);
         if(config.diagnostic_properties&&!(c.diag_names&1)&&c.names_done==c.names_count){dump_properties(c,c.root,"root");c.diag_names|=1;}
         if(!c.announced){auto e=event(Kind::Context,&c);e.object=c.vm;e.cookie=c.root;e.count=c.names_count;publish(e);c.announced=true;}
@@ -954,7 +1042,9 @@ static uint32_t __fastcall hook_advance(void* self,void*,uint32_t frame) {
     if(enabled.load(std::memory_order_relaxed)&&uintptr_t(_ReturnAddress())==image_base+kAdvanceReturn)before_advance(self);
     return original_advance(self,frame);
 }
+#include "health_observer.inc"
 struct CallState {
+    HealthEvent* health=nullptr;
     int8_t name_index=-1;bool local_name=false;
     uint8_t evidence=0;
     uint16_t priority=0;
@@ -970,9 +1060,12 @@ struct CallState {
 static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,uint32_t name,int argc,void* args) {
     ObserveScope saved;s.c=get_context(Addr(uintptr_t(vm)));auto* c=s.c;if(!c)return;
     if(config.sounds)if(auto op=music_op(uint16_t(name)))sound_request(*c,op,Addr(uintptr_t(self)),uint16_t(name),argc,Addr(uintptr_t(args)),true);
-    if(config.drops){
+    if(config.drops||detailed_health()){
         const unsigned i=c->tables->depth++;
-        if(i<TraceDepth)c->tables->dispatch[i]={uint16_t(name),argc>0&&argc<=1024?Addr(uintptr_t(args)):0u};
+        if(i<TraceDepth){
+            const auto count=uint16_t(args&&argc>0&&argc<=1024?argc:0);
+            c->tables->dispatch[i]={uint16_t(name),count,count?Addr(uintptr_t(args)):0u};
+        }
     }
     s.classification=classify(*c,uint16_t(name));if(config.paranoid)s.classification|=1;
     if(config.player_names&&name&&argc==1&&args&&frame_for(c)&&
@@ -983,6 +1076,7 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
             s.name_index=int8_t(i);
     }
     s.evidence=c->tables->evidence[uint16_t(name)];
+    if(s.evidence==AutoPot||s.evidence==ManualPot)begin_potion_scope(*c,s.evidence);
     // The numeric methods coerce their arguments, which can be strings.
     // Suppress those calls entirely on opt-out, even when trace_all is set.
     if(!config.player_names&&s.evidence==NumericSetter)s.classification&=uint8_t(~1u);
@@ -1066,6 +1160,11 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
         e.count=unsigned(argc)<MaxArgs?unsigned(argc):MaxArgs;if(unsigned(argc)>MaxArgs)e.flags|=2;
         name_at(*c,uint16_t(name),e.name,sizeof(e.name));
         for(unsigned i=0;i<e.count;++i)e.values[i]=capture_arg(*c,Addr(uintptr_t(args)),i);
+        if(detailed_health()&&!(e.flags&1)&&(s.evidence==Damage||s.evidence==Heal)&&
+           c->tables->depth&&c->tables->depth<=TraceDepth){
+            s.health=&c->tables->health[c->tables->depth-1];
+            *s.health={};s.health->present=true;s.health->damage=s.evidence==Damage;
+        }
         if(e.count&&e.values[0].object&&is_clip(e.values[0].type)){
             const auto o=e.values[0].object;
             if(s.evidence==Death)role_state(*c,o,e);
@@ -1086,6 +1185,7 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
                                     e.weapons=attacker->weapons;
                     }
                 }
+                if(s.health)begin_health(*c,*s.health,e);
             }
             if(s.evidence==ShowValue&&e.count>=2){
                 uint16_t n=0;int32_t number=0,crit=0;
@@ -1177,9 +1277,10 @@ static __declspec(noinline) void after_call(CallState& s,uint32_t name,void* res
                 char label[64]{};
                 if(s.fx_label&&name_at(*c,s.fx_label,label,sizeof(label))&&read(o+0xe8,fx.cookie)){
                     fx.object=o;fx.label=s.fx_label;fx.kind=uint16_t(effect_kind(label));
-                    if(config.drops&&!strcmp(label,"item")){
+                    if((config.drops||detailed_health())&&!strcmp(label,"item")){
                         fx.item_checkout=true;
-                        mark_drop(*c,pool-MaxAnimals,o,fx.cookie);
+                        if(config.drops)mark_drop(*c,pool-MaxAnimals,o,fx.cookie);
+                        if(detailed_health())mark_delivery(*c,fx);
                     }
                     timeline(memory,o,fx.frame,fx.frames);
                 }
@@ -1196,17 +1297,20 @@ static __declspec(noinline) void after_call(CallState& s,uint32_t name,void* res
                 // checkout can reuse a clip without changing its address.
                 uint32_t cookie=0;
                 if(read(s.observed+0xe8,cookie)&&cookie==s.observed_cookie){
-                    const auto* life=identity(*c,s.observed,cookie);
-                    if(life&&life->uid==s.observed_uid)
+                    auto* life=identity(*c,s.observed,cookie);
+                    if(life&&life->uid==s.observed_uid){
                         e.values[1]=capture(*c,member(memory,s.observed,c->names[hp_key]));
+                        if(s.health)finish_health(*s.health,e.values[1],potion_counts(*c,s.observed),life->observed_potion_uses);
+                    }
                 }
             }
+            if(s.health&&!(e.flags&1))e.health=*s.health;
             if(have_result)e.values[0]=capture(*c,from_raw(raw),true);else e.values[0].status=uint8_t(ReadStatus::Fault);
             publish(e);
         }
         c->parent_call=s.previous;
     }
-    if(config.drops&&c->tables->depth){
+    if((config.drops||detailed_health())&&c->tables->depth){
         const unsigned idx=--c->tables->depth;
         if(idx<TraceDepth)c->tables->dispatch[idx]={};
     }

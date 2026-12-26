@@ -10,7 +10,8 @@ struct InputBits {
     uint32_t queries=0,invalid=0;
     void observed(unsigned code,bool value) {
         ++queries;if(code<1||code>150){++invalid;return;}
-        (value?queried_true:queried_false)[(code-1)/32]|=1u<<((code-1)%32);
+        const unsigned word=(code-1)/32,mask=1u<<((code-1)%32);
+        if(value)queried_true[word]|=mask;else queried_false[word]|=mask;
     }
 };
 inline bool input_binding(const Memory& m,Addr tree,uint32_t key,bool& down) {

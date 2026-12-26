@@ -1,6 +1,14 @@
 # Castle Telemetry changelog
 
-[1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.0.8
+
+[Released 26 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.8) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.8-desktop.1)
+
+- In **File → Recording settings (INI)… → Standard rules → Gameplay**, turn on **Record input checks in order** for a detailed Log. It saves the first 128 checks per tick and reports how many were omitted. The usual summary covers the whole tick. This option is off by default.
+- Detailed Logs can now show damage and healing separately even when both happen in one tick. Each observation includes health before and after, the potion count and the number of potions used when available. The cause stays unknown when the game provides too little evidence.
+- Leave **Update game plugins** ticked when updating. Both changes require a new recording with the updated recorder.
 
 ## 1.0.7
 
