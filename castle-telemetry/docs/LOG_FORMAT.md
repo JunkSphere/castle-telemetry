@@ -26,6 +26,8 @@ Each line is one JSON object. The first `session` record defines `qpc_frequency`
 | scene_state | Changed scene evidence: `scene`, `scene_status`, `scene_id`, `location`, `reason`, world, typed level path/ID, loader flag, main/loading function references and main state; see SCENE_STATE.md |
 | call_enter | `call_id`, nearest traced `parent_call_id`, receiver, dispatch name and name ID, declared argc, copied args |
 | call_exit | Matching `call_id`, copied return value, inclusive duration |
+| movement_trace | Ordered per-axis movement requests and measured outcomes for one gameplay context and tick |
+| rng_site | Optional `random(n)` location and receiver evidence keyed by `rng_call_id` in the binary RNG stream |
 | identity | Observed pool acquisition/reinsertion and resulting UID |
 | property | Optional one-time root/player/enemy property/child diagnostics; flags bit 0 means a child entry |
 | diagnostic | A concrete condition, such as a root advancing outside the expected bracketing pattern |
@@ -87,6 +89,29 @@ With `ordered_inputs=1`, the 1.0.8 session header includes `ordered_inputs:true`
 
 `trace_truncated` and `trace_omitted` report whether and how many checks exceeded the limit. The existing `query_count`, `unrepresented_queries`, `returned_true` and `returned_false` still cover the full tick. Begin and end snapshots are unchanged. The trace is absent in older recordings, Demos and Logs using the default setting. Its absence gives no information about order.
 
+## Movement requests in detailed Logs
+
+With `movement_trace=1`, a 1.0.9 Log includes `movement_trace:true` and `movement_limit:32` in the session header. A gameplay tick with observed requests produces one `movement_trace` event. Each row in `moves` inherits its `context` and `tick`. The example shows a diagonal step where the actor moves two units horizontally but only half a unit towards the upper edge.
+
+```json
+{
+  "event":"movement_trace","context":2,"tick":11,
+  "moves":[
+    {"ordinal":1,"uid":1,"axis":"x","start_x":100,"start_y":-30.5,"dx":2,"dy":0,"end_x":102,"end_y":-30.5,"body_y_before":-5,"body_y_after":-5,"returned":true,"cause":"unknown"},
+    {"ordinal":2,"uid":1,"axis":"y","start_x":102,"start_y":-30.5,"dx":0,"dy":-2,"end_x":102,"end_y":-31,"body_y_before":-5,"body_y_after":-5,"returned":true,"cause":"unknown"}
+  ],
+  "trace_truncated":false,"trace_omitted":0
+}
+```
+
+- `ordinal` counts entries to `f_MoveCharH` (X) and `f_MoveCharV` (Y) from 1 in dispatch order. The event timestamp marks publication. A nested request has a `parent_ordinal` pointing to the enclosing move. The parent's result already includes changes made by its children.
+- `dx` and `dy` preserve the speed argument on the requested axis, with zero on the other axis. Compare the actor's stored world `x` and lane `y` at entry and return to see the actual displacement. Unchanged positions are retained. The separate `body_y` fields preserve the script's vertical offsets. `returned` is the script's Boolean result. It cannot measure how far the actor moved.
+- `uid` requires a recently sampled active actor or a newly observed actor life. The recorder rechecks the active state, allocation cookie and UID before accepting a result. Unknown identities, missing numbers and unavailable returns are `null`.
+- Optional `hit_wall`, `on_screen`, `within_safe_screen` (X) and `y_diff_max` (Y) preserve direct, axis-matched Boolean checks. `cause` is `wall` when the same actor's wall check returns true and the move returns false. Otherwise it stays `unknown`. A screen test alone cannot establish that the camera limited a step.
+- Optional `bsp_hit_index` records a single unambiguous nonnegative index returned by `f_BSPCheckLastHitIndex` under the matching actor's `f_PlainMCH` or `f_PlainMCV` handler. The game can test more than one edge during a move. A reported index identifies a tested edge without proving which edge limited the result.
+
+The first 32 requests per tick and context fit in one page. `trace_omitted` counts requests beyond that limit or deeper than 64 observed dispatches. `trace_truncated` indicates a nonzero count. Check `dropped_records` for missing pages. The trace has a separate budget from `call_enter` and works with ordered property changes disabled. Direct assignments, differently named mod functions and calls outside gameplay updates can bypass it. Demos and older recordings omit it.
+
 ## Completeness flags
 
 `tick_end.flags` is a bitmask:
@@ -113,6 +138,21 @@ auto-stop-1 session records add `shutdown_mode:"normal_process_exit"` and `exit_
 Use `(session file, context, uid)` for analysis. Raw addresses and `eN` slots are reusable. `allocation_cookie` is the native MovieClip incarnation counter at `+0xe8`; it changes on native allocation, not necessarily on script pool reuse. Telemetry UIDs additionally change after observed `f_NewEnemy` returns and inactive-to-active transitions. `f_InsertEnemy` verifies the resulting slot and avoids double-counting a preceding pool acquisition. New allocations observed through argument capture can consume UIDs before first entity sampling; gaps are normal.
 
 This scheme is provisional for modified scripts: aliases, renamed spawn functions and an entire deactivate/reactivate cycle between snapshots can escape its lifecycle hooks. The identity cache holds 2,048 distinct pointers per context and does not evict historical entries. Exhaustion emits UID 0 with the entity flag; the validator does not accept that as a valid enemy ID. Context capacity is 64; additional contexts are skipped and counted.
+
+## Random call sites in detailed Logs
+
+With `rng_enabled=1` and `rng_sites=1`, a 1.0.9 Log includes `rng_sites:true` in the session header. Each entry to the profiled ActionRandom handler queues a gameplay `rng_site` row, including calls with a bound of one or an undefined argument. Join `rng_call_id` to `call_id` on the same recording's binary **RandomN** record (kind 5). Use the RNG sequence for stream order. A gameplay `call_enter` ID, checkpoint ID or timestamp can match by coincidence. The call's arguments, result, parent and draw count remain in the [original RNG stream](RNG.md#binary-format-cctrng01-version-1).
+
+| Field | Meaning |
+| --- | --- |
+| `function` | Dispatch name when the current receiver's method table entry matches the active function pointer. This works independently of the selected call budget. Aliases, missing names and dispatch nesting beyond 64 levels can leave it null. |
+| `code_hash` | 16 lowercase hexadecimal digits of FNV-1a 64 over the readable function bytecode. Compare this fingerprint and the offset across recordings of the same scripts. Identical function bodies and hash collisions are possible. |
+| `offset`, `offset_source` | Zero-based byte position of ActionRandom in that function. `cursor_candidate` means that an address in the interpreter's opcode data matched the start or end of exactly one decoded ActionRandom. `only_random` means that a confirmed direct method contained just one such instruction. Missing or ambiguous locations are null. |
+| `attribution`, `uid` | `actor` carries the receiver's identity. `global` means the current root Scene received the call. `unknown` means that the receiver could not be attributed. Only actors have a non-null UID. |
+
+The recorder checks both VM links of the script state, the context generation and the receiver's allocation cookie. An actor needs a known active identity observed this tick or the preceding tick and an active property at the call. A global function can take an actor as an argument. Its receiver remains global. Unscoped calls use `tick:null` and unknown attribution. The location can still be available independently.
+
+The offset check skips immediate operands and declines malformed or nested function, With and Try bodies. Cursor availability needs a live recording check. The fingerprint and offset are unavailable when the active function is unreadable. The lookup rows use the bounded gameplay queue, so check `dropped_records` as well as `rng_dropped`. Missing rows in older Logs, Demos, disabled traces or incomplete captures give no attribution.
 
 ## RNG counters
 

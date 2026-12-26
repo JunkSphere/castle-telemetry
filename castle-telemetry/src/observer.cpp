@@ -34,6 +34,7 @@ static uint16_t state_keys[4],walking_key,hp_key,attacker_key,owner_key,critical
 static uint16_t stock_key,uses_key,stats_key,pickup_key,player_ref_key;
 static bool detailed_health(){return config.combat&&!config.demo;}
 enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue,NumericSetter,ManualPot,AutoPot};
+static_assert(uint8_t(AutoPot)<uint8_t(MoveH),"Movement and other evidence use the same name cache");
 static uint16_t prop_keys[MaxProps],path_keys[8],player_keys[MaxPlayers],enemy_keys[MaxEnemies];
 static uint16_t laser_key,container_key,active_key,enemy_count_key,loader_key,enemy_slot_key;
 static uint16_t map_key,main_key,level_path_key,level_id_key,loaded_key,main_function_key,load_function_key,main_state_key;
@@ -47,7 +48,7 @@ static uint16_t appearance_keys[12],input_keys[20],meter_key,meter_target_key,bo
 // Keep only numeric dispatch keys on the hot path. Parent arguments are
 // read while that dispatch is still on the stack. No game objects are retained.
 constexpr unsigned TraceDepth=64,DropNames=12;
-struct Dispatch{uint16_t name,argc;Addr arg;};
+struct Dispatch{uint16_t name,argc;Addr arg,receiver;};
 struct DropOrigin{
     uint64_t created=0,actor=0;
     uint32_t cookie=0;Addr object=0;
@@ -87,6 +88,7 @@ struct RuntimeTables {
     FxStart effects[MaxEffects+1]{};
     WorldLife lives[1+MaxAnimals+MaxEffects]{};
     OrderedInputs ordered{};
+    MovementTrace movement{};
 };
 
 struct Context {
@@ -220,7 +222,7 @@ static void refresh_context(Context& c) {
         memset(c.tables->pools,0,sizeof(c.tables->pools));for(auto& life:c.tables->lives)life={};
         for(auto& start:c.tables->effects)start={};
         for(auto& origin:c.tables->origins)origin={};
-        c.tables->depth=0;
+        c.tables->depth=0;c.tables->movement.begin();
         for(auto& call:c.tables->dispatch)call={};
         c.tables->identities.clear();c.tables->writes.begin();memset(c.tables->sent_names,0,sizeof(c.tables->sent_names));c.id=next_context.fetch_add(1);c.tick=0;c.game=false;c.menu=false;c.pause_screen=false;c.announced=false;c.diag_names=0;
         c.scene_name[0]=0;c.scene_status=SceneStatus::Unknown;for(auto& value:c.scene_values)value={};
@@ -286,6 +288,38 @@ RngOrigin rng_origin(Addr vm) {
             return {f->context->tick,f->context->parent_call,f->context->id,true};
     }
     return {};
+}
+// Called synchronously from ActionRandom before the operand changes. Use
+// the existing dispatch stack even when no call_enter was selected.
+void observe_rng_site(const RngOrigin& origin,uint64_t id,uint64_t stamp,
+                      Addr vm,Addr state,Addr function,Addr opcode) {
+    auto e=event(Kind::RngSite);
+    e.call=id;e.qpc=stamp;e.context=origin.context;e.tick=origin.tick;
+    if(!origin.scoped)e.flags=1;
+    auto& site=*new(&e.rng_site) RngSite{};
+    bool direct=false;
+    for(Frame* f=current_frame;origin.scoped&&f;f=f->previous) {
+        auto* c=f->context;
+        if(!f->advanced||!c||c->vm!=vm||c->id!=origin.context||c->tick!=origin.tick)continue;
+        const Addr receiver=rng_receiver(memory,vm,state);
+        Addr root=0,table=0;uint32_t cookie=0;
+        if(!receiver||!read(vm+0x58,root)||root!=c->root||
+           !read(vm+0x2f2c,table)||table!=c->table||
+           !read(root+0xe8,cookie)||cookie!=c->root_cookie)break;
+        const auto& t=*c->tables;
+        if(t.depth&&t.depth<=TraceDepth) {
+            const auto& d=t.dispatch[t.depth-1];
+            Addr target=0;
+            direct=d.receiver==receiver&&function&&
+                   table_find(memory,state+0x2c,d.name,target)==ReadStatus::Ok&&target==function;
+            if(direct&&!name_at(*c,d.name,site.function,sizeof(site.function)))site.function[0]=0;
+        }
+        rng_attribute(site,memory,receiver,root,c->root_cookie,
+                      t.identities.find(receiver),c->tick,c->names[active_key]);
+        break;
+    }
+    rng_location(site,memory,function,opcode,direct);
+    publish(e);
 }
 // The four spare slots above MaxArgs belong only to call / identity records.
 static_assert(MaxArgs<=12&&MaxProps>=16);
@@ -358,6 +392,8 @@ static uint8_t classify(Context& c,uint16_t id) {
         code=NumericSetter;
         if(config.screens)flag|=1;
     }
+    // Movement sampling is independent of the call trace budget.
+    if(config.movement_trace&&!code)code=movement_method(name);
     cached=flag;return flag;
 }
 static void dump_properties(Context& c,Addr object,const char* label) {
@@ -571,6 +607,14 @@ static bool emit_entity(Context& c,Addr object,unsigned slot,bool player,uint64_
         }
     }
     return ok;
+}
+static void flush_movement(Context& c){
+    auto& trace=c.tables->movement;
+    if(!config.movement_trace||(!trace.report.used&&!trace.report.omitted))return;
+    auto e=event(Kind::Movement,&c);
+    new(&e.movement) MovementReport(trace.report);
+    publish(e);
+    trace.begin();
 }
 static void publish_queries(Context& c,Event& e) {
     e.kind=Kind::KeyQueries;e.count=10;e.aux=c.input.queries;e.call=c.input.invalid;
@@ -994,7 +1038,7 @@ static void __fastcall hook_node(void* self,void*,float delta) {
     Frame scope{current_frame,c,false,0,0};current_frame=&scope;
     original_node(self,delta);
     if(scope.advanced&&c&&enabled.load(std::memory_order_relaxed)) {
-        ObserveScope saved;flush_writes(*c);
+        ObserveScope saved;flush_writes(*c);flush_movement(*c);
         if(config.screens&&!c->game&&!c->menu&&!c->pause_screen&&pause_layout(memory,c->root))
             c->pause_screen=true;
         if(c->game){snapshot(*c,scope.start,scope.advances>1);observe_inputs(*c,false);}
@@ -1017,7 +1061,7 @@ static __declspec(noinline) void before_advance(void* self) {
     if(f&&f->context&&f->context->root==Addr(uintptr_t(self))) {
         auto& c=*f->context;
         if(f->advanced){
-            flush_writes(c);
+            flush_writes(c);flush_movement(c);
             // A second advance would otherwise discard the first trace
             // before the enclosing node has a chance to flush it.
             if(config.ordered_inputs&&c.game){auto queries=event(Kind::KeyQueries,&c);publish_queries(c,queries);}
@@ -1027,6 +1071,7 @@ static __declspec(noinline) void before_advance(void* self) {
         ++c.tick;++f->advances;c.calls_this_tick=0;c.calls_skipped=0;f->advanced=true;f->start=qpc();index_names(c);
         c.input={};
         if(config.ordered_inputs)c.tables->ordered.begin();
+        if(config.movement_trace)c.tables->movement.begin();
         if(c.game)observe_inputs(c,true);
         if(config.diagnostic_properties&&!(c.diag_names&1)&&c.names_done==c.names_count){dump_properties(c,c.root,"root");c.diag_names|=1;}
         if(!c.announced){auto e=event(Kind::Context,&c);e.object=c.vm;e.cookie=c.root;e.count=c.names_count;publish(e);c.announced=true;}
@@ -1043,6 +1088,7 @@ static uint32_t __fastcall hook_advance(void* self,void*,uint32_t frame) {
     return original_advance(self,frame);
 }
 #include "health_observer.inc"
+#include "movement_observer.inc"
 struct CallState {
     HealthEvent* health=nullptr;
     int8_t name_index=-1;bool local_name=false;
@@ -1060,11 +1106,11 @@ struct CallState {
 static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,uint32_t name,int argc,void* args) {
     ObserveScope saved;s.c=get_context(Addr(uintptr_t(vm)));auto* c=s.c;if(!c)return;
     if(config.sounds)if(auto op=music_op(uint16_t(name)))sound_request(*c,op,Addr(uintptr_t(self)),uint16_t(name),argc,Addr(uintptr_t(args)),true);
-    if(config.drops||detailed_health()){
+    if(config.drops||detailed_health()||config.rng_sites||config.movement_trace){
         const unsigned i=c->tables->depth++;
         if(i<TraceDepth){
             const auto count=uint16_t(args&&argc>0&&argc<=1024?argc:0);
-            c->tables->dispatch[i]={uint16_t(name),count,count?Addr(uintptr_t(args)):0u};
+            c->tables->dispatch[i]={uint16_t(name),count,count?Addr(uintptr_t(args)):0u,Addr(uintptr_t(self))};
         }
     }
     s.classification=classify(*c,uint16_t(name));if(config.paranoid)s.classification|=1;
@@ -1076,6 +1122,7 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
             s.name_index=int8_t(i);
     }
     s.evidence=c->tables->evidence[uint16_t(name)];
+    if(s.evidence>=MoveH&&s.evidence<=BspIndex&&!begin_movement(*c,s.evidence))s.evidence=NoEvidence;
     if(s.evidence==AutoPot||s.evidence==ManualPot)begin_potion_scope(*c,s.evidence);
     // The numeric methods coerce their arguments, which can be strings.
     // Suppress those calls entirely on opt-out, even when trace_all is set.
@@ -1230,6 +1277,7 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
 }
 static __declspec(noinline) void after_call(CallState& s,uint32_t name,void* result) {
     ObserveScope saved;auto* c=s.c;if(!c)return;
+    if(s.evidence>=MoveH&&s.evidence<=BspIndex)end_movement(*c,s.evidence,result);
     if(s.name_index>=0)player_return(*c,s.name_index,s.local_name,result);
     if(s.evidence>=Walk&&s.evidence<=WalkInit&&s.observed&&s.observed_uid){
         uint32_t cookie=0;
@@ -1310,7 +1358,7 @@ static __declspec(noinline) void after_call(CallState& s,uint32_t name,void* res
         }
         c->parent_call=s.previous;
     }
-    if((config.drops||detailed_health())&&c->tables->depth){
+    if((config.drops||detailed_health()||config.rng_sites||config.movement_trace)&&c->tables->depth){
         const unsigned idx=--c->tables->depth;
         if(idx<TraceDepth)c->tables->dispatch[idx]={};
     }

@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.0.8 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.0.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="32%"></a>
@@ -10,7 +10,7 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
   <a href="docs/screenshots/enemy-priorities.webp"><img src="docs/screenshots/enemy-priorities.webp" alt="Studio showing enemy health, targeting priorities and camera bounds" width="32%"></a>
 </p>
 
-**Experimental downloads** · [Linux x86-64 viewer 1.0.8](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.8-desktop.1/castle-telemetry-studio-v1.0.8-linux-x86_64.tar.gz) · [macOS Intel bundle 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup and older bundles](docs/desktop-preview.md)
+**Experimental downloads** · [Linux x86-64 viewer 1.0.9](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.9-desktop.1/castle-telemetry-studio-v1.0.9-linux-x86_64.tar.gz) · [macOS Intel bundle 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup and older bundles](docs/desktop-preview.md)
 
 **[Install or update Studio on Linux](docs/desktop-preview.md#linux-x86-64)** · Run this command on x86-64 Linux to get the latest published native Studio build and the latest official resource packs. Run it again to update both. Watching recordings requires no game, Wine or Proton.
 
@@ -49,14 +49,14 @@ To [export a clip](START_HERE.md#export-a-clip-or-smaller-copy), tick **Export s
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.0.8
+## What’s new in 1.0.9
 
-- Find out which result the game saw first when it checked the same button twice in one tick. Turn on [ordered input checks](FEATURES.md#ordered-input-checks) in the recorder settings for a new Log.
-- Review [health changes and potion use](FEATURES.md#health-changes-and-potion-use) even when damage and healing happen in the same tick.
+- [Compare requested and actual movement](FEATURES.md#movement-requests) in **Entities**. See when a step falls short, stops or continues along one axis.
+- [Follow a random roll](FEATURES.md#random-call-sites) in **RNG**. See the script location and acting UID when known, including calls that use no draw.
 
-Leave **Update game plugins** ticked when updating to record these details.
+Leave **Update game plugins** ticked when updating. For a new **Log**, turn on either trace under **File → Recording settings (INI)… → Standard rules → Gameplay**, save the INI and restart the game.
 
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.8) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.8-desktop.1) · [Full changelog](CHANGELOG.md#108)
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9-desktop.1) · [Full changelog](CHANGELOG.md#109)
 
 ## Development
 

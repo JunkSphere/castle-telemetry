@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.8 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.8). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -210,6 +210,22 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 | **Custom analysis** | How can I apply my own analysis script to a recording? |
 
 The **At 0 HP** total uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit. In Studio 1.0.0, **Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculation is unchanged.
+
+### Movement requests
+
+With recorder 1.0.9 or later, choose **Log** and open **File → Recording settings (INI)… → Standard rules → Gameplay**. Tick **Record movement requests and results** (`movement_trace=1`), select **Save INI** and restart the game.
+
+Open **Entities**, search for `movement_trace` and expand the row. Follow one UID in `ordinal` order. Compare the requested step (`dx`, `dy`) with the difference between the start and end positions. For example, a request for −2 in lane Y might move an actor from 101 to 100. On the next tick the same request might leave Y at 100 while X continues to change. A later request for +2 can move the actor away to 102. The game handles the two axes separately. Body height has its own before and after values.
+
+**Raw records** shows nested requests and any recorded wall, ground or screen checks. A check by itself may not explain why a step stopped. The cause stays `unknown` without enough evidence. Each gameplay context keeps up to 32 requests per tick and reports any excess in `trace_omitted`. Scripts that bypass the observed movement functions may have no request row.
+
+### Random call sites
+
+In the same **Gameplay** settings, enable **Random number generation (RNG)** and **Record random(n) call sites** (`rng_sites=1`). Save the INI and restart the game. In **RNG → Calls**, look for the function name or code fingerprint, the byte offset when available and the actor UID. Search for the function or UID to narrow the list. **Raw records** shows the evidence alongside the roll.
+
+A verified root Scene receiver appears as `global`. An unresolved receiver appears as `unknown`. A character passed to a function as an argument may be different from the receiver. Studio matches the `rng_site` row to the roll by RNG call ID, even when two calls have the same time and arguments or a call uses zero draws. A question mark after an offset marks a candidate based on the instruction cursor. An offset can be missing when several instructions could match.
+
+Both traces start off. Enabling them can increase recording size and CPU use. A Log selection preserves the traces for the selected ticks. Demo and Reduced Demo exports omit them. See the [Log format](castle-telemetry/docs/LOG_FORMAT.md) for the recorded fields.
 
 ### Ordered input checks
 

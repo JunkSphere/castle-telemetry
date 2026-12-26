@@ -93,6 +93,20 @@ pub(super) const FIELDS: &[Field] = &[
     ),
     field(
         "Gameplay",
+        "rng_sites",
+        Toggle,
+        "Record random(n) call sites",
+        "Logs only. Requires RNG recording. Include the script location and actor for each random(n) call when known.",
+    ),
+    field(
+        "Gameplay",
+        "movement_trace",
+        Toggle,
+        "Record movement requests and results",
+        "Logs only. Record up to 32 moves per tick with the requested step, final position and number omitted.",
+    ),
+    field(
+        "Gameplay",
         "ordered_inputs",
         Toggle,
         "Record input checks in order",

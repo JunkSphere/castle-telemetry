@@ -180,7 +180,7 @@ static void string_argument(const RandomScope& s) {
     }
     if(!r.data[1]){r.flags|=RngReadFault;rng_counters.read_faults.fetch_add(1,std::memory_order_relaxed);}emit(r);
 }
-static __declspec(noinline) void before_random(RandomScope& s,Addr state) {
+static __declspec(noinline) void before_random(RandomScope& s,Addr state,Addr opcode) {
     Preserve saved;s.previous=random_scope;s.id=next_operation.fetch_add(1);s.stamp=qpc();s.overlap=rng_counters.overlaps.load();
     Addr owner=0,scene=0;uint32_t count=0;
     // Exact chain used by ActionRandom: script_state -> VM -> shared Scene -> VM.
@@ -190,6 +190,9 @@ static __declspec(noinline) void before_random(RandomScope& s,Addr state) {
     s.origin=rng_origin(s.vm);if(!index_and_calls(s.index,s.calls))s.flags|=RngReadFault;
     Descriptor d;Addr address=0;s.flags|=descriptor(d,address);s.mask=d.mask;
     if(s.vm){uint32_t depth=0;if(copy(s.vm+0x2ea4,depth)&&depth<32)copy(s.vm+0x2e24+depth*4,s.function);}
+    // This is the operation ID, not a draw ordinal. Even an undefined
+    // operand or a bound of one enters here exactly once.
+    if(config.rng_sites)observe_rng_site(s.origin,s.id,s.stamp,s.vm,state,s.function,opcode);
     random_scope=&s;rng_counters.calls.fetch_add(1);
     if(!have_checkpoint.load())ensure_checkpoint(s.origin);
     if((s.flags&RngArgOk)&&s.input.type==String)string_argument(s);
@@ -213,7 +216,7 @@ static __declspec(noinline) void after_random(RandomScope& s) {
 static uint32_t WINAPI hook_random(void* state,void* opcode,void* result,void* abort) {
     if(!enabled.load(std::memory_order_relaxed))return original_random(state,opcode,result,abort);
     HookUse use;if(!enabled.load())return original_random(state,opcode,result,abort);
-    RandomScope scope;before_random(scope,Addr(uintptr_t(state)));
+    RandomScope scope;before_random(scope,Addr(uintptr_t(state)),Addr(uintptr_t(opcode)));
     uint32_t ret=original_random(state,opcode,result,abort);after_random(scope);return ret;
 }
 void rng_tick(const RngOrigin& origin,bool begin,bool boundary) {

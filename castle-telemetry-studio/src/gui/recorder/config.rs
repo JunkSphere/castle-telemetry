@@ -224,24 +224,28 @@ impl Draft {
 mod tests {
     use super::*;
     #[test]
-    fn ordered_inputs_require_explicit_opt_in_and_preserve_legacy_inis() -> Result<()> {
+    fn detailed_traces_require_explicit_opt_in_and_preserve_legacy_inis() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let path = folder.path().join(NAME);
         let legacy = "[telemetry]\r\n; existing settings\r\nmod_setting=1\r\n";
         fs::write(&path, legacy)?;
         let mut d = Draft::new(Some(path.clone()))?;
-        assert!(!d.on("ordered_inputs"));
+        let traces = ["ordered_inputs", "movement_trace", "rng_sites"];
+        assert!(traces.iter().all(|key| !d.on(key)));
         assert_eq!(d.bytes()?, legacy.as_bytes());
-        d.values.insert("ordered_inputs".into(), "1".into());
+        for key in traces {
+            d.values.insert(key.into(), "1".into());
+        }
         d.save(&path)?;
-        assert!(d.on("ordered_inputs"));
+        let mut d = Draft::new(Some(path))?;
+        assert!(traces.iter().all(|key| d.on(key)));
         assert!(d.preview()?.contains("mod_setting=1"));
         assert_eq!(d.preset(), None);
         for preset in Preset::ALL {
             d.apply(preset);
-            assert!(!d.on("ordered_inputs"));
+            assert!(traces.iter().all(|key| !d.on(key)));
             d.revert();
-            assert!(d.on("ordered_inputs"));
+            assert!(traces.iter().all(|key| d.on(key)));
         }
         Ok(())
     }

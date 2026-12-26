@@ -11,6 +11,8 @@ struct RngCounters {
 };
 extern RngCounters rng_counters;
 RngOrigin rng_origin(Addr vm=0);
+void observe_rng_site(const RngOrigin& origin,uint64_t id,uint64_t stamp,
+                      Addr vm,Addr state,Addr function,Addr opcode);
 bool rng_prepare(uintptr_t base,const wchar_t* path,LogSink* sink=nullptr);
 bool rng_create_hooks(char* error,size_t capacity);
 unsigned rng_drain(unsigned limit=4096);

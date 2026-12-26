@@ -775,6 +775,69 @@ fn direct_selection_matches_a_full_index_with_shared_history() -> Result<()> {
 }
 
 #[test]
+fn log_selection_preserves_movement_and_call_ids_across_rng_resequencing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("source.cctlog");
+    let output = dir.path().join("clip.cctlog");
+    let rows = [
+        json!({"event":"session","schema":1,"qpc_frequency":1000,"pid":0,
+            "rng_sites":true,"movement_trace":true,"movement_limit":32}),
+        json!({"event":"rng_site","context":2,"tick":6,"rng_call_id":19}),
+        json!({"event":"tick_end","context":2,"tick":6,"qpc":60}),
+        json!({"event":"rng_site","context":2,"tick":7,"qpc":65,"rng_call_id":20,
+            "function":"roll","offset":13,"attribution":"actor","uid":11}),
+        json!({"event":"rng_site","context":2,"tick":7,"qpc":65,"rng_call_id":21,
+            "function":"roll","offset":13,"attribution":"actor","uid":12}),
+        json!({"event":"movement_trace","context":2,"tick":7,"moves":[
+            {"ordinal":1,"uid":11,"axis":"y","start_x":8,"start_y":2.00390625,"dx":0,"dy":-2,
+             "end_x":8,"end_y":2,"body_y_before":-1,"body_y_after":-1,"cause":"unknown"}],
+            "trace_omitted":0,"trace_truncated":false}),
+        json!({"event":"tick_end","context":2,"tick":7,"qpc":70}),
+        json!({"event":"stopped"}),
+    ];
+    let mut writer = Writer::new(std::fs::File::create(&input)?)?;
+    for row in &rows {
+        writer.frame(1, format!("{row}\n").as_bytes())?;
+    }
+    let mut rng = [0u8; 64 + 4 * 128];
+    rng[..8].copy_from_slice(b"CCTRNG01");
+    rng[8] = 1;
+    rng[12] = 128;
+    rng[16..24].copy_from_slice(&1000u64.to_le_bytes());
+    for (i, r) in rng[64..].chunks_exact_mut(128).enumerate() {
+        r[0] = i as u8 + 1;
+        if i == 3 {
+            r[32] = 8;
+            r[56] = 3; // Three calls in the original.
+            break;
+        }
+        r[8] = if i == 0 { 55 } else { 65 };
+        r[16] = if i == 0 { 6 } else { 7 };
+        r[24] = 19 + i as u8;
+        r[32] = 5; // RandomN
+        r[36] = 1 | 8 | 16 | 32;
+        r[40] = 2;
+        for (word, n) in [(2, 4), (3, 1), (5, 4), (7, 1), (8, 1)] {
+            r[48 + 4 * word] = n;
+        }
+    }
+    writer.frame(2, &rng)?;
+    drop(writer.finish()?);
+    Session::open(&input, |_| {})?.export_selection(2, 7, 7, &output, |_| {})?;
+    let mut clip = Session::open(&output, |_| {})?;
+    let detail = clip.detail(0)?;
+    assert_eq!(detail.records, rows[3..7]);
+    assert_eq!(detail.rng.len(), 2);
+    for (i, r) in detail.rng.iter().enumerate() {
+        assert_eq!(r["seq"], i + 1);
+        assert_eq!(r["call_id"], detail.records[i]["rng_call_id"]);
+        assert_eq!(r["decoded"]["draws"], 0);
+        assert_eq!(r["decoded"]["result"]["value"], 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn log_selection_keeps_ordered_inputs_and_health_events_alongside_legacy_rows() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let input = dir.path().join("source.cctlog");

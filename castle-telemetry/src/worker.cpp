@@ -116,6 +116,8 @@ void read_config(const wchar_t* ini) {
         config.max_enemies=MaxEnemies;config.max_players=MaxPlayers;
         config.call_budget=UINT32_MAX;config.name_batch=4096;
     }
+    config.movement_trace=!config.demo&&option(ini,L"movement_trace",0,0,1)!=0;
+    config.rng_sites=!config.demo&&config.rng_enabled&&option(ini,L"rng_sites",0,0,1)!=0;
 }
 static std::string num(uint64_t n){return std::to_string(n);}
 static std::string addr(uint32_t n){char b[16];snprintf(b,sizeof(b),"\"0x%08x\"",n);return b;}
@@ -172,8 +174,10 @@ static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
     if(e.kind==Kind::VmSummary)type="vm_snapshot";
     if(e.kind==Kind::AttributeName)type="vm_name";
     if(e.kind==Kind::KeyQueries)type="key_queries";
+    if(e.kind==Kind::Movement)type="movement_trace";
+    if(e.kind==Kind::RngSite)type="rng_site";
     std::string r="{\"event\":"+quoted(type)+",\"seq\":"+num(seq);
-    bool valid_tick=!((e.kind==Kind::CallEnter||e.kind==Kind::CallExit||e.kind==Kind::VmArgs||e.kind==Kind::Sound)&&(e.flags&1));
+    bool valid_tick=!((e.kind==Kind::CallEnter||e.kind==Kind::CallExit||e.kind==Kind::VmArgs||e.kind==Kind::Sound||e.kind==Kind::RngSite)&&(e.flags&1));
     timing.append_clock(r,type,e.context,e.tick,e.qpc,valid_tick);
     r+=",\"context\":"+num(e.context)+",\"thread\":"+num(e.thread)+",\"tick\":";
     r+=valid_tick?num(e.tick):"null";
@@ -181,6 +185,8 @@ static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
     switch(e.kind) {
     case Kind::Context:r+=",\"vm\":"+addr(e.object)+",\"root\":"+addr(e.cookie)+",\"names\":"+num(e.count);break;
     case Kind::TickBegin:r+=",\"root\":"+addr(e.object);break;
+    case Kind::Movement:append_movement_trace(r,e.movement);break;
+    case Kind::RngSite:r+=rng_site_fields(e.call,e.rng_site);break;
     case Kind::Writes:
         r+=",\"changes\":"+attributes().writes(e.context,e.writes,e.count);break;
     case Kind::TickEnd:
@@ -610,6 +616,8 @@ DWORD WINAPI worker(void*) {
     header+=",\"paranoid\":"+std::string(config.paranoid?"true":"false")+",\"screens\":"+(config.screens?"true":"false")+",\"hitboxes\":"+(config.hitboxes?"true":"false")+",\"flush_ms\":"+num(config.flush_ms);
     header+=",\"intra_tick\":"+std::string(config.intra_tick?"true":"false");
     if(config.combat&&!config.demo)header+=",\"health_events\":true";
+    if(config.movement_trace)header+=",\"movement_trace\":true,\"movement_limit\":"+num(MovementLimit);
+    if(config.rng_sites)header+=",\"rng_sites\":true";
     if(config.ordered_inputs)header+=",\"ordered_inputs\":true,\"input_query_limit\":"+num(InputQueryLimit);
     header+=",\"demo\":"+std::string(config.demo?"true":"false");
     demo::Timing timing(config.demo,config.compact_timing,config.paranoid);
