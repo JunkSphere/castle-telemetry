@@ -98,6 +98,29 @@ static void scoped_potions(){
     assert(encode(event).find(R"("potions_used_after":null,"observed_potion_uses":4294967295)")!=std::string::npos);
 }
 
+static void mod_counter_is_independent(){
+    // A mod may carry a tally from earlier levels, update it before the
+    // heal, or leave it unchanged on some potion paths.
+    uint32_t uses=0;
+    for(int tally:{0,24}){
+        PotionScope scope{51,7,{3,tally},HealthCause::Manual};
+        auto event=heal(51,25,{2,tally});
+        assert(scope.match(event,7));
+        finish_health(event,sample(number(50)),{2,tally},uses);
+        assert(event.before.used==tally&&event.after.used==tally);
+        assert(event.observed_uses==uses&&event.observed_uses!=unsigned(tally));
+    }
+    // A second direct heal can share the same update without spending again.
+    PotionScope next{51,8,{2,24},HealthCause::Automatic};
+    auto first=heal(51,0,{1,25});
+    assert(next.match(first,8));
+    finish_health(first,sample(number(25)),{1,25},uses);
+    auto extra=heal(51,25,{1,25});
+    assert(!next.match(extra,8));
+    finish_health(extra,sample(number(50)),{1,25},uses);
+    assert(uses==3&&extra.cause==HealthCause::Unknown&&extra.after.used==25);
+}
+
 static void unrelated_inventory_changes(){
     IdentityCache actors;
     std::atomic<uint64_t> serial{51};
@@ -137,5 +160,6 @@ int main(){
     missing_and_numeric_values();
     same_tick_calls();
     scoped_potions();
+    mod_counter_is_independent();
     unrelated_inventory_changes();
 }

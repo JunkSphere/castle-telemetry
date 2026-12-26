@@ -58,6 +58,8 @@ static uint64_t health_world_uid(Context& c,unsigned pool,Addr object,int32_t va
     uint32_t cookie=0;
     if(!life.uid||life.object!=object||life.variant!=variant||c.tick<life.tick||c.tick-life.tick>1||
        !life.token||life.token>UINT32_MAX-0x140||!read(life.token+0xe8,cookie)||cookie!=life.cookie)return 0;
+    // A pooled FX can swap bodies without freeing the previous one.
+    if(pool>MaxAnimals&&displayed(memory,object,c.names[world_keys[12]])!=life.token)return 0;
     return life.uid;
 }
 static uint64_t animal_uid(Context& c,Addr animal){
@@ -98,18 +100,21 @@ static void begin_health(Context& c,HealthEvent& h,const Event& enter){
     const auto& d=t.dispatch[parent];
     const auto code=t.evidence[d.name];
     if(code==ManualPot||code==AutoPot){
-        if(t.potions[parent].match(h,c.tick)){
-            // A nested automatic use must not be counted again by an
-            // enclosing player update that began with the same stock.
-            for(unsigned i=0;i<parent;++i)
-                if(t.potions[i].uid==h.uid)t.potions[i].uid=0;
-        }
+        t.potions[parent].match(h,c.tick);
+        // Even an unreadable nested spend makes earlier stock ambiguous.
+        // Never count it a second time in an enclosing player update.
+        for(unsigned i=0;i<parent;++i)
+            if(t.potions[i].uid==h.uid)t.potions[i].uid=0;
         return;
     }
     char name[64]{};
     if(!name_at(c,d.name,name,sizeof(name)))return;
     const Addr zone=health_arg(d,0);
     Addr item=0;
+    if(!strcmp(name,"f_CoachGrabBite")){
+        h.cause=HealthCause::Other;
+        return;
+    }
     if(!strcmp(name,"f_TrollPetTimer")){
         if(zone&&direct_value(zone,c.names[owner_key]).object==actor){
             h.cause=HealthCause::Other;h.source_uid=animal_uid(c,zone);

@@ -223,6 +223,8 @@ Leave **Damage and healing** on under **Standard rules → Gameplay** when recor
 
 Where the game supplies the data, the Log associates each event with the player slot, actor ID, HP before and after, potions remaining and potions used. It identifies the source actor or item when known. An attempted heal at full HP can leave health unchanged. A change in inventory during a scene transition alone does not establish that a potion was used. If the evidence is incomplete, the cause remains unknown.
 
+For Troll Mod and Crusades, the [health event](castle-telemetry/docs/LOG_FORMAT.md#damage-healing-and-potions-in-detailed-logs) keeps the mod’s own `potionsUsed` values when available. A separate `observed_potion_uses` count covers only the confirmed uses the recorder saw for that actor, including in vanilla.
+
 ### Multiplayer ping
 
 Update the game plugins to 1.0.7 or later before recording an online session. Open **Inputs** or choose **Views → Inputs** beside **Positions** to see the ping recorded for each active player at the displayed tick. Names are optional. Older recordings have no ping readings.
