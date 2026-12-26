@@ -1,8 +1,10 @@
 # Castle Telemetry changelog
 
-[1.0.7](#107-unreleased) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## 1.0.7 (unreleased)
+## 1.0.7
+
+[Released 26 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.7) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.7-desktop.1)
 
 - Choose **Views → RNG** in the left panel to follow random draws while **Positions** plays in the centre. Both **Views** menus list every view. Choose a view marked **⇄** to swap sides. Use **Close** to hide a side and **Left** or **Right** in the tab bar to open it again. Set where links open each view under **Settings → Appearance → Panels**.
 - In **Manage recordings…** (**Ctrl+O**), select a recording or any part of a complete split set. Choose **Export…**, tick **Export selection** and enter the context and both tick numbers. Studio includes both endpoints without opening a playback tab.

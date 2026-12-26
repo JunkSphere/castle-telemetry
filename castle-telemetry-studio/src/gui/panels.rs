@@ -164,8 +164,11 @@ impl App {
             let pair = self.visible_sides();
             let keep = |v| v == Some(Positions) || (v == Some(Entities) && self.showing(Positions));
             let target = pair[side as usize];
-            if keep(target) || (target.and_then(View::tab).is_some() && pair[1 - side as usize].is_none()) {
-                if keep(pair[1 - side as usize]) {
+            let other = pair[1 - side as usize];
+            let replace_controls = target.and_then(View::tab).is_some()
+                && (other.is_none() || other.and_then(View::sidebar).is_some());
+            if keep(target) || replace_controls {
+                if keep(other) {
                     self.world.open = pair.contains(&Some(Art));
                     return;
                 }
@@ -205,10 +208,18 @@ impl App {
                 for view in ALL {
                     let active = current == Some(view);
                     let swap = opposite == Some(view);
-                    let mut button = egui::Button::selectable(active, view.label());
-                    if swap { button = button.shortcut_text("⇄"); }
-                    let mut row = ui.add(button);
-                    if swap { row = row.on_hover_text(tr("Swap left and right panels")); }
+                    let mut row = ui.add(egui::Button::selectable(active, view.label())
+                        .min_size(egui::vec2(ui.available_width(), 20.)));
+                    if swap {
+                        // Draw the swap icon even when a language font lacks U+21C4.
+                        let centre = row.rect.right_center() - egui::vec2(13., 0.);
+                        let stroke = ui.style().interact(&row).fg_stroke;
+                        for sign in [-1., 1.] {
+                            let tail = centre - egui::vec2(6., 2.5) * sign;
+                            ui.painter().arrow(tail, egui::vec2(12. * sign, 0.), stroke);
+                        }
+                        row = row.on_hover_text(tr("Swap left and right panels"));
+                    }
                     if nav.activate(ui, &row, active) {
                         if !active { self.assign(side, view); }
                         ui.ctx().request_repaint();

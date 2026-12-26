@@ -3085,11 +3085,11 @@ impl App {
             return;
         }
         if let Some(d) = &self.detail {
-            if self
-                .indices
-                .get(self.cursor)
-                .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick))
-                != Some(d.tick)
+            // A seek can take more than one frame. Keep the side views on the
+            // tick still being drawn in Positions until the new detail arrives.
+            if d.context != self.context || (!self.showing(panels::View::Positions)
+                && self.indices.get(self.cursor)
+                    .and_then(|i| self.info.as_ref().map(|s| s.ticks[*i].tick)) != Some(d.tick))
             {
                 ui.weak(crate::gui::i18n::tr("Loading selected tick…"));
                 return;
@@ -4276,6 +4276,36 @@ mod tests {
     }
 
     #[test]
+    fn panel_layout_views_menus_swap_in_both_directions() {
+        use panels::View::*;
+        let (ctx, mut app) = fixture();
+        app.set_sides([Some(Display), Some(Inspect)]);
+        let labels = |out: &egui::FullOutput, name: &str| {
+            out.shapes.iter().filter_map(|s| {
+                let egui::Shape::Text(t) = &s.shape else { return None };
+                (t.galley.text() == name).then(|| t.visual_bounding_rect().center())
+            }).collect::<Vec<_>>()
+        };
+        for (index, expected) in [(0, [Some(Inspect), Some(Display)]),
+                                  (1, [Some(Display), Some(Inspect)])] {
+            frame(&ctx, &mut app, vec![]);
+            let mut menus = labels(&frame(&ctx, &mut app, vec![]), "Views");
+            menus.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!(menus.len(), 2);
+            let menu = menus[index];
+            click(&ctx, &mut app, menu);
+            frame(&ctx, &mut app, vec![]);
+            let popup = frame(&ctx, &mut app, vec![]);
+            let row = labels(&popup, "Inspect").into_iter()
+                .find(|p| p.y > menu.y + 8. && (p.x - menu.x).abs() < 150.)
+                .expect("Inspect in the open Views menu");
+            click(&ctx, &mut app, row);
+            assert_eq!(app.sides, Some(expected));
+            assert_eq!((app.tab, app.cursor), (0, 0));
+        }
+    }
+
+    #[test]
     fn panel_layout_rng_on_left_tracks_playback_and_routes_parent_call() {
         use panels::{Side::*, View::*};
         let (ctx, mut app) = fixture();
@@ -4296,6 +4326,9 @@ mod tests {
         assert!(app.event_search[3].is_empty());
         app.cursor = 1;
         app.requested = Some(1);
+        let pending = frame(&ctx, &mut app, vec![]);
+        label_pos(&pending, "Showing tick 1 while loading tick 2…");
+        label_pos(&pending, "Tick 1   ·   1 random(n) calls   ·   0 native draws   ·   0 reseeds");
         app.detail.as_mut().unwrap().tick = 2;
         let out = frame(&ctx, &mut app, vec![]);
         label_pos(&out, "Tick 2   ·   1 random(n) calls   ·   0 native draws   ·   0 reseeds");

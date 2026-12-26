@@ -1133,30 +1133,39 @@ mod tests {
             app.settings.ui.swap = swapped;
             for language in ["en-GB", "ru", "ru", "de", "fr", "en-GB"] {
                 crate::gui::i18n::activate(Some(language));
-                let mut out = ctx.run_ui(egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 780.))),
-                    ..Default::default()
-                }, |ui| {
-                    let initial = ui.available_width();
-                    let checklist = if swapped {
-                        egui::Panel::right("display-reverse")
-                    } else {
-                        egui::Panel::left("display")
-                    };
-                    checklist.default_size(220.).min_size(205.).resizable(true)
-                        .show(ui, |ui| app.checklist(ui));
-                    assert!((initial - ui.available_width() - 220.).abs() < 1., "{language}");
-                    let mut art = app.art_panel(ui).unwrap();
-                    app.art_contents(&mut art);
-                    assert!((initial - ui.available_width() - 415.).abs() < 1., "{language}");
-                });
-                out.textures_delta.clear();
-                for key in ["Display", "Inspect", "Raw fields", "Art", "Close"] {
-                    let label = crate::gui::i18n::tr(key);
-                    assert!(out.shapes.iter().any(|s| matches!(&s.shape,
-                        egui::Shape::Text(t) if t.galley.text() == label
-                            && s.clip_rect.contains(t.visual_bounding_rect().center()))),
-                        "{language} {key}");
+                // Views replaces the former row of three simultaneous buttons.
+                // Exercise every translated title at the same dragged width.
+                for (bar, title) in [
+                    (Sidebar::Display, "Display"), (Sidebar::Inspect, "Inspect"),
+                    (Sidebar::Raw, "Raw fields"),
+                ] {
+                    app.sidebar = bar;
+                    let mut out = ctx.run_ui(egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100., 780.))),
+                        ..Default::default()
+                    }, |ui| {
+                        let initial = ui.available_width();
+                        let checklist = if swapped {
+                            egui::Panel::right("display-reverse")
+                        } else {
+                            egui::Panel::left("display")
+                        };
+                        checklist.default_size(220.).min_size(205.).resizable(true)
+                            .show(ui, |ui| app.checklist(ui));
+                        assert!((initial - ui.available_width() - 220.).abs() < 1., "{language}");
+                        let mut art = app.art_panel(ui).unwrap();
+                        app.default_header(&mut art, if swapped { panels::Side::Left } else { panels::Side::Right });
+                        app.art_contents(&mut art);
+                        assert!((initial - ui.available_width() - 415.).abs() < 1., "{language}");
+                    });
+                    out.textures_delta.clear();
+                    for key in ["Views", title, "Art library", "Art", "×"] {
+                        let label = if key == "×" { key } else { crate::gui::i18n::tr(key) };
+                        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                            egui::Shape::Text(t) if t.galley.text() == label
+                                && s.clip_rect.contains(t.visual_bounding_rect().center()))),
+                            "{language} {key}");
+                    }
                 }
             }
         }
