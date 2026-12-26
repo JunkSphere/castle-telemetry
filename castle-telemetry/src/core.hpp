@@ -134,6 +134,7 @@ struct Identity {
     uint64_t walk_tick=0,reset_tick=0,actor_tick=0;
     uint16_t walk_priority=0;
     WeaponTrace weapons{};
+    uint32_t observed_potion_uses=0;
     uint16_t family=0; // interned first argument of f_NewEnemy for this UID only
 };
 inline bool needs_new_identity(const Identity& x,Addr obj,uint32_t cookie,bool known,bool active) {

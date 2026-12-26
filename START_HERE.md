@@ -1,6 +1,6 @@
 # Getting started on Windows
 
-[Download 1.0.7 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
+[Download 1.0.8 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -149,6 +149,7 @@ Open **File → Recording settings (INI)** with or without a recording. Check th
 Choose a preset, review the changes, then select **Apply to draft** and **Save INI**. Use **Save as** to create a separate file.
 
 - In **Standard rules**, search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
+- For a new **Log**, open **Standard rules → Gameplay**. Select **Record input checks in order** to keep the first 128 checks per tick. Leave **Damage and healing** on to capture individual health changes and potion details when available. Select **Save INI** and restart the game. See [ordered input checks](FEATURES.md#ordered-input-checks) and [health changes and potion use](FEATURES.md#health-changes-and-potion-use).
 - In **Custom rules**, choose properties from the Vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.
 - **INI preview** shows the file that Studio will write. **Default INI** shows the original, commented example and lets you copy it. Expand **Differences from defaults** to compare any changed values.
 

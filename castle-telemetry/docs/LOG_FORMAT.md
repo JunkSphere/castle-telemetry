@@ -54,6 +54,37 @@ From 1.0.7 a gameplay `tick_end` in an online session can include two parallel f
 
 `scene_state` and its associated `tick_end` share `(context, scene_id)`. `scene` is the complete script-path basename without extension (or null); `scene_status` is `loading`, `loaded` or `unknown`. The older secondary `location` labels remain `map`, `level`, `loading`, `other` and `unknown`. Loading names describe the requested destination. This is not proof of a particular PAK file being open. Scene IDs are local to a context generation; zero means no associated evidence. Read SCENE_STATE.md for classification rules and mod limitations. Older captures lack these fields and cannot be relabeled reliably from missing entities alone.
 
+## Damage, healing and potions in detailed Logs
+
+In 1.0.8, `combat=1` adds `health_events:true` to the Log header. Each recorded gameplay return from `f_Damage` or `f_Heal` can carry a `health_event` object on `call_exit`. Use the enclosing `context`, `tick` and `call_id` to match the entry and return. The original typed HP values and arguments remain available. Sort by `seq` to see return order. A damage call may include a nested heal, so summing their HP differences can count the same change twice.
+
+| Field | Meaning |
+| --- | --- |
+| `kind`, `cause` | `damage` or `heal`, followed by the observed reason or `unknown` |
+| `slot`, `uid` | Player slot 1–4 when identified and the target actor's life ID |
+| `source_uid`, `item_type`, `item_uid` | The attacker or source animal, pickup type and sampled pickup ID when available |
+| `hp_before`, `hp_after` | Target HP at entry and return. They can be equal, including when healing at maximum HP. |
+| `potions_before`, `potions_after` | Inventory on the actor. For a confirmed potion use, the first sample precedes the spend in the enclosing action. |
+| `potions_used_before`, `potions_used_after` | Game-supplied usage counter if exposed on the actor or its stats |
+| `observed_potion_uses` | Running count of confirmed potion heals seen by this recorder for this actor UID through this return. It starts fresh for a new life and can miss unrecorded calls. |
+
+Missing numbers are `null`. The recorder verifies the actor life before reading the return values. It uses `attack` for damage with an identified attacker, `food` for a matching food pickup, `animal_orb` for a traced animal delivery and `other_healing` for direct pet regeneration. A `manual_potion` or `automatic_potion` needs both the relevant action and a one-potion decrease for that same actor before the heal. Stock changes across ticks or level transitions never create health events. Unrecognised callers and incomplete evidence can leave the cause unknown. Existing call limits and drop reporting apply. The recorder examines up to 64 active dispatch levels. Demos and older recordings can omit the object entirely.
+
+## Ordered button checks in detailed Logs
+
+With `ordered_inputs=1`, the 1.0.8 session header includes `ordered_inputs:true` and `input_query_limit:128`. Each gameplay `key_queries` record carries a `query_trace` array. Its entries inherit the enclosing `context` and `tick`. For example, these two entries show the same button returning different results in one tick.
+
+```json
+[
+  {"ordinal":1,"code":8,"returned":true,"slot":1,"uid":11},
+  {"ordinal":2,"code":8,"returned":false,"slot":1,"uid":11}
+]
+```
+
+`ordinal` counts returns from 1 within that tick. A missing binding code or result is `null`, distinct from `false`. `slot` and `uid` appear together only for a unique active player binding with a known actor identity. They describe the binding when queried, which can change during a remap. They do not identify the script that asked.
+
+`trace_truncated` and `trace_omitted` report whether and how many checks exceeded the limit. The existing `query_count`, `unrepresented_queries`, `returned_true` and `returned_false` still cover the full tick. Begin and end snapshots are unchanged. The trace is absent in older recordings, Demos and Logs using the default setting. Its absence gives no information about order.
+
 ## Completeness flags
 
 `tick_end.flags` is a bitmask:

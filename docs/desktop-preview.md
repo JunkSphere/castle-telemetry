@@ -1,10 +1,10 @@
 # Castle Telemetry for Linux and macOS
 
-**Experimental portable builds** · [Linux 1.0.7 and checksum](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.7-desktop.1) · [1.0.2 bundles and checksums](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.2)
+**Experimental portable builds** · [Linux 1.0.8 and checksum](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.8-desktop.1) · [1.0.2 bundles and checksums](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.2-desktop.2)
 
 | System | Full download (1.0.2) | Studio only |
 | --- | --- | --- |
-| Linux x86-64 | [Studio, packs and plugins (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) | [1.0.7 viewer (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.7-desktop.1/castle-telemetry-studio-v1.0.7-linux-x86_64.tar.gz) |
+| Linux x86-64 | [Studio, packs and plugins (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-linux-x86_64.tar.gz) | [1.0.8 viewer (.tar.gz)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.8-desktop.1/castle-telemetry-studio-v1.0.8-linux-x86_64.tar.gz) |
 | macOS on Intel | [Studio, packs and plugins (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) | [1.0.2 viewer (.zip)](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.1/castle-telemetry-studio-v1.0.2-macos-x86_64.zip) |
 
 **To watch a recording**, use the [Linux terminal installer](#linux-x86-64) or extract a portable archive and open Studio. You can replay, inspect, analyse and export recordings without installing the game. The full downloads include all 18 resource packs and a sample recording. The archives are portable.
@@ -25,11 +25,11 @@ Open **Castle Telemetry Studio** from your applications menu or run `~/.local/bi
 
 Run the same command again to update Studio and refresh the packs. The installer verifies the Studio archive and each pack against its published checksum and skips matching files. If a different file has the same name, it stops so you can move that file aside. Custom packs and recordings are kept. See [pack locations](#resource-packs-and-checksums) if you use a custom folder.
 
-**Portable alternative.** Download the [1.0.7 viewer](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.7-desktop.1/castle-telemetry-studio-v1.0.7-linux-x86_64.tar.gz) and its [checksum](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.7-desktop.1/castle-telemetry-studio-v1.0.7-linux-x86_64.tar.gz.sha256) into the same folder. Run these commands there to verify the archive and open the sample Log. The viewer archive omits the packs and recorder. If you already have packs, keep `resource_packs` beside the executable or use the [user pack folder](#resource-packs-and-checksums).
+**Portable alternative.** Download the [1.0.8 viewer](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.8-desktop.1/castle-telemetry-studio-v1.0.8-linux-x86_64.tar.gz) and its [checksum](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.8-desktop.1/castle-telemetry-studio-v1.0.8-linux-x86_64.tar.gz.sha256) into the same folder. Run these commands there to verify the archive and open the sample Log. The viewer archive omits the packs and recorder. If you already have packs, keep `resource_packs` beside the executable or use the [user pack folder](#resource-packs-and-checksums).
 
 ```sh
-sha256sum -c castle-telemetry-studio-v1.0.7-linux-x86_64.tar.gz.sha256
-tar -xzf castle-telemetry-studio-v1.0.7-linux-x86_64.tar.gz
+sha256sum -c castle-telemetry-studio-v1.0.8-linux-x86_64.tar.gz.sha256
+tar -xzf castle-telemetry-studio-v1.0.8-linux-x86_64.tar.gz
 cd Castle-Telemetry-Studio
 ./castle-telemetry-studio examples/synthetic-scene-art-demo.cctlog
 ```

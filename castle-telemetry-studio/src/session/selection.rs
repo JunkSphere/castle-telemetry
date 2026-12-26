@@ -775,6 +775,53 @@ fn direct_selection_matches_a_full_index_with_shared_history() -> Result<()> {
 }
 
 #[test]
+fn log_selection_keeps_ordered_inputs_and_health_events_alongside_legacy_rows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("source.cctlog");
+    let output = dir.path().join("selection.cctlog");
+    let rows = [
+        json!({"event":"session","schema":1,"qpc_frequency":1000,"demo":false,
+            "ordered_inputs":true,"input_query_limit":128}),
+        json!({"event":"call_exit","context":2,"tick":7,"call_id":1}),
+        json!({"event":"key_queries","context":2,"tick":7,"query_count":1,
+            "returned_true":[8],"returned_false":[]}),
+        json!({"event":"tick_end","context":2,"tick":7,"qpc":70}),
+        json!({"event":"call_exit","context":2,"tick":8,"call_id":2,"health_event":{
+            "kind":"heal","cause":"unknown","slot":1,"uid":11,"source_uid":null,
+            "item_type":null,"hp_before":30,"hp_after":42,"potions_before":null,
+            "potions_after":null,"potions_used_before":null,"potions_used_after":null}}),
+        json!({"event":"key_queries","context":2,"tick":8,"query_count":3,
+            "returned_true":[8],"returned_false":[8],"unrepresented_queries":1,
+            "query_trace":[
+                {"ordinal":1,"code":8,"returned":true,"slot":1,"uid":11},
+                {"ordinal":2,"code":8,"returned":false,"slot":1,"uid":11},
+                {"ordinal":3,"code":null,"returned":null}
+            ],"trace_truncated":false,"trace_omitted":0}),
+        json!({"event":"tick_end","context":2,"tick":8,"qpc":80}),
+        json!({"event":"stopped"}),
+    ];
+    let mut writer = Writer::new(std::fs::File::create(&input)?)?;
+    for row in &rows {
+        writer.frame(1, format!("{row}\n").as_bytes())?;
+    }
+    drop(writer.finish()?);
+
+    let mut source = Session::open(&input, |_| {})?;
+    source.export_selection(2, 7, 8, &output, |_| {})?;
+    let mut clip = Session::open(&output, |_| {})?;
+    for session in [&mut source, &mut clip] {
+        let header = session.info.metadata.iter().find(|v| v["event"] == "session").unwrap();
+        assert_eq!(header["ordered_inputs"], true);
+        assert_eq!(header["input_query_limit"], 128);
+        // Compare the complete rows to catch reordered reads, missing nulls
+        // and any accidental addition of optional fields to old records.
+        assert_eq!(session.detail(0)?.records, &rows[1..4]);
+        assert_eq!(session.detail(1)?.records, &rows[4..7]);
+    }
+    Ok(())
+}
+
+#[test]
 fn unusual_event_keys_do_not_bypass_attribute_rebasing() {
     let mut used = Used::default();
     for line in [
