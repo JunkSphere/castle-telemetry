@@ -1,8 +1,6 @@
 # Getting started on Windows
 
-[Download 1.0.6 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
-
-**1.0.7 is an unreleased candidate.** The [panel layout](#side-by-side-views) and [direct clip export](#export-a-clip-or-smaller-copy) described below are new in that version.
+[Download 1.0.7 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -10,7 +8,7 @@ You can watch a Castle Crashers recording in Studio without installing the game.
 | --- | --- |
 | Watch a recording | [Install Studio](#installing-on-windows), then [open the file](#opening-recordings). |
 | Record a run | [Set up the recorder](#installing-on-windows) and [choose what to capture](#recording-settings). |
-| Review a fight | [Step through playback](#controls), [inspect hitboxes](#recorded-display-and-overlays) or [read a damage report](#analysis). |
+| Review a fight | [Step through playback](#controls), [compare views](#side-by-side-views), [inspect hitboxes](#recorded-display-and-overlays) or [read a damage report](#analysis). |
 | Send a clip | [Export a selection or split a recording](#sharing). |
 | Manage an installation | [Find files](#where-files-go), [update](#windows-updates) or [repair and uninstall](#repair-and-uninstall). |
 
@@ -80,7 +78,7 @@ Set your own keys and adjust the two jump distances independently in **Settings 
 
 ### Side-by-side views
 
-**1.0.7** · Keep **Positions** playing in the centre and choose **Views → RNG** in the left panel. If the panel is closed, choose **Left → RNG** in the tab bar. To compare actors at the same tick, choose **Entities** from the right panel’s **Views** menu or from **Right** in the tab bar.
+Keep **Positions** playing in the centre and choose **Views → RNG** in the left panel. If the panel is closed, choose **Left → RNG** in the tab bar. To compare actors at the same tick, choose **Entities** from the right panel’s **Views** menu or from **Right** in the tab bar.
 
 Each side lists all views. Selecting a view marked **⇄** swaps the two sides. Drag a divider to resize a panel or choose **Close** to hide it. Set [where links open each view](FEATURES.md#side-by-side-views) in **Settings → Appearance → Panels**. Choose **View → Reset layout** to restore the original layout.
 
@@ -191,7 +189,7 @@ Choose a new filename. Studio extracts the recording once and opens the copy. To
 ### Export a clip or smaller copy
 
 - **On the timeline**, press **Ctrl+E** and set the first and last ticks with the handles or type their numbers.
-- **Without opening a tab (1.0.7)**, press **Ctrl+O**, select the recording or any part of its complete split set and choose **Export…**. Tick **Export selection** and enter **Context**, **First tick** and **Last tick**. Both endpoints must exist in the selected context.
+- **Without opening a tab**, press **Ctrl+O**, select the recording or any part of its complete split set and choose **Export…**. Tick **Export selection** and enter **Context**, **First tick** and **Last tick**. Both endpoints must exist in the selected context.
 
 Choose **Save selection…** and a new filename to keep the original format and include both endpoints. For a single tick, enter its number in both fields. For the whole recording, leave **Export selection** unticked.
 
