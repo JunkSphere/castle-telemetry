@@ -1,5 +1,37 @@
 use super::{Detail, egui, i18n, names, session};
 
+// Inputs can carry a slot's ping without a player name or a
+// local button mapping. Only use the current tick's four-slot snapshot.
+pub(super) fn slot_labels(detail: &Detail) -> impl Iterator<Item = String> + '_ {
+    let end = detail.records.iter().rev().find(|r| {
+        r["event"] == "tick_end"
+            && r.get("context").is_none_or(|v| v.as_u64() == Some(u64::from(detail.context)))
+            && r.get("tick").is_none_or(|v| v.as_u64() == Some(detail.tick))
+    });
+    let pings = end.and_then(|r| r["ping_ms"].as_array()).filter(|v| v.len() == 4);
+    let local = end.and_then(|r| r["ping_local"].as_array()).filter(|v| v.len() == 4);
+    (0usize..4).filter_map(move |i| {
+        let slot = i as u64 + 1;
+        let name = names::at(&detail.records, slot);
+        let ms = pings.and_then(|values| values[i].as_u64())
+            .filter(|&n| n < i32::MAX as u64);
+        let here = local.and_then(|v| v[i].as_bool());
+        if name.is_none() && ms.is_none() && here.is_none() { return None; }
+        let mut label = format!("P{slot}");
+        if here == Some(true) {
+            label.push_str("   ");
+            label.push_str(i18n::tr("Local"));
+        }
+        if ms.is_some() || here.is_some() {
+            let ping = i18n::tr("Ping");
+            let value = ms.map_or_else(|| i18n::tr("Unavailable").to_owned(), |n| format!("{n} ms"));
+            label.push_str(&format!("   {ping} {value}"));
+        }
+        if let Some(name) = name { label.push_str(&format!("   {name}")); }
+        Some(label)
+    })
+}
+
 pub(super) fn show(ui: &mut egui::Ui, detail: &Detail, visible: bool) {
     let players = session::input_summary(detail);
     let color = ui.visuals().hyperlink_color;
@@ -83,6 +115,43 @@ mod tests {
                 json!({"event":"key_queries","returned_true":[1,8]}),
             ],
         }
+    }
+
+    #[test]
+    fn input_labels_distinguish_local_and_remote_zero_from_unavailable() {
+        let mut d = tick();
+        d.records.push(json!({"event":"tick_end", "ping_ms":[0,null,0,null],
+                              "ping_local":[true,false,false,null]}));
+        assert_eq!(slot_labels(&d).collect::<Vec<_>>(), [
+            "P1   Local   Ping 0 ms", "P2   Ping Unavailable", "P3   Ping 0 ms",
+        ]);
+    }
+
+    #[test]
+    fn input_labels_keep_ping_in_its_recorded_slot_with_or_without_a_name() {
+        let mut d = tick();
+        d.records.push(json!({"event":"player_name","slot":2,"string_status":1,"name":"Two"}));
+        assert_eq!(slot_labels(&d).collect::<Vec<_>>(), ["P2   Two"]);
+        d.records.push(json!({"event":"tick_end","context":1,"tick":1,"ping_ms":[null,42,0,2147483646]}));
+        d.records.push(json!({"event":"tick_end","context":2,"tick":1,"ping_ms":[1,2,3,4]}));
+        d.records.push(json!({"event":"tick_end","context":1,"tick":2,"ping_ms":[5,6,7,8]}));
+        assert_eq!(slot_labels(&d).collect::<Vec<_>>(), [
+            "P2   Ping 42 ms   Two", "P3   Ping 0 ms", "P4   Ping 2147483646 ms",
+        ]);
+        d.records.push(json!({"event":"tick_end"}));
+        assert_eq!(slot_labels(&d).collect::<Vec<_>>(), ["P2   Two"]);
+    }
+
+    #[test]
+    fn invalid_latency_readings_never_shift_slots_or_invent_a_ping() {
+        let mut d = tick();
+        for value in [json!(null), json!(42), json!([9, 8]), json!([1, 2, 3, 4, 5]),
+                      json!(["42", -1, 2.5, 2147483647])] {
+            d.records.push(json!({"event":"tick_end","ping_ms":value}));
+            assert!(slot_labels(&d).next().is_none());
+        }
+        d.records.push(json!({"event":"tick_end","ping_ms":[true, null, {}, 91]}));
+        assert_eq!(slot_labels(&d).collect::<Vec<_>>(), ["P4   Ping 91 ms"]);
     }
 
     fn render(detail: &Detail, width: f32, visible: bool) -> (egui::FullOutput, f32) {

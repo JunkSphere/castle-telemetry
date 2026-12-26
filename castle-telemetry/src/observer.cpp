@@ -834,6 +834,7 @@ static void snapshot(Context& c,uint64_t start,bool multiple) {
     e.scene_id=c.scene_id;e.location=c.location;e.scene_reason=c.scene_reason;
     e.scene_status=c.scene_status;strcpy(e.name,c.scene_name);
     e.values[2]=capture(c,member(memory,c.root,c.names[insane_key]));
+    e.ping=player_ping(memory,Addr(image_base));
     e.uid=missing;e.call=c.calls_skipped;e.parent_call=start;e.aux=qpc()-t0;e.values[0].uid=attr_spent;
     uint32_t counter=0;read(c.vm+0x2f40,counter);e.cookie=counter;publish(e);
 }

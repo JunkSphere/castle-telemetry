@@ -50,6 +50,8 @@ The supplied script returns `undefined` on early exits; an undefined return is m
 
 The first live capture also includes three-argument `f_Damage` calls. `argc` and `args` describe the arguments actually supplied; omitted formals are not fabricated. In scene-state-1, `f_ChangeLevel` is automatically selected for tracing, subject to the call budget, so its destination request and return are observable with an existing INI.
 
+From 1.0.7 a gameplay `tick_end` in an online session can include two parallel four-element arrays, ordered P1 through P4. In `"ping_ms":[0,42,null,null],"ping_local":[true,false,false,null]`, P1 is local, P2 has a game-reported round trip of 42 ms, P3 has no valid reading yet and P4 has no identified player. A null time is missing, distinct from a numeric zero. A null locality marks an absent or ambiguous slot. Neither field is required. Read only the current tick and context. See [player ping](PLAYER_AUDIO.md#multiplayer-ping) for the sampling rules.
+
 `scene_state` and its associated `tick_end` share `(context, scene_id)`. `scene` is the complete script-path basename without extension (or null); `scene_status` is `loading`, `loaded` or `unknown`. The older secondary `location` labels remain `map`, `level`, `loading`, `other` and `unknown`. Loading names describe the requested destination. This is not proof of a particular PAK file being open. Scene IDs are local to a context generation; zero means no associated evidence. Read SCENE_STATE.md for classification rules and mod limitations. Older captures lack these fields and cannot be relabeled reliably from missing entities alone.
 
 ## Completeness flags

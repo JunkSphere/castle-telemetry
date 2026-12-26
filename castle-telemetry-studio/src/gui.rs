@@ -3103,8 +3103,8 @@ impl App {
             });
             egui::ScrollArea::both().show(ui, |ui| {
                 if tab==6 {
-                    for slot in 1..=4 {
-                        if let Some(name)=names::at(&d.records,slot){ui.strong(format!("P{slot}   {name}"));}
+                    for label in player_inputs::slot_labels(d) {
+                        ui.strong(label);
                     }
                     let buttons=session::input_summary(d);
                     if buttons.is_empty(){ui.weak(crate::gui::i18n::tr("No active player on this tick"));}

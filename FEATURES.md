@@ -211,6 +211,14 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 
 The **At 0 HP** total uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit. In Studio 1.0.0, **Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculation is unchanged.
 
+### Multiplayer ping
+
+Update the game plugins to 1.0.7 or later before recording an online session. Open **Inputs** or choose **Views → Inputs** beside **Positions** to see the ping recorded for each active player at the displayed tick. Names are optional. Older recordings have no ping readings.
+
+A remote value is the game’s smoothed round-trip time in milliseconds from the recording computer to that player’s computer. Players sharing one remote computer can have identical readings. **Local** marks everyone playing on the recording computer. The game normally reports **0 ms** for those slots because there is no network trip. To see the recorder’s ping from another computer, use a recording made there.
+
+**Unavailable** means Studio has no valid reading for that player on this tick. It never carries an earlier value forward. The recorder uses the game’s own values, including any overrides made by other plug-ins. It runs without a separate ping plug-in and sends no extra traffic.
+
 ### Choose a mod for analysis
 
 Open **Mod** to review the detected edition. Select an installed pack to compare recorded values with its rules. Changing the reference leaves the original recording and artwork unchanged. Choose **Auto-detect mod** to restore automatic detection.

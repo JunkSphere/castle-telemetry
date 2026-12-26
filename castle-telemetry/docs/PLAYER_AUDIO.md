@@ -8,6 +8,12 @@ MAIN frame 2, f_FirstTimeInitPlayers, writes hud1 through hud4 with player_num, 
 
 The player_name event carries slot, observed port if known, source, byte-preserving name and string_status. Input and Positions look up names within the current tick. They omit truncated strings, conflicting numeric suffixes and missing labels. UTF-8 is decoded where valid.
 
+## Multiplayer ping
+
+On the verified Steam profile, the recorder follows the same online-session checks as IsNetGame and reads the values used by GetPlayerPing at the end of a gameplay tick. It maps the session list by the one-based player slot, independently of controller port and name capture. No network function is called and no connection identifier is logged. A slot can share a peer with another player.
+
+A local player without a peer gets the game's zero. Remote peers must have received a ping reply. Missing, unready or invalid readings are null. The game smooths the measured round trip and may expose a value overridden by another plug-in. This is the recording machine's perspective. The source for each tick is the game, with no dependency on a plug-in, configuration file or script query.
+
 ## Sound evidence
 
 Relative to the supplied image base, native Sound dispatch begins at RVA 0x11e440 and its vtable pointer is at 0x1ced24. Entry reads the VM, method ID, argument count, arguments and result from the same six-argument thiscall layout as the verified Key dispatcher. The function returns with ret 0x18 at 0x11e646. Separate entry, attach, start and return signatures are checked at run time.
