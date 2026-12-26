@@ -34,9 +34,14 @@ jobs:
 
           #[test]
           fn validate_combat_identifiers() -> Result<()> {
+              let packs = std::path::PathBuf::from(std::env::var_os("CT_PACK_DIR").context("CT_PACK_DIR")?);
+              crate::mod_pack::use_helper_installation(packs.parent().unwrap().into())?;
+              let mut pages = Pages::installed();
+              let indexes = pages.indexes();
               let mut bases = Bases::default();
               let mut digest = [0u8;32];
-              let h = "94f390e083bf4a188d41bd7b59030ee99e51129e192ef3ba17952b46dfc14f96";
+              let h = indexes.iter().find(|(_, base, _)| *base)
+                  .and_then(|(_, _, index)| index.movies.get("main")).context("Missing Vanilla MAIN")?;
               for i in 0..32 { digest[i] = u8::from_str_radix(&h[i*2..i*2+2],16)?; }
               let data = &bases.get(digest,true)?.actions;
               let mut keys = std::collections::BTreeSet::new();
