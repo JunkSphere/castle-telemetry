@@ -1,7 +1,7 @@
 name: Native Linux Studio
 on:
   push:
-    branches: [development/1.0.6, development/1.0.7, development/1.0.8]
+    branches: [development/1.0.6, development/1.0.7, development/1.0.8, development/1.0.9]
   workflow_dispatch:
 permissions:
   contents: read

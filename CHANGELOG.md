@@ -1,6 +1,14 @@
 # Castle Telemetry changelog
 
-[1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.0.9
+
+[Released 26 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9-desktop.1)
+
+- In **Entities**, expand `movement_trace` to compare each requested step with its start and end positions. Lane Y and body height stay separate. The recorder keeps up to 32 requests per gameplay tick and reports how many it omitted.
+- In **RNG**, follow each `random(n)` call to its script location and actor UID when available. Calls with no native draw stay visible. The recorder distinguishes a global receiver from an unknown one and keeps the existing RNG stream format.
+- Both options start off. Leave **Update game plugins** ticked when updating. Choose **Log**, open **File → Recording settings (INI)… → Standard rules → Gameplay** and enable **Record movement requests and results** or **Record random(n) call sites**. Keep RNG recording on for call sites. Select **Save INI** and restart the game. Both features need a new Log.
 
 ## 1.0.8
 

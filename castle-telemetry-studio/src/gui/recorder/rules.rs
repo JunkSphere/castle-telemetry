@@ -34,6 +34,8 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
                 | "world_path"
                 | "player_names"
                 | "ordered_inputs"
+                | "movement_trace"
+                | "rng_sites"
                 | "sounds"
                 | "flush_ms"
                 | "diagnostic_properties"
@@ -69,11 +71,19 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
     None
 }
 
+fn available(d: &Draft, key: &str) -> bool {
+    match key {
+        "ordered_inputs" | "movement_trace" => !d.on("demo"),
+        "rng_sites" => !d.on("demo") && (d.on("rng_enabled") || d.on("paranoid")),
+        _ => true,
+    }
+}
+
 fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     let key = f.key;
     let default = &DEFAULTS[key];
     let mut reset = false;
-    let available = key != "ordered_inputs" || !d.on("demo");
+    let available = available(d, key);
     let value = d.values.get_mut(key).unwrap();
     ui.push_id(key, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -320,6 +330,21 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn log_traces_follow_effective_recording_mode() {
+        let mut d = Draft::new(None).unwrap();
+        d.values.insert("rng_enabled".into(), "0".into());
+        assert!(!available(&d, "rng_sites"));
+        assert!(available(&d, "movement_trace"));
+        d.values.insert("paranoid".into(), "1".into());
+        assert!(available(&d, "rng_sites"));
+        d.values.insert("demo".into(), "1".into());
+        for key in ["movement_trace", "rng_sites", "ordered_inputs"] {
+            assert!(!available(&d, key));
+            assert!(hint(&d, key).is_none());
+        }
+    }
+
     #[test]
     fn group_membership_examples_and_overrides() {
         for f in FIELDS {

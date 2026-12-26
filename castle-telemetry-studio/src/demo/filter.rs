@@ -70,6 +70,9 @@ fn header(row: &mut Value, properties: &BTreeSet<String>) -> Result<()> {
     let map = row.as_object_mut().context("Invalid session header")?;
     map.remove("rng_format");
     map.remove("rng_stream");
+    map.remove("rng_sites");
+    map.remove("movement_trace");
+    map.remove("movement_limit");
     Ok(())
 }
 
@@ -123,7 +126,7 @@ impl Filter {
             }
             // A playback export must not quietly share embedded mod code.
             "script_archive" | "script_gap" => return Ok(false),
-            "attribute_writes" | "property" | "rng" => return Ok(false),
+            "attribute_writes" | "property" | "rng" | "movement_trace" => return Ok(false),
             kind if kind.starts_with("vm_") || kind.starts_with("rng_") => return Ok(false),
             // call_exit, attack_tree and nested callers reference call_enter.
             // Keep both sides, even where a call straddles a tick boundary.
@@ -320,7 +323,8 @@ mod tests {
         let mut filter = Filter::default();
         let mut header = json!({"event":"session","demo":true,"script_capture":true,"combat":true,"role_evidence":true,
             "properties":["x","unselected"],"intra_tick":true,"rng_enabled":true,
-            "rng_stream":2,"all_attributes":true,"stat_arrays":true,
+            "rng_stream":2,"rng_sites":true,"movement_trace":true,"movement_limit":32,
+            "all_attributes":true,"stat_arrays":true,
             "selection":{"equipment":[{"uid":5,"applied":3}]}});
         assert!(filter.filter(&mut header, &props())?);
         assert_eq!(header["properties"], json!(["x"]));
@@ -331,9 +335,12 @@ mod tests {
         assert_eq!(header["intra_tick"], false);
         assert_eq!(header["rng_enabled"], false);
         assert!(header.get("rng_stream").is_none());
+        assert!(header.get("rng_sites").is_none());
+        assert!(header.get("movement_trace").is_none());
+        assert!(header.get("movement_limit").is_none());
         assert!(header.get("script_capture").is_none());
         for event in ["script_archive", "script_gap", "attribute_writes", "property", "vm_tree", "vm_set", "vm_name", "vm_fields",
-                      "vm_snapshot", "vm_args", "rng_draw"] {
+                      "vm_snapshot", "vm_args", "rng_draw", "rng_site", "movement_trace"] {
             assert!(!filter.filter(&mut json!({"event":event}), &props())?);
         }
         let mut end = json!({"event":"tick_end","writes":8,"write_flags":1,"flags":4});

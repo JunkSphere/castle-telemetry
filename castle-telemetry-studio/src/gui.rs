@@ -3140,6 +3140,7 @@ impl App {
                     let matches = match tab {
                         1 => {
                             event == "entity"
+                                || event == "movement_trace"
                                 || event == "appearance"
                                 || event == "camera_state"
                                 || event == "tick_end"
@@ -3222,7 +3223,15 @@ fn record_caption(event: &str, v: &Value) -> String {
     if let Some(block) = text("block") {
         let _ = write!(label, " · {block}");
     }
-    for (key, prefix) in [("uid", "UID "), ("call_id", "call #"), ("seq", "seq ")] {
+    if event == "movement_trace" {
+        if let Some(moves) = v["moves"].as_array() {
+            let _ = write!(label, " · {}", moves.len());
+        }
+        if let Some(n) = v["trace_omitted"].as_u64().filter(|&n| n > 0) {
+            let _ = write!(label, " · trace_omitted {n}");
+        }
+    }
+    for (key, prefix) in [("uid", "UID "), ("call_id", "call #"), ("rng_call_id", "RNG #"), ("seq", "seq ")] {
         if let Some(id) = v[key].as_u64() {
             let _ = write!(label, " · {prefix}{id}");
         }
@@ -3234,6 +3243,10 @@ fn record_caption(event: &str, v: &Value) -> String {
 fn record_captions_show_only_recorded_details() {
     use serde_json::json;
     assert_eq!(record_caption("session", &json!({})), "session");
+    assert_eq!(record_caption("movement_trace", &json!({"moves":[{}],"trace_omitted":2})),
+        "movement_trace · 1 · trace_omitted 2");
+    assert_eq!(record_caption("rng_site", &json!({"rng_call_id":11,"uid":3})),
+        "rng_site · UID 3 · RNG #11");
     assert_eq!(record_caption("session", &json!({"build":"analysis-1", "schema":1})),
         "session · analysis-1 · schema 1");
     assert_eq!(record_caption("startup", &json!({"stage":"worker_started", "detail":0})),
@@ -3273,7 +3286,34 @@ fn record_header(
         .show(ui, |ui| {
             if let Some(filtered) = session::filter(v, event, hidden) {
                 let json = serde_json::to_string_pretty(&filtered).unwrap_or_default();
-                ui.add(egui::Label::new(egui::RichText::new(json).monospace()).extend().selectable(true));
+                let raw = |ui: &mut egui::Ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(json).monospace()).extend().selectable(true));
+                };
+                if event == "movement_trace" && let Some(moves) = filtered["moves"].as_array() {
+                    // Show each request immediately beside its result. Keep the
+                    // raw record available for nested calls and collision checks.
+                    egui::Grid::new("movement").striped(true).show(ui, |ui| {
+                        let columns = ["ordinal", "uid", "start_x", "start_y", "dx", "dy",
+                            "end_x", "end_y", "body_y_before", "body_y_after", "cause"];
+                        for key in columns {
+                            ui.strong(key);
+                        }
+                        ui.end_row();
+                        for row in moves.iter().take(32) {
+                            for key in columns {
+                                if row[key].is_null() {
+                                    ui.weak("—");
+                                } else {
+                                    ui.monospace(attributes::value_text(&row[key]));
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.collapsing(i18n::tr("Raw records"), raw);
+                } else {
+                    raw(ui);
+                }
             } else {
                 ui.weak(crate::gui::i18n::tr("All fields hidden by display checklist"));
             }

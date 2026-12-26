@@ -41,7 +41,35 @@ fn parent<'a>(v: &Value, d: &'a Detail) -> Option<&'a Value> {
         .iter()
         .find(|r| r["event"] == "call_enter" && r["call_id"] == id)
 }
-fn describe(v: &Value, d: &Detail) -> String {
+// The tick reader has already separated contexts. Duplicate or missing IDs
+// are ambiguous. Never join on a timestamp, bound or enclosing AS call.
+type Sites<'a> = BTreeMap<u64, Option<&'a Value>>;
+
+fn sites(records: &[Value]) -> Sites<'_> {
+    let mut index = Sites::new();
+    for row in records {
+        if row["event"] == "rng_site"
+            && let Some(id) = row["rng_call_id"].as_u64().filter(|&id| id != 0)
+        {
+            index.entry(id).and_modify(|slot| *slot = None).or_insert(Some(row));
+        }
+    }
+    index
+}
+
+fn operation_id(v: &Value) -> Option<u64> {
+    // State checkpoints have their own ID sequence.
+    if !matches!(v["event"].as_str(), Some("rng_random_n" | "rng_draw" | "rng_string_arg")) {
+        return None;
+    }
+    v["call_id"].as_u64().filter(|&id| id != 0)
+}
+
+fn site<'a>(v: &Value, index: &Sites<'a>) -> Option<&'a Value> {
+    index.get(&operation_id(v)?).copied().flatten()
+}
+
+fn describe(v: &Value, d: &Detail, index: &Sites<'_>) -> String {
     let z = &v["decoded"];
     let action = match v["event"].as_str().unwrap_or("") {
         "rng_random_n" => {
@@ -79,9 +107,51 @@ fn describe(v: &Value, d: &Detail) -> String {
         "rng_string_arg" => format!("String argument {}", z["text"]),
         _ => v["event"].as_str().unwrap_or("Record").to_owned(),
     };
+    if let Some(s) = site(v, index) {
+        let location = s["function"].as_str().or_else(|| s["code_hash"].as_str()).unwrap_or("?");
+        let offset = s["offset"].as_u64().map(|n| {
+            let marker = if s["offset_source"] == "cursor_candidate" { "?" } else { "" };
+            format!("+{n}{marker}")
+        }).unwrap_or_default();
+        let actor = match (s["attribution"].as_str(), s["uid"].as_u64()) {
+            (Some("actor"), Some(id)) if id > 0 => format!("UID {id}"),
+            (Some("global"), None) => "global".into(),
+            _ => "unknown".into(),
+        };
+        return format!("#{}    {action}   {location}{offset} · {actor}", v["seq"]);
+    }
     let caller = parent(v, d).and_then(|p| p["name"].as_str()).unwrap_or("");
     format!("#{}    {action}   {caller}", v["seq"])
 }
+#[test]
+fn same_tick_calls_use_the_rng_id_even_without_a_parent_or_draw() {
+    use serde_json::json;
+    let call = |id| json!({"event":"rng_random_n","seq":id,"qpc":98,"call_id":id,
+        "decoded":{"argument":{"value":1},"result":{"value":0},"draws":0}});
+    let row = |id, actor| json!({"event":"rng_site","qpc":98,"rng_call_id":id,
+        "function":"choose","offset":0,"attribution":"actor","uid":actor});
+    let d = Detail {
+        context: 2, tick: 7, state: None, state_phase: String::new(),
+        records: vec![
+            row(4, 12), row(3, 11),
+            json!({"event":"rng_site","rng_call_id":5,"attribution":"global"}),
+            json!({"event":"rng_site","rng_call_id":6,"attribution":"unknown"}),
+            row(7, 15), row(7, 16),
+        ],
+        rng: vec![call(3), call(4)],
+    };
+    let index = sites(&d.records);
+    let first = describe(&d.rng[0], &d, &index);
+    assert!(first.contains("random(1) → 0") && first.ends_with("choose+0 · UID 11"));
+    assert!(describe(&d.rng[1], &d, &index).ends_with("choose+0 · UID 12"));
+    assert!(describe(&call(5), &d, &index).ends_with(" · global"));
+    assert!(describe(&call(6), &d, &index).ends_with(" · unknown"));
+    assert!(site(&call(7), &index).is_none());
+    assert!(site(&call(8), &index).is_none());
+    assert!(site(&json!({"event":"rng_state","call_id":3}), &index).is_none());
+    assert_eq!(site(&json!({"event":"rng_draw","call_id":4}), &index).unwrap()["uid"], 12);
+}
+
 impl App {
     pub(super) fn random_inspector(&mut self, ui: &mut egui::Ui) {
         let Some((d, info)) = self.detail.as_ref().zip(self.info.as_ref()) else {
@@ -104,6 +174,7 @@ impl App {
         let next = ticks.get(ticks.partition_point(|&t| t <= d.tick)).copied();
         let mut goto = None;
         let p = &mut self.random;
+        let index = sites(&d.records);
         let count = |k: &str| d.rng.iter().filter(|v| v["event"] == k).count();
         let calls = count("rng_random_n");
         let draws = count("rng_draw");
@@ -163,7 +234,7 @@ impl App {
             ui.label(crate::gui::i18n::tr("One call can consume zero, one or several native outputs. Draws includes those same outputs and draws from other code. Do not add these counters together. Click a call to inspect the related draws."));
             ui.label(crate::gui::i18n::tr("Converted n is the integer captured after supported conversions. Effective bound is the bound used after zero handling. The displayed result comes from the game."));
             ui.label(crate::gui::i18n::tr("The MT index identifies the next position in the 624-word generator state. At the boundary the generator refreshes its words. A reseed can change the sequence. Studio checks saved states against recorded draws. The stream is shared, so another context may also advance it."));
-            ui.label(crate::gui::i18n::tr("Parent means the nearest recorded ActionScript call. A missing parent or an unscoped event cannot be assigned to a particular actor. The number at the left is the RNG stream sequence, separate from gameplay sequence numbers."));
+            ui.label(crate::gui::i18n::tr("Parent means the nearest recorded ActionScript call. A separate call site can identify the actor even when the parent is missing. The number at the left is the RNG stream sequence, separate from gameplay sequence numbers."));
         });
         ui.horizontal_wrapped(|ui| {
             for (i, name) in ["Calls", "Draws", "Seeds & boundaries", "All"]
@@ -177,6 +248,7 @@ impl App {
                 ui.ctx().copy_text(
                     d.rng
                         .iter()
+                        .chain(d.records.iter().filter(|r| r["event"] == "rng_site"))
                         .map(|v| v.to_string())
                         .collect::<Vec<_>>()
                         .join("\n"),
@@ -197,9 +269,10 @@ impl App {
                 _ => true,
             })
             .filter_map(|v| {
-                let name = describe(v, d);
+                let name = describe(v, d, &index);
                 (search.is_empty()
                     || name.to_lowercase().contains(&search)
+                    || site(v, &index).is_some_and(|s| s.to_string().to_lowercase().contains(&search))
                     || v.to_string().to_lowercase().contains(&search))
                 .then_some((v, name))
             })
@@ -255,16 +328,24 @@ impl App {
                 if let Some(call)=parent(v,d){
                     if ui.link(format!("View {}   ·   ActionScript call #{}",call["name"].as_str().unwrap_or("parent"),call["call_id"])).clicked(){goto=call["call_id"].as_u64();}
                 }else{ui.weak(crate::gui::i18n::tr("No enclosing ActionScript call recorded here."));}
-                if v["call_id"].as_u64().is_some_and(|c|c!=0){
+                if let Some(id) = operation_id(v) {
                     for item in &d.rng{
-                        if item["call_id"]==v["call_id"]&&item["seq"]!=v["seq"]&&matches!(item["event"].as_str(),Some("rng_draw"|"rng_random_n"))&&ui.link(describe(item,d)).clicked(){
+                        if item["call_id"] == id && item["seq"] != v["seq"]
+                            && matches!(item["event"].as_str(), Some("rng_draw" | "rng_random_n"))
+                            && ui.link(describe(item, d, &index)).clicked()
+                        {
                             list_focus::claim(ui.ctx(), LIST);
                             p.selected=Some((d.context,d.tick,item["seq"].as_u64().unwrap_or(0)));
                             p.mode=if item["event"]=="rng_draw"{1}else{0};self.event_search[3].clear();
                         }
                     }
                 }
-                if p.raw{render_record(ui,v,&self.settings.hidden);}
+                if p.raw {
+                    render_record(ui, v, &self.settings.hidden);
+                    if let Some(s) = site(v, &index) {
+                        render_record(ui, s, &self.settings.hidden);
+                    }
+                }
             }
             if let Some(s)=&d.state{ui.collapsing(crate::gui::i18n::tr("Full state words"),|ui|{
                 if let Some(filtered)=session::filter(s,"rng_state",&self.settings.hidden){ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());}
