@@ -47,13 +47,19 @@ jobs:
           assert run["head_branch"] == "main" and run["event"] in ("push", "workflow_dispatch")
           assert run["path"] == ".github/workflows/windows-release.yml" and run["conclusion"] == "success"
           assert api("branches/main")["commit"]["sha"] == target
-          for check_id, workflow in [
-              (52024795474, "recorder-setup-checks.yml"),
-              (52024795463, "linux-studio.yml"),
+          # The replacement setup run pins all three source checkouts to the release.
+          setup_check = "b29a137a1c5d6144ff1e7d4f1ffa4c2143b00504"
+          source_check = api(f"commits/{setup_check}")
+          assert [parent["sha"] for parent in source_check["parents"]] == [target]
+          assert [f["filename"] for f in source_check["files"]] == [".github/workflows/recorder-setup-checks.yml"]
+          assert source_check["files"][0]["patch"].splitlines().count(f"+          ref: {target}") == 3
+          for check_id, workflow, branch, sha in [
+              (52025812707, "recorder-setup-checks.yml", "checks/recorder-1.0.9", setup_check),
+              (52024795463, "linux-studio.yml", "development/1.0.9", target),
           ]:
               check = api(f"actions/runs/{check_id}")
-              assert check["head_repository"]["full_name"] == repo and check["head_sha"] == target
-              assert check["head_branch"] == "development/1.0.9" and check["conclusion"] == "success"
+              assert check["head_repository"]["full_name"] == repo and check["head_sha"] == sha
+              assert check["head_branch"] == branch and check["conclusion"] == "success"
               assert check["path"] == ".github/workflows/" + workflow
           source = "f97c4dfafda9271999ac1f20250cb2be9703d30d"
           tag = api("git/ref/tags/v1.0.8")["object"]
@@ -444,10 +450,12 @@ jobs:
           gh api "$repo/actions/runs/$RELEASE_RUN" | jq -e --arg sha "$TARGET" '
             .head_sha == $sha and .head_branch == "main" and .event == "push" and
             .path == ".github/workflows/windows-release.yml" and .conclusion == "success"'
-          for check in 52024795474 52024795463; do
-            gh api "$repo/actions/runs/$check" | jq -e --arg sha "$TARGET" '
-              .head_sha == $sha and .head_branch == "development/1.0.9" and .conclusion == "success"'
-          done
+          gh api "$repo/actions/runs/52025812707" | jq -e --arg sha "b29a137a1c5d6144ff1e7d4f1ffa4c2143b00504" '
+            .head_sha == $sha and .head_branch == "checks/recorder-1.0.9" and
+            .path == ".github/workflows/recorder-setup-checks.yml" and .conclusion == "success"'
+          gh api "$repo/actions/runs/52024795463" | jq -e --arg sha "$TARGET" '
+            .head_sha == $sha and .head_branch == "development/1.0.9" and
+            .path == ".github/workflows/linux-studio.yml" and .conclusion == "success"'
           test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
           test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v1.0.8"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
