@@ -225,7 +225,7 @@ impl App {
     }
 
     fn direction(&self) -> Option<bool> {
-        if self.tab == 5 {
+        if self.unscoped_only() {
             return None;
         }
         if self.playing {
@@ -245,7 +245,7 @@ impl App {
             .saturating_sub(1)
             .max(self.play_cursor)
             .min(self.indices.len() - 1);
-        if self.tab != 0 || self.speed > 1. || due <= self.cursor || info.frequency == 0 {
+        if !self.showing(panels::View::Positions) || self.speed > 1. || due <= self.cursor || info.frequency == 0 {
             return due;
         }
         let Some((last, false)) = self.playback.meter.last else { return due };
@@ -362,7 +362,7 @@ impl App {
             self.playback.pause_pending = None;
             self.playback.pause_frame = None;
         }
-        if self.tab == 5 {
+        if self.unscoped_only() {
             if self.cursor + 1 == self.indices.len() && !self.audio.waiting() {
                 self.playing = false;
             }
@@ -406,11 +406,12 @@ impl App {
                     .binary_search_by_key(&d.tick, |&i| info.ticks[i].tick)
                     .ok()
             });
+        let positions = self.showing(panels::View::Positions);
         let meter = &mut self.playback.meter;
         let before = meter.last;
         let count = meter.dropped;
         meter.observe(self.cursor, displayed, direction);
-        if direction != Some(false) || self.speed != 1. || self.tab != 0
+        if direction != Some(false) || self.speed != 1. || !positions
             || self.playback.pause_for.is_some() || self.audio.waiting()
         {
             meter.cadence.stop();

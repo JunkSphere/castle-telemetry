@@ -726,8 +726,8 @@ impl App {
                 self.held = None;
                 self.requested = None;
                 self.cursor = i;
-                self.tab = 3;
-                self.event_search.clear();
+                self.reveal(panels::View::Rng);
+                self.event_search[3].clear();
                 self.random.focus(context, t, seq);
             }
         }
@@ -744,7 +744,7 @@ impl App {
                 self.requested = None;
                 self.held = None;
                 self.playing = false;
-                self.tab = 0;
+                self.reveal(panels::View::Positions);
                 self.selected = Some(Identity::Tracked { context, uid });
                 self.selected_slot = Some(Slot {
                     context,
@@ -759,7 +759,7 @@ impl App {
                 });
                 self.reference = None;
                 self.requested_reference = None;
-                self.sidebar = Sidebar::Inspect;
+                self.reveal(panels::View::Inspect);
             }
         }
     }

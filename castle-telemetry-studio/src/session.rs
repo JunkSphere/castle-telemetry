@@ -109,12 +109,16 @@ pub struct Session {
 // same fields millions of times, including the same nested property names.
 #[derive(Default)]
 struct Fields {
+    skip_discovery: bool,
     fx_seen: std::collections::HashSet<u32>,
     path: String,
     names: std::collections::HashSet<String>,
 }
 impl Fields {
     fn observe(&mut self, event: &str, record: &Value) {
+        if self.skip_discovery {
+            return;
+        }
         self.path.clear();
         self.path.push_str(event);
         self.visit(record, event == "entity");
@@ -157,6 +161,7 @@ fn visit_rng(
     const BLOCK: u64 = crate::container::CHUNK as u64 / 128;
     let mut bytes = Vec::new();
     for batch in (0..count).step_by(BLOCK as usize) {
+        container.load.check()?;
         let offset = start + batch * 128;
         let len = (count - batch).min(BLOCK) as usize * 128;
         bytes.clear();
@@ -279,9 +284,40 @@ impl Session {
     /// Continue indexing a recording after checking its frame directory.
     pub fn from_container(
         path: &Path,
-        mut container: Container,
+        container: Container,
+        progress: impl FnMut(&str),
+    ) -> Result<Self> {
+        Self::index_container(path, container, None, progress)
+    }
+
+    /// Build an export-only index for an inclusive range, without preparing playback.
+    /// Attribute dictionaries, recorded scripts and the RNG stream are shared across
+    /// contexts, so the scan must still see records outside the selected ticks.
+    pub fn open_for_selection(
+        path: &Path,
+        context: u32,
+        first: u64,
+        last: u64,
+        load: &crate::container::LoadControl,
         mut progress: impl FnMut(&str),
     ) -> Result<Self> {
+        ensure!(first <= last, "Left endpoint must precede or equal the right endpoint");
+        progress("Checking container and split parts…");
+        let container = Container::open_with_load(path, load)?;
+        ensure!(container.clean, "Wait for the recording to close or recover the unfinished file first.");
+        Self::index_container(path, container, Some((context, first, last)), progress)
+    }
+
+    fn index_container(
+        path: &Path,
+        mut container: Container,
+        selection: Option<(u32, u64, u64)>,
+        mut progress: impl FnMut(&str),
+    ) -> Result<Self> {
+        let playback = selection.is_none();
+        let include = |context, tick| selection.is_none_or(|(ctx, first, last)| {
+            context == ctx && (first..=last).contains(&tick)
+        });
         let load = container.load.clone();
         let mut info = Info {
             path: path.into(),
@@ -293,7 +329,7 @@ impl Session {
             ..Default::default()
         };
         let mut index = Builder::default();
-        let mut fields = Fields::default();
+        let mut fields = Fields { skip_discovery: !playback, ..Fields::default() };
         if container.lengths[2] > 0 {
             progress("Reading embedded artwork…");
         }
@@ -308,6 +344,9 @@ impl Session {
         parallel::scan(&mut container, &mut fields, |offset, length, v| {
             if total.is_multiple_of(1024) { load.check()?; }
             total += 1;
+            if total.is_multiple_of(100_000) {
+                progress(&format!("Indexed {total} gameplay records…"));
+            }
             let event = v["event"].as_str().unwrap_or("unknown");
             ensure!(event.len() <= 128, "Invalid length of event name");
             if matches!(event, "session" | "script_archive" | "script_gap" | "art_source" | "actor_source") {
@@ -318,25 +357,35 @@ impl Session {
                     return Ok(());
                 }
             }
-            if event == "tick_end" && info.first_actor_timeout.is_none()
+            if playback && event == "tick_end" && info.first_actor_timeout.is_none()
                 && v["flags"].as_u64().is_some_and(|flags| flags & 16 != 0)
             {
                 info.first_actor_timeout = v["context"].as_u64().zip(v["tick"].as_u64());
             }
-            if let Some(n) = info.counts.get_mut(event) {
-                *n += 1;
-            } else {
-                info.counts.insert(event.into(), 1);
-            }
-            if event == "entity" {
-                if v["role"] == "projectile" {
-                    info.projectile_samples += 1;
-                } else if let Some(role) = v["role"].as_str().filter(|r| is_effect(r)) {
-                    *info.effect_samples.entry(role.to_owned()).or_default() += 1;
+            if playback {
+                if let Some(n) = info.counts.get_mut(event) {
+                    *n += 1;
+                } else {
+                    info.counts.insert(event.into(), 1);
                 }
+                if event == "entity" {
+                    if v["role"] == "projectile" {
+                        info.projectile_samples += 1;
+                    } else if let Some(role) = v["role"].as_str().filter(|r| is_effect(r)) {
+                        *info.effect_samples.entry(role.to_owned()).or_default() += 1;
+                    }
+                }
+            }
+            if event == "entity" && (playback || v.get("attrs").is_some()) {
                 info.attributes.ingest(&v)?;
             }
-            collector.ingest(&mut info.analysis, &info.attributes, event, &v);
+            let position = v["context"].as_u64().zip(v["tick"].as_u64());
+            // The selection header carries the equipment assignment at the cut.
+            if playback || event == "session" || selection.is_some_and(|(ctx, first, _)| {
+                position.is_some_and(|(c, t)| c == u64::from(ctx) && t <= first)
+            }) {
+                collector.ingest(&mut info.analysis, &info.attributes, event, &v);
+            }
             if event == "session" {
                 ensure!(v["schema"] == 1, "Unsupported gameplay schema");
                 info.frequency = v["qpc_frequency"]
@@ -353,24 +402,47 @@ impl Session {
                 info.closed = true;
                 info.normal_exit = v["stop_reason"] == "normal_process_exit";
             }
-            if let (Some(c), Some(t)) = (v["context"].as_u64(), v["tick"].as_u64()) {
+            if let Some((c, t)) = position {
                 ensure!(c <= u32::MAX as u64, "Invalid context id");
-                if event == "call_enter" && is_attack_check(&v) {
+                if selection.is_some_and(|(ctx, _, last)| c != u64::from(ctx) || t > last) {
+                    return Ok(());
+                }
+                if playback && event == "call_enter" && is_attack_check(&v) {
                     let ticks = info.attack_ticks.entry(c as u32).or_default();
                     if ticks.last() != Some(&t) {
                         ticks.push(t);
                     }
                 }
-                if event == "sound" {
+                if playback && event == "sound" {
                     info.audio
                         .entry((c as u32, t))
                         .or_default()
                         .push(crate::audio::Cue::parse(&v));
                 }
-                if matches!(event, "entity" | "appearance") {
+                if playback && matches!(event, "entity" | "appearance") {
                     visual_types.observe(event, c as u32, t, &v);
                 }
                 let loc = Location { offset, length };
+                // Keep appearance and input baselines even when they predate the cut.
+                if event == "appearance" || event == "input_mapping" {
+                    let part = if event == "appearance" {
+                        0
+                    } else if v["properties"].get("start").is_some() {
+                        1
+                    } else {
+                        2
+                    };
+                    if let Some(uid) = v["uid"].as_u64().filter(|v| *v != 0) {
+                        let history = info
+                            .entity_metadata
+                            .entry((c as u32, uid, part))
+                            .or_default();
+                        index.push_global(history, (t, loc))?;
+                    }
+                }
+                if !include(c as u32, t) {
+                    return Ok(());
+                }
                 let snapshot = (event == "tick_end").then(|| {
                     (
                         v["scene"].as_str().unwrap_or(""),
@@ -388,22 +460,8 @@ impl Session {
                         .entities
                         .checked_add(1)
                         .context("Too many entities in one tick")?;
-                    info.slots.observe(c as u32, t, &v, loc);
-                }
-                if event == "appearance" || event == "input_mapping" {
-                    let part = if event == "appearance" {
-                        0
-                    } else if v["properties"].get("start").is_some() {
-                        1
-                    } else {
-                        2
-                    };
-                    if let Some(uid) = v["uid"].as_u64().filter(|v| *v != 0) {
-                        let history = info
-                            .entity_metadata
-                            .entry((c as u32, uid, part))
-                            .or_default();
-                        index.push_global(history, (t, loc))?;
+                    if playback {
+                        info.slots.observe(c as u32, t, &v, loc);
                     }
                 }
             } else if matches!(
@@ -419,15 +477,16 @@ impl Session {
                     | "actor_source"
             ) {
                 index.push_global(&mut info.metadata, v)?;
-            } else {
+            } else if playback {
                 index.push_global(&mut info.unscoped_json, Location { offset, length })?;
-            }
-            if total.is_multiple_of(100_000) {
-                progress(&format!("Indexed {total} gameplay records…"));
             }
             Ok(())
         })?;
         load.check()?;
+        if !playback {
+            ensure!(info.closed, "Wait for the recording to close or recover the unfinished file first.");
+            ensure!(info.metadata.iter().any(|v| v["event"] == "session"), "Missing recording header");
+        }
         info.recorded_scripts = Arc::new(scripts.finish());
         info.visual_types = visual_types.finish();
         for ticks in info.attack_ticks.values_mut() {
@@ -466,7 +525,9 @@ impl Session {
                     model.warn("RNG stream does not begin at sequence 1");
                 }
                 verifier.consume(&mut info.coherence, &mut model, &r, offset);
-                info.analysis.observe_roll(&r);
+                if playback {
+                    info.analysis.observe_roll(&r);
+                }
                 if let Some(anchor) = model.anchor {
                     index.push_global(&mut info.anchors, anchor)?;
                 }
@@ -474,19 +535,21 @@ impl Session {
                     1..=9 => r.kind as usize,
                     _ => 0,
                 };
-                if kinds[kind] == 0 {
+                if playback && kinds[kind] == 0 {
                     fields.observe(&format!("rng_{}", r.name()), &r.json());
                 }
                 kinds[kind] += 1;
                 if r.flags & 1 != 0 {
-                    if r.kind == 5 {
+                    if playback && r.kind == 5 {
                         let keys = info.random_ticks.entry(r.context).or_default();
                         if keys.last() != Some(&r.tick) {
                             keys.push(r.tick);
                         }
                     }
-                    index.rng(r.context, r.tick, r.qpc, offset)?;
-                } else {
+                    if include(r.context, r.tick) {
+                        index.rng(r.context, r.tick, r.qpc, offset)?;
+                    }
+                } else if playback {
                     index.push_global(&mut info.unscoped_rng, offset)?;
                 }
                 let n = (offset - 64) / 128 + 1;
@@ -534,6 +597,17 @@ impl Session {
         info.warnings.extend(model.warnings);
         info.anchors.sort_unstable();
         info.anchors.dedup();
+        progress("Ordering indexed ticks…");
+        load.check()?;
+        (info.ticks, info.extra_ranges, info.contexts) = index.finish();
+        for history in info.entity_metadata.values_mut() {
+            history.sort_by_key(|r| r.0);
+        }
+        if let Some((ctx, first, last)) = selection {
+            load.check()?;
+            selection::selected_ticks(&info, ctx, first, last)?;
+            return Ok(Self { container, info: Arc::new(info) });
+        }
         if info.counts.contains_key("input_mapping") {
             for name in [
                 "start",
@@ -596,9 +670,6 @@ impl Session {
         }
         info.fields.insert("rng_state.mt_index".into());
         info.fields.insert("rng_state.words[]".into());
-        progress("Ordering indexed ticks…");
-        load.check()?;
-        (info.ticks, info.extra_ranges, info.contexts) = index.finish();
         for t in &info.ticks {
             load.check()?;
             let ctx = info.context_details.entry(t.context).or_default();
@@ -618,9 +689,6 @@ impl Session {
             info.warnings.push(format!(
                 "Animal, item, projectile or effect scan incomplete on {incomplete_world} ticks"
             ));
-        }
-        for history in info.entity_metadata.values_mut() {
-            history.sort_by_key(|r| r.0);
         }
         info.warnings.extend(container.warnings.clone());
         if info

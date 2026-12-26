@@ -49,6 +49,10 @@ Open the recording and press **Ctrl+E** to [export a selection](START_HERE.md#ex
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
+## 1.0.7 release candidate
+
+The Windows and Linux downloads above are still **1.0.6**. In the [unreleased 1.0.7 build](CHANGELOG.md#107-unreleased), use the left panel’s **Views → RNG** menu to watch random draws [beside playback](FEATURES.md#side-by-side-views). You can also [export a tick range](START_HERE.md#export-a-clip-or-smaller-copy) without opening a recording. The build fixes overlapping outlines in playback artwork.
+
 ## What’s new in 1.0.6
 
 - Export whole recordings from **Manage recordings…** without loading them for playback.

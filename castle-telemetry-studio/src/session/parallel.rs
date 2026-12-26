@@ -262,6 +262,7 @@ fn scan_with(
     thread::scope(|scope| -> Result<()> {
         let mut jobs = vec![];
         let mut pool = vec![];
+        let skip_discovery = fields.skip_discovery;
         for i in 0..workers {
             let (tx, input) = sync_channel::<Batch>(1);
             let (output, rx) = sync_channel(1);
@@ -269,7 +270,7 @@ fn scan_with(
                 thread::Builder::new()
                     .name(format!("record-reader-{i}"))
                     .spawn_scoped(scope, move || {
-                        let mut paths = Fields::default();
+                        let mut paths = Fields { skip_discovery, ..Fields::default() };
                         let mut pages = PageLayouts::default();
                         for mut b in input {
                             let result = b.parse(&mut paths, &mut pages).map(|()| b);

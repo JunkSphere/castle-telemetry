@@ -1,7 +1,7 @@
 name: Studio desktop previews
 on:
   push:
-    branches: [development/desktop-preview, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1]
+    branches: [development/desktop-preview, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1, development/1.0.7]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,19 +18,16 @@ jobs:
           - runner: ubuntu-24.04
             platform: linux-x86_64
             arch: x86_64
-          - runner: macos-26
-            platform: macos-arm64
-            arch: arm64
           - runner: macos-15-intel
             platform: macos-x86_64
             arch: x86_64
     name: Studio on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
-    defaults:
+    defaults: &studio-defaults
       run:
         shell: bash
-    env:
+    env: &studio-env
       RUSTUP_TOOLCHAIN: 1.100.1
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
@@ -38,7 +35,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       MANIFEST: castle-telemetry-studio/Cargo.toml
       SAMPLE: synthetic-scene-art-demo.cctlog
-    steps:
+    steps: &studio-steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -52,6 +49,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = "${{ matrix.arch }}"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            echo "Testing $GITHUB_SHA on macOS $(sw_vers -productVersion) ($(uname -m))" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           python3 -c 'import tomllib'
           mkdir -p "$RUNNER_TEMP/studio-tests"
           echo "TMPDIR=$(cd "$RUNNER_TEMP/studio-tests" && pwd -P)" >> "$GITHUB_ENV"
@@ -91,6 +91,7 @@ jobs:
             plutil -lint "$app/Contents/Info.plist"
             codesign --verify --strict --verbose=2 "$app"
             binary="$app/Contents/MacOS/castle-telemetry-studio"
+            test "$(lipo -archs "$binary")" = "${{ matrix.arch }}"
           else
             tar -xzf dist/*.tar.gz -C "$folder"
             folder="$folder/Castle-Telemetry-Studio"
@@ -128,6 +129,19 @@ jobs:
           path: corpus/
           retention-days: 3
           if-no-files-found: error
+
+  # A queued Apple silicon build must not block interchange on the other runners.
+  apple:
+    strategy:
+      matrix:
+        include:
+          - {runner: macos-latest, platform: macos-arm64, arch: arm64}
+    name: Studio on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    defaults: *studio-defaults
+    env: *studio-env
+    steps: *studio-steps
 
   windows:
     # Use the public Windows reader to test files across version boundaries.
@@ -176,17 +190,18 @@ jobs:
   interchange:
     needs: [windows, studio]
     runs-on: ${{ matrix.runner }}
-    name: Read all recordings on ${{ matrix.platform }}
+    name: Exchange Windows, Linux and Intel Mac recordings on ${{ matrix.platform }}
+    env:
+      PRODUCERS: windows linux-x86_64 macos-x86_64
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: windows-2025, platform: windows, artifact: reference-reader}
-          - {runner: ubuntu-24.04, platform: linux-x86_64, artifact: Studio-preview-linux-x86_64}
-          - {runner: macos-26, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
-          - {runner: macos-15-intel, platform: macos-x86_64, artifact: Studio-preview-macos-x86_64}
-    steps:
+          - &windows-reader {runner: windows-2025, platform: windows, artifact: reference-reader}
+          - &linux-reader {runner: ubuntu-24.04, platform: linux-x86_64, artifact: Studio-preview-linux-x86_64}
+          - &intel-reader {runner: macos-15-intel, platform: macos-x86_64, artifact: Studio-preview-macos-x86_64}
+    steps: &exchange-steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -198,11 +213,11 @@ jobs:
         with:
           pattern: corpus-*
           path: recordings
-      - name: Check Log bytes, RNG, artwork, Demo timing and split sets from every platform
+      - name: Check Log bytes, RNG, artwork, Demo timing, split sets and playback extraction
         shell: python
         run: |
           from pathlib import Path
-          import subprocess, sys
+          import os, subprocess, sys, tempfile
           binary = Path('reader/studio.exe')
           if sys.platform != 'win32':
               if sys.platform == 'darwin':
@@ -212,8 +227,39 @@ jobs:
                   archive, = Path('reader').glob('*.tar.gz')
                   subprocess.run(['tar','-xzf',archive,'-C','reader'], check=True)
               binary, = Path('reader').rglob('castle-telemetry-studio')
-          for platform in ['windows','linux-x86_64','macos-arm64','macos-x86_64']:
+          def streams(source, folder):
+              subprocess.run([binary, 'extract', source, '-o', folder], check=True)
+              return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+          for platform in os.environ['PRODUCERS'].split():
               if platform == '${{ matrix.platform }}':
                   continue  # Already verified on the producing runner.
+              corpus = Path('recordings') / ('corpus-' + platform)
               subprocess.run([sys.executable, 'build-dependencies/check_portability.py', 'read',
-                              binary, 'recordings/corpus-' + platform], check=True)
+                              binary, corpus], check=True)
+              part = sorted((corpus / 'parts').glob('*.cctpart'))[1]
+              for source, ext in [(part, 'cctlog'), (corpus / 'reduced.cctdemo', 'cctdemo')]:
+                  with tempfile.TemporaryDirectory() as tmp:
+                      copy = Path(tmp) / ('playback.' + ext)
+                      subprocess.run([binary, 'extract-playback', source, '-o', copy], check=True)
+                      if streams(source, Path(tmp) / 'before') != streams(copy, Path(tmp) / 'after'):
+                          raise RuntimeError(f'Playback extraction changed streams for {source}')
+              print(f'Verified playback extraction for split Log and Reduced Demo from {platform}')
+
+  # Only the cross-platform pairs involving Apple silicon need this runner.
+  apple-interchange:
+    needs: [windows, studio, apple]
+    runs-on: ${{ matrix.runner }}
+    name: Exchange Apple silicon recordings on ${{ matrix.platform }}
+    env:
+      PRODUCERS: ${{ matrix.platform == 'macos-arm64' && 'windows linux-x86_64 macos-x86_64' || 'macos-arm64' }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - *windows-reader
+          - *linux-reader
+          - *intel-reader
+          - {runner: macos-latest, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
+    steps: *exchange-steps

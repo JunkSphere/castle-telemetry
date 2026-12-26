@@ -433,8 +433,6 @@ impl App {
         self.targets.focus = focus;
         if let Some(id) = chosen {
             self.select_actor(Some(id));
-            self.sidebar = Sidebar::Inspect;
-            self.settings.ui.sidebar = true;
             self.playing = false;
         }
     }

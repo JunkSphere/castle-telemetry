@@ -30,6 +30,7 @@ mod live;
 mod logo;
 mod overlays;
 mod pages;
+mod panels;
 mod playback;
 mod player_inputs;
 mod preferences;
@@ -1095,7 +1096,8 @@ pub struct App {
     play_at: Instant,
     play_cursor: usize,
     search: String,
-    event_search: String,
+    event_search: [String; 8],
+    sides: Option<panels::Pair>,
     tab: usize,
     global: Vec<Value>,
     global_page: usize,
@@ -1180,7 +1182,8 @@ impl App {
             play_at: Instant::now(),
             play_cursor: 0,
             search: String::new(),
-            event_search: String::new(),
+            event_search: Default::default(),
+            sides: None,
             tab: 0,
             global: vec![],
             global_page: 0,
@@ -1570,7 +1573,7 @@ impl App {
         // Unscoped data can be the only thing in a diagnostics file.
         if !self.busy
             && self.info.is_some()
-            && self.tab == 5
+            && self.showing(panels::View::Unscoped)
             && self.global_requested != Some(self.global_page)
         {
             self.global_requested = Some(self.global_page);
@@ -2031,7 +2034,7 @@ impl App {
                 if let Some(info) = &self.info {
                     if info.ticks.is_empty() {
                         if ui.button(crate::gui::i18n::tr("View recording diagnostics in Session")).clicked() {
-                            self.tab = 4;
+                            self.reveal(panels::View::Session);
                         }
                     } else {
                         ui.label(crate::gui::i18n::tr("Loading selected tick…"));
@@ -2818,6 +2821,7 @@ impl App {
             return;
         }
         if click.is_some() {
+            let mut picked_art = false;
             if card.is_none()
                 && let Some(id) = hit_check
             {
@@ -2862,6 +2866,7 @@ impl App {
                         false
                     };
                     if revealed {
+                        self.reveal_pick(panels::View::Art);
                         self.playing = false;
                         self.held = None;
                         self.playback.pause();
@@ -2888,11 +2893,13 @@ impl App {
                     && self.world.reveal_placement(w, cat, node, leaf, now)
                 {
                     list_focus::claim(ui.ctx(), self.world.art_list());
+                    picked_art = true;
                     self.playing = false;
                     self.held = None;
                     self.playback.pause();
                     ui.ctx().request_repaint();
                     if hit.is_none() {
+                        self.reveal_pick(panels::View::Art);
                         return;
                     }
                 }
@@ -2913,6 +2920,7 @@ impl App {
                 }
             }
             self.select_actor(hit);
+            if picked_art { self.reveal_pick(panels::View::Art); }
             ui.ctx().request_repaint();
         } else if cards {
             let frequency = self.info.as_ref().map_or(0, |s| s.frequency);
@@ -2929,11 +2937,15 @@ impl App {
     fn inspector(&mut self, ui: &mut egui::Ui) {
         if self.info.is_none() || self.caching_art { self.home(ui); return; }
         self.session_tabs(ui);
-        if self.tab == 0 {
+        self.tab_contents(ui, self.tab);
+    }
+
+    fn tab_contents(&mut self, ui: &mut egui::Ui, tab: usize) {
+        if tab == 0 {
             self.viewport(ui);
             return;
         }
-        if self.tab == 1 {
+        if tab == 1 {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.raw_entities, false, crate::gui::i18n::tr("Values"));
                 ui.selectable_value(&mut self.raw_entities, true, crate::gui::i18n::tr("Raw records"));
@@ -2943,8 +2955,8 @@ impl App {
                 return;
             }
         }
-        if self.tab == 7 { self.sounds(ui);return; }
-        if self.tab == 4 {
+        if tab == 7 { self.sounds(ui);return; }
+        if tab == 4 {
             let mut export = None;
             egui::ScrollArea::both().show(ui, |ui| {
                 if let Some(info) = &self.info {
@@ -3033,13 +3045,13 @@ impl App {
             }
             return;
         }
-        if self.tab != 6 {
+        if tab != 6 {
             ui.add(
-                egui::TextEdit::singleline(&mut self.event_search)
+                egui::TextEdit::singleline(&mut self.event_search[tab])
                     .hint_text(crate::gui::i18n::tr("Filter records by name, UID or call ID")),
             );
         }
-        if self.tab == 5 {
+        if tab == 5 {
             playback_row(ui, "unscoped-page", |ui| {
                 if ui.button(crate::gui::i18n::tr("Previous page")).clicked() {
                     self.global_page = self.global_page.saturating_sub(1);
@@ -3064,7 +3076,7 @@ impl App {
                 ));
             });
             egui::ScrollArea::both().show(ui, |ui| {
-                let search = self.event_search.to_lowercase();
+                let search = self.event_search[tab].to_lowercase();
                 let rows = self.global.iter().enumerate().filter(|(_, v)| {
                     search.is_empty() || v.to_string().to_lowercase().contains(&search)
                 });
@@ -3082,7 +3094,7 @@ impl App {
                 ui.weak(crate::gui::i18n::tr("Loading selected tick…"));
                 return;
             }
-            if self.tab == 3 {
+            if tab == 3 {
                 self.random_inspector(ui);
                 return;
             }
@@ -3090,7 +3102,7 @@ impl App {
                 ui.label(format!("Context {} · tick {}", d.context, d.tick));
             });
             egui::ScrollArea::both().show(ui, |ui| {
-                if self.tab==6 {
+                if tab==6 {
                     for slot in 1..=4 {
                         if let Some(name)=names::at(&d.records,slot){ui.strong(format!("P{slot}   {name}"));}
                     }
@@ -3122,10 +3134,10 @@ impl App {
                     });
                     return;
                 }
-                let search = self.event_search.to_lowercase();
+                let search = self.event_search[tab].to_lowercase();
                 let rows = d.records.iter().enumerate().filter(|(_, v)| {
                     let event = v["event"].as_str().unwrap_or("");
-                    let matches = match self.tab {
+                    let matches = match tab {
                         1 => {
                             event == "entity"
                                 || event == "appearance"
@@ -3139,7 +3151,7 @@ impl App {
                     };
                     matches && (search.is_empty() || v.to_string().to_lowercase().contains(&search))
                 });
-                let list = if self.tab == 1 { "entity-records" } else { "as-call-records" };
+                let list = if tab == 1 { "entity-records" } else { "as-call-records" };
                 record_list(ui, list, rows, &self.settings.hidden);
             });
         }
@@ -3346,28 +3358,7 @@ impl App {
             self.clock(ui.ctx(), &i);
             self.present(&i);
         }
-        if self.settings.ui.sidebar && self.info.is_some() {
-            (if self.settings.ui.swap {
-                egui::Panel::right("display-reverse")
-            } else {
-                egui::Panel::left("display")
-            })
-            .default_size(260.)
-            .min_size(205.)
-            .resizable(true)
-            .show(ui, |ui| self.checklist(ui));
-        }
-        let art_panel = if self.info.is_some() {
-            let panel = self.art_panel(ui);
-            self.live_panel(ui);
-            panel
-        } else {
-            None
-        };
-        egui::CentralPanel::default().show(ui, |ui| self.inspector(ui));
-        if let Some(mut panel) = art_panel {
-            self.art_contents(&mut panel);
-        }
+        self.workspace(ui);
         self.analysis_window(ui);
         self.graph_window(ui.ctx());
         self.target_panel(ui.ctx());
@@ -4282,6 +4273,97 @@ mod tests {
         label_pos(&out, "entity.role");
         assert_eq!(app.search, "entity.r");
         assert!(app.settings.hidden.contains("entity.role"));
+    }
+
+    #[test]
+    fn panel_layout_rng_on_left_tracks_playback_and_routes_parent_call() {
+        use panels::{Side::*, View::*};
+        let (ctx, mut app) = fixture();
+        let d = app.detail.as_mut().unwrap();
+        d.records.push(serde_json::json!({"event":"call_enter","call_id":42,"name":"sample"}));
+        d.rng.push(serde_json::json!({"event":"rng_random_n","seq":7,
+            "decoded":{"parent_as_call":42,"draws":1,"argument":{"value":5},"result":{"value":3}}}));
+        app.assign(Left, Rng);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let roll = label_pos(&out, "Previous roll");
+        assert!(roll.x < label_pos(&out, "Positions").x);
+        let link = label_pos(&out, "View sample   ·   ActionScript call #42");
+        click(&ctx, &mut app, link);
+        assert_eq!(app.sides, Some([Some(Rng), Some(Calls)]));
+        assert_eq!(app.tab, 0);
+        assert_eq!(app.event_search[2], "\"call_id\":42,");
+        assert!(app.event_search[3].is_empty());
+        app.cursor = 1;
+        app.requested = Some(1);
+        app.detail.as_mut().unwrap().tick = 2;
+        let out = frame(&ctx, &mut app, vec![]);
+        label_pos(&out, "Tick 2   ·   1 random(n) calls   ·   0 native draws   ·   0 reseeds");
+        assert!(app.showing(Positions) && app.showing(Rng) && app.showing(Calls));
+    }
+
+    #[test]
+    fn panel_layout_shared_selection_and_link_routes() {
+        use panels::{Side::*, View::*};
+        let (ctx, mut app) = fixture();
+        app.settings.ui.sidebar = true;
+        app.settings.by_slot = false;
+        app.settings.enemies = true;
+        app.detail.as_mut().unwrap().records[2]["properties"]["health"]["value"] = 37.625.into();
+        app.assign(Right, Entities);
+        frame(&ctx, &mut app, vec![]);
+        let out = frame(&ctx, &mut app, vec![]);
+        let entity = label_pos(&out, "E3  #3");
+        let actor = label_pos(&out, "HP 37.625 / 100");
+        assert!(entity.x > actor.x);
+        click(&ctx, &mut app, entity);
+        assert_eq!(app.selected, Some(Identity::Tracked { context: 10, uid: 3 }));
+        assert_eq!(app.sides, Some([Some(Inspect), Some(Entities)]));
+        let out = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, label_pos(&out, "HP 37.625 / 100"));
+        assert_eq!(app.selected, Some(Identity::Tracked { context: 10, uid: 2 }));
+        app.reveal_pick(Art);
+        assert!(app.showing(Positions) && app.showing(Entities));
+        app.settings.ui.panel_routes.insert(Calls, Left);
+        app.reveal(Calls);
+        assert_eq!(app.sides, Some([Some(Calls), Some(Entities)]));
+        app.reveal(Entities);
+        assert_eq!(app.sides, Some([Some(Calls), Some(Entities)]));
+        app.assign(Left, Entities);
+        assert_eq!(app.sides, Some([Some(Entities), Some(Calls)]));
+        app.centre_tab(1);
+        assert_eq!((app.tab, app.sides), (1, Some([None, Some(Calls)])));
+        app.assign(Right, Calls);
+        assert_eq!(app.sides, Some([None, None]));
+        assert_eq!((app.context, app.cursor, app.detail.as_ref().unwrap().tick), (10, 0, 1));
+    }
+
+    #[test]
+    fn panel_layout_unique_views_and_profile_roundtrip() {
+        use panels::{Side::*, View::*};
+        let (_, mut app) = fixture();
+        app.settings.ui.panel_routes.insert(Rng, Left);
+        app.assign(Left, Positions);
+        app.assign(Right, Unscoped);
+        assert!(app.showing(Positions) && !app.unscoped_only());
+        app.sync_layout();
+        let saved = serde_json::to_vec(&app.settings).unwrap();
+        app.reset_layout();
+        assert!(app.sides.is_none() && app.settings.ui.panel_routes.is_empty());
+        app.settings = serde_json::from_slice(&saved).unwrap();
+        app.restore_layout();
+        assert_eq!(app.sides, Some([Some(Positions), Some(Unscoped)]));
+        assert_eq!(app.settings.ui.panel_routes.get(&Rng), Some(&Left));
+        app.set_sides([Some(Entities), Some(Entities)]);
+        assert_eq!(app.sides, Some([Some(Entities), None]));
+        for view in panels::TABS.into_iter().chain([Display, Inspect, Raw, Art, Live]) {
+            for side in [Right, Left] {
+                app.assign(side, view);
+                let [a, b] = app.sides.unwrap();
+                assert!(a.is_none() || a != b);
+                assert!(![a, b].contains(&Some(panels::TABS[app.tab])));
+            }
+        }
     }
 
     #[test]

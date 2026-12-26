@@ -121,6 +121,7 @@ impl App {
                     std::mem::swap(&mut before.settings.hidden_types, &mut self.settings.hidden_types);
                     std::mem::swap(&mut before.settings.hidden_placements, &mut self.settings.hidden_placements);
                     std::mem::swap(&mut before.settings.hidden_label_types, &mut self.settings.hidden_label_types);
+                    before.settings.ui.sides = self.sides;
                     before.settings.ui.speed = self.speed;
                     before.settings.ui.art = self.world.open;
                     before.settings.ui.sound_tab = self.world.sound_tab;

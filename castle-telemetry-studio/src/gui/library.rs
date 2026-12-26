@@ -61,7 +61,6 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.world.sound_tab,false,crate::gui::i18n::tr("Art"));
             ui.selectable_value(&mut self.world.sound_tab,true,crate::gui::i18n::tr("Sounds"));
-            if ui.small_button(crate::gui::i18n::tr("Close")).clicked() {self.world.open=false;}
         });
         if self.world.sound_tab {
             ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(42., 100.);

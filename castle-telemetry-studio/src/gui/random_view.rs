@@ -183,7 +183,7 @@ impl App {
                 );
             }
         });
-        let search = self.event_search.trim().to_lowercase();
+        let search = self.event_search[3].trim().to_lowercase();
         let rows: Vec<_> = d
             .rng
             .iter()
@@ -260,7 +260,7 @@ impl App {
                         if item["call_id"]==v["call_id"]&&item["seq"]!=v["seq"]&&matches!(item["event"].as_str(),Some("rng_draw"|"rng_random_n"))&&ui.link(describe(item,d)).clicked(){
                             list_focus::claim(ui.ctx(), LIST);
                             p.selected=Some((d.context,d.tick,item["seq"].as_u64().unwrap_or(0)));
-                            p.mode=if item["event"]=="rng_draw"{1}else{0};self.event_search.clear();
+                            p.mode=if item["event"]=="rng_draw"{1}else{0};self.event_search[3].clear();
                         }
                     }
                 }
@@ -270,11 +270,6 @@ impl App {
                 if let Some(filtered)=session::filter(s,"rng_state",&self.settings.hidden){ui.monospace(serde_json::to_string_pretty(&filtered).unwrap_or_default());}
             });}
         });
-        if let Some(id) = goto {
-            self.tab = 2;
-            self.event_search = format!("\"call_id\":{id},");
-            self.playing = false;
-        }
         if let Some(t) = seek
             && let Ok(n) = self
                 .indices
@@ -283,6 +278,11 @@ impl App {
             self.cursor = n;
             self.playing = false;
             self.held = None;
+        }
+        if let Some(id) = goto {
+            self.reveal(panels::View::Calls);
+            self.event_search[2] = format!("\"call_id\":{id},");
+            self.playing = false;
         }
     }
 }
