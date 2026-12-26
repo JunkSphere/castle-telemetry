@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include "captured.hpp"
+#include "player_ping.hpp"
 #include "native_text.hpp"
 #include "hit_state.hpp"
 #include "camera.hpp"
@@ -29,6 +30,7 @@ struct Event {
     HitState hit;
     BodyParts parts;
     WeaponTrace weapons{};
+    PlayerPing ping{};
     union {
         Captured values[MaxProps>CameraFieldCount?MaxProps:CameraFieldCount];
         DrawNode draw[DrawPage];

@@ -7,6 +7,7 @@
 [Released 26 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.7) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.7-desktop.1)
 
 - Choose **Views → RNG** in the left panel to follow random draws while **Positions** plays in the centre. Both **Views** menus list every view. Choose a view marked **⇄** to swap sides. Use **Close** to hide a side and **Left** or **Right** in the tab bar to open it again. Set where links open each view under **Settings → Appearance → Panels**.
+- New online multiplayer recordings include the game’s ping for each player on each gameplay tick. Open **Inputs** to see milliseconds beside each slot. **Local** marks players on the recording computer. Update the game plugins in Setup or Studio to record ping. No additional ping plug-in is needed.
 - In **Manage recordings…** (**Ctrl+O**), select a recording or any part of a complete split set. Choose **Export…**, tick **Export selection** and enter the context and both tick numbers. Studio includes both endpoints without opening a playback tab.
 - Studio now draws each group of fills and outlines in the order recorded in the artwork. This fixes an earlier outline showing through a later fill, such as the green square over Medusa’s eye.
 

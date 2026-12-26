@@ -722,7 +722,7 @@ fn direct_selection_matches_a_full_index_with_shared_history() -> Result<()> {
         json!({"event":"entity","context":8,"tick":7,"uid":2,"attrs":{"count":1,"changes":[]}}),
         json!({"event":"sound","context":8,"tick":7,"qpc":68}),
         json!({"event":"tick_end","context":9,"tick":7,"qpc":69,"scene":"foreign"}),
-        json!({"event":"tick_end","context":8,"tick":7,"qpc":70,"scene":"cut"}),
+        json!({"event":"tick_end","context":8,"tick":7,"qpc":70,"scene":"cut","ping_ms":[0,42,null,0],"ping_local":[true,false,null,false]}),
         json!({"event":"tick_end","context":8,"tick":10,"qpc":100}),
         json!({"event":"stopped"}),
     ] {
@@ -763,7 +763,11 @@ fn direct_selection_matches_a_full_index_with_shared_history() -> Result<()> {
     direct.export_selection(8, 7, 7, &actual, |_| {})?;
     Session::open(&input, |_| {})?.export_selection(8, 7, 7, &expected, |_| {})?;
     assert_eq!(std::fs::read(&actual)?, std::fs::read(expected)?);
-    let clip = Session::open(&actual, |_| {})?;
+    let mut clip = Session::open(&actual, |_| {})?;
+    let selected = clip.detail(0)?;
+    let end = selected.records.iter().find(|row| row["event"] == "tick_end").unwrap();
+    assert_eq!(end["ping_ms"], json!([0, 42, null, 0]));
+    assert_eq!(end["ping_local"], json!([true, false, null, false]));
     assert_eq!(clip.info.verified_ticks, 2);
     assert!(clip.info.attributes.observed.contains("health"));
     assert!(clip.info.entity_metadata.contains_key(&(8, 2, 0)));

@@ -52,6 +52,7 @@ Recordings stay on your computer until you share them. Check names, private text
 ## What’s new in 1.0.7
 
 - Choose **Views → RNG** in the left panel to follow random draws [beside playback](FEATURES.md#side-by-side-views). Each panel lists every view. Choose one marked **⇄** to swap sides.
+- Open **Inputs** to check [multiplayer ping](FEATURES.md#multiplayer-ping) for each player, including the recorder. Update the game plugins before recording.
 - [Export a tick range](START_HERE.md#export-a-clip-or-smaller-copy) from **Manage recordings…** without opening a playback tab.
 - Studio now draws overlapping shapes in the right order, fixing the green outline over Medusa’s eye.
 

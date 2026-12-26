@@ -183,6 +183,7 @@ static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
     case Kind::Writes:
         r+=",\"changes\":"+attributes().writes(e.context,e.writes,e.count);break;
     case Kind::TickEnd:
+        append_player_ping(r,e.ping);
         if(e.values[2].status==uint8_t(ReadStatus::Ok))r+=",\"insane_mode\":"+value(e.values[2]);
         if(config.intra_tick)r+=",\"writes\":"+num(e.values[1].uid)+",\"write_flags\":"+num(e.values[1].bits);
         r+=",\"scene\":"+(e.name[0]?quoted(e.name):"null")+",\"scene_status\":"+quoted(scene_status_name(e.scene_status));

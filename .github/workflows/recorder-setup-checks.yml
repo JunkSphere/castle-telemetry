@@ -103,6 +103,8 @@ jobs:
           export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
           export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
           export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
+          g++ -std=c++17 -Wall -Wextra -Werror castle-telemetry/tests/player_ping_test.cpp -o "$RUNNER_TEMP/ping-test"
+          "$RUNNER_TEMP/ping-test"
           bash castle-telemetry/build.sh
           (cd castle-telemetry && g++ -std=c++17 -Ibuild -Itests/artwork_mock tests/artwork_test.cpp src/artwork.cpp -o build/artwork-test && build/artwork-test)
           cargo build --locked --release --target x86_64-pc-windows-gnullvm --bins --manifest-path "$MANIFEST"

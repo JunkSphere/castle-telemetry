@@ -135,7 +135,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - {runner: macos-latest, platform: macos-arm64, arch: arm64}
+          - {runner: macos-15, platform: macos-arm64, arch: arm64}
     name: Studio on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
@@ -261,5 +261,5 @@ jobs:
           - *windows-reader
           - *linux-reader
           - *intel-reader
-          - {runner: macos-latest, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
+          - {runner: macos-15, platform: macos-arm64, artifact: Studio-preview-macos-arm64}
     steps: *exchange-steps
