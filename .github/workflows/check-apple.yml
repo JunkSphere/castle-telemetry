@@ -1,0 +1,148 @@
+name: Check Studio 1.0.7 on native Apple silicon
+on:
+  push:
+    branches: [checks/apple-1.0.7]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: xcode-27, platform: macos-arm64, arch: arm64}
+    name: Studio on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    defaults: &studio-defaults
+      run:
+        shell: bash
+    env: &studio-env
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_INCREMENTAL: '0'
+      MANIFEST: castle-telemetry-studio/Cargo.toml
+      PRODUCERS: windows linux-x86_64
+      SAMPLE: synthetic-scene-art-demo.cctlog
+    steps: &studio-steps
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a72200d2bd37e46408956de832c0ee9540462ad0
+          persist-credentials: false
+      - name: Check native architecture and build the GUI with its CLI
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            echo "Testing $(git rev-parse HEAD) on macOS $(sw_vers -productVersion) ($(uname -m))" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 -c 'import tomllib'
+          mkdir -p "$RUNNER_TEMP/studio-tests"
+          echo "TMPDIR=$(cd "$RUNNER_TEMP/studio-tests" && pwd -P)" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --release --locked --manifest-path "$MANIFEST" --bin castle-telemetry-studio \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/studio-build.jsonl"
+          python3 - "$RUNNER_TEMP/studio-build.jsonl" <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          messages = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+          icons = [Path(m["out_dir"]) / "studio-home.rgba" for m in messages
+                   if m["reason"] == "build-script-executed"]
+          icon, = [p for p in icons if p.is_file()]
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"STUDIO_ICON={icon}", file=env)
+          PYTHON
+      - name: Generate synthetic recordings and run Studio tests
+        run: |
+          python3 build-dependencies/make_examples.py castle-telemetry-studio/target/release/castle-telemetry-studio
+          cargo test --locked --release --manifest-path "$MANIFEST" --lib --bin castle-telemetry-studio
+      - name: Package Studio and verify archive contents
+        run: |
+          set -euo pipefail
+          target=castle-telemetry-studio/target/release
+          python3 build-dependencies/package_desktop.py --binary "$target/castle-telemetry-studio" \
+            --example "castle-telemetry-studio/examples/$SAMPLE" --output dist \
+            --icon "$STUDIO_ICON"
+          (cd dist && shasum -a 256 -c *-${{ matrix.platform }}.*sha256)
+      - name: Unpack and check the actual distribution
+        run: |
+          set -euo pipefail
+          folder="$TMPDIR/Studio preview"
+          mkdir "$folder"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ditto -x -k dist/*.zip "$folder"
+            app="$folder/Castle Telemetry Studio.app"
+            plutil -lint "$app/Contents/Info.plist"
+            codesign --verify --strict --verbose=2 "$app"
+            binary="$app/Contents/MacOS/castle-telemetry-studio"
+            test "$(lipo -archs "$binary")" = "${{ matrix.arch }}"
+          else
+            tar -xzf dist/*.tar.gz -C "$folder"
+            folder="$folder/Castle-Telemetry-Studio"
+            binary="$folder/castle-telemetry-studio"
+            ldd "$binary" | tee "$TMPDIR/linked-libraries"
+            if grep -q 'not found' "$TMPDIR/linked-libraries"; then exit 1; fi
+          fi
+          test -x "$binary"
+          sample="$folder/examples/$SAMPLE"
+          python3 build-dependencies/check_desktop.py "$binary" "$sample"
+          echo "BINARY=$binary" >> "$GITHUB_ENV"
+          echo "EXAMPLE=$sample" >> "$GITHUB_ENV"
+      - name: Open a native window, play, seek both ways and read back a frame
+        timeout-minutes: 3
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 1600x1000x24' "$BINARY" check-desktop "$EXAMPLE"
+          else
+            "$BINARY" check-desktop "$EXAMPLE"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Studio-preview-${{ matrix.platform }}
+          path: dist/*
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
+      - name: Generate and verify synthetic recordings with packaged Studio
+        run: |
+          python3 build-dependencies/check_portability.py write "$BINARY" corpus
+          python3 build-dependencies/check_portability.py read "$BINARY" corpus
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: corpus-${{ matrix.platform }}
+          path: corpus/
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51944526978
+          pattern: corpus-*
+          path: recordings
+      - name: Check Log bytes, RNG, artwork, Demo timing, split sets and playback extraction
+        shell: python
+        run: |
+          from pathlib import Path
+          import os, subprocess, sys, tempfile
+          binary = Path(os.environ['BINARY'])
+          def streams(source, folder):
+              subprocess.run([binary, 'extract', source, '-o', folder], check=True)
+              return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+          for platform in os.environ['PRODUCERS'].split():
+              if platform == '${{ matrix.platform }}':
+                  continue  # Already verified on the producing runner.
+              corpus = Path('recordings') / ('corpus-' + platform)
+              subprocess.run([sys.executable, 'build-dependencies/check_portability.py', 'read',
+                              binary, corpus], check=True)
+              part = sorted((corpus / 'parts').glob('*.cctpart'))[1]
+              for source, ext in [(part, 'cctlog'), (corpus / 'reduced.cctdemo', 'cctdemo')]:
+                  with tempfile.TemporaryDirectory() as tmp:
+                      copy = Path(tmp) / ('playback.' + ext)
+                      subprocess.run([binary, 'extract-playback', source, '-o', copy], check=True)
+                      if streams(source, Path(tmp) / 'before') != streams(copy, Path(tmp) / 'after'):
+                          raise RuntimeError(f'Playback extraction changed streams for {source}')
+              print(f'Verified playback extraction for split Log and Reduced Demo from {platform}')
