@@ -53,12 +53,12 @@ jobs:
           assert [parent["sha"] for parent in source_check["parents"]] == [target]
           assert [f["filename"] for f in source_check["files"]] == [".github/workflows/recorder-setup-checks.yml"]
           assert source_check["files"][0]["patch"].splitlines().count(f"+          ref: {target}") == 3
-          for check_id, workflow, branch, sha in [
+          for check_id, workflow, branch, check_commit in [
               (52025812707, "recorder-setup-checks.yml", "checks/recorder-1.0.9", setup_check),
               (52024795463, "linux-studio.yml", "development/1.0.9", target),
           ]:
               check = api(f"actions/runs/{check_id}")
-              assert check["head_repository"]["full_name"] == repo and check["head_sha"] == sha
+              assert check["head_repository"]["full_name"] == repo and check["head_sha"] == check_commit
               assert check["head_branch"] == branch and check["conclusion"] == "success"
               assert check["path"] == ".github/workflows/" + workflow
           source = "f97c4dfafda9271999ac1f20250cb2be9703d30d"
