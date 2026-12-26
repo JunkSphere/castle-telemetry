@@ -1,0 +1,61 @@
+name: Check combat telemetry field names against the public vanilla playback pack
+on:
+  push:
+    branches: [checks/health-fields-1.0.8]
+permissions:
+  contents: read
+jobs:
+  fields:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the public vanilla playback pack
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import runpy, json
+          installer = runpy.run_path("install-linux.py")
+          idx, packs = installer["pack_index"]()
+          assert idx["version"] == "1.0.7"
+          pack, = [p for p in packs if p["name"]=="castle-playback-vanilla-3.3.cctpack"]
+          assert pack["sha256"] == json.loads(Path("build-dependencies/packs.json").read_text())[pack["name"]]
+          installer["install_packs"](idx,[pack],Path("resource_packs"))
+          PY
+      - name: List only relevant identifier metadata using the Studio reference reader
+        run: |
+          set -euo pipefail
+          cat >> castle-telemetry-studio/src/artwork/scripts/linked.rs <<'RS'
+
+          #[test]
+          fn validate_combat_identifiers() -> Result<()> {
+              let mut bases = Bases::default();
+              let mut digest = [0u8;32];
+              let h = "94f390e083bf4a188d41bd7b59030ee99e51129e192ef3ba17952b46dfc14f96";
+              for i in 0..32 { digest[i] = u8::from_str_radix(&h[i*2..i*2+2],16)?; }
+              let data = &bases.get(digest,true)?.actions;
+              let mut keys = std::collections::BTreeSet::new();
+              let mut start = 0;
+              for (i, &b) in data.iter().enumerate() {
+                  if b.is_ascii_alphanumeric() || b==b'_' { continue; }
+                  if b==0 && (4..48).contains(&(i-start)) {
+                      let word = std::str::from_utf8(&data[start..i])?;
+                      let lower = word.to_ascii_lowercase();
+                      if ["potion","health","heal","drink","pickup","useitem","fruit","food","orb","hawk","revive","recover","addhp","autopot","pouch","consume"].iter().any(|&q| lower.contains(q)) {
+                          keys.insert(word);
+                      }
+                  }
+                  start=i+1;
+              }
+              println!("Combat identifiers {:?}",keys);
+              assert!(keys.contains("f_Heal"));
+              Ok(())
+          }
+          RS
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          CT_PACK_DIR="$PWD/resource_packs" cargo test --locked --manifest-path castle-telemetry-studio/Cargo.toml --no-default-features --lib validate_combat_identifiers -- --nocapture
