@@ -1,4 +1,4 @@
-name: Check combat telemetry field names against the public vanilla playback pack
+name: Check combat telemetry field names against the public mod playback packs
 on:
   push:
     branches: [checks/health-fields-1.0.8]
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify the public vanilla playback pack
+      - name: Verify the public mod playback packs
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -23,9 +23,11 @@ jobs:
           installer = runpy.run_path("install-linux.py")
           idx, packs = installer["pack_index"]()
           assert idx["version"] == "1.0.7"
-          pack, = [p for p in packs if p["name"]=="castle-playback-vanilla-3.3.cctpack"]
-          assert pack["sha256"] == json.loads(Path("build-dependencies/packs.json").read_text())[pack["name"]]
-          installer["install_packs"](idx,[pack],Path("resource_packs"))
+          chosen = [p for p in packs if p["name"] in ("castle-playback-troll-5.1.2.cctpack","castle-playback-crusades-2.1.cctpack")]
+          assert len(chosen) == 2
+          for pack in chosen:
+              assert pack["sha256"] == json.loads(Path("build-dependencies/packs.json").read_text())[pack["name"]]
+          installer["install_packs"](idx,chosen,Path("resource_packs"))
           PY
       - name: List only relevant identifier metadata using the Studio reference reader
         run: |
@@ -40,8 +42,11 @@ jobs:
               let indexes = pages.indexes();
               let mut bases = Bases::default();
               let mut digest = [0u8;32];
-              let h = indexes.iter().find(|(_, base, _)| *base)
-                  .and_then(|(_, _, index)| index.movies.get("main")).context("Missing Vanilla MAIN")?;
+              let mut checked=0;
+              for (_,_,index) in &indexes {
+              let h = index.movies.get("main").context("Missing mod MAIN")?;
+              println!("Metadata pack {}", &h[..12]);
+              checked+=1;
               for i in 0..32 { digest[i] = u8::from_str_radix(&h[i*2..i*2+2],16)?; }
               let data = &bases.get(digest,true)?.actions;
               let mut keys = std::collections::BTreeSet::new();
@@ -51,7 +56,7 @@ jobs:
                   if b==0 && (4..48).contains(&(i-start)) {
                       let word = std::str::from_utf8(&data[start..i])?;
                       let lower = word.to_ascii_lowercase();
-                      if ["potion","health","heal","drink","pickup","useitem","fruit","food","orb","hawk","revive","recover","addhp","autopot","pouch","consume","used","stat","_pot","potion","pot_","hpot"].iter().any(|&q| lower.contains(q)) {
+                      if ["potion","heal","hpot","pot_","pots","drink"].iter().any(|&q| lower.contains(q)) {
                           keys.insert(word);
                       }
                   }
@@ -77,7 +82,7 @@ jobs:
                   }
                   if op==0x8e || op==0x9b {
                       if names.iter().any(|s|matches!(*s,"healthpots"|"f_Heal"|"f_CheckHealthPots"|"potionsUsed")) || matches!(func,"f_Heal"|"f_AnimalGrabFruit"|"f_GetPickup"|"f_HawksterTimer"|"f_CheckHealthPots"){
-                          if names.contains("f_Heal") {
+                          if names.contains("f_Heal")||names.contains("potionsUsed") {
                               println!("Metadata {} fields {:?}",func,refs);
                           }
                           names.retain(|k| ["health","_pt","hud","stats","used","item","animal","food","fruit","pickup","magic","potion","heal","damage","profile","revive","max","player","inventory","port","pots"].iter().any(|s| k.to_ascii_lowercase().contains(s)));
@@ -97,16 +102,18 @@ jobs:
                       while j<end {
                           let arg=data[j];j+=1;
                           match arg {
-                              0=>{let v=cstr(j);j+=v.len()+1;names.insert(v);if matches!(v,"f_Heal"|"healthpots"|"hud_pt"|"item_type"|"p_pt"|"health"|"equippeditem"|"owner"|"animal_type"|"f_AnimalGrabFruit"|"stats"|"potion"|"potionsUsed"|"pickup"){refs.push(v);}},
+                              0=>{let v=cstr(j);j+=v.len()+1;names.insert(v);if matches!(v,"f_Heal"|"healthpots"|"hud_pt"|"item_type"|"p_pt"|"health"|"equippeditem"|"owner"|"animal_type"|"f_AnimalGrabFruit"|"stats"|"potion"|"potionsUsed"|"pickup"|"zone"|"player_num"|"tally"|"hud"|"_root"|"u_estats"|"stat"|"stats_pt"|"potionUsed"|"potions_used"){refs.push(v);}},
                               1|7=>j+=4,2|3=>{},4|5=>j+=1,6=>j+=8,
-                              8=>{if let Some(&v)=pool.get(data[j] as usize){names.insert(v);if matches!(v,"f_Heal"|"healthpots"|"hud_pt"|"item_type"|"p_pt"|"health"|"equippeditem"|"owner"|"animal_type"|"f_AnimalGrabFruit"|"stats"|"potion"|"potionsUsed"|"pickup"){refs.push(v);}}j+=1;},
-                              9=>{if let Some(&v)=pool.get(u16at(j)){names.insert(v);if matches!(v,"f_Heal"|"healthpots"|"hud_pt"|"item_type"|"p_pt"|"health"|"equippeditem"|"owner"|"animal_type"|"f_AnimalGrabFruit"|"stats"|"potion"|"potionsUsed"|"pickup"){refs.push(v);}}j+=2;},
+                              8=>{if let Some(&v)=pool.get(data[j] as usize){names.insert(v);if matches!(v,"f_Heal"|"healthpots"|"hud_pt"|"item_type"|"p_pt"|"health"|"equippeditem"|"owner"|"animal_type"|"f_AnimalGrabFruit"|"stats"|"potion"|"potionsUsed"|"pickup"|"zone"|"player_num"|"tally"|"hud"|"_root"|"u_estats"|"stat"|"stats_pt"|"potionUsed"|"potions_used"){refs.push(v);}}j+=1;},
+                              9=>{if let Some(&v)=pool.get(u16at(j)){names.insert(v);if matches!(v,"f_Heal"|"healthpots"|"hud_pt"|"item_type"|"p_pt"|"health"|"equippeditem"|"owner"|"animal_type"|"f_AnimalGrabFruit"|"stats"|"potion"|"potionsUsed"|"pickup"|"zone"|"player_num"|"tally"|"hud"|"_root"|"u_estats"|"stat"|"stats_pt"|"potionUsed"|"potions_used"){refs.push(v);}}j+=2;},
                               _=>break
                           }
                       }
                   }
                   i=end;
               }
+              }
+              assert!(checked>=2);
               Ok(())
           }
           RS
