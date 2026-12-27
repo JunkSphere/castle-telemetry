@@ -1,0 +1,110 @@
+name: Repeat Windows migration checks for 1.1.3
+on:
+  push:
+    branches: [checks/diagnose-migration-1.1.3]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  migration:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [first, second]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Verify the recorder setup test artifact and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17984859432" | jq -e '
+            .name == "setup-test-binaries" and .expired == false and
+            .workflow_run.id == 52133855002 and
+            .workflow_run.head_sha == "b0caf682963524f949cc2e71efc6118d72344855" and
+            .digest == "sha256:a58b6f5c82767cc86b83ced3bf7743e086227c7cd8566790b2fc6c424021be48"'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b0caf682963524f949cc2e71efc6118d72344855
+          persist-credentials: false
+      - name: Fetch the uninstaller left behind by a Studio 1.0.1 patch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b70b127f8c6aa52b5482b502fff5c3ff62320608
+          path: previous-setup
+          sparse-checkout: installer
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: setup-test-binaries
+          run-id: 52133855002
+          github-token: ${{ github.token }}
+          path: test-build
+      - name: Exercise first install, adding the recorder, repair and removal
+        shell: python
+        run: |
+          import os, shutil, subprocess, sys, tomllib, zipfile
+          from pathlib import Path
+          root = Path.cwd()
+          subprocess.run([root / "test-build/installed-layout-test.exe", "parts::", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/helper-tests.exe", "prompt_icon", "--test-threads=1"], check=True)
+          subprocess.run([root / "test-build/studio-tests.exe", "jump_", "default_move_", "display_name_", "log_browser::", "gui::labels::", "label_options::", "manage_recordings_", "playback_copy_opens_without_", "entity_label_controls_work_", "preset_", "player_inputs::", "recording_export::", "panel_layout_", "settings_colour_dropdown_", "plum_to_base_", "--test-threads=1"], check=True)
+          sys.path.insert(0, str(root / 'build-dependencies'))
+          import build_installer as b
+          version = tomllib.loads((root / 'castle-telemetry-studio/Cargo.toml').read_text())['package']['version']
+          work = Path(os.environ['RUNNER_TEMP']) / 'Installer checks'
+          (work.parent / 'ct_release.h').write_text(
+              f'#define CT_RELEASE_VERSION L"{version}"\n#define CT_ARTWORK_HELPER L"castle-telemetry-art-v{version}.exe"\n',
+              encoding='ascii')
+          payload = work / 'payload'
+          with zipfile.ZipFile(next((root / 'test-build').rglob('*-without-packs.zip'))) as z:
+              z.extractall(payload)
+          # The release job checks real packs. Use a tiny stand-in here so we can
+          # repeat the complete installation cycle for independent player choices.
+          (payload / 'resource_packs').mkdir()
+          (payload / 'resource_packs/test.cctpack').write_bytes(b'setup test')
+          shutil.copyfile(root / 'castle-telemetry/castle-telemetry.ini', payload / 'castle-telemetry.ini')
+          b.stage_icon(version, payload)
+          b.language_file(payload)
+          b.previous_plugins(version, payload / 'legacy-plugins.txt')
+          subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
+                          f'/O{work}', root / 'installer/setup.iss'], check=True)
+          os.environ["CT_PATCH_LAYOUT_TEST"] = str(root / "test-build/installed-layout-test.exe")
+          b.smoke_test(version, work / b.SETUP, payload, verify_choices=True)
+          # Direct updates replace Studio but leave the existing Inno uninstaller.
+          # Compile the old Inno code with the same patched Studio and tiny pack.
+          legacy = work / "Legacy"
+          legacy.mkdir()
+          subprocess.run([b.compiler(), f'/DAppVersion={version}', f'/DPayloadDir={payload}',
+                          f'/O{legacy}', root / 'previous-setup/installer/setup.iss'], check=True)
+          b.check_legacy_loader(legacy / b.SETUP, work / b.SETUP, work / "Loader tests")
+          b.check_default_rename(legacy / b.SETUP, work / b.SETUP, work / "Default tests")
+          # Allow testers to compare a standalone Studio with the Windows-tested payload.
+          studio = payload / f"castle-telemetry-studio-v{version}.exe"
+          print(f"{b.sha256(studio)}  {studio.name}")
+
+      - name: Keep the Windows migration diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: migration-${{ matrix.check }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/Installer checks/Default tests/diagnostics/*.log
+          retention-days: 3
+          if-no-files-found: warn
+      - name: Confirm each uninstall and both normal exits
+        shell: python
+        run: |
+          import os, re
+          from pathlib import Path
+          d = Path(os.environ['RUNNER_TEMP']) / 'Installer checks/Default tests/diagnostics'
+          for case in ('blocked', 'same-name', 'default', 'fresh', 'patched'):
+              content = (d / f'uninstall-{case}.log').read_text(encoding='utf-8-sig')
+              assert 'Uninstallation process succeeded.' in content and 'Removed all? Yes' in content
+              print(case, 'uninstall confirmed')
+          for phase in ('before', 'after'):
+              content = (d / f'studio-{phase}-move.log').read_text(encoding='utf-8-sig')
+              assert re.search(r'Main window handle after polling: [1-9]', content)
+              assert 'Studio accepted the close request' in content and 'Studio exit code 0' in content
+              print(phase, 'normal shutdown confirmed')
