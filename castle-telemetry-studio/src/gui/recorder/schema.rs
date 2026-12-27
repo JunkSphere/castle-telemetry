@@ -117,7 +117,7 @@ pub(super) const FIELDS: &[Field] = &[
         "clip_enemy",
         Number(0, 512),
         "Enemy slot for clip tracing",
-        "Logs only. Trace animation clips for one enemy up to max_enemies. Set clip_player to 0 first. Capture is partial and limited to 128 observations per tick.",
+        "Logs only. Trace animation clips for one enemy up to max_enemies. Set clip_player to 0 first. Coverage is partial. The buffer grows as needed.",
     ),
     field(
         "Gameplay",

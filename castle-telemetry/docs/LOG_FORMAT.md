@@ -117,15 +117,34 @@ For example, `clip_player=1`, `clip_enemy=0` and `intra_tick=1` follow P1
 and link changes to tracked actor properties. Use a short capture because
 this adds work to the game thread and increases the file size.
 
-The session header includes both selectors and `clip_limit` (128). A
-`clip_trace` page carries the selected actor's `uid`, a zero-based `first`
-offset, the number of retained observations in `total`, the number beyond
-the limit in `trace_omitted`, and up to 12 entries in `clips`. Group pages
-by context and tick. Check contiguous offsets through `total`, even when
-a page has no entries. A missing page or recorder queue loss means the
-evidence is incomplete. The first tick after actor creation can lack an
-established UID. The recorder checks the slot at tick start against the
-previous snapshot and stops following a changed life.
+The session header includes both selectors and `clip_limit`. A value of
+0 means the buffer grows on demand. Each gameplay context reuses its
+allocated capacity across ticks. A positive value gives the fixed
+per-tick limit used by earlier recorders (128). Readers should use
+`total` to determine how many observations to expect for each tick.
+
+Each `clip_trace` page carries the selected actor's `uid`, a zero-based
+`first` offset and up to 12 entries in `clips`. Group pages by context and
+tick. Check for contiguous offsets through `total`, the number of retained
+observations. The recorder also emits a page when `total` is zero.
+
+`trace_omitted` counts observations the recorder could not retain. Like
+`total`, it applies to the whole tick and repeats on each page. Count it
+once per context and tick. If allocation fails or the buffer size or
+boundary counter would exceed its range, the recorder sets flag 128.
+It keeps earlier observations and counts further omissions for the rest
+of the tick. The omission count stops at the maximum unsigned 32-bit
+value. Earlier recorders used the same flag for omissions after the
+fixed buffer filled.
+
+Check page offsets and `dropped_records` separately, even when
+`trace_omitted` is zero. Flag 256 can appear only on a page sent after
+a queue failure. If the last page fails to queue, no later page in the
+tick can report it.
+
+The first tick after actor creation can lack an established UID. The
+recorder checks the slot at tick start against the previous snapshot and
+stops following a changed life.
 
 An actor loaded from a separate movie can have a different owner from
 the gameplay VM. The recorder checks the selected actor's movie link
@@ -174,7 +193,7 @@ its observed order without proving which anonymous action caused it.
 | 16 | Parent traversal exceeded 12 links |
 | 32 | Unpaired boundaries |
 | 64 | Method name unavailable |
-| 128 | Per-tick limit reached and entries omitted |
+| 128 | Observations omitted due to a storage or count limit (see `trace_omitted`) |
 | 256 | An earlier page failed to queue |
 | 512 | Selected movie owner link null, invalid or changed |
 | 1024 | A sampled object no longer has a clip type |

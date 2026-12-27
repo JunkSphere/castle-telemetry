@@ -16,7 +16,7 @@ The recorder now checks the selected actor’s own movie link. Earlier test buil
 
 - **Anonymous callbacks.** A named `onEnterFrame` call can appear when the recorder observes its dispatch. A frame change alone cannot confirm that an anonymous timeline callback ran, establish its order or show why it was skipped. Changes reversed between samples can go unseen.
 - **Child clip counters.** Write links cover tracked actor properties. The trace cannot identify which handler wrote a child clip’s own counter.
-- **Capture limits.** Use short recordings. The recorder keeps up to 128 observations per tick. Check `trace_omitted` and missing pages before interpreting a gap.
+- **Capture limits.** The recorder now grows the clip buffer as needed and reuses it on later ticks. Keep recordings short to limit file size. Check `trace_omitted` and look for missing pages before interpreting a gap.
 
 [Issue #20](https://github.com/JunkSphere/castle-telemetry/issues/20) remains open for anonymous callback detection and child-specific counter writes, both targeted for 1.1.3. See the [Log format](https://github.com/JunkSphere/castle-telemetry/blob/v1.1.2/castle-telemetry/docs/LOG_FORMAT.md#clip-order-in-detailed-logs) for field definitions.
 

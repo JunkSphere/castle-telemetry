@@ -627,7 +627,7 @@ DWORD WINAPI worker(void*) {
     header+=",\"intra_tick\":"+std::string(config.intra_tick?"true":"false");
     if(config.combat&&!config.demo)header+=",\"health_events\":true";
     if(config.projectile_contacts)header+=",\"projectile_contacts\":true,\"projectile_contact_limit\":"+num(ProjectileContactLimit);
-    if(config.clip_trace)header+=",\"clip_player\":"+num(config.clip_player)+",\"clip_enemy\":"+num(config.clip_enemy)+",\"clip_limit\":"+num(ClipLimit);
+    if(config.clip_trace)header+=",\"clip_player\":"+num(config.clip_player)+",\"clip_enemy\":"+num(config.clip_enemy)+",\"clip_limit\":0";
     if(config.movement_trace)header+=",\"movement_trace\":true,\"movement_limit\":"+num(MovementLimit);
     if(config.rng_sites)header+=",\"rng_sites\":true";
     if(config.ordered_inputs)header+=",\"ordered_inputs\":true,\"input_query_limit\":"+num(InputQueryLimit);

@@ -1,6 +1,7 @@
 #include "../src/clip_trace.hpp"
 #include "../src/identity_cache.hpp"
 #include <cassert>
+#include <vector>
 
 using namespace ct;
 namespace {
@@ -105,7 +106,8 @@ enum class Kind {ClipTrace};
 struct Event {ClipPage clips{};uint64_t uid=0;uint32_t flags=0;};
 Event event(Kind,Context*){return {};}
 Event published;
-bool publish(const Event& e){published=e;return true;}
+std::vector<Event> pages;
+bool publish(const Event& e){published=e;pages.push_back(e);return true;}
 #ifndef _WIN32
 #define __declspec(x)
 #endif
@@ -152,8 +154,46 @@ void observer_checks(){
     assert(rows[3].source==ClipSource::Argument&&rows[3].before.object==Actor);
     assert(rows[3].call==71&&!std::strcmp(rows[3].name,"advance"));
 
+    // Keep an actor span open through multiple reallocations. A late
+    // write must still point at its enclosing call in the last page.
+    constexpr unsigned children=4097,total=children+2;
     id->actor_tick=c.tick++;
     begin_clips(c);
+    pages.clear();
+    outer=start_clip(c,Actor,ClipSource::Advance,0,0);
+    for(unsigned i=1;i<=children;++i){
+        method=start_clip(c,Child,ClipSource::Receiver,12,i);
+        if(i==children)clip_write(c,*id,42,7);
+        finish_clip(c,method);
+    }
+    finish_clip(c,outer);
+    flush_clips(c);
+    unsigned seen=0;
+    for(const auto& e:pages){
+        const auto& p=e.clips;
+        assert(!e.flags&&e.uid==50&&!p.omitted&&p.total==total&&p.first==seen);
+        assert(p.used==((total-seen)<ClipsPerPage?total-seen:ClipsPerPage));
+        for(unsigned i=0;i<p.used;++i,++seen){
+            const auto& r=p.rows[i];
+            assert(r.paired);
+            if(!seen){
+                assert(r.begin==1&&r.end==2*children+3&&!r.parent&&r.before.object==Actor);
+            }else if(seen<=children){
+                assert(r.source==ClipSource::Receiver&&r.call==seen&&r.before.object==Child);
+                assert(r.parent==1&&r.begin==2*seen&&r.end==r.begin+1+(seen==children));
+                assert(!std::strcmp(r.name,"advance"));
+            }else{
+                assert(r.source==ClipSource::Write&&r.write==7&&r.parent==2*children);
+                assert(r.begin==r.end&&r.begin==r.parent+1&&r.before.object==Actor);
+            }
+        }
+    }
+    assert(seen==total&&pages.size()==(total+ClipsPerPage-1)/ClipsPerPage);
+    const auto* buffer=tables.clips.rows.get();
+
+    id->actor_tick=c.tick++;
+    begin_clips(c);
+    assert(!tables.clips.used&&!tables.clips.order&&tables.clips.rows.get()==buffer);
     auto detached=start_clip(c,Child,ClipSource::Advance,0,0);
     put(Child+0xc4,World);
     finish_clip(c,detached);
@@ -252,14 +292,30 @@ int main(){
     assert(!clip_sample(memory,t.owner,Child,replacement,t.issues)&&(t.issues&ClipOwner));
     assert(!clip_belongs(memory,t.owner,Root,Actor,UINT32_MAX,t.issues)&&(t.issues&ClipRead));
     select(t,15);
-    for(unsigned i=0;i<ClipLimit+3;++i){
+    // If growth fails, preserve the retained prefix and close any active
+    // spans. Retry allocation only after a new tick has started.
+    const auto allocate=t.allocate;
+    t.allocate=[](uint32_t) noexcept -> ClipEvent* {return nullptr;};
+    auto parent=t.open(ClipSource::Advance,actor,9,0,0);
+    const auto capacity=t.capacity;
+    while(t.used<capacity){
         auto s=t.open(ClipSource::Argument,actor,9,7,0);
         t.close(s,&actor,9);
     }
-    assert(t.issues==ClipOverflow&&t.used==ClipLimit&&t.omitted==3);
-    t.page(page,ClipsPerPage);
-    assert(page.used==ClipsPerPage&&page.first==ClipsPerPage&&page.rows[0].begin==2*ClipsPerPage+1);
+    assert(!t.open(ClipSource::Argument,actor,9,7,0).index);
+    t.allocate=allocate;
+    assert(!t.open(ClipSource::Write,actor,9,7,0,8).index);
+    t.close(parent,&actor,9);
+    assert(t.issues==ClipOverflow&&t.used==capacity&&t.omitted==2&&!t.top);
+    t.page(page,0);
+    assert(page.omitted==2&&page.total==capacity&&page.rows[0].end==2*capacity);
     select(t,16);
+    for(unsigned i=0;i<=capacity;++i){
+        auto s=t.open(ClipSource::Argument,actor,9,7,0);
+        t.close(s,&actor,9);
+    }
+    assert(!t.issues&&!t.omitted&&t.used==capacity+1&&t.capacity>capacity);
+    select(t,17);
     auto fresh=t.open(ClipSource::Advance,actor,9,0,0);
     t.close(outer,&actor,9);
     assert(t.top==1&&!t.issues);

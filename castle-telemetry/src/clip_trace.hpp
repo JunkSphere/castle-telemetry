@@ -1,9 +1,11 @@
 #pragma once
 #include "core.hpp"
 #include "json_quote.hpp"
+#include <memory>
+#include <new>
 
 namespace ct {
-constexpr unsigned ClipLimit=128,ClipsPerPage=12,ClipAncestors=12;
+constexpr unsigned ClipsPerPage=12,ClipAncestors=12;
 enum class ClipSource:uint8_t {Advance,Receiver,Argument,Write};
 enum ClipIssue:uint32_t {
     ClipMissing=1,ClipRead=2,ClipLife=4,ClipDetached=8,ClipDepth=16,
@@ -84,10 +86,29 @@ inline void clip_vm_sample(const Memory& m,Addr vm,Addr root,Addr actor,Addr own
        clip_belongs(m,owner,root,actor,o,ignored)&&clip_sample(m,owner,o,s,ignored))row.vm_scope=s;
 }
 struct ClipTrace {
-    ClipEvent rows[ClipLimit]{};
+    // Spans contain indices, so a nested dispatch can move the buffer
+    // without invalidating its caller. Retain capacity between ticks.
+    std::unique_ptr<ClipEvent[]> rows;
+    uint32_t capacity=0;
+    using Allocate=ClipEvent* (*)(uint32_t) noexcept;
+    Allocate allocate=[](uint32_t n) noexcept {return new(std::nothrow) ClipEvent[n];};
     uint64_t tick=0,uid=0;
     Addr actor=0,owner=0;
     uint32_t cookie=0,issues=0,order=0,used=0,omitted=0,top=0;
+    bool grow() noexcept {
+        // Reserve space for two 32-bit boundaries per observation, even
+        // for spans that have not yet returned. Check byte size on x86.
+        constexpr size_t by_size=PTRDIFF_MAX/sizeof(ClipEvent);
+        constexpr uint32_t max_rows=by_size<UINT32_MAX/2?uint32_t(by_size):UINT32_MAX/2;
+        if(capacity>=max_rows)return false;
+        const uint32_t next=capacity==0?64:(capacity>max_rows/2?max_rows:capacity*2);
+        auto* data=allocate(next);
+        if(!data)return false;
+        if(used)std::memcpy(data,rows.get(),sizeof(ClipEvent)*used);
+        rows.reset(data);
+        capacity=next;
+        return true;
+    }
     void begin(uint64_t t){
         tick=t;actor=owner=cookie=0;uid=0;issues=ClipMissing;
         order=used=omitted=top=0;
@@ -107,7 +128,13 @@ struct ClipTrace {
     }
     ClipSpan open(ClipSource source,const ClipSample& s,uint16_t actor_frame,
                   uint16_t key,uint64_t call,uint64_t write=0){
-        if(used==ClipLimit){++omitted;issues|=ClipOverflow;return {};}
+        // Keep a consistent prefix on allocation failure. Do not retry
+        // inside the failed span or discard its already-open parents.
+        if(omitted||(used==capacity&&!grow())){
+            if(omitted!=UINT32_MAX)++omitted;
+            issues|=ClipOverflow;
+            return {};
+        }
         ClipSpan span{tick,++used,top};
         auto& row=rows[used-1];row={};
         row.source=source;row.before=s;row.actor_before=actor_frame;

@@ -225,7 +225,9 @@ The **At 0 HP** total uses matched damage numbers for enemies already at zero be
 
 To check what ran before an actor changed frames, choose **Log** and open **File → Recording settings (INI)… → Standard rules → Gameplay**. Set **Player slot for clip tracing** or **Enemy slot for clip tracing** to a slot starting at 1. Leave the other selector at 0. Enable **Attributes → Changes within each tick** to link tracked actor property changes. Save the INI, restart the game and record a short session. Both selectors default to 0. Demos omit clip traces.
 
-In **Raw records**, find `clip_trace` for the tick. Combine pages in `first` order. Compare `begin` and `end` to see which calls were nested. Check the clip’s `cookie` when a replacement uses the same depth. The recorder keeps up to 128 observations per tick. Check `trace_omitted` and watch for missing pages.
+In **Raw records**, find `clip_trace` for the tick. Combine pages in `first` order. Compare `begin` and `end` to see which calls were nested. Check the clip’s `cookie` when a replacement uses the same depth.
+
+The recorder grows the clip buffer as needed and reuses it on later ticks. In the session header, `clip_limit=0` indicates dynamic storage. Earlier Logs with `clip_limit=128` kept up to 128 observations per tick. Each page holds up to 12 observations. A positive `trace_omitted` or a missing page means the trace for that tick is incomplete.
 
 A named `onEnterFrame` call can appear when the recorder sees the dispatch. A frame change alone cannot tell you whether an anonymous timeline callback ran or was skipped. A child clip’s own counter write also falls outside the tracked actor properties. See the [Log format](castle-telemetry/docs/LOG_FORMAT.md#clip-order-in-detailed-logs) for the evidence each entry provides.
 
