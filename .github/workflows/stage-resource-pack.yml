@@ -37,7 +37,7 @@ jobs:
               return r["body"]
           def acknowledge(msg):
               subprocess.run(["gh", "api", "-X", "PATCH", endpoint, "--input", "-", "--silent"],
-                             input=json.dumps({"body": msg}).encode(), check=True)
+                             input=json.dumps({"body": msg, "tag_name": tag}).encode(), check=True)
           url = "https://github.com/JunkSphere/castle-telemetry/releases/download/v1.1.0/castle-telemetry-windows.zip"
           start, length = 1257772468, 45227226
           data = subprocess.check_output(["curl", "-fsSL", "--retry", "3", "--range", f"{start}-{start+length-1}",
