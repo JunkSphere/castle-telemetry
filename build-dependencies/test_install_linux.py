@@ -217,6 +217,68 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b"custom")
         self.assertFalse(self.launcher.exists())
 
+    def previous_pack(self):
+        self.packs.mkdir(parents=True)
+        path = self.packs / PACK
+        path.write_bytes(b"previous")
+        self.install.PACK_UPGRADES = {PACK: (digest(b"previous"), digest(DATA))}
+        return path
+
+    def test_pack_upgrade_and_rerun(self):
+        path = self.previous_pack()
+        custom = self.packs / "custom.cctpack"
+        custom.write_bytes(b"local")
+        with path.open("rb") as old, patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.install.main()
+            self.assertEqual(old.read(), b"previous")
+            self.assertEqual(path.read_bytes(), DATA)
+            self.assertIn("(1 new)", log.getvalue())
+            self.install.main()
+            self.assertIn("(0 new)", log.getvalue())
+        self.assertEqual(self.zip_requests, [f"bytes={self.start}-{self.end}"])
+        self.assertEqual(custom.read_bytes(), b"local")
+
+    def test_pack_upgrade_rejects_other_replacement(self):
+        path = self.previous_pack()
+        self.release(checksum=digest(b"other"))
+        with self.assertRaisesRegex(ValueError, "Different file"):
+            self.install.main()
+        self.assertFalse(self.zip_requests)
+        self.assertEqual(path.read_bytes(), b"previous")
+
+    def test_bad_upgrade_keeps_previous_pack(self):
+        path = self.previous_pack()
+        self.install.PACK_UPGRADES[PACK] = (digest(b"previous"), "0" * 64)
+        self.release(checksum="0" * 64)
+        with self.assertRaisesRegex(ValueError, "Checksum failed"):
+            self.install.main()
+        self.assertEqual(path.read_bytes(), b"previous")
+
+    def test_pack_replaced_during_download(self):
+        path = self.previous_pack()
+        fetch = self.install.fetch_packs
+
+        def concurrent_change(*args):
+            fetch(*args)
+            path.write_bytes(b"local")
+
+        self.install.fetch_packs = concurrent_change
+        with self.assertRaisesRegex(ValueError, "changed during download"):
+            self.install.main()
+        self.assertEqual(path.read_bytes(), b"local")
+
+    def test_pack_symlink_rejected_even_with_matching_bytes(self):
+        path = self.previous_pack()
+        target = path.rename(self.packs / "custom.cctpack")
+        path.symlink_to(target)
+        for data in (b"previous", DATA):
+            target.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "Different file"):
+                self.install.main()
+            self.assertEqual(path.readlink(), target)
+            self.assertEqual(target.read_bytes(), data)
+        self.assertFalse(self.zip_requests)
+
     def test_do_not_replace_unrelated_launcher(self):
         self.launcher.parent.mkdir(parents=True)
         self.launcher.write_bytes(b"portable")

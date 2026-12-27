@@ -3,7 +3,10 @@
 //! an installed playback pack. Its PAK and action hashes fully identify it,
 //! including for existing Vanilla links. A recording never supplies a path.
 use super::{Archive, capture, gameplay, hex, pak};
-use crate::{pack_info, playback_pages::{MovieIndex, Pages}, reference::Select, session::Info};
+use crate::{
+    pack_info, playback_pages::{MovieIndex, Pages, TROLL_MAP}, reference::Select, session::Info,
+    vanilla::Edition,
+};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -116,6 +119,16 @@ fn stem<'a>(movie: &'a str, doc: &Archive) -> &'a str {
     movie.strip_suffix(&format!("@{}", doc.pak_sha256)).unwrap_or(movie)
 }
 
+// Include archive-only Logs, but never use one revision to identify another.
+fn recorded_map(info: &Info) -> Option<&str> {
+    let sources = info.references.recorded_sources().get("map").into_iter().flatten();
+    let archives = info.recorded_scripts.scripts.iter()
+        .filter(|(name, doc)| stem(name, doc) == "map").map(|(_, doc)| &doc.pak_sha256);
+    let mut hashes = sources.chain(archives);
+    let first = hashes.next()?;
+    hashes.all(|h| h == first).then_some(first.as_str())
+}
+
 fn indexed(indexes: &[Index], name: &str, hash: &str) -> bool {
     indexes.iter().any(|(_, _, index)| index.movies.get(name).is_some_and(|h| h == hash))
 }
@@ -178,10 +191,17 @@ impl Linker {
                 let mut pages = Pages::installed();
                 let expected = info.references.installed_sources(id).map(|sources| {
                     let mut movies = pages.selected_movies(id).unwrap_or_default();
+                    // The original regular Troll profile lists the old map.
+                    // Keep the corrected dictionary only for an exact match
+                    // in both the recording and the selected companion.
+                    let corrected_map = id == Edition::Troll512v0614
+                        && recorded_map(info) == Some(TROLL_MAP)
+                        && movies.get("map").is_some_and(|m| m == TROLL_MAP);
                     // Older profiles can identify a PAK by its exact hash even
                     // without a versioned companion. An ambiguous profile entry
                     // must not silently inherit a different Vanilla movie.
                     for (name, hashes) in sources {
+                        if name == "map" && corrected_map { continue; }
                         movies.remove(name);
                         if hashes.len() == 1 && let Some(hash) = hashes.first() {
                             movies.insert(name.clone(), hash.clone());
@@ -198,7 +218,7 @@ impl Linker {
 
     pub(crate) fn for_recording(info: &Info) -> Self {
         let mut pages = Pages::installed();
-        let indexes = pages.indexes();
+        let indexes = pages.indexes_for_map(recorded_map(info));
         let expected = expected(info, &indexes);
         Self { bases: Bases { pages: Some(pages), ..Default::default() }, indexes, expected }
     }
@@ -272,6 +292,22 @@ mod tests {
                 .insert(format!("{name}@{hash}"), doc);
         }
         info
+    }
+
+    #[test]
+    fn captured_script_paks_map_revision_requires_consistent_evidence() -> Result<()> {
+        let mut info = Info::default();
+        assert_eq!(recorded_map(&info), None);
+        let old = crate::playback_pages::OLD_TROLL_MAP;
+        std::sync::Arc::make_mut(&mut info.recorded_scripts).scripts
+            .insert(format!("map@{old}"), archive(b"script", old, b"movie")?);
+        assert_eq!(recorded_map(&info), Some(old));
+        info.metadata.push(serde_json::json!({"event":"art_source","scene":"map","sha256":TROLL_MAP}));
+        info.references = crate::reference::Choices::for_linking(&info, Select::Auto);
+        assert_eq!(recorded_map(&info), None);
+        std::sync::Arc::make_mut(&mut info.recorded_scripts).scripts.clear();
+        assert_eq!(recorded_map(&info), Some(TROLL_MAP));
+        Ok(())
     }
 
     #[test]

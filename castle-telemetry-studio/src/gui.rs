@@ -674,7 +674,11 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                 if let Some((catalog, report)) = artwork::cache::lookup(
                                     &mut next.container, &next.info.path,
                                 ) {
-                                    attach_catalog(&mut next.info, catalog, &report);
+                                    if catalog.pack_preview.is_none()
+                                        || !artwork::PackPreview::superseded_by_troll_update(&next.info)
+                                    {
+                                        attach_catalog(&mut next.info, catalog, &report);
+                                    }
                                 } else {
                                     load.check()?;
                                     if let Some(offer) = artwork::PackPreview::for_open(&next.info) {

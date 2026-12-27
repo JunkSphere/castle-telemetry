@@ -3,6 +3,7 @@
 use crate::{
     artwork::rules::{self, Rules},
     container::hex,
+    playback_pages::{OLD_TROLL_MAP, TROLL_MAP},
     session::Info,
     vanilla::{Edition, Pack},
 };
@@ -47,8 +48,13 @@ impl Profile {
     pub(crate) fn has_sources(&self) -> bool {
         !self.sources.is_empty()
     }
-    fn matches(&self, k: &str, hash: &str) -> bool {
-        self.sources.get(k).is_some_and(|s| s.contains(hash))
+    fn matches(&self, id: Edition, k: &str, hash: &str) -> bool {
+        // The pinned regular pack predates the corrected playback map.
+        // Analysis may recognize either version, without changing evidence.
+        self.sources.get(k).is_some_and(|s| {
+            s.contains(hash) || (id == Edition::Troll512v0614 && k == "map"
+                && hash == TROLL_MAP && s.contains(OLD_TROLL_MAP))
+        })
     }
     fn rules(&self, seen: &Sources) -> Option<&Rules> {
         let mut it = self.mains.values();
@@ -325,7 +331,7 @@ impl Choices {
             let level = levels.contains(key);
             let mut exact = vec![];
             for (i, p) in self.packs.iter_mut().enumerate() {
-                if hashes.len() == 1 && p.profile.matches(key, hashes.first().unwrap()) {
+                if hashes.len() == 1 && p.profile.matches(p.id, key, hashes.first().unwrap()) {
                     exact.push(i);
                     if level {
                         p.levels += 1;
@@ -480,6 +486,29 @@ mod tests {
         }
         c.score(&levels);
         c
+    }
+    #[test]
+    fn troll_profile_recognizes_only_the_two_map_revisions() {
+        for (recorded, exact) in [
+            (vec![TROLL_MAP], true),
+            (vec![OLD_TROLL_MAP], true),
+            (vec!["unknown"], false),
+            (vec![TROLL_MAP, OLD_TROLL_MAP], false),
+        ] {
+            let mut c = Choices {
+                packs: vec![
+                    pack(Edition::Troll512v0614, &[("map", OLD_TROLL_MAP)]),
+                    pack(Edition::Vanilla0614, &[("map", OLD_TROLL_MAP)]),
+                ],
+                seen: BTreeMap::from([("map".into(), recorded.iter().map(|h| h.to_string()).collect())]),
+                ..Default::default()
+            };
+            c.score(&BTreeSet::new());
+            assert_eq!(c.packs[0].other, usize::from(exact));
+            assert_eq!(c.packs[0].changed.is_empty(), exact);
+            assert_eq!(c.packs[1].other, usize::from(recorded == [OLD_TROLL_MAP]));
+            assert!(c.guessed.is_none());
+        }
     }
     #[test]
     fn nested_equipment_hints_require_an_exact_recorded_movie() {

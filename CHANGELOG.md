@@ -1,6 +1,14 @@
 # Castle Telemetry changelog
 
-[1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.1.1
+
+[Released 27 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1-desktop.1)
+
+- The **Troll Mod 5.1.2** playback pack now includes the correct `map.pak`. The previous copy always refilled items on the map. The correct copy checks the refill setting first. This difference changed the file fingerprint even though the artwork matched.
+- Studio selects the map by its recorded fingerprint. Recordings made with the previous map still work. Studio continues to warn about unknown edits. The other 17 resource packs and `main.pak` are unchanged.
+- Choose **Resource packs → Check for updates → Download and install** and reopen your recording. On Linux, rerun the [terminal installer](https://github.com/JunkSphere/castle-telemetry/blob/v1.1.1/docs/desktop-preview.md#linux-x86-64). You can keep your game files, settings and recordings.
 
 ## 1.1.0
 

@@ -12,6 +12,13 @@ use std::{
 pub(crate) const INDEX_MAGIC: &[u8; 8] = b"CTPLAY01";
 pub(crate) const INDEX_LIMIT: usize = 256 * 1024;
 
+// The corrected Troll Mod 5.1.2 pack retains the previous map page. Pin the
+// two verified pack indexes, not their mutable filenames or display labels.
+const TROLL_PACK: &str = "1efa37a5768debe6553d5b0e461dff27ca067c8cebd9850039b93ebf4caf04ae";
+const OLD_TROLL_PACK: &str = "64f8bfd77675a5ff4e75a6863197210f8354e46bcafc175eccdd9c582b86d9df";
+pub(crate) const TROLL_MAP: &str = "0d77544021e1b40ff32dd4f4ce65fbb4e61371555ee742cb57a913661be93006";
+pub(crate) const OLD_TROLL_MAP: &str = "290175a897210af43f1a3ce02c0d5e2a6c58cf5c7153faf034e496930427c723";
+
 /// Names identify movies within an edition, never filesystem paths. The
 /// actual page is still verified by digest before any bytes reach playback.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -57,6 +64,24 @@ impl MovieIndex {
         let index: Self = serde_json::from_slice(bytes.strip_prefix(INDEX_MAGIC)?).ok()?;
         index.valid().then_some(index)
     }
+}
+
+pub(crate) fn corrected_troll_pack() -> Edition {
+    Edition::Mod(pack_info::digest(TROLL_PACK).unwrap())
+}
+
+fn select_troll_map(files: &mut Vec<(&pack_info::Item, MovieIndex)>, recorded: Option<&str>) {
+    let updated = corrected_troll_pack();
+    let Some((_, index)) = files.iter_mut().find(|(item, _)| item.id == updated) else { return };
+    // Only the recorded digest can select the old map. The usual page read
+    // still verifies the selected bytes. An unknown edit gets no exception.
+    if recorded == Some(OLD_TROLL_MAP) {
+        index.movies.insert("map".into(), OLD_TROLL_MAP.into());
+    }
+    // A pre-update copy in resource_packs/playback must not tie with its
+    // replacement when no map was recorded. Keep both files for page reads.
+    let old = Edition::Mod(pack_info::digest(OLD_TROLL_PACK).unwrap());
+    files.retain(|(item, _)| item.id != old);
 }
 
 // Include legacy packs beside Studio when resource_packs does not exist.
@@ -145,6 +170,11 @@ impl Pages {
         Self::new(available())
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_folder(folder: PathBuf) -> Self {
+        Self::new(scan([folder]))
+    }
+
     // Only the shared base can replace a page in a newly built mod. Never
     // create a dependency on whichever unrelated mods happen to be present.
     pub(crate) fn vanilla_sources() -> Self {
@@ -194,14 +224,18 @@ impl Pages {
     /// A missing or corrupt directory does not invalidate other packs or
     /// prevent previously recorded exact-hash references from resolving.
     pub(crate) fn indexes(&mut self) -> Vec<(String, bool, MovieIndex)> {
-        self.indexed_files().into_iter().map(|(item, index)| {
+        self.indexes_for_map(None)
+    }
+
+    pub(crate) fn indexes_for_map(&mut self, recorded: Option<&str>) -> Vec<(String, bool, MovieIndex)> {
+        self.indexed_files(recorded).into_iter().map(|(item, index)| {
             let vanilla = item.id == Edition::Vanilla0614
                 || supplement_key(item).as_deref() == Some("playback-vanilla");
             (item.label.clone(), vanilla, index)
         }).collect()
     }
 
-    fn indexed_files(&mut self) -> Vec<(&pack_info::Item, MovieIndex)> {
+    fn indexed_files(&mut self, recorded: Option<&str>) -> Vec<(&pack_info::Item, MovieIndex)> {
         let mut seen = BTreeSet::new();
         let mut indexes = Vec::new();
         for (i, item) in self.files.iter().enumerate() {
@@ -219,6 +253,7 @@ impl Pages {
             seen.insert(item.id);
             indexes.push((item, index));
         }
+        select_troll_map(&mut indexes, recorded);
         indexes
     }
 
@@ -226,7 +261,7 @@ impl Pages {
     /// may ship a separate playback index with only their overrides.
     pub(crate) fn selected_movies(&mut self, id: Edition) -> Option<BTreeMap<String, String>> {
         let key = companion(self.files.iter().find(|f| f.id == id)?);
-        let files = self.indexed_files();
+        let files = self.indexed_files(None);
         let matching = |id, key: Option<(String, String)>| {
             let mut found = None;
             for (item, index) in &files {
@@ -285,6 +320,54 @@ mod tests {
     use crate::container::hex;
     use std::{fs, path::Path};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn troll_map_is_selected_by_verified_index_and_exact_recording_only() {
+        let item = |index| pack_info::Item {
+            id: Edition::Mod(pack_info::digest(index).unwrap()),
+            path: PathBuf::new(), label: "Troll Mod playback 5.1.2".into(), present: true,
+        };
+        let movies = |map: &str| MovieIndex {
+            movies: BTreeMap::from([("map".into(), map.into()), ("main".into(), "ab".repeat(32))]),
+            ..Default::default()
+        };
+        let old = item(OLD_TROLL_PACK);
+        let corrected = item(TROLL_PACK);
+        let unrelated = item(&"fe".repeat(32));
+        for (recorded, selected) in [
+            (None, TROLL_MAP), (Some(TROLL_MAP), TROLL_MAP),
+            (Some(OLD_TROLL_MAP), OLD_TROLL_MAP), (Some("unknown"), TROLL_MAP),
+        ] {
+            let mut files = vec![
+                (&old, movies(OLD_TROLL_MAP)), (&corrected, movies(TROLL_MAP)),
+                (&unrelated, movies(TROLL_MAP)),
+            ];
+            select_troll_map(&mut files, recorded);
+            assert_eq!(files.len(), 2);
+            assert_eq!(files[0].0.id, corrected.id);
+            assert_eq!(files[0].1.movies, movies(selected).movies);
+            assert_eq!(files[1].1.movies, movies(TROLL_MAP).movies);
+        }
+        let mut files = vec![(&old, movies(OLD_TROLL_MAP))];
+        select_troll_map(&mut files, Some(TROLL_MAP));
+        assert_eq!(files[0].1.movies["map"], OLD_TROLL_MAP);
+    }
+
+    #[test]
+    #[ignore = "Set CT_PACK_DIR to the folder containing the corrected Troll playback pack"]
+    fn troll_playback_pack_verifies_both_map_pages() -> Result<()> {
+        let folder = PathBuf::from(std::env::var_os("CT_PACK_DIR").unwrap());
+        let mut pages = Pages::from_folder(folder);
+        let id = corrected_troll_pack();
+        for map in [TROLL_MAP, OLD_TROLL_MAP, TROLL_MAP] {
+            let files = pages.indexed_files(Some(map));
+            let (_, index) = files.iter().find(|(item, _)| item.id == id).unwrap();
+            assert_eq!(index.movies["map"], map);
+            let (_, bytes) = pages.find(map, 32 * 1024 * 1024)?;
+            assert_eq!(hex(&Sha256::digest(bytes)), map);
+        }
+        Ok(())
+    }
 
     #[test]
     fn captured_script_paks_manual_choice_uses_only_its_version_and_inherited_movies() -> Result<()> {

@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.1.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.0). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.1.1 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -102,6 +102,8 @@ Keep **both Vanilla packs** installed alongside the packs for your mod. The Wind
 | Vanilla+ | 2.6.6.2 |
 
 Open **Resource packs** to check both packs for an edition. Hover over a row to see the file paths. By default, Studio looks in `resource_packs` beside its executable. Studio also recognises playback packs in the older `resource_packs/playback` subfolder. If an official pack is missing, [check for updates](#updates) to restore it.
+
+**Troll Mod 5.1.2** recordings can use either of two verified maps. Studio 1.1.1 includes the original and corrected `map.pak` in one playback pack and chooses by the recording’s fingerprint. If an earlier Studio version flagged your map, [update Studio and its packs](#updates) and reopen the recording. Other edits still require a matching source or your approval to preview substitute artwork.
 
 ### Find matching artwork
 

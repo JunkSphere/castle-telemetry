@@ -3,7 +3,7 @@ use super::{auto, locate::Target, playback::{Inputs, Playback}};
 use crate::{
     assets::{Catalog, Linked},
     container::Container,
-    playback_pages::{MovieIndex, Pages},
+    playback_pages::{MovieIndex, Pages, TROLL_MAP, corrected_troll_pack},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
@@ -128,7 +128,7 @@ impl PackPreview {
     /// The indexer already collected these fingerprints. Offer the choice
     /// without scanning every frame again. The artwork worker always checks
     /// the complete source set and the selected pack again after consent.
-    pub fn for_open(info: &crate::session::Info) -> Option<Self> {
+    fn recorded_for_open(info: &crate::session::Info) -> Option<Fingerprints> {
         let recorded = info.references.recorded_sources();
         if !(2..=1024).contains(&recorded.len())
             || info.assets.is_some() || info.incomplete_container
@@ -142,8 +142,28 @@ impl PackPreview {
             }
             expected.insert(name.clone(), hashes.first()?.clone());
         }
-        let indexes = Pages::installed().indexes();
+        Some(expected)
+    }
+
+    pub fn for_open(info: &crate::session::Info) -> Option<Self> {
+        let expected = Self::recorded_for_open(info)?;
+        let indexes = Pages::installed().indexes_for_map(expected.get("map").map(String::as_str));
         select(&indexes, &expected, None).err()?.downcast::<Self>().ok()
+    }
+
+    /// A previously approved preview can hide an exact match after upgrading
+    /// the Troll pack. Keep the preview if any other fingerprint differs or
+    /// the corrected page is missing or damaged.
+    pub fn superseded_by_troll_update(info: &crate::session::Info) -> bool {
+        let Some(expected) = Self::recorded_for_open(info) else { return false };
+        if expected.get("map").map(String::as_str) != Some(TROLL_MAP) { return false; }
+        Self::verified_troll_update(&expected, &mut Pages::installed())
+    }
+
+    fn verified_troll_update(expected: &Fingerprints, pages: &mut Pages) -> bool {
+        let Ok((_, index)) = select(&pages.indexes(), expected, None) else { return false };
+        index.font.is_some() && index.labels.is_some()
+            && pages.lookup_in(Some(corrected_troll_pack()), TROLL_MAP, super::pak::LIMIT).is_some()
     }
 }
 
@@ -154,7 +174,8 @@ pub(super) fn resolve(
 ) -> Result<(Inputs<'static>, Linked, String, Playback)> {
     let expected = fingerprints(scenes, sources)?;
     let mut pages = Pages::installed();
-    let (label, index) = select(&pages.indexes(), &expected, approved)?;
+    let indexes = pages.indexes_for_map(expected.get("map").map(String::as_str));
+    let (label, index) = select(&indexes, &expected, approved)?;
     ensure!(index.font.is_some() && index.labels.is_some(), "The playback pack lacks font or English text resources.");
     let recipe = Playback::from_index(index);
     let (inputs, links) = recipe.inputs(&mut pages)
@@ -193,6 +214,28 @@ mod tests {
     fn index(rows: &[(&str, &str)]) -> MovieIndex {
         MovieIndex { movies: rows.iter().map(|(k,v)| (k.to_string(), v.to_string())).collect(), ..Default::default() }
     }
+    #[test]
+    #[ignore = "Set CT_PACK_DIR to the folder containing Vanilla and updated Troll playback packs"]
+    fn troll_playback_pack_supersedes_only_the_resolved_map_preview() -> Result<()> {
+        use crate::playback_pages::OLD_TROLL_MAP;
+        let mut pages = Pages::from_folder(std::env::var_os("CT_PACK_DIR").unwrap().into());
+        let main = "d9a624649cd01c9d30d1deb52e397448ab7a2de52e1e825b169047d25129a4b0";
+        for map in [TROLL_MAP, OLD_TROLL_MAP] {
+            let expected = index(&[("main", main), ("map", map)]).movies;
+            let (_, chosen) = choose(&pages.indexes_for_map(Some(map)), &expected)?;
+            assert_eq!(chosen.movies["map"], map);
+            assert_eq!(PackPreview::verified_troll_update(&expected, &mut pages), map == TROLL_MAP);
+        }
+        for name in ["map", "main"] {
+            let mut expected = index(&[("main", main), ("map", TROLL_MAP)]).movies;
+            expected.insert(name.into(), "fe".repeat(32));
+            let offer = choose(&pages.indexes(), &expected).unwrap_err().downcast::<PackPreview>()?;
+            assert_eq!(offer.differing, [name]);
+            assert!(!PackPreview::verified_troll_update(&expected, &mut pages));
+        }
+        Ok(())
+    }
+
     #[test]
     fn derived_actor_hashes_do_not_change_the_approved_preview() {
         let target = |hash: &str| Target {

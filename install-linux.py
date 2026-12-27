@@ -23,6 +23,13 @@ RELEASES = f"https://github.com/{REPO}/releases"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases"
 PROGRAM = "castle-telemetry-studio"
 BLOCK = 256 * 1024
+# Only these exact previous and replacement bytes may share an installed name.
+PACK_UPGRADES = {
+    "castle-playback-troll-5.1.2.cctpack": (
+        "fd06f402a36a0fd63384f2fcc08e3d98ecaeb6526f52f63176e4c05a9d051744",
+        "7520a89834cb3a3c5c5698e8b70121e5d1ce3cb78bc6354aded3cce2b4790797",
+    ),
+}
 
 
 def require(condition, message):
@@ -196,22 +203,36 @@ def fetch_packs(index, missing, folder):
 
 
 def install_packs(index, packs, directory):
+    require(not directory.is_symlink(), f"Select the real resource pack folder instead of {directory}")
     directory.mkdir(parents=True, exist_ok=True)
     missing = []
+    upgrades = {}
     for entry in packs:
         path = directory / entry["name"]
-        if not path.exists() and not path.is_symlink():
-            missing.append(entry)
-        else:
-            require(path.is_file() and sha256(path) == entry["sha256"],
-                    f"Different file at {path}. Move it aside before retrying.")
+        conflict = f"Different file at {path}. Move it aside before retrying."
+        require(not path.is_symlink(), conflict)
+        if path.exists():
+            require(path.is_file(), conflict)
+            current = sha256(path)
+            if current == entry["sha256"]:
+                continue
+            require(PACK_UPGRADES.get(path.name) == (current, entry["sha256"]), conflict)
+            upgrades[path.name] = current
+        missing.append(entry)
     if missing:
         with tempfile.TemporaryDirectory(dir=directory) as work:
             folder = Path(work)
             fetch_packs(index, missing, folder)
             for entry in missing:
                 name = entry["name"]
-                os.link(folder / name, directory / name)
+                path = directory / name
+                if name in upgrades:
+                    # Downloads can take minutes. Recheck before replacing the old pack.
+                    require(not path.is_symlink() and path.is_file() and sha256(path) == upgrades[name],
+                            f"Pack changed during download: {path}. Check it before retrying.")
+                    (folder / name).replace(path)
+                else:
+                    os.link(folder / name, path)
     print(f"{len(packs)} official packs verified for {index['version']} ({len(missing)} new).")
 
 
