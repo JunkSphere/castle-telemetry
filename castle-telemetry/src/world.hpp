@@ -522,8 +522,10 @@ struct WorldLife {
     Addr object=0,token=0;
     uint32_t cookie=0;
     int32_t variant=0;
+    // A check can precede the first end-of-tick snapshot of this flight.
+    bool provisional=false;
     bool same(uint64_t t,Addr o,const WorldSample& sample,uint32_t c)const{
-        return uid&&tick+1==t&&object==o&&sample.token==token&&cookie==c&&sample.variant==variant;
+        return uid&&(tick+1==t||(provisional&&tick==t))&&object==o&&sample.token==token&&cookie==c&&sample.variant==variant;
     }
 };
 }

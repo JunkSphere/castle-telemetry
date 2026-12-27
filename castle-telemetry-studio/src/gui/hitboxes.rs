@@ -290,7 +290,7 @@ pub(super) fn geometry_note(call: &Value, baseline: Baseline<'_>) -> Option<&'st
     let digest = baseline.for_geometry().rules?.functions.get(name).map(String::as_str);
     if name == "f_ProjectileHit" && ShotRules::from_digest(digest) == ShotRules::TeamChecked {
         return Some(
-            "Team checks use the full band for enemies and the upper half for players. A frame with no shape has no measurable width. Individual target decisions were not recorded.",
+            "Team checks use the full band for enemies and the upper half for players. A frame with no shape has no measurable width.",
         );
     }
     if Distances::for_check(name, digest, false) == Distances::TargetRadius {

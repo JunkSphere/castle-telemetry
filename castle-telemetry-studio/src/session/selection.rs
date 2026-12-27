@@ -781,17 +781,23 @@ fn log_selection_preserves_movement_and_call_ids_across_rng_resequencing() -> Re
     let output = dir.path().join("clip.cctlog");
     let rows = [
         json!({"event":"session","schema":1,"qpc_frequency":1000,"pid":0,
-            "rng_sites":true,"movement_trace":true,"movement_limit":32}),
+            "rng_sites":true,"movement_trace":true,"movement_limit":32,
+            "projectile_contacts":true,"projectile_contact_limit":16}),
         json!({"event":"rng_site","context":2,"tick":6,"rng_call_id":19}),
         json!({"event":"tick_end","context":2,"tick":6,"qpc":60}),
         json!({"event":"rng_site","context":2,"tick":7,"qpc":65,"rng_call_id":20,
             "function":"roll","offset":13,"attribution":"actor","uid":11}),
         json!({"event":"rng_site","context":2,"tick":7,"qpc":65,"rng_call_id":21,
-            "function":"roll","offset":13,"attribution":"actor","uid":12}),
+            "function":"roll","offset":13,"attribution":"global","uid":null,
+            "actor_args":[{"index":0,"uid":12},{"index":2,"uid":11}]}),
         json!({"event":"movement_trace","context":2,"tick":7,"moves":[
             {"ordinal":1,"uid":11,"axis":"y","start_x":8,"start_y":2.00390625,"dx":0,"dy":-2,
              "end_x":8,"end_y":2,"body_y_before":-1,"body_y_after":-1,"cause":"unknown"}],
             "trace_omitted":0,"trace_truncated":false}),
+        json!({"event":"call_enter","name":"f_ProjectileHit","context":2,"tick":7,"call_id":5}),
+        json!({"event":"call_exit","context":2,"tick":7,"call_id":5,"return":{"value":true}}),
+        json!({"event":"projectile_contact","context":2,"tick":7,"parent_call_id":5,
+            "ordinal":1,"projectile_uid":22,"target_uid":12,"result":"stun"}),
         json!({"event":"tick_end","context":2,"tick":7,"qpc":70}),
         json!({"event":"stopped"}),
     ];
@@ -826,7 +832,7 @@ fn log_selection_preserves_movement_and_call_ids_across_rng_resequencing() -> Re
     Session::open(&input, |_| {})?.export_selection(2, 7, 7, &output, |_| {})?;
     let mut clip = Session::open(&output, |_| {})?;
     let detail = clip.detail(0)?;
-    assert_eq!(detail.records, rows[3..7]);
+    assert_eq!(detail.records, rows[3..10]);
     assert_eq!(detail.rng.len(), 2);
     for (i, r) in detail.rng.iter().enumerate() {
         assert_eq!(r["seq"], i + 1);

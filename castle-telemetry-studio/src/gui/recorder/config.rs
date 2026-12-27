@@ -230,7 +230,7 @@ mod tests {
         let legacy = "[telemetry]\r\n; existing settings\r\nmod_setting=1\r\n";
         fs::write(&path, legacy)?;
         let mut d = Draft::new(Some(path.clone()))?;
-        let traces = ["ordered_inputs", "movement_trace", "rng_sites"];
+        let traces = ["ordered_inputs", "movement_trace", "rng_sites", "projectile_contacts"];
         assert!(traces.iter().all(|key| !d.on(key)));
         assert_eq!(d.bytes()?, legacy.as_bytes());
         for key in traces {

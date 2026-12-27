@@ -36,6 +36,7 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
                 | "ordered_inputs"
                 | "movement_trace"
                 | "rng_sites"
+                | "projectile_contacts"
                 | "sounds"
                 | "flush_ms"
                 | "diagnostic_properties"
@@ -75,6 +76,7 @@ fn available(d: &Draft, key: &str) -> bool {
     match key {
         "ordered_inputs" | "movement_trace" => !d.on("demo"),
         "rng_sites" => !d.on("demo") && (d.on("rng_enabled") || d.on("paranoid")),
+        "projectile_contacts" => !d.on("demo") && (d.on("hitboxes") || d.on("paranoid")),
         _ => true,
     }
 }
@@ -336,10 +338,14 @@ mod tests {
         d.values.insert("rng_enabled".into(), "0".into());
         assert!(!available(&d, "rng_sites"));
         assert!(available(&d, "movement_trace"));
+        assert!(available(&d, "projectile_contacts"));
+        d.values.insert("hitboxes".into(), "0".into());
+        assert!(!available(&d, "projectile_contacts"));
         d.values.insert("paranoid".into(), "1".into());
         assert!(available(&d, "rng_sites"));
+        assert!(available(&d, "projectile_contacts"));
         d.values.insert("demo".into(), "1".into());
-        for key in ["movement_trace", "rng_sites", "ordered_inputs"] {
+        for key in ["movement_trace", "rng_sites", "ordered_inputs", "projectile_contacts"] {
             assert!(!available(&d, key));
             assert!(hint(&d, key).is_none());
         }

@@ -128,5 +128,58 @@ void receivers(){
     assert(!rng_receiver(memory,VM,0)&&!rng_receiver(memory,VM,UINT32_MAX));
     assert(rng_site_fields(4,observe(B))==R"(,"rng_call_id":4,"function":null,"code_hash":null,"offset":null,"offset_source":null,"attribution":"unknown","uid":null)");
 }
+
+void actor_arguments(){
+    receiver(A,Clip,11);receiver(B,Clip,12);receiver(Root,Scene,99);
+    std::atomic<uint64_t> ids{51};IdentityCache actors;
+    actors.observe(A,11,ids,true,true)->actor_tick=49;
+    actors.observe(B,12,ids,true,true)->actor_tick=50;
+    constexpr Addr Args=0x1a000,Temps=0x1b000;
+    auto argument=[](unsigned i,Addr actor){
+        put(Args+i*4,Temps+i*16);
+        put(Temps+i*16,RawValue{actor,actor?Clip:Int,0,0});
+    };
+    auto enter=[&](Addr actor,unsigned depth=0,unsigned count=1){
+        put(VM+0x2ea4,depth);argument(0,actor);
+        RngInvocation call;
+        rng_snapshot_args(call,memory,actors,VM,50,Active,Args,count);
+        return call;
+    };
+    auto roll=[&](const RngInvocation& call,unsigned depth=1,uint64_t tick=50){
+        put(VM+0x2ea4,depth);
+        RngSite site;
+        rng_attribute(site,memory,Root,Root,99,nullptr,tick,Active);
+        rng_attach_args(site,call,memory,actors,VM,tick,Active);
+        assert(site.global&&!site.uid);
+        return site;
+    };
+    auto first=enter(A);
+    auto nested=enter(0,1);
+    assert(!roll(nested,2).actor_args[0]);
+    assert(!roll(first,2).actor_args[0]); // Same function, deeper VM frame.
+    auto second=enter(B); // Reuses the first call's temporary.
+    const auto row=rng_site_fields(10,roll(first));
+    assert(row.find(R"("attribution":"global","uid":null,"actor_args":[{"index":0,"uid":51}])")!=std::string::npos);
+    assert(roll(second).actor_args[0]==52);
+    assert(!roll(first,1,51).actor_args[0]);
+    argument(1,0);argument(2,B);argument(RngArgLimit,B);
+    auto both=enter(A,0,RngArgLimit+1);
+    const auto pair=rng_site_fields(11,roll(both));
+    assert(pair.find(R"("actor_args":[{"index":0,"uid":51},{"index":2,"uid":52}])")!=std::string::npos);
+    put(A+0x200,Cell{0,Bool,0});
+    assert(!roll(first).actor_args[0]);
+    auto inactive=enter(A);
+    put(A+0x200,Cell{0,Bool,1});
+    assert(!roll(inactive).actor_args[0]);
+    put(A+0x104,VM+8);
+    assert(!roll(first).actor_args[0]);
+    put(A+0x104,VM);put(A+0xe8,13u);
+    assert(!roll(first).actor_args[0]&&roll(both).actor_args[2]==52);
+    actors.observe(B,12,ids,true,false);
+    actors.observe(B,12,ids,true,true)->actor_tick=50;
+    assert(!roll(second).actor_args[0]); // Recycled life, unchanged allocation.
+    assert(rng_site_fields(12,roll(both)).find("actor_args")==std::string::npos);
+    assert(!roll(enter(B,31),32).actor_args[0]);
 }
-int main(){offsets();receivers();}
+}
+int main(){offsets();receivers();actor_arguments();}

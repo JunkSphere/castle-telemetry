@@ -1,14 +1,16 @@
 #pragma once
-#include "core.hpp"
+#include "identity_cache.hpp"
 #include "json_quote.hpp"
 
 namespace ct {
+constexpr unsigned RngArgLimit=8;
 // Additional JSON evidence only. No fields in the binary RNG records change.
 struct RngSite {
     char function[64]{};
     uint64_t uid=0,code_hash=0;
     uint16_t offset=UINT16_MAX;
     bool global=false,have_code=false,unique=false;
+    uint64_t actor_args[RngArgLimit]{};
 };
 
 // script_state is embedded at +0x108 in the profiled MovieClip/Scene.
@@ -23,21 +25,63 @@ inline Addr rng_receiver(const Memory& m,Addr vm,Addr state) {
        !m.read(receiver+0x18,type)||!is_clip(type))return 0;
     return receiver;
 }
+inline uint64_t rng_actor_uid(const Memory& m,Addr actor,const Identity* life,uint64_t tick,uint16_t active) {
+    if(!life||life->object!=actor||!life->uid||
+       !life->active_known||!life->active||!life->actor_tick||
+       tick<life->actor_tick||tick-life->actor_tick>1)return 0;
+    uint32_t cookie=0;
+    if(!m.read(actor+0xe8,cookie)||life->cookie!=cookie)return 0;
+    Addr cell=0;int32_t now=0;
+    if(table_find(m,actor+4,active,cell)==ReadStatus::Ok&&
+       integer(cell_value(m,cell),now)&&now)return life->uid;
+    return 0;
+}
 inline void rng_attribute(RngSite& site,const Memory& m,Addr receiver,Addr root,
                           uint32_t root_cookie,const Identity* life,uint64_t tick,uint16_t active) {
-    uint32_t cookie=0;
-    if(!receiver||!m.read(receiver+0xe8,cookie))return;
+    if(!receiver)return;
     if(receiver==root){
-        uint32_t type=0;
-        site.global=cookie==root_cookie&&m.read(receiver+0x18,type)&&type==Scene;
+        uint32_t cookie=0,type=0;
+        site.global=m.read(receiver+0xe8,cookie)&&cookie==root_cookie&&m.read(receiver+0x18,type)&&type==Scene;
         return;
     }
-    if(!life||life->object!=receiver||life->cookie!=cookie||!life->uid||
-       !life->active_known||!life->active||!life->actor_tick||
-       tick<life->actor_tick||tick-life->actor_tick>1)return;
-    Addr cell=0;int32_t now=0;
-    if(table_find(m,receiver+4,active,cell)==ReadStatus::Ok&&
-       integer(cell_value(m,cell),now)&&now)site.uid=life->uid;
+    site.uid=rng_actor_uid(m,receiver,life,tick,active);
+}
+
+// Only on the simulation thread. Save each identity before the VM binds
+// the arguments and can reuse their temporaries. Never queue the pointers.
+struct RngInvocation {
+    uint64_t tick,uid[RngArgLimit];
+    Addr actor[RngArgLimit];
+    uint32_t caller_depth;
+};
+inline void rng_snapshot_args(RngInvocation& call,const Memory& m,const IdentityCache& actors,
+                              Addr vm,uint64_t tick,uint16_t active,Addr args,unsigned count) {
+    call={};
+    if(!tick||!active||!args)return;
+    for(unsigned i=0;i<count&&i<RngArgLimit;++i){
+        Addr ptr=0;RawValue arg{};
+        if(args>UINT32_MAX-i*4||!m.read(args+i*4,ptr)||!m.read(ptr,arg)||
+           arg.type!=Clip||!arg.object||arg.object>UINT32_MAX-0x148)continue;
+        const auto uid=rng_actor_uid(m,arg.object,actors.find(arg.object),tick,active);
+        if(!uid||rng_receiver(m,vm,arg.object+0x108)!=arg.object)continue;
+        call.actor[i]=arg.object;
+        call.uid[i]=uid;
+        call.tick=tick;
+    }
+    if(call.tick&&(!m.read(vm+0x2ea4,call.caller_depth)||call.caller_depth>=31))call.tick=0;
+}
+inline void rng_attach_args(RngSite& site,const RngInvocation& call,const Memory& m,
+                            const IdentityCache& actors,Addr vm,uint64_t tick,uint16_t active) {
+    // The top named dispatch must match the receiver and function. Check
+    // VM depth too, so an unobserved recursive call cannot inherit its args.
+    uint32_t depth=0;
+    if(!call.tick||call.tick!=tick||!m.read(vm+0x2ea4,depth)||depth!=call.caller_depth+1)return;
+    for(unsigned i=0;i<RngArgLimit;++i){
+        const Addr actor=call.actor[i];
+        if(call.uid[i]&&rng_receiver(m,vm,actor+0x108)==actor&&
+           rng_actor_uid(m,actor,actors.find(actor),tick,active)==call.uid[i])
+            site.actor_args[i]=call.uid[i];
+    }
 }
 
 // Inspect only the current function, using the length and code pointer
@@ -99,6 +143,13 @@ inline std::string rng_site_fields(uint64_t id,const RngSite& site) {
     json+=",\"attribution\":";
     json+=site.uid?"\"actor\"":site.global?"\"global\"":"\"unknown\"";
     json+=",\"uid\":"+(site.uid?std::to_string(site.uid):"null");
+    bool any=false;
+    for(unsigned i=0;i<RngArgLimit;++i)if(site.actor_args[i]){
+        json+=any?",":",\"actor_args\":[";
+        json+="{\"index\":"+std::to_string(i)+",\"uid\":"+std::to_string(site.actor_args[i])+"}";
+        any=true;
+    }
+    if(any)json+=']';
     return json;
 }
 }

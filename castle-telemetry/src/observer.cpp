@@ -40,7 +40,7 @@ static uint16_t laser_key,container_key,active_key,enemy_count_key,loader_key,en
 static uint16_t map_key,main_key,level_path_key,level_id_key,loaded_key,main_function_key,load_function_key,main_state_key;
 static PlayerKeys tag_keys;
 static uint16_t insane_key;
-static uint16_t hit_keys[HitCount];
+static uint16_t hit_keys[HitCount],width_key,stop_key,damage_key;
 static uint16_t shot_keys[ShotGateKeyCount];
 static uint16_t camera_keys[CameraFieldCount],world_keys[WorldKeyCount],stat_keys[3];
 static uint16_t appearance_keys[12],input_keys[20],meter_key,meter_target_key,boss_key,x_key,y_key;
@@ -76,6 +76,7 @@ struct RuntimeTables {
     AuditQueue audit{};
     unsigned depth=0;
     Dispatch dispatch[TraceDepth]{};
+    RngInvocation rng_args[TraceDepth]{};
     PotionScope potions[TraceDepth]{};
     HealthEvent health[TraceDepth]{};
     DropOrigin origins[MaxEffects+1]{};
@@ -89,6 +90,7 @@ struct RuntimeTables {
     WorldLife lives[1+MaxAnimals+MaxEffects]{};
     OrderedInputs ordered{};
     MovementTrace movement{};
+    ProjectileCheck contacts[TraceDepth]{};
 };
 
 struct Context {
@@ -148,6 +150,9 @@ static void prepare_names() {
         tag_keys.tag=add_wanted("gamertag");tag_keys.port=add_wanted("port");tag_keys.player=add_wanted("player_num");
         tag_keys.stats=add_wanted("stats");tag_keys.stuff=add_wanted("textstuff");tag_keys.select=add_wanted("selectscreen");
         tag_keys.local_get=add_wanted("GetLocalGamerTag");tag_keys.player_get=add_wanted("GetPlayerGamerTag");
+    }
+    if(config.projectile_contacts){
+        width_key=add_wanted("w");stop_key=add_wanted("gotoAndStop");damage_key=add_wanted("f_Damage");
     }
     for(unsigned i=0;i<HitCount;++i)hit_keys[i]=add_wanted(HitFields[i]);
     for(unsigned i=0;i<ShotGateKeyCount;++i)shot_keys[i]=add_wanted(ShotGateKeys[i]);
@@ -223,6 +228,7 @@ static void refresh_context(Context& c) {
         for(auto& start:c.tables->effects)start={};
         for(auto& origin:c.tables->origins)origin={};
         c.tables->depth=0;c.tables->movement.begin();
+        for(auto& s:c.tables->contacts)s.phase=ContactPhase::Idle;
         for(auto& call:c.tables->dispatch)call={};
         c.tables->identities.clear();c.tables->writes.begin();memset(c.tables->sent_names,0,sizeof(c.tables->sent_names));c.id=next_context.fetch_add(1);c.tick=0;c.game=false;c.menu=false;c.pause_screen=false;c.announced=false;c.diag_names=0;
         c.scene_name[0]=0;c.scene_status=SceneStatus::Unknown;for(auto& value:c.scene_values)value={};
@@ -313,6 +319,8 @@ void observe_rng_site(const RngOrigin& origin,uint64_t id,uint64_t stamp,
             direct=d.receiver==receiver&&function&&
                    table_find(memory,state+0x2c,d.name,target)==ReadStatus::Ok&&target==function;
             if(direct&&!name_at(*c,d.name,site.function,sizeof(site.function)))site.function[0]=0;
+            if(direct&&d.argc)rng_attach_args(site,t.rng_args[t.depth-1],memory,t.identities,
+                                              vm,c->tick,c->names[active_key]);
         }
         rng_attribute(site,memory,receiver,root,c->root_cookie,
                       t.identities.find(receiver),c->tick,c->names[active_key]);
@@ -365,7 +373,7 @@ static uint8_t classify(Context& c,uint16_t id) {
     if(!strcmp(name,"f_InsertEnemy"))flag|=4;
     if(config.weapon_calls && !strcmp(name,"f_WeaponStats"))flag|=9;
     if(config.weapon_calls && !strcmp(name,"f_Weapon"))flag|=16;
-    if((config.effects||config.drops||detailed_health())&&(!strcmp(name,"f_FX")||!strcmp(name,"f_ExtraFX")))flag|=32;
+    if((config.effects||config.drops||detailed_health()||config.projectile_contacts)&&(!strcmp(name,"f_FX")||!strcmp(name,"f_ExtraFX")))flag|=32;
     if((config.effects&ExplosionBit)&&!strcmp(name,"f_Explosion"))flag|=64;
     if(!strcmp(name,"f_Damage"))c.game=true;
     if(!strcmp(name,"f_ChangeLevel"))flag|=1; // Always retain the requested destination and return.
@@ -501,6 +509,7 @@ struct BindingWrite {
     }
     ~BindingWrite(){if(trace)trace->cached=false;}
 };
+static void watch_projectile_victim(Context&,void*,uint32_t,const RawValue*);
 static void __declspec(noinline) actor_set(void* self,void*,uint32_t name,const RawValue* input){
     if(!current_frame||!current_frame->advanced||!enabled.load(std::memory_order_relaxed)){
         original_set(self,name,input);return;
@@ -509,6 +518,14 @@ static void __declspec(noinline) actor_set(void* self,void*,uint32_t name,const 
     auto* c=current_frame->context;
     BindingWrite binding_write(c,uint16_t(name));
     if(c&&c->game&&enabled.load(std::memory_order_relaxed)&&uint16_t(name)){
+        if(config.projectile_contacts&&uint16_t(name)==c->names[hit_keys[9]]&&
+           c->tables->depth&&c->tables->depth<=TraceDepth){
+            const auto& shot=c->tables->contacts[c->tables->depth-1];
+            if(shot.phase==ContactPhase::Checking&&shot.shot==Addr(uintptr_t(self))){
+                watch_projectile_victim(*c,self,name,input);return;
+            }
+        }
+        if(!config.intra_tick){original_set(self,name,input);return;}
         auto* actor=c->tables->identities.find(Addr(uintptr_t(self)));
         if(actor&&actor->actor_tick&&c->tick>=actor->actor_tick&&c->tick-actor->actor_tick<=1&&
            (!actor->active_known||actor->active)){
@@ -806,7 +823,7 @@ static void observe_world(Context& c,Addr world,uint64_t stamp,uint64_t& spent,u
         uint32_t cookie=0,token=0;
         if(!read(o+0xe8,cookie)||!read(sample.token+0xe8,token)){flags|=512;continue;}
         if(ordinary&&tagged&&!sample.item_selector&&!life.same(c.tick,o,sample,token))continue;
-        if(life.uid&&life.tick==c.tick){flags|=512;continue;}
+        if(life.uid&&life.tick==c.tick&&!life.provisional){flags|=512;continue;}
         const auto uid=life.same(c.tick,o,sample,token)?life.uid:next_uid.fetch_add(1);
         life={c.tick,uid,o,sample.token,token,sample.variant};
         auto e=event(Kind::Entity,&c);
@@ -1089,6 +1106,7 @@ static uint32_t __fastcall hook_advance(void* self,void*,uint32_t frame) {
 }
 #include "health_observer.inc"
 #include "movement_observer.inc"
+#include "projectile_observer.inc"
 struct CallState {
     HealthEvent* health=nullptr;
     int8_t name_index=-1;bool local_name=false;
@@ -1106,13 +1124,16 @@ struct CallState {
 static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,uint32_t name,int argc,void* args) {
     ObserveScope saved;s.c=get_context(Addr(uintptr_t(vm)));auto* c=s.c;if(!c)return;
     if(config.sounds)if(auto op=music_op(uint16_t(name)))sound_request(*c,op,Addr(uintptr_t(self)),uint16_t(name),argc,Addr(uintptr_t(args)),true);
-    if(config.drops||detailed_health()||config.rng_sites||config.movement_trace){
+    if(config.drops||detailed_health()||config.rng_sites||config.movement_trace||config.projectile_contacts){
         const unsigned i=c->tables->depth++;
         if(i<TraceDepth){
             const auto count=uint16_t(args&&argc>0&&argc<=1024?argc:0);
             c->tables->dispatch[i]={uint16_t(name),count,count?Addr(uintptr_t(args)):0u,Addr(uintptr_t(self))};
+            if(config.rng_sites&&count)rng_snapshot_args(c->tables->rng_args[i],memory,c->tables->identities,
+                c->vm,c->tick,c->names[active_key],Addr(uintptr_t(args)),count);
         }
     }
+    if(config.projectile_contacts)projectile_dispatch(*c);
     s.classification=classify(*c,uint16_t(name));if(config.paranoid)s.classification|=1;
     if(config.player_names&&name&&argc==1&&args&&frame_for(c)&&
        (name==c->names[tag_keys.local_get]||name==c->names[tag_keys.player_get])){
@@ -1266,6 +1287,8 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
             }
         }
         s.traced=publish(e);
+        if(config.projectile_contacts&&s.traced&&!(e.flags&1)&&!strcmp(e.name,"f_ProjectileHit"))
+            begin_projectile_check(*c,e);
         if(config.paranoid&&s.traced)for(unsigned start=MaxArgs;start<unsigned(argc);start+=MaxArgs){
             auto extra=event(Kind::VmArgs,c);extra.call=s.id;extra.index=start;extra.flags=e.flags;
             while(extra.count<MaxArgs&&start+extra.count<unsigned(argc)){
@@ -1335,6 +1358,8 @@ static __declspec(noinline) void after_call(CallState& s,uint32_t name,void* res
             }
         }
     }
+    if(config.projectile_contacts)
+        end_projectile_dispatch(*c,have_result&&raw.type==Bool&&(raw.payload&255));
     if((s.classification&2)&&have_result&&is_clip(raw.type))new_identity(*c,raw.object,"f_NewEnemy_return",true,s.birth_family);
     if((s.classification&4)&&s.birth_object)new_identity(*c,s.birth_object,"f_InsertEnemy_return",false);
     if(s.id) {
@@ -1358,7 +1383,7 @@ static __declspec(noinline) void after_call(CallState& s,uint32_t name,void* res
         }
         c->parent_call=s.previous;
     }
-    if((config.drops||detailed_health()||config.rng_sites||config.movement_trace)&&c->tables->depth){
+    if((config.drops||detailed_health()||config.rng_sites||config.movement_trace||config.projectile_contacts)&&c->tables->depth){
         const unsigned idx=--c->tables->depth;
         if(idx<TraceDepth)c->tables->dispatch[idx]={};
     }
@@ -1380,7 +1405,7 @@ bool install_hooks(uintptr_t base,char* error,size_t n) {
     auto status=MH_Initialize();if(status!=MH_OK){snprintf(error,n,"MH_Initialize: %s",MH_StatusToString(status));return false;}
     for(auto& h:hooks) {
         if(h.rva==kSoundMethod&&!config.sounds)continue;
-        if(h.rva==kSetMember&&!config.intra_tick)continue;
+        if(h.rva==kSetMember&&!config.intra_tick&&!config.projectile_contacts)continue;
         startup_checkpoint("hook_create_begin",h.rva);
         status=MH_CreateHook((void*)(base+h.rva),h.hook,h.original);
         if(status!=MH_OK){snprintf(error,n,"MH_CreateHook RVA %x: %s",h.rva,MH_StatusToString(status));MH_Uninitialize();return false;}

@@ -237,6 +237,55 @@ fn same(a: &Value, b: &Value) -> bool {
         && a["allocation_cookie"].as_u64().is_some_and(|c| c > 0)
         && a["allocation_cookie"] == b["allocation_cookie"]
 }
+// A slot can be reused before the tick ends. Group only explicit call links
+// from this tick. A return value by itself never supplies a target.
+#[derive(Default)]
+struct ProjectileCheck<'a> {
+    contacts: Vec<&'a Value>,
+    returned: Option<bool>,
+}
+
+fn projectile_checks(detail: &Detail) -> BTreeMap<u64, ProjectileCheck<'_>> {
+    let mut checks = BTreeMap::new();
+    for row in &detail.records {
+        let event = row["event"].as_str();
+        if !matches!(event, Some("call_enter" | "call_exit" | "projectile_contact"))
+            || row["context"] != detail.context || row["tick"] != detail.tick
+        {
+            continue;
+        }
+        let key = if event == Some("projectile_contact") { "parent_call_id" } else { "call_id" };
+        let Some(id) = row[key].as_u64().filter(|&id| id != 0) else { continue };
+        if event == Some("call_enter") && row["name"] == "f_ProjectileHit" {
+            checks.insert(id, ProjectileCheck::default());
+        } else if let Some(check) = checks.get_mut(&id) {
+            match event {
+                Some("projectile_contact") => check.contacts.push(row),
+                Some("call_exit") => check.returned = row["return"]["value"].as_bool(),
+                _ => {}
+            }
+        }
+    }
+    for check in checks.values_mut() {
+        check.contacts.sort_by_key(|row| row["ordinal"].as_u64().unwrap_or(u64::MAX));
+    }
+    checks
+}
+
+fn contact_actor(ui: &mut egui::Ui, actors: &[Actor<'_>], id: &Value, chosen: &mut Option<Identity>) {
+    let Some(uid) = id.as_u64().filter(|&uid| uid != 0) else {
+        ui.weak(i18n::tr("Unknown"));
+        return;
+    };
+    if let Some(actor) = actors.iter().find(|a| a.record["uid"] == uid) {
+        if ui.link(format!("UID {uid}")).on_hover_text(actor.name()).clicked() {
+            *chosen = Some(actor.id);
+        }
+    } else {
+        ui.monospace(format!("UID {uid}"));
+    }
+}
+
 fn measured(c: &Value, d: &Detail) -> String {
     let Some(cid) = c["call_id"].as_u64().filter(|id| *id != 0) else {
         return String::new();
@@ -343,9 +392,12 @@ impl App {
             const LIST: &str = "hitbox-targets";
             let checks: Vec<_> = d.records.iter().filter(|v| session::is_attack_check(v)).collect();
             let key = |c: &&Value| egui::Id::unique((d.context, d.tick, c["call_id"].as_u64()));
+            let projectiles = projectile_checks(d);
             let (previous, moved) = inspect::row_selection(ctx, LIST, &checks, key);
             for (i, &c) in checks.iter().enumerate() {
                 let id=c["call_id"].as_u64().unwrap_or_default();
+                let shot = projectiles.get(&id);
+                let contacts = shot.map(|s| s.contacts.as_slice()).unwrap_or_default();
                 let reveal = focus == Some((d.context, d.tick, id));
                 let selected = reveal || moved.or(previous) == Some(i);
                 let vanilla=reference.known_gate(c["name"].as_str().unwrap_or(""));
@@ -366,13 +418,11 @@ impl App {
                         if ui.selectable_label(selected, egui::RichText::new(&title).strong()).clicked() {
                             inspect::pick(ctx, LIST, key(&c));
                         }
-                        who(ui,&actors,&c["args"][0],&mut actor);
-                        if c["name"]!="f_ProjectileHit"{ui.label("→");who(ui,&actors,&c["args"][1],&mut actor);}
+                        if contacts.is_empty() {
+                            who(ui,&actors,&c["args"][0],&mut actor);
+                            if c["name"]!="f_ProjectileHit"{ui.label("→");who(ui,&actors,&c["args"][1],&mut actor);}
+                        }
                     });
-                    if actor.is_some() {
-                        chosen = actor;
-                        inspect::pick(ctx, LIST, key(&c));
-                    }
                     if reveal || moved == Some(i) {
                         r.response.scroll_to_me(Some(egui::Align::TOP));
                         if reveal {
@@ -384,9 +434,38 @@ impl App {
                     if !depth.is_empty() {
                         ui.add(egui::Label::new(egui::RichText::new(depth).small()).extend());
                     }
-                    ui.label(reason);
+                    ui.label(i18n::tr(reason));
                     if c["name"]=="f_ProjectileHit" && vanilla{
-                        ui.small(crate::gui::i18n::tr("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply. The loop has no per-target dispatch."));
+                        ui.small(crate::gui::i18n::tr("Enemy path bypasses nohit for body_y < 0. Player path needs nohit off or hitnohit. Team, owner, block and splash checks still apply."));
+                    }
+                    if let Some(returned) = shot.and_then(|s| s.returned) {
+                        ui.monospace(format!("f_ProjectileHit → {returned}"));
+                    }
+                    if !contacts.is_empty() {
+                        ui.strong(i18n::tr("Recorded projectile contacts"));
+                        for row in contacts {
+                            ui.horizontal_wrapped(|ui| {
+                                if let Some(order) = row["ordinal"].as_u64().filter(|&n| n > 0) {
+                                    ui.weak(format!("{order}."));
+                                }
+                                contact_actor(ui, &actors, &row["projectile_uid"], &mut actor);
+                                ui.label("→");
+                                contact_actor(ui, &actors, &row["target_uid"], &mut actor);
+                                if let Some(result) = row["result"].as_str() {
+                                    ui.strong(result);
+                                }
+                                if let Some(evidence) = row["evidence"].as_str() {
+                                    ui.weak(evidence);
+                                }
+                                if let Some(n) = row["trace_omitted"].as_u64().filter(|&n| n > 0) {
+                                    ui.weak(format!("trace_omitted {n}"));
+                                }
+                            });
+                        }
+                    }
+                    if actor.is_some() {
+                        chosen = actor;
+                        inspect::pick(ctx, LIST, key(&c));
                     }
                     let hp = egui::RichText::new(measured(c, d)).small();
                     ui.add(egui::Label::new(hp).extend());
@@ -401,6 +480,9 @@ impl App {
                             });
                         }
                         render_record(ui,c,&BTreeSet::new());
+                        for contact in contacts {
+                            render_record(ui,contact,&BTreeSet::new());
+                        }
                     });
                     if details.header_response.clicked() {
                         inspect::pick(ctx, LIST, key(&c));
@@ -441,6 +523,46 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn projectile_contacts_follow_the_call_and_preserve_unknown_targets() {
+        let check = |id| json!({"event":"call_enter","context":3,"tick":5,"name":"f_ProjectileHit",
+            "call_id":id,"args":[{"object":"0x00001234"}]});
+        let mut d = Detail {
+            context: 3, tick: 5, rng: vec![], state: None, state_phase: String::new(),
+            records: vec![
+                json!({"event":"entity","uid":11,"properties":{"y":15}}),
+                json!({"event":"entity","uid":12,"properties":{"y":15}}),
+                check(6), check(7), check(8), check(9), check(10),
+                json!({"event":"call_exit","call_id":6,"context":3,"tick":5,"return":{"value":true}}),
+                json!({"event":"call_exit","call_id":7,"context":3,"tick":5,"return":{"value":false}}),
+                json!({"event":"call_enter","name":"f_Damage","parent_call_id":6,"args":[{"uid":11}]}),
+            ],
+        };
+        assert!(projectile_checks(&d)[&6].contacts.is_empty());
+        let contact = |id, order, shot, target: Option<u64>| json!({
+            "event":"projectile_contact","context":3,"tick":5,"parent_call_id":id,
+            "ordinal":order,"projectile_uid":shot,"target_uid":target});
+        d.records.extend([
+            contact(6,2,20,Some(12)), contact(6,1,20,Some(11)), // two contacts on the way out
+            contact(7,0,20,None), contact(8,3,20,Some(12)), // unknown and return trip
+            contact(9,4,21,Some(11)), // new projectile life at the same address
+            json!({"event":"projectile_contact","context":4,"tick":5,"parent_call_id":6}),
+            json!({"event":"projectile_contact","context":3,"tick":6,"parent_call_id":6}),
+        ]);
+        let shots = projectile_checks(&d);
+        assert_eq!(shots[&6].returned, Some(true));
+        let out = &shots[&6].contacts;
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["target_uid"], 11);
+        assert_eq!(out[1]["target_uid"], 12);
+        assert_eq!(shots[&7].returned, Some(false));
+        assert!(shots[&7].contacts[0]["target_uid"].is_null());
+        assert_eq!(shots[&8].contacts[0]["projectile_uid"], 20);
+        assert_eq!(shots[&9].contacts[0]["projectile_uid"], 21);
+        assert!(shots[&10].contacts.is_empty());
+        assert_eq!(shots[&10].returned, None);
+    }
+
     #[test]
     fn jump_over_ticks_without_checks() {
         let ticks = [4, 8, 15];

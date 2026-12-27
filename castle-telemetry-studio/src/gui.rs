@@ -3146,7 +3146,7 @@ impl App {
                                 || event == "tick_end"
                                 || event == "scene_state"
                         }
-                        2 => event == "call_enter" || event == "call_exit" || event == "identity",
+                        2 => matches!(event, "call_enter" | "call_exit" | "identity" | "projectile_contact"),
                         6 => matches!(event,"input_state"|"key_queries"|"input_mapping"),
                         _ => true,
                     };
@@ -3223,8 +3223,22 @@ fn record_caption(event: &str, v: &Value) -> String {
     if let Some(block) = text("block") {
         let _ = write!(label, " · {block}");
     }
-    if event == "movement_trace" {
-        if let Some(moves) = v["moves"].as_array() {
+    if event == "projectile_contact" {
+        if let Some(id) = v["parent_call_id"].as_u64().filter(|&n| n != 0) {
+            let _ = write!(label, " · call #{id}");
+        }
+        if let Some(order) = v["ordinal"].as_u64().filter(|&n| n != 0) {
+            let _ = write!(label, " · {order}");
+        }
+        let uid = |key: &str| v[key].as_u64().filter(|&n| n != 0)
+            .map(|id| format!("UID {id}")).unwrap_or_else(|| "?".into());
+        let _ = write!(label, " · {} → {}", uid("projectile_uid"), uid("target_uid"));
+        if let Some(result) = text("result") {
+            let _ = write!(label, " · {result}");
+        }
+    }
+    if matches!(event, "movement_trace" | "projectile_contact") {
+        if event == "movement_trace" && let Some(moves) = v["moves"].as_array() {
             let _ = write!(label, " · {}", moves.len());
         }
         if let Some(n) = v["trace_omitted"].as_u64().filter(|&n| n > 0) {
@@ -3243,6 +3257,12 @@ fn record_caption(event: &str, v: &Value) -> String {
 fn record_captions_show_only_recorded_details() {
     use serde_json::json;
     assert_eq!(record_caption("session", &json!({})), "session");
+    assert_eq!(record_caption("projectile_contact", &json!({"parent_call_id":12,"ordinal":2,
+        "projectile_uid":8,"target_uid":17,"result":"blocked","seq":24})),
+        "projectile_contact · call #12 · 2 · UID 8 → UID 17 · blocked · seq 24");
+    assert_eq!(record_caption("projectile_contact", &json!({"projectile_uid":8,"target_uid":null,
+        "ordinal":0,"result":"unknown","trace_omitted":2})),
+        "projectile_contact · UID 8 → ? · unknown · trace_omitted 2");
     assert_eq!(record_caption("movement_trace", &json!({"moves":[{}],"trace_omitted":2})),
         "movement_trace · 1 · trace_omitted 2");
     assert_eq!(record_caption("rng_site", &json!({"rng_call_id":11,"uid":3})),

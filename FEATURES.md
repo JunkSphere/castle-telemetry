@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.0.10 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.10). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -159,6 +159,14 @@ Choose **Enabled only** or **Disabled only** to take a snapshot of the matching 
 
 Hitboxes show attack names and verified ranges. Untick **Display → Guides → Hitbox labels** to leave just the boxes visible. For a Refracted geyser with an unknown target range, Studio shows only the known width.
 
+### Projectile contacts
+
+With recorder 1.0.10 or later, choose **Log**. Open **File → Recording settings (INI)… → Standard rules → Gameplay** and tick **Attack checks and hitboxes** and **Record projectile contacts**. Select **Save INI** and restart the game. The new option is off by default.
+
+Press **Ctrl+H** in a new Log. Under each `f_ProjectileHit` check, follow the projectile UID and each recorded actor in order. On a boomerang’s return, a second check can show another contact with the same actor. The check’s return value is separate from the recipient. A true check can still show an unknown target. A block or stun can occur with no HP loss. A `damage_call` records an attempt to apply damage. Check the HP measurements for the amount.
+
+Expand **Inspect recorded conditions** to see the positions and dimensions available at the check. The recorder keeps the first 16 contacts per check and counts any additional contacts. A Log selection preserves this detail. Both Demo formats omit it. Older Logs continue to show the original check without the new rows.
+
 ### Choose what to display
 
 Use the **Display** search field to find an option or attribute. New profiles show camera bounds, health bars and player inputs. **Display → Readouts → Player inputs** shows each player’s inputs on a separate row above Positions. Long combinations wrap in narrow windows. Hover over a row to read the full list. Studio keeps your saved choice.
@@ -224,6 +232,8 @@ Open **Entities**, search for `movement_trace` and expand the row. Follow one UI
 In the same **Gameplay** settings, enable **Random number generation (RNG)** and **Record random(n) call sites** (`rng_sites=1`). Save the INI and restart the game. In **RNG → Calls**, look for the function name or code fingerprint, the byte offset when available and the actor UID. Search for the function or UID to narrow the list. **Raw records** shows the evidence alongside the roll.
 
 A verified root Scene receiver appears as `global`. An unresolved receiver appears as `unknown`. A character passed to a function as an argument may be different from the receiver. Studio matches the `rng_site` row to the roll by RNG call ID, even when two calls have the same time and arguments or a call uses zero draws. A question mark after an offset marks a candidate based on the instruction cursor. An offset can be missing when several instructions could match.
+
+Starting with recorder 1.0.10, the same setting also shows verified actor arguments. For example, two `f_EnemyMagicClock` calls in one tick might show `global · arg[0] UID 51` and `global · arg[0] UID 52`. The scene received both calls. Each passed a different enemy as the first argument. Search for `arg[0] UID 52` to follow that enemy in the first argument slot. Studio lists each verified actor among the first eight arguments. A missing label means the recorder has no verified actor for that slot. You can leave full function tracing off.
 
 Both traces start off. Enabling them can increase recording size and CPU use. A Log selection preserves the traces for the selected ticks. Demo and Reduced Demo exports omit them. See the [Log format](castle-telemetry/docs/LOG_FORMAT.md) for the recorded fields.
 

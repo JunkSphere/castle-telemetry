@@ -26,6 +26,7 @@ Each line is one JSON object. The first `session` record defines `qpc_frequency`
 | scene_state | Changed scene evidence: `scene`, `scene_status`, `scene_id`, `location`, `reason`, world, typed level path/ID, loader flag, main/loading function references and main state; see SCENE_STATE.md |
 | call_enter | `call_id`, nearest traced `parent_call_id`, receiver, dispatch name and name ID, declared argc, copied args |
 | call_exit | Matching `call_id`, copied return value, inclusive duration |
+| projectile_contact | Direct recipient and reaction evidence for one `f_ProjectileHit` check |
 | movement_trace | Ordered per-axis movement requests and measured outcomes for one gameplay context and tick |
 | rng_site | Optional `random(n)` location and receiver evidence keyed by `rng_call_id` in the binary RNG stream |
 | identity | Observed pool acquisition/reinsertion and resulting UID |
@@ -89,6 +90,23 @@ With `ordered_inputs=1`, the 1.0.8 session header includes `ordered_inputs:true`
 
 `trace_truncated` and `trace_omitted` report whether and how many checks exceeded the limit. The existing `query_count`, `unrepresented_queries`, `returned_true` and `returned_false` still cover the full tick. Begin and end snapshots are unchanged. The trace is absent in older recordings, Demos and Logs using the default setting. Its absence gives no information about order.
 
+## Projectile contacts in detailed Logs
+
+With `hitboxes=1` and `projectile_contacts=1`, recorder 1.0.10 adds `projectile_contacts:true` and `projectile_contact_limit:16` to the session header. Match each row to the `f_ProjectileHit` entry using the same Log, context, tick and `parent_call_id` equal to its `call_id`. Read the Boolean return independently from `call_exit`. For example, a boomerang might produce this contact.
+
+```json
+{"event":"projectile_contact","context":2,"tick":45,"parent_call_id":27,"ordinal":1,"projectile_uid":76,"target_uid":12,"projectile_x":100,"projectile_y":128,"projectile_body_y":-7,"projectile_h":6,"target_x":101,"target_y":128,"target_body_y":0,"target_h":25,"target_w":8,"target_zone_x":99,"result":"stun","evidence":"victim+gotoAndStop:stun"}
+```
+
+The projectile position comes from check entry. Its body offset uses the displayed body when available. Target fields come from the observed recipient at contact. X and Y are world coordinates. Body Y remains separate from lane Y. Width uses the target zone’s `w` or the actor’s `w` when available. Unavailable measurements and unverified UIDs are `null`. The projectile UID follows the pooled entity life, which can end before the next snapshot. Use the call ID to distinguish checks of the same projectile. Match the flight to an entity by `projectile_uid`. The generic object UID in `call_enter.args[0]` can differ from that flight UID.
+
+- `contact` records a verified write of the actor to this projectile’s `victim` field inside the check.
+- `blocked` records the direct actor receiver of a `blocked` or `block1` animation after the check cleared the victim.
+- `stun` and `damage_call` require the same victim in the immediately following `hit_function` on that projectile. The first records a direct stun animation request and the second a direct damage dispatch. Neither implies an HP decrease. Because this evidence may arrive after the original return, match by call ID and ordinal regardless of row adjacency.
+- `unknown` with ordinal zero and a null target means no direct recipient was established. A true return, proximity and same-tick HP changes alone never supply a recipient.
+
+Ordinals begin at one within each check. The last retained contact reports `trace_omitted` when more than 16 recipients were observed. The regular call budget, 64-level dispatch limit and queue limits apply. Missing rows in older Logs, Demos or incomplete traces give no evidence about whether the shot hit.
+
 ## Movement requests in detailed Logs
 
 With `movement_trace=1`, a 1.0.9 Log includes `movement_trace:true` and `movement_limit:32` in the session header. A gameplay tick with observed requests produces one `movement_trace` event. Each row in `moves` inherits its `context` and `tick`. The example shows a diagonal step where the actor moves two units horizontally but only half a unit towards the upper edge.
@@ -149,8 +167,11 @@ With `rng_enabled=1` and `rng_sites=1`, a 1.0.9 Log includes `rng_sites:true` in
 | `code_hash` | 16 lowercase hexadecimal digits of FNV-1a 64 over the readable function bytecode. Compare this fingerprint and the offset across recordings of the same scripts. Identical function bodies and hash collisions are possible. |
 | `offset`, `offset_source` | Zero-based byte position of ActionRandom in that function. `cursor_candidate` means that an address in the interpreter's opcode data matched the start or end of exactly one decoded ActionRandom. `only_random` means that a confirmed direct method contained just one such instruction. Missing or ambiguous locations are null. |
 | `attribution`, `uid` | `actor` carries the receiver's identity. `global` means the current root Scene received the call. `unknown` means that the receiver could not be attributed. Only actors have a non-null UID. |
+| `actor_args` | Since 1.0.10, an optional list of verified actors passed to the current method. Each entry has a zero-based `index` (0–7) and a nonzero `uid`. Entries follow argument order and leave the receiver fields unchanged. |
 
 The recorder checks both VM links of the script state, the context generation and the receiver's allocation cookie. An actor needs a known active identity observed this tick or the preceding tick and an active property at the call. A global function can take an actor as an argument. Its receiver remains global. Unscoped calls use `tick:null` and unknown attribution. The location can still be available independently.
+
+For example, a global helper with actors in its first and third slots can have `"attribution":"global","uid":null,"actor_args":[{"index":0,"uid":51},{"index":2,"uid":52}]`. The recorder snapshots up to eight argument slots at dispatch entry, before reuse of the temporary values. At ActionRandom it checks the top dispatch's receiver, function, VM stack depth and tick, then rechecks each actor's VM links, allocation, active state and UID. It never borrows arguments from the nearest traced parent. The field is absent if no actor can be verified. A missing entry does not rule out an actor argument.
 
 The offset check skips immediate operands and declines malformed or nested function, With and Try bodies. Cursor availability needs a live recording check. The fingerprint and offset are unavailable when the active function is unreadable. The lookup rows use the bounded gameplay queue, so check `dropped_records` as well as `rng_dropped`. Missing rows in older Logs, Demos, disabled traces or incomplete captures give no attribution.
 

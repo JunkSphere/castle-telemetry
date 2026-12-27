@@ -128,6 +128,13 @@ pub(super) const FIELDS: &[Field] = &[
     ),
     field(
         "Gameplay",
+        "projectile_contacts",
+        Toggle,
+        "Record projectile contacts",
+        "Logs only. Requires Attack checks and hitboxes. Record each directly observed projectile target and the result when known.",
+    ),
+    field(
+        "Gameplay",
         "role_evidence",
         Toggle,
         "Enemy roles and slot changes",

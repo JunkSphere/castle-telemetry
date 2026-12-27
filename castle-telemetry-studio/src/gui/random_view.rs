@@ -113,12 +113,22 @@ fn describe(v: &Value, d: &Detail, index: &Sites<'_>) -> String {
             let marker = if s["offset_source"] == "cursor_candidate" { "?" } else { "" };
             format!("+{n}{marker}")
         }).unwrap_or_default();
-        let actor = match (s["attribution"].as_str(), s["uid"].as_u64()) {
+        let receiver = match (s["attribution"].as_str(), s["uid"].as_u64()) {
             (Some("actor"), Some(id)) if id > 0 => format!("UID {id}"),
             (Some("global"), None) => "global".into(),
             _ => "unknown".into(),
         };
-        return format!("#{}    {action}   {location}{offset} · {actor}", v["seq"]);
+        let mut name = format!("#{}    {action}   {location}{offset} · {receiver}", v["seq"]);
+        if let Some(args) = s["actor_args"].as_array() {
+            for arg in args.iter().take(8) {
+                if let (Some(i @ 0..=7), Some(uid @ 1..)) =
+                    (arg["index"].as_u64(), arg["uid"].as_u64())
+                {
+                    name.push_str(&format!(" · arg[{i}] UID {uid}"));
+                }
+            }
+        }
+        return name;
     }
     let caller = parent(v, d).and_then(|p| p["name"].as_str()).unwrap_or("");
     format!("#{}    {action}   {caller}", v["seq"])
@@ -137,6 +147,12 @@ fn same_tick_calls_use_the_rng_id_even_without_a_parent_or_draw() {
             json!({"event":"rng_site","rng_call_id":5,"attribution":"global"}),
             json!({"event":"rng_site","rng_call_id":6,"attribution":"unknown"}),
             row(7, 15), row(7, 16),
+            json!({"event":"rng_site","rng_call_id":10,"function":"f_EnemyMagicClock",
+                "attribution":"global","uid":null,"actor_args":[{"index":0,"uid":52}]}),
+            json!({"event":"rng_site","rng_call_id":9,"function":"f_EnemyMagicClock",
+                "attribution":"global","uid":null,"actor_args":[{"index":0,"uid":51}]}),
+            json!({"event":"rng_site","rng_call_id":11,"attribution":"unknown",
+                "actor_args":[{"index":0,"uid":52},{"index":2,"uid":51}]}),
         ],
         rng: vec![call(3), call(4)],
     };
@@ -148,6 +164,9 @@ fn same_tick_calls_use_the_rng_id_even_without_a_parent_or_draw() {
     assert!(describe(&call(6), &d, &index).ends_with(" · unknown"));
     assert!(site(&call(7), &index).is_none());
     assert!(site(&call(8), &index).is_none());
+    assert!(describe(&call(9), &d, &index).ends_with("f_EnemyMagicClock · global · arg[0] UID 51"));
+    assert!(describe(&call(10), &d, &index).ends_with("f_EnemyMagicClock · global · arg[0] UID 52"));
+    assert!(describe(&call(11), &d, &index).ends_with("unknown · arg[0] UID 52 · arg[2] UID 51"));
     assert!(site(&json!({"event":"rng_state","call_id":3}), &index).is_none());
     assert_eq!(site(&json!({"event":"rng_draw","call_id":4}), &index).unwrap()["uid"], 12);
 }

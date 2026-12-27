@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.0.9 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.0.10 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="32%"></a>
@@ -10,7 +10,7 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
   <a href="docs/screenshots/enemy-priorities.webp"><img src="docs/screenshots/enemy-priorities.webp" alt="Studio showing enemy health, targeting priorities and camera bounds" width="32%"></a>
 </p>
 
-**Experimental downloads** · [Linux x86-64 viewer 1.0.9](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.9-desktop.1/castle-telemetry-studio-v1.0.9-linux-x86_64.tar.gz) · [macOS Intel bundle 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup and older bundles](docs/desktop-preview.md)
+**Experimental downloads** · [Linux x86-64 viewer 1.0.10](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.10-desktop.1/castle-telemetry-studio-v1.0.10-linux-x86_64.tar.gz) · [macOS Intel bundle 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup and older bundles](docs/desktop-preview.md)
 
 **[Install or update Studio on Linux](docs/desktop-preview.md#linux-x86-64)** · Run this command on x86-64 Linux to get the latest published native Studio build and the latest official resource packs. Run it again to update both. Watching recordings requires no game, Wine or Proton.
 
@@ -49,14 +49,14 @@ To [export a clip](START_HERE.md#export-a-clip-or-smaller-copy), tick **Export s
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.0.9
+## What’s new in 1.0.10
 
-- [Compare requested and actual movement](FEATURES.md#movement-requests) in **Entities**. See when a step falls short, stops or continues along one axis.
-- [Follow a random roll](FEATURES.md#random-call-sites) in **RNG**. See the script location and acting UID when known, including calls that use no draw.
+- In [RNG → Calls](FEATURES.md#random-call-sites), see which actors a script passed to a global function. Two rolls in the same tick can now show different actor arguments.
+- In [Hitbox targets](FEATURES.md#projectile-contacts), follow a projectile on its way out and back. Inspect the recorded recipients, blocks and stuns, even when HP stays the same.
 
 Leave **Update game plugins** ticked when updating. For a new **Log**, turn on either trace under **File → Recording settings (INI)… → Standard rules → Gameplay**, save the INI and restart the game.
 
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.9-desktop.1) · [Full changelog](CHANGELOG.md#109)
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.10) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.10-desktop.1) · [Full changelog](CHANGELOG.md#1010)
 
 ## Development
 
