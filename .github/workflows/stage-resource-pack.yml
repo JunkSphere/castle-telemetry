@@ -1,0 +1,80 @@
+name: Verify and stage the 1.1.1 Troll Mod playback pack
+on:
+  push:
+    branches: [release/packs-1.1.1]
+permissions:
+  contents: write
+concurrency:
+  group: stage-packs-1.1.1
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify unchanged pages, receive the replacement from the private draft and attach the verified ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib, subprocess, sys, time, zipfile, zlib
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"] + "/build-dependencies")
+          from prepare_pack import prepare
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          tag = "packs-1.1.1"
+          endpoint = "repos/JunkSphere/castle-telemetry/releases/499596380"
+          notes = "Build input for the 1.1.1 installer. This archive contains the corrected Troll Mod 5.1.2 playback pack. Install the update through Studio to keep the other resource packs in place."
+          def draft():
+              r = json.loads(subprocess.check_output(["gh", "api", endpoint]))
+              assert r["draft"] and r["prerelease"] and r["tag_name"] == tag
+              assert r["target_commitish"] == "38d7e561f2d6a77b61a36ddcf28b8b04e96c9ea8" and not r["assets"]
+              return r["body"]
+          def acknowledge(msg):
+              subprocess.run(["gh", "api", "-X", "PATCH", endpoint, "--input", "-", "--silent"],
+                             input=json.dumps({"body": msg}).encode(), check=True)
+          url = "https://github.com/JunkSphere/castle-telemetry/releases/download/v1.1.0/castle-telemetry-windows.zip"
+          start, length = 1257772468, 45227226
+          data = subprocess.check_output(["curl", "-fsSL", "--retry", "3", "--range", f"{start}-{start+length-1}",
+                                          "--max-filesize", str(length), url])
+          assert len(data) == length
+          old = zlib.decompress(data, -15)
+          assert sha(old) == "fd06f402a36a0fd63384f2fcc08e3d98ecaeb6526f52f63176e4c05a9d051744"
+          # Stage only a binary pack delta. Keep all pack data out of Git and the job log.
+          assert draft() == notes
+          parts = []
+          for i in range(17):
+              prompt = f"Waiting for pack delta {i+1}/17"
+              acknowledge(prompt)
+              for _ in range(75):
+                  time.sleep(2)
+                  body = draft()
+                  if body.startswith(prompt + " "):
+                      parts.append(base64.b64decode(body[len(prompt)+1:], validate=True))
+                      break
+              else:
+                  raise TimeoutError("No pack data received")
+          acknowledge(notes)
+          patch = b"".join(parts)
+          assert sha(patch) == "cf3c9b5f900fac29b72dc6550809af2f4036fcc0c955132e513687fbfaae3030"
+          replacement = zlib.decompress(patch)
+          pack = replacement[:22585] + old[22549:52443151] + replacement[22585:]
+          name = "castle-playback-troll-5.1.2.cctpack"
+          assert sha(pack) == "7520a89834cb3a3c5c5698e8b70121e5d1ce3cb78bc6354aded3cce2b4790797"
+          src = pathlib.Path(name)
+          src.write_bytes(pack)
+          assert prepare(src, "playback-troll", pathlib.Path("verified")) == {name: sha(pack)}
+          archive = "resource-packs.zip"
+          with zipfile.ZipFile(archive, "w") as z:
+              z.writestr(zipfile.ZipInfo(name, (2026,12,27,0,0,0)), pack, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+          with zipfile.ZipFile(archive) as z:
+              assert z.namelist() == [name] and z.read(name) == pack
+          print("Verified Troll Mod playback pack", sha(pack), "ZIP", sha(pathlib.Path(archive).read_bytes()))
+          assert draft() == notes
+          subprocess.run(["gh", "release", "upload", tag, archive, "--repo", "JunkSphere/castle-telemetry"], check=True)
+          PY
