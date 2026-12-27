@@ -1,0 +1,67 @@
+name: Verify the packaged 1.1.3 recorder for clip trace tests
+on:
+  push:
+    branches: [checks/verify-clip-1.1.3]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: b0caf682963524f949cc2e71efc6118d72344855
+      RUN: '52134199584'
+    steps:
+      - name: Check the Windows release source and build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/JunkSphere/castle-telemetry"
+          gh api "$repo/actions/runs/$RUN" | jq -e --arg sha "$TARGET" '
+            .head_sha == $sha and .head_branch == "main" and .event == "push" and
+            .path == ".github/workflows/windows-release.yml"'
+          gh api "$repo/actions/runs/$RUN/artifacts" | jq -e '
+            [.artifacts[] | select(.id == 17986955031 and .name == "windows-build" and
+               .digest == "sha256:07a2a19fec4ae3a24f3a73f2c40a8da2e34309854d51b5d5c771f86c457aad65" and
+               .expired == false)] | length == 1'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-build
+          path: build
+          run-id: ${{ env.RUN }}
+          github-token: ${{ github.token }}
+      - name: Verify the ZIP, index, notes and recorder
+        working-directory: build
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,json,zipfile,zlib
+          meta = json.loads(Path("castle-telemetry-installed.json").read_bytes())
+          assert meta["version"] == "1.1.3" and meta["schema"] == 1
+          archive = Path("castle-telemetry-windows.zip")
+          assert archive.stat().st_size == meta["zip_size"]
+          with archive.open("rb") as stream:
+              assert hashlib.file_digest(stream, "sha256").hexdigest() == meta["zip_sha256"]
+          dll, = [f for f in meta["files"] if f["kind"] == "dll"]
+          assert dll["name"] == "castle-telemetry-v1.1.3.dll"
+          with archive.open("rb") as stream:
+              stream.seek(dll["offset"])
+              data = zlib.decompress(stream.read(dll["compressed"]),-15)
+          assert len(data) == dll["size"] and hashlib.sha256(data).hexdigest() == dll["sha256"]
+          print("Recorder",dll["sha256"])
+          Path(dll["name"]).write_bytes(data)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recorder-for-p1-tests
+          path: |
+            build/castle-telemetry-v1.1.3.dll
+            build/castle-telemetry-installed.json
+            build/SHA256SUMS
+            build/RELEASE_NOTES.md
+          retention-days: 1
+          if-no-files-found: error
