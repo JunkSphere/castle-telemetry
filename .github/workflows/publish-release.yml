@@ -528,6 +528,15 @@ jobs:
           manifest = json.loads(path(index).read_text())
           assert manifest["version"] == "1.1.2" and manifest["schema"] == 1
           assert manifest["zip_size"] == files[archive]["size"]
+          # Bind the release to the exact recorder used for the P1 movie owner tests.
+          assert hashlib.sha256(path(index).read_bytes()).hexdigest() == "da748afbc8898e5b4ad8aa9bb295676749f51aaa33b707fae759cd06071c0c73"
+          [recorder] = [f for f in manifest["files"] if f["kind"] == "dll"]
+          assert recorder["sha256"] == "bf76ca9e888d1331ad80277e4c08abc860de04f5465cee4d5789e1f212d5a085"
+          with open(archive, "rb") as stream:
+              import zlib
+              stream.seek(recorder["offset"])
+              dll = zlib.decompress(stream.read(recorder["compressed"]), -15)
+              assert len(dll) == recorder["size"] and hashlib.sha256(dll).hexdigest() == recorder["sha256"]
           packs = {f["name"]:f["sha256"] for f in manifest["files"] if f["kind"] == "pack"}
           assert len(packs) == 18 and packs["castle-playback-troll-5.1.2.cctpack"] == "7520a89834cb3a3c5c5698e8b70121e5d1ce3cb78bc6354aded3cce2b4790797"
           assert hashlib.sha256(json.dumps(packs, sort_keys=True).encode()).hexdigest() == "48923d215b1f720d985051111b3c3cb7136a490c7990b3b36b14b901651137f9"
