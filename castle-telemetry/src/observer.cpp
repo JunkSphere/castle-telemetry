@@ -303,6 +303,7 @@ void observe_rng_site(const RngOrigin& origin,uint64_t id,uint64_t stamp,
     e.call=id;e.qpc=stamp;e.context=origin.context;e.tick=origin.tick;
     if(!origin.scoped)e.flags=1;
     auto& site=*new(&e.rng_site) RngSite{};
+    site.arg_status=ArgStatus::DispatchMismatch;
     bool direct=false;
     for(Frame* f=current_frame;origin.scoped&&f;f=f->previous) {
         auto* c=f->context;
@@ -319,8 +320,12 @@ void observe_rng_site(const RngOrigin& origin,uint64_t id,uint64_t stamp,
             direct=d.receiver==receiver&&function&&
                    table_find(memory,state+0x2c,d.name,target)==ReadStatus::Ok&&target==function;
             if(direct&&!name_at(*c,d.name,site.function,sizeof(site.function)))site.function[0]=0;
-            if(direct&&d.argc)rng_attach_args(site,t.rng_args[t.depth-1],memory,t.identities,
-                                              vm,c->tick,c->names[active_key]);
+            if(direct){
+                site.argc=d.argc;
+                if(!d.argc)site.arg_status=ArgStatus::NoArgs;
+                else rng_attach_args(site,t.rng_args[t.depth-1],memory,t.identities,vm,c->tick,
+                    c->names[active_key],rng_dispatch_frame(memory,opcode,state,d.name,d.argc,d.arg));
+            }
         }
         rng_attribute(site,memory,receiver,root,c->root_cookie,
                       t.identities.find(receiver),c->tick,c->names[active_key]);

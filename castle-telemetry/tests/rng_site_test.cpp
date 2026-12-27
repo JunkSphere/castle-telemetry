@@ -145,18 +145,38 @@ void actor_arguments(){
         rng_snapshot_args(call,memory,actors,VM,50,Active,Args,count);
         return call;
     };
-    auto roll=[&](const RngInvocation& call,unsigned depth=1,uint64_t tick=50){
+    auto roll=[&](const RngInvocation& call,unsigned depth=1,uint64_t tick=50,bool frame=false){
         put(VM+0x2ea4,depth);
         RngSite site;
         rng_attribute(site,memory,Root,Root,99,nullptr,tick,Active);
-        rng_attach_args(site,call,memory,actors,VM,tick,Active);
+        rng_attach_args(site,call,memory,actors,VM,tick,Active,frame);
         assert(site.global&&!site.uid);
         return site;
     };
     auto first=enter(A);
     auto nested=enter(0,1);
-    assert(!roll(nested,2).actor_args[0]);
-    assert(!roll(first,2).actor_args[0]); // Same function, deeper VM frame.
+    assert(!roll(nested,2).actor_args[0]&&roll(nested,2).arg_status==ArgStatus::NoActor);
+    assert(roll(first,2).arg_status==ArgStatus::DepthMismatch&&!roll(first,2).actor_args[0]);
+    assert(roll(first,1,51).arg_status==ArgStatus::SnapshotMissing);
+    const auto miss=rng_site_fields(1,roll(first,2));
+    assert(miss.find(R"("actor_arg_status":"depth_mismatch")")!=std::string::npos);
+    assert(miss.find(R"("actor_arg_entry_depth":0,"actor_arg_site_depth":2)")!=std::string::npos);
+    // Profiled opcode data starts at EBP-16. Only the current interpreter
+    // frame can corroborate an invocation with a different depth delta.
+    const Addr state=Root+0x108;
+    put(Opcode+12,state);put(Opcode+24,0x12340008u);put(Opcode+28,1u);put(Opcode+32,Args);
+    auto matches=[&]{return rng_dispatch_frame(memory,Opcode,state,8,1,Args);};
+    assert(matches());
+    assert(!rng_dispatch_frame(memory,Opcode,state,9,1,Args));
+    assert(!rng_dispatch_frame(memory,Opcode,state,8,2,Args));
+    assert(!rng_dispatch_frame(memory,Opcode,state+1,8,1,Args));
+    assert(!rng_dispatch_frame(memory,UINT32_MAX-12,state,8,1,Args));
+    for(auto depth:{0u,1u,2u}){
+        const auto site=roll(first,depth,50,matches());
+        assert(site.actor_args[0]==51&&site.arg_status==ArgStatus::Verified&&site.arg_proof==ArgProof::Frame);
+    }
+    put(Opcode+32,Args+4);
+    assert(!matches()&&!roll(first,2,50,matches()).actor_args[0]);
     auto second=enter(B); // Reuses the first call's temporary.
     const auto row=rng_site_fields(10,roll(first));
     assert(row.find(R"("attribution":"global","uid":null,"actor_args":[{"index":0,"uid":51}])")!=std::string::npos);
@@ -171,9 +191,24 @@ void actor_arguments(){
     auto inactive=enter(A);
     put(A+0x200,Cell{0,Bool,1});
     assert(!roll(inactive).actor_args[0]);
-    put(A+0x104,VM+8);
-    assert(!roll(first).actor_args[0]);
-    put(A+0x104,VM);put(A+0xe8,13u);
+    assert(roll(inactive).arg_status==ArgStatus::SnapshotRejected);
+    // The actor belongs to a loaded movie. Its own context differs from
+    // the global helper's. The same actor is tracked by the gameplay VM.
+    put(A+0x104,VM+8);put(A+0x108,VM+8);
+    put(B+0x104,VM+16);put(B+0x108,VM+16);
+    auto external_a=enter(A),external_b=enter(B);
+    assert(!rng_receiver(memory,VM,A+0x108));
+    assert(roll(external_a).actor_args[0]==51&&roll(external_b).actor_args[0]==52);
+    assert(roll(external_a).arg_proof==ArgProof::Depth);
+    put(Temps,RawValue{A,Object,0,0});
+    RngInvocation generic;
+    rng_snapshot_args(generic,memory,actors,VM,50,Active,Args,1);
+    assert(roll(generic,2).actor_args[0]==51);
+    put(A+0x18,Array);assert(!roll(external_a).actor_args[0]);
+    put(A+0x18,Clip);put(A+0xe8,13u);
+    assert(roll(external_a).arg_status==ArgStatus::ActorChanged);
+    assert(roll(both).arg_status==ArgStatus::Partial);
+    assert(roll(both).candidates==5&&roll(both).snapshots==5);
     assert(!roll(first).actor_args[0]&&roll(both).actor_args[2]==52);
     actors.observe(B,12,ids,true,false);
     actors.observe(B,12,ids,true,true)->actor_tick=50;

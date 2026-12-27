@@ -128,6 +128,13 @@ fn describe(v: &Value, d: &Detail, index: &Sites<'_>) -> String {
                 }
             }
         }
+        if v["event"] == "rng_random_n"
+            && let Some(status @ ("partial" | "snapshot_rejected" | "snapshot_missing"
+                | "dispatch_mismatch" | "depth_mismatch" | "actor_changed")) =
+                s["actor_arg_status"].as_str()
+        {
+            name.push_str(&format!(" · args: {status}"));
+        }
         return name;
     }
     let caller = parent(v, d).and_then(|p| p["name"].as_str()).unwrap_or("");
@@ -169,6 +176,35 @@ fn same_tick_calls_use_the_rng_id_even_without_a_parent_or_draw() {
     assert!(describe(&call(11), &d, &index).ends_with("unknown · arg[0] UID 52 · arg[2] UID 51"));
     assert!(site(&json!({"event":"rng_state","call_id":3}), &index).is_none());
     assert_eq!(site(&json!({"event":"rng_draw","call_id":4}), &index).unwrap()["uid"], 12);
+}
+
+#[test]
+fn actor_argument_diagnostics_only_flag_incomplete_calls() {
+    use serde_json::json;
+    let call = json!({"event":"rng_random_n","call_id":7,"seq":15,
+        "decoded":{"argument":{"value":1},"result":{"value":0},"draws":0}});
+    let mut detail = Detail {
+        context: 2, tick: 7, state: None, state_phase: String::new(), rng: vec![],
+        records: vec![json!({"event":"rng_site","rng_call_id":7,
+            "function":"choose","attribution":"global"})],
+    };
+    let label = |d: &Detail| describe(&call, d, &sites(&d.records));
+    let original = label(&detail);
+    assert!(original.ends_with("choose · global"));
+    for status in ["no_args", "no_actor"] {
+        detail.records[0]["actor_arg_status"] = json!(status);
+        assert_eq!(label(&detail), original);
+    }
+    for status in ["snapshot_rejected", "snapshot_missing", "dispatch_mismatch",
+                   "depth_mismatch", "actor_changed"] {
+        detail.records[0]["actor_arg_status"] = json!(status);
+        assert_eq!(label(&detail), format!("{original} · args: {status}"));
+    }
+    detail.records[0]["actor_args"] = json!([{"index":0,"uid":51}]);
+    detail.records[0]["actor_arg_status"] = json!("verified");
+    assert_eq!(label(&detail), format!("{original} · arg[0] UID 51"));
+    detail.records[0]["actor_arg_status"] = json!("partial");
+    assert_eq!(label(&detail), format!("{original} · arg[0] UID 51 · args: partial"));
 }
 
 impl App {

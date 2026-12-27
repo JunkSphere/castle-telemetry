@@ -4,6 +4,11 @@
 
 namespace ct {
 constexpr unsigned RngArgLimit=8;
+enum class ArgStatus:uint8_t {
+    None,Verified,Partial,NoArgs,NoActor,SnapshotRejected,SnapshotMissing,
+    DispatchMismatch,DepthMismatch,ActorChanged
+};
+enum class ArgProof:uint8_t {None,Frame,Depth};
 // Additional JSON evidence only. No fields in the binary RNG records change.
 struct RngSite {
     char function[64]{};
@@ -11,6 +16,11 @@ struct RngSite {
     uint16_t offset=UINT16_MAX;
     bool global=false,have_code=false,unique=false;
     uint64_t actor_args[RngArgLimit]{};
+    ArgStatus arg_status=ArgStatus::None;
+    ArgProof arg_proof=ArgProof::None;
+    uint8_t candidates=0,snapshots=0;
+    uint16_t argc=0;
+    uint32_t entry_depth=UINT32_MAX,site_depth=UINT32_MAX;
 };
 
 // script_state is embedded at +0x108 in the profiled MovieClip/Scene.
@@ -53,35 +63,75 @@ struct RngInvocation {
     uint64_t tick,uid[RngArgLimit];
     Addr actor[RngArgLimit];
     uint32_t caller_depth;
+    uint8_t candidates,snapshots;
 };
+// An argument can be a clip from another loaded movie. It need not own
+// the receiver's script state. Require the actor already tracked by this
+// gameplay context, an actual clip and the same live allocation instead.
+inline uint64_t rng_argument_uid(const Memory& m,const IdentityCache& actors,Addr o,
+                                 uint64_t tick,uint16_t active) {
+    if(o<0x10000||o>UINT32_MAX-0x140)return 0;
+    const auto* life=actors.find(o);
+    uint32_t type=0;
+    if(!life||!m.read(o+0x18,type)||!is_clip(type))return 0;
+    return rng_actor_uid(m,o,life,tick,active);
+}
 inline void rng_snapshot_args(RngInvocation& call,const Memory& m,const IdentityCache& actors,
                               Addr vm,uint64_t tick,uint16_t active,Addr args,unsigned count) {
     call={};
-    if(!tick||!active||!args)return;
+    if(!tick||!args)return;
+    call.tick=tick;
+    call.caller_depth=UINT32_MAX;
     for(unsigned i=0;i<count&&i<RngArgLimit;++i){
         Addr ptr=0;RawValue arg{};
         if(args>UINT32_MAX-i*4||!m.read(args+i*4,ptr)||!m.read(ptr,arg)||
-           arg.type!=Clip||!arg.object||arg.object>UINT32_MAX-0x148)continue;
-        const auto uid=rng_actor_uid(m,arg.object,actors.find(arg.object),tick,active);
-        if(!uid||rng_receiver(m,vm,arg.object+0x108)!=arg.object)continue;
+           (!is_clip(arg.type)&&arg.type!=Object)||!arg.object)continue;
+        call.candidates|=uint8_t(1u<<i);
+        const auto uid=rng_argument_uid(m,actors,arg.object,tick,active);
+        if(!uid)continue;
         call.actor[i]=arg.object;
         call.uid[i]=uid;
-        call.tick=tick;
+        call.snapshots|=uint8_t(1u<<i);
     }
-    if(call.tick&&(!m.read(vm+0x2ea4,call.caller_depth)||call.caller_depth>=31))call.tick=0;
+    if(call.snapshots&&!m.read(vm+0x2ea4,call.caller_depth))call.caller_depth=UINT32_MAX;
 }
+
+// In the profiled interpreter the opcode data pointer is EBP-0x10.
+// Compare its saved script state and the dispatch's original argument
+// vector address, not the contents of temporaries the VM may have reused.
+inline bool rng_dispatch_frame(const Memory& m,Addr opcode,Addr state,uint16_t name,
+                               uint16_t count,Addr args) {
+    if(!state||!name||!count||!args||opcode<0x10000||opcode>UINT32_MAX-36)return false;
+    uint32_t saved=0,params[3]{};
+    return m.read(opcode+12,saved)&&saved==state&&m.read(opcode+24,params)&&
+           uint16_t(params[0])==name&&params[1]==count&&params[2]==args;
+}
+
 inline void rng_attach_args(RngSite& site,const RngInvocation& call,const Memory& m,
-                            const IdentityCache& actors,Addr vm,uint64_t tick,uint16_t active) {
-    // The top named dispatch must match the receiver and function. Check
-    // VM depth too, so an unobserved recursive call cannot inherit its args.
-    uint32_t depth=0;
-    if(!call.tick||call.tick!=tick||!m.read(vm+0x2ea4,depth)||depth!=call.caller_depth+1)return;
-    for(unsigned i=0;i<RngArgLimit;++i){
-        const Addr actor=call.actor[i];
-        if(call.uid[i]&&rng_receiver(m,vm,actor+0x108)==actor&&
-           rng_actor_uid(m,actor,actors.find(actor),tick,active)==call.uid[i])
-            site.actor_args[i]=call.uid[i];
+                            const IdentityCache& actors,Addr vm,uint64_t tick,uint16_t active,
+                            bool frame_match=false) {
+    // Caller already matched the top dispatch's receiver and active function.
+    if(!call.tick||call.tick!=tick){site.arg_status=ArgStatus::SnapshotMissing;return;}
+    site.candidates=call.candidates;
+    site.snapshots=call.snapshots;
+    if(!call.snapshots){
+        site.arg_status=call.candidates?ArgStatus::SnapshotRejected:ArgStatus::NoActor;
+        return;
     }
+    site.entry_depth=call.caller_depth;
+    if(!m.read(vm+0x2ea4,site.site_depth))site.site_depth=UINT32_MAX;
+    if(frame_match)site.arg_proof=ArgProof::Frame;
+    else if(call.caller_depth<31&&site.site_depth==call.caller_depth+1)site.arg_proof=ArgProof::Depth;
+    else {site.arg_status=ArgStatus::DepthMismatch;return;}
+    uint8_t verified=0;
+    for(unsigned i=0;i<RngArgLimit;++i){
+        if(call.uid[i]&&rng_argument_uid(m,actors,call.actor[i],tick,active)==call.uid[i]){
+            site.actor_args[i]=call.uid[i];
+            verified|=uint8_t(1u<<i);
+        }
+    }
+    site.arg_status=!verified?ArgStatus::ActorChanged:
+        verified==call.snapshots?ArgStatus::Verified:ArgStatus::Partial;
 }
 
 // Inspect only the current function, using the length and code pointer
@@ -150,6 +200,23 @@ inline std::string rng_site_fields(uint64_t id,const RngSite& site) {
         any=true;
     }
     if(any)json+=']';
+    if(site.arg_status!=ArgStatus::None){
+        static constexpr const char* names[]={"none","verified","partial","no_args","no_actor",
+            "snapshot_rejected","snapshot_missing","dispatch_mismatch","depth_mismatch","actor_changed"};
+        json+=",\"actor_arg_status\":\"";json+=names[unsigned(site.arg_status)];json+='"';
+        if(site.arg_status!=ArgStatus::DispatchMismatch){
+            json+=",\"actor_arg_count\":"+std::to_string(site.argc);
+            json+=",\"actor_arg_candidates\":"+std::to_string(site.candidates);
+            json+=",\"actor_arg_snapshots\":"+std::to_string(site.snapshots);
+        }
+        if(site.arg_proof!=ArgProof::None)
+            json+=site.arg_proof==ArgProof::Frame?",\"actor_arg_proof\":\"frame\"":",\"actor_arg_proof\":\"depth\"";
+        if(site.arg_status==ArgStatus::DepthMismatch){
+            const auto depth=[](unsigned d){return d<32?std::to_string(d):"null";};
+            json+=",\"actor_arg_entry_depth\":"+depth(site.entry_depth);
+            json+=",\"actor_arg_site_depth\":"+depth(site.site_depth);
+        }
+    }
     return json;
 }
 }

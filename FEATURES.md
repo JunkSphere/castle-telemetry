@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.0.10 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.0.10). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.1.0 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.0). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -233,7 +233,9 @@ In the same **Gameplay** settings, enable **Random number generation (RNG)** and
 
 A verified root Scene receiver appears as `global`. An unresolved receiver appears as `unknown`. A character passed to a function as an argument may be different from the receiver. Studio matches the `rng_site` row to the roll by RNG call ID, even when two calls have the same time and arguments or a call uses zero draws. A question mark after an offset marks a candidate based on the instruction cursor. An offset can be missing when several instructions could match.
 
-Starting with recorder 1.0.10, the same setting also shows verified actor arguments. For example, two `f_EnemyMagicClock` calls in one tick might show `global · arg[0] UID 51` and `global · arg[0] UID 52`. The scene received both calls. Each passed a different enemy as the first argument. Search for `arg[0] UID 52` to follow that enemy in the first argument slot. Studio lists each verified actor among the first eight arguments. A missing label means the recorder has no verified actor for that slot. You can leave full function tracing off.
+Use recorder 1.1.0 or later for actor arguments. A [live test with 1.0.10](https://github.com/JunkSphere/castle-telemetry/issues/18#issuecomment-8108837275) showed that it could miss all actor arguments, even for named global calls. For example, two `f_EnemyMagicClock` calls in one tick might show `global · arg[0] UID 51` and `global · arg[0] UID 52`. The scene received both calls. Each passed a different enemy as the first argument. Search for `arg[0] UID 52` to follow that enemy in the first argument slot. Studio lists each verified actor among the first eight arguments. A missing label means the recorder has no verified actor for that slot. You can leave full function tracing off.
+
+If an argument is missing, check **RNG → Calls** for an `args` label. For example, `snapshot_rejected` means the recorder could not verify an actor at entry, `depth_mismatch` means it could not confirm the invocation and `actor_changed` means the original actor identity could no longer be verified at the roll. For `partial`, only some captured identities were still valid. Expand **Raw records** for the slot masks and the verification method. See [argument diagnostics](castle-telemetry/docs/LOG_FORMAT.md#rng-argument-diagnostics).
 
 Both traces start off. Enabling them can increase recording size and CPU use. A Log selection preserves the traces for the selected ticks. Demo and Reduced Demo exports omit them. See the [Log format](castle-telemetry/docs/LOG_FORMAT.md) for the recorded fields.
 

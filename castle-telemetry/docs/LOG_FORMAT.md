@@ -171,7 +171,28 @@ With `rng_enabled=1` and `rng_sites=1`, a 1.0.9 Log includes `rng_sites:true` in
 
 The recorder checks both VM links of the script state, the context generation and the receiver's allocation cookie. An actor needs a known active identity observed this tick or the preceding tick and an active property at the call. A global function can take an actor as an argument. Its receiver remains global. Unscoped calls use `tick:null` and unknown attribution. The location can still be available independently.
 
-For example, a global helper with actors in its first and third slots can have `"attribution":"global","uid":null,"actor_args":[{"index":0,"uid":51},{"index":2,"uid":52}]`. The recorder snapshots up to eight argument slots at dispatch entry, before reuse of the temporary values. At ActionRandom it checks the top dispatch's receiver, function, VM stack depth and tick, then rechecks each actor's VM links, allocation, active state and UID. It never borrows arguments from the nearest traced parent. The field is absent if no actor can be verified. A missing entry does not rule out an actor argument.
+For example, a global helper with actors in its first and third slots can have `"attribution":"global","uid":null,"actor_args":[{"index":0,"uid":51},{"index":2,"uid":52}]`. The recorder snapshots up to eight argument slots at dispatch entry, before reuse of the temporary values. At ActionRandom it verifies the top dispatch, receiver, function and tick, then rechecks each actor’s clip type, allocation, active state and UID. Since 1.1.0, an argument can belong to another loaded movie as long as the current gameplay context has already identified that actor. It never borrows arguments from the nearest traced parent. The field is absent if no actor can be verified. A missing entry does not rule out an actor argument.
+
+### RNG argument diagnostics
+
+Recorder 1.1.0 adds `actor_arg_status` to the optional `rng_site` event. It describes the argument check independently of the receiver and the script offset. Older Logs have no diagnostic fields.
+
+| Status | Meaning |
+| --- | --- |
+| `verified` | All captured actor identities passed the second check. |
+| `partial` | Some captured actors passed and some failed. Only verified slots appear. |
+| `no_args` / `no_actor` | No arguments, or no object candidates in the sampled slots. |
+| `snapshot_rejected` | Object candidates existed, but no active actor could be verified at entry. |
+| `snapshot_missing` | No matching entry sample was available for this tick. |
+| `dispatch_mismatch` | No matching direct named dispatch was established. |
+| `depth_mismatch` | Neither the interpreter frame nor the depth transition could confirm this invocation. Inspect `actor_arg_entry_depth` and `actor_arg_site_depth`. A null depth was unavailable or outside the 32-slot stack. |
+| `actor_changed` | None of the captured identities could be verified again at the roll. |
+
+For matched calls, `actor_arg_count` is the argument count. `actor_arg_candidates` and `actor_arg_snapshots` are bit masks over the first eight slots. Bit zero represents the first slot. For example, a mask of 5 covers slots 0 and 2. Candidates are object references. Snapshots are the subset confirmed as active actors at entry. Read `actor_args` for the final list of verified UIDs.
+
+`actor_arg_proof` is `frame` when the saved script state, method ID, count and argument vector match the current dispatch. The recorder compares the vector address without rereading mutable argument values. The fallback `depth` requires the active function stack to be exactly one level deeper than at entry. Both methods require the current receiver and active function to match. Neither exports VM pointers in these fields.
+
+### Script offsets
 
 The offset check skips immediate operands and declines malformed or nested function, With and Try bodies. Cursor availability needs a live recording check. The fingerprint and offset are unavailable when the active function is unreadable. The lookup rows use the bounded gameplay queue, so check `dropped_records` as well as `rng_dropped`. Missing rows in older Logs, Demos, disabled traces or incomplete captures give no attribution.
 
