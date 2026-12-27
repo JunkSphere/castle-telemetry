@@ -1,6 +1,6 @@
 # Getting started on Windows
 
-[Download 1.1.1 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
+[Download 1.1.2 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -150,6 +150,7 @@ Choose a preset, review the changes, then select **Apply to draft** and **Save I
 
 - In **Standard rules**, search by description or INI key. To stop logging, untick **Enable recording** and select **Save INI**. This leaves previous recordings alone.
 - To see which actors a projectile reached, choose **Log** and enable **Attack checks and hitboxes** and **Record projectile contacts** under **Standard rules → Gameplay**. Save the INI and restart the game. Open [Hitbox targets](FEATURES.md#projectile-contacts) with **Ctrl+H** in the new Log.
+- To [trace animation clips](FEATURES.md#clip-tracing) in a **Log**, open **Standard rules → Gameplay**. Set **Player slot for clip tracing** to 1 for the first player and leave **Enemy slot for clip tracing** at 0. Save the INI and restart the game. Set both to 0 to stop tracing.
 - To compare requested movement with the actual step, choose **Log** and enable **Record movement requests and results** under **Standard rules → Gameplay**. To inspect the receiver and any verified actor arguments with recorder 1.1.0, enable **Random number generation (RNG)** and **Record random(n) call sites**. Select **Save INI** and restart the game. Open the new Log in [Entities](FEATURES.md#movement-requests) or [RNG](FEATURES.md#random-call-sites).
 - For a new **Log**, open **Standard rules → Gameplay**. Select **Record input checks in order** to keep the first 128 checks per tick. Leave **Damage and healing** on to capture individual health changes and potion details when available. Select **Save INI** and restart the game. See [ordered input checks](FEATURES.md#ordered-input-checks) and [health changes and potion use](FEATURES.md#health-changes-and-potion-use).
 - In **Custom rules**, choose properties from the Vanilla reference or the current recording. You can also type names used by a mod. For example, add `wander_timer` to `properties` or `f_EnemyWalk` to `trace_functions`. Keep the default position and health fields. You can select up to 24 properties and 16 functions. Automatic discovery already looks for direct actor fields outside the list.

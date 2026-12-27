@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.1.1 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.1.2 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="32%"></a>
@@ -10,7 +10,7 @@ Record a Castle Crashers session and replay it one tick at a time. Pause a fight
   <a href="docs/screenshots/enemy-priorities.webp"><img src="docs/screenshots/enemy-priorities.webp" alt="Studio showing enemy health, targeting priorities and camera bounds" width="32%"></a>
 </p>
 
-**Experimental downloads** · [Linux x86-64 viewer 1.1.1](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.1.1-desktop.1/castle-telemetry-studio-v1.1.1-linux-x86_64.tar.gz) · [macOS Intel bundle 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup and older bundles](docs/desktop-preview.md)
+**Experimental downloads** · [Linux x86-64 viewer 1.1.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.1.2-desktop.1/castle-telemetry-studio-v1.1.2-linux-x86_64.tar.gz) · [macOS Intel bundle 1.0.2](https://github.com/JunkSphere/castle-telemetry/releases/download/v1.0.2-desktop.2/castle-telemetry-v1.0.2-macos-x86_64.zip) · [Manual setup and older bundles](docs/desktop-preview.md)
 
 **[Install or update Studio on Linux](docs/desktop-preview.md#linux-x86-64)** · Run this command on x86-64 Linux to get the latest published native Studio build and the latest official resource packs. Run it again to update both. Watching recordings requires no game, Wine or Proton.
 
@@ -49,13 +49,13 @@ To [export a clip](START_HERE.md#export-a-clip-or-smaller-copy), tick **Export s
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.1.1
+## What’s new in 1.1.2
 
-Studio now recognises the **Troll Mod 5.1.2** map. The previous playback pack used a different item refill script, so Studio could warn that `map.pak` was wrong even when the game files were correct.
+Detailed Logs can now show the order in which one actor’s animation clips advanced, named methods ran and tracked actor properties changed during a tick. [Clip tracing](FEATURES.md#clip-tracing) is off by default. Use it for short captures and inspect `clip_trace` in **Raw records**.
 
-Choose **Resource packs → Check for updates → Download and install**, then reopen your recording. The updated pack contains both maps. Studio uses the one recorded in your session. You can keep your game files and existing recordings.
+Coverage is partial. A frame change alone cannot confirm that an anonymous callback ran. The trace also cannot identify a write to a child clip’s own counter. [Issue #20](https://github.com/JunkSphere/castle-telemetry/issues/20) tracks both gaps.
 
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1-desktop.1) · [Full changelog](CHANGELOG.md#111)
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.2) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.2-desktop.1) · [Full changelog](CHANGELOG.md#112)
 
 ## Development
 

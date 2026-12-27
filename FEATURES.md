@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.1.1 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.1.2 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.2). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -220,6 +220,14 @@ Changing a range refreshes graphs and custom analysis after a brief pause. Use *
 | **Custom analysis** | How can I apply my own analysis script to a recording? |
 
 The **At 0 HP** total uses matched damage numbers for enemies already at zero before the hit. It excludes the finishing hit. In Studio 1.0.0, **Overjuggle** replaces **Damage at 0 HP** in the report list and custom analysis presets. The calculation is unchanged.
+
+### Clip tracing
+
+To check what ran before an actor changed frames, choose **Log** and open **File → Recording settings (INI)… → Standard rules → Gameplay**. Set **Player slot for clip tracing** or **Enemy slot for clip tracing** to a slot starting at 1. Leave the other selector at 0. Enable **Attributes → Changes within each tick** to link tracked actor property changes. Save the INI, restart the game and record a short session. Both selectors default to 0. Demos omit clip traces.
+
+In **Raw records**, find `clip_trace` for the tick. Combine pages in `first` order. Compare `begin` and `end` to see which calls were nested. Check the clip’s `cookie` when a replacement uses the same depth. The recorder keeps up to 128 observations per tick. Check `trace_omitted` and watch for missing pages.
+
+A named `onEnterFrame` call can appear when the recorder sees the dispatch. A frame change alone cannot tell you whether an anonymous timeline callback ran or was skipped. A child clip’s own counter write also falls outside the tracked actor properties. See the [Log format](castle-telemetry/docs/LOG_FORMAT.md#clip-order-in-detailed-logs) for the evidence each entry provides.
 
 ### Movement requests
 

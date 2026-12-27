@@ -13,6 +13,8 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -91,8 +93,17 @@ def language_file(payload):
         "Korean.isl": "53bc596325fa967cfc9321a3e95fdcabe209735e2c9d88f05325dad313ebb5cb",
     }
     for name, expected in pins.items():
-        with urllib.request.urlopen(source + name, timeout=60) as response:
-            data = response.read(128 * 1024)
+        # The translation host occasionally returns 503 during release builds.
+        # Retry transient gateway errors, keeping the exact same pinned source.
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(source + name, timeout=60) as response:
+                    data = response.read(128 * 1024)
+                break
+            except urllib.error.HTTPError as error:
+                if error.code not in (502, 503, 504) or attempt == 4:
+                    raise
+                time.sleep(2 ** (attempt + 1))
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError(f"Unexpected Inno Setup translation for {name}")
         (payload / name).write_bytes(data)
