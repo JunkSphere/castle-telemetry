@@ -848,17 +848,18 @@ fn log_selection_preserves_partial_clip_pages_and_the_selected_slot() -> Result<
     let dir = tempfile::tempdir()?;
     let input = dir.path().join("source.cctlog");
     let output = dir.path().join("selection.cctlog");
-    let first_page: Vec<_> = (0..16).map(|i| json!({
+    let first_page: Vec<_> = (0..12).map(|i| json!({
         "source":"advance","begin":2*i+1,"end":2*i+2,"frame":i,"after":i+1
     })).collect();
     let rows = [
         json!({"event":"session","schema":1,"qpc_frequency":1000,"demo":false,
             "clip_player":0,"clip_enemy":3,"clip_limit":128}),
         json!({"event":"clip_trace","context":2,"tick":7,"uid":12,"coverage":"partial",
-            "first":0,"total":17,"trace_omitted":0,"clips":first_page}),
+            "first":0,"total":13,"trace_omitted":0,"clips":first_page}),
         json!({"event":"clip_trace","context":2,"tick":7,"uid":12,"coverage":"partial",
-            "first":16,"total":17,"trace_omitted":0,"clips":[
-                {"source":"receiver","begin":33,"end":34,"after":null,"actor_after":null}
+            "first":12,"total":13,"trace_omitted":0,"clips":[
+                {"source":"receiver","begin":25,"end":26,"after":null,"actor_after":null,
+                 "vm_function":111111,"vm_scope":{"clip":222222,"cookie":1,"frame":0}}
             ]}),
         json!({"event":"tick_end","context":2,"tick":7,"qpc":70}),
         json!({"event":"stopped"}),

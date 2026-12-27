@@ -3285,8 +3285,8 @@ fn record_captions_show_only_recorded_details() {
     assert_eq!(record_caption("movement_trace", &json!({"moves":[{}],"trace_omitted":2})),
         "movement_trace · 1 · trace_omitted 2");
     assert_eq!(record_caption("clip_trace", &json!({"uid":8,"coverage":"partial",
-        "first":16,"total":18,"clips":[{},{}],"trace_omitted":3})),
-        "clip_trace · partial · first 16 · 2/18 · trace_omitted 3 · UID 8");
+        "first":12,"total":14,"clips":[{},{}],"trace_omitted":3})),
+        "clip_trace · partial · first 12 · 2/14 · trace_omitted 3 · UID 8");
     assert_eq!(record_caption("clip_trace", &json!({"coverage":"partial",
         "first":0,"total":0,"clips":[],"trace_omitted":0})),
         "clip_trace · partial · first 0 · 0/0");
@@ -3341,9 +3341,9 @@ fn record_header(
                         "ordinal", "uid", "start_x", "start_y", "dx", "dy",
                         "end_x", "end_y", "body_y_before", "body_y_after", "cause",
                     ])),
-                    "clip_trace" => Some(("clips", 16, &[
+                    "clip_trace" => Some(("clips", 12, &[
                         "begin", "end", "scope", "source", "method", "depth",
-                        "symbol", "frame", "after", "actor_frame", "actor_after",
+                        "symbol", "frame", "after", "actor_frame", "actor_after", "vm_function",
                     ])),
                     _ => None,
                 };
