@@ -1,0 +1,166 @@
+name: Publish Linux Studio 1.1.1 and verify the public installer
+on:
+  push:
+    branches: [release/publish-linux-1.1.1]
+permissions:
+  contents: read
+env:
+  TARGET: '98e2f8ebf2e07c3e21c93cef7f1c1a136e1527d9'
+  LINUX_RUN: '52118208058'
+  ARCHIVE: castle-telemetry-studio-v1.1.1-linux-x86_64.tar.gz
+  TAG: v1.1.1-desktop.1
+jobs:
+  publish:
+    if: github.repository == 'JunkSphere/castle-telemetry' && github.ref == 'refs/heads/release/publish-linux-1.1.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check the tested source and release target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$LINUX_RUN" | jq -e --arg sha "$TARGET" '
+            .head_sha == $sha and .head_branch == "development/1.1.1" and .event == "push" and
+            .path == ".github/workflows/linux-studio.yml" and .conclusion == "success"'
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v1.1.1"
+          test "$(gh api "$repo/commits/v1.1.1" --jq .sha)" = "$TARGET"
+          gh api "$repo/releases?per_page=100" --paginate --jq '.[].tag_name' > releases
+          gh api "$repo/tags?per_page=100" --paginate --jq '.[].name' > tags
+          if grep -Fxq "$TAG" tags releases; then echo "Tag or release already exists"; exit 1; fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Studio-preview-linux-x86_64
+          run-id: ${{ env.LINUX_RUN }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Publish the tested native viewer and checksum
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(find . -mindepth 1 | wc -l)" = 2
+          test -f "$ARCHIVE"
+          test -f "$ARCHIVE.sha256"
+          sha256sum "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
+          cat > ../notes.md <<'NOTES'
+          **Experimental native viewer for x86-64 Linux.** You can replay and analyse Logs without installing Castle Crashers, Wine or Proton.
+
+          To install Studio and the latest official resource packs, run this command as your normal user with curl and Python 3.10 or newer. Run it again to update both.
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/JunkSphere/castle-telemetry/main/install-linux.py | python3 -
+          ```
+
+          Launch **Castle Telemetry Studio** from Applications or run `~/.local/bin/castle-telemetry-studio`.
+
+          Studio 1.1.1 updates the Troll Mod 5.1.2 playback pack for `map.pak`. Run the installer again to update your copy. The installer checks the old pack before replacing it and keeps your custom packs.
+
+          The portable archive includes Studio and a sample Log. The terminal installer also downloads the packs. Neither installs the game recorder. Native audio playback and in-app updates are unavailable.
+
+          [Linux guide and optional recorder instructions](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) · [Changelog](https://github.com/JunkSphere/castle-telemetry/blob/main/CHANGELOG.md#111)
+          NOTES
+          repo="repos/$GITHUB_REPOSITORY"
+          latest=$(gh api "$repo/releases/latest" --jq .tag_name)
+          test "$(gh api "$repo/branches/main" --jq .commit.sha)" = "$TARGET"
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "v1.1.1"
+          test "$(gh api "$repo/commits/v1.1.1" --jq .sha)" = "$TARGET"
+          gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --repo "$GITHUB_REPOSITORY" \
+            --prerelease --target "$TARGET" --title "Castle Telemetry Studio 1.1.1 for Linux (experimental)" --notes-file ../notes.md
+          test "$(gh api "$repo/commits/$TAG" --jq .sha)" = "$TARGET"
+          gh api "$repo/releases/tags/$TAG" > ../assets.json
+          jq -e '.prerelease and (.draft == false) and (.assets | length == 2)' ../assets.json
+          for name in "$ARCHIVE" "$ARCHIVE.sha256"; do
+            digest="sha256:$(sha256sum "$name" | cut -d' ' -f1)"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+            jq -e --arg name "$name" --arg digest "$digest" --arg url "$url" '
+              any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest and .browser_download_url == $url)' ../assets.json
+            echo "Verified $name $digest"
+          done
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "$latest"
+  verify:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.TARGET }}
+          persist-credentials: false
+      - name: Install from the public URL with a clean user profile
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/New Studio user"
+          mkdir -p "$HOME"
+          unset CT_PACK_DIR XDG_DATA_HOME
+          for attempt in {1..14}; do
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install-linux.py" -o "$RUNNER_TEMP/command.py"
+            if cmp -s install-linux.py "$RUNNER_TEMP/command.py" && python3 -B - <<'PY'
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("installer", "install-linux.py")
+          install = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(install)
+          version, url, checksum = install.studio_release()
+          print(version, url, checksum)
+          assert version == "1.1.1" and "/v1.1.1-desktop.1/" in url
+          PY
+            then break; fi
+            sleep 12
+          done
+          cmp install-linux.py "$RUNNER_TEMP/command.py"
+          python3 - < "$RUNNER_TEMP/command.py" | tee "$RUNNER_TEMP/install.log"
+          grep -F "Downloading native Linux Studio 1.1.1" "$RUNNER_TEMP/install.log"
+          grep -F "18 official packs verified" "$RUNNER_TEMP/install.log"
+          "$HOME/.local/bin/castle-telemetry-studio" --version | grep -F '1.1.1'
+          test -s "$HOME/.local/share/applications/castle-telemetry-studio.desktop"
+          test -z "$(find "$HOME/.local" -type f \( -iname '*.dll' -o -iname '*.exe' \))"
+          python3 -B - <<'PY'
+          import hashlib, importlib.util, json, tempfile
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("installer", "install-linux.py")
+          install = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(install)
+          packs = Path.home() / ".local/share/castletelemetrystudio/resource_packs"
+          pins = json.loads(Path("build-dependencies/packs.json").read_bytes())
+          name = "castle-playback-troll-5.1.2.cctpack"
+          assert len(pins) == 18 and pins[name] == "7520a89834cb3a3c5c5698e8b70121e5d1ce3cb78bc6354aded3cce2b4790797"
+          assert {p.name:install.sha256(p) for p in packs.glob("*.cctpack")} == pins
+          with install.download(install.RELEASES + "/download/v1.1.0/castle-telemetry-installed.json") as response:
+              data = response.read(9390 + 1)
+          assert len(data) == 9390 and hashlib.sha256(data).hexdigest() == "9dfbffc670110a6d88569ed3002750e3003ba35e435d32b8c338c481f50d178b"
+          old = json.loads(data)
+          assert old["version"] == "1.1.0" and old["schema"] == 1
+          pins[name] = "fd06f402a36a0fd63384f2fcc08e3d98ecaeb6526f52f63176e4c05a9d051744"
+          assert {f["name"]:f["sha256"] for f in old["files"] if f["kind"] == "pack"} == pins
+          [item] = [i for i in old["files"] if i["name"] == name]
+          with tempfile.TemporaryDirectory(dir=packs) as work:
+              folder = Path(work)
+              install.fetch_packs(old, [item], folder)
+              assert install.sha256(folder / name) == "fd06f402a36a0fd63384f2fcc08e3d98ecaeb6526f52f63176e4c05a9d051744"
+              (folder / name).replace(packs / name)
+          with (packs / "custom.cctpack").open("xb") as custom:
+              custom.write(b"User-owned pack")
+          PY
+          python3 - < "$RUNNER_TEMP/command.py" | tee "$RUNNER_TEMP/upgrade.log"
+          grep -F "18 official packs verified for 1.1.1 (1 new)" "$RUNNER_TEMP/upgrade.log"
+          python3 -B - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          packs = Path.home() / ".local/share/castletelemetrystudio/resource_packs"
+          pins = json.loads(Path("build-dependencies/packs.json").read_bytes())
+          pins["custom.cctpack"] = hashlib.sha256(b"User-owned pack").hexdigest()
+          assert {p.name for p in packs.glob("*.cctpack")} == set(pins)
+          for name, digest in pins.items():
+              with (packs / name).open("rb") as stream:
+                  assert hashlib.file_digest(stream, "sha256").hexdigest() == digest, name
+          print("Verified 1.1.0 Troll pack migration and all unchanged official and custom files")
+          PY
+          python3 - < "$RUNNER_TEMP/command.py" | tee "$RUNNER_TEMP/update.log"
+          grep -F '(0 new)' "$RUNNER_TEMP/update.log"
+          echo "Verified public terminal install and repeat update"
