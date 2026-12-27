@@ -2,6 +2,10 @@
 
 [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
+## Unreleased
+
+- **[Clip trace storage](https://github.com/JunkSphere/castle-telemetry/issues/21).** The recorder now grows the clip buffer as needed and reuses it on later ticks. This removes the 128-observation cutoff from new detailed Logs. Earlier Logs keep their original gaps. Check `trace_omitted` and page offsets for any missing observations.
+
 ## 1.1.2
 
 [Released 27 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.2) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.2-desktop.1)
@@ -16,7 +20,7 @@ The recorder now checks the selected actor’s own movie link. Earlier test buil
 
 - **Anonymous callbacks.** A named `onEnterFrame` call can appear when the recorder observes its dispatch. A frame change alone cannot confirm that an anonymous timeline callback ran, establish its order or show why it was skipped. Changes reversed between samples can go unseen.
 - **Child clip counters.** Write links cover tracked actor properties. The trace cannot identify which handler wrote a child clip’s own counter.
-- **Capture limits.** The recorder now grows the clip buffer as needed and reuses it on later ticks. Keep recordings short to limit file size. Check `trace_omitted` and look for missing pages before interpreting a gap.
+- **Capture limits.** Use short recordings. The recorder keeps up to 128 observations per tick. Check `trace_omitted` and missing pages before interpreting a gap.
 
 [Issue #20](https://github.com/JunkSphere/castle-telemetry/issues/20) remains open for anonymous callback detection and child-specific counter writes, both targeted for 1.1.3. See the [Log format](https://github.com/JunkSphere/castle-telemetry/blob/v1.1.2/castle-telemetry/docs/LOG_FORMAT.md#clip-order-in-detailed-logs) for field definitions.
 

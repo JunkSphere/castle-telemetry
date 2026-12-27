@@ -296,6 +296,12 @@ int main(){
     // spans. Retry allocation only after a new tick has started.
     const auto allocate=t.allocate;
     t.allocate=[](uint32_t) noexcept -> ClipEvent* {return nullptr;};
+    ClipTrace empty;
+    select(empty,15);
+    empty.allocate=t.allocate;
+    assert(!empty.open(ClipSource::Advance,actor,9,0,0).index);
+    empty.page(page,0);
+    assert(empty.issues==ClipOverflow&&page.used==0&&page.total==0&&page.omitted==1);
     auto parent=t.open(ClipSource::Advance,actor,9,0,0);
     const auto capacity=t.capacity;
     while(t.used<capacity){
