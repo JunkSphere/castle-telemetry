@@ -1,9 +1,10 @@
 #include "../src/clip_trace.hpp"
+#include "../src/identity_cache.hpp"
 #include <cassert>
 
 using namespace ct;
 namespace {
-constexpr Addr VM=0x10000,Root=0x14000,Actor=0x15000,Child=0x16000,Second=0x17000;
+constexpr Addr VM=0x10000,Root=0x14000,Actor=0x15000,Child=0x16000,Second=0x17000,Movie=0x19000;
 uint8_t image[0x20000]{};
 bool copy(void*,Addr at,void* to,size_t n){
     if(at>=sizeof(image)||n>sizeof(image)-at)return false;
@@ -15,22 +16,190 @@ template<class T> void put(Addr at,T v){
     std::memcpy(image+at,&v,sizeof(v));
 }
 void clip(Addr o,Addr parent,uint32_t life,int depth){
-    put(o+0x18,Clip);put(o+0xc4,parent);put(o+0xe8,life);put(o+0x104,VM);
+    put(o+0x18,Clip);put(o+0xc4,parent);put(o+0xe8,life);put(o+0x104,Movie);
     put(o+0x20,depth);put(o+0xb0,uint16_t(99));put(o+0xf2,uint16_t(2));
 }
 ClipSample sample(Addr o){
     ClipSample s{};
-    assert(clip_sample(memory,VM,o,s));
+    uint32_t issues=0;
+    assert(clip_sample(memory,Movie,o,s,issues)&&!issues);
     return s;
+}
+Identity previous(uint64_t tick){
+    Identity id{};
+    id.object=Actor;id.uid=50;id.cookie=100;id.actor_tick=tick-1;
+    return id;
+}
+void select(ClipTrace& t,uint64_t tick){
+    const auto id=previous(tick);
+    t.begin(tick);
+    t.select(memory,Actor,&id);
+    assert(t.actor==Actor&&t.owner==Movie&&t.uid==50&&!t.issues);
+}
+void owner_checks(){
+    ClipTrace t;
+    auto id=previous(9);
+    t.begin(9);
+    t.select(memory,Actor,nullptr);
+    assert(!t.actor&&t.issues==ClipMissing);
+    t.select(memory,Child,&id);
+    assert(!t.actor&&t.issues==ClipMissing);
+    id.actor_tick=6;
+    t.select(memory,Actor,&id);
+    assert(!t.actor&&t.issues==ClipMissing);
+    id=previous(9);
+    put(Actor+0xe8,101u);
+    t.select(memory,Actor,&id);
+    assert(!t.actor&&t.issues==(ClipMissing|ClipLife));
+    put(Actor+0xe8,100u);
+    for(Addr bad:{0xffffu,UINT32_MAX}){
+        t.begin(9);
+        put(Actor+0x104,bad);
+        t.select(memory,Actor,&id);
+        assert(!t.actor&&!t.owner&&!t.uid&&t.issues==(ClipMissing|ClipOwner));
+    }
+    t.begin(9);
+    put(Actor+0x18,Array);
+    t.select(memory,Actor,&id);
+    assert(!t.actor&&t.issues==(ClipMissing|ClipType));
+    put(Actor+0x18,Clip);
+    // A missing link and a failed memory read have different causes.
+    t.begin(9);
+    id.object=sizeof(image)-0x104;
+    put(id.object+0x18,Clip);
+    t.select(memory,id.object,&id);
+    assert(!t.actor&&t.issues==(ClipMissing|ClipRead));
+    id=previous(9);
+    t.begin(9);
+    put(Actor+0x104,VM);
+    t.select(memory,Actor,&id);
+    assert(t.owner==VM&&t.actor==Actor&&!t.issues);
+    put(Actor+0x104,Movie);
+    ClipSample s{};
+    assert(!clip_sample(memory,t.owner,t.actor,s,t.issues)&&t.issues==ClipOwner);
+}
+
+// Drive the production hooks with a slot in a separately loaded movie.
+// Only the gameplay context has the name table, stack and actor identity.
+constexpr unsigned path_keys[]={0},player_keys[]={1},enemy_keys[]={2};
+struct Config {
+    bool clip_trace=true;
+    unsigned clip_player=1,clip_enemy=0,max_players=1,max_enemies=1,path_count=1;
+} config;
+struct Tables {ClipTrace clips;IdentityCache identities;};
+struct Context {
+    Tables* tables;
+    uint64_t tick=21,parent_call=70;
+    Addr vm=VM,root=Root;
+    bool game=true;
+    uint16_t names[3]={8,9,10};
+};
+struct ObserveScope {~ObserveScope(){}};
+template<class T> bool read(Addr a,T& value){return memory.read(a,value);}
+bool frame_for(Context* c){return c->vm==VM;}
+bool name_at(Context& c,uint16_t key,char* name,unsigned size){
+    if(c.vm!=VM||key!=12||size<8)return false;
+    std::strcpy(name,"advance");return true;
+}
+enum class Kind {ClipTrace};
+struct Event {ClipPage clips{};uint64_t uid=0;uint32_t flags=0;};
+Event event(Kind,Context*){return {};}
+Event published;
+bool publish(const Event& e){published=e;return true;}
+#ifndef _WIN32
+#define __declspec(x)
+#endif
+#include "../src/clip_observer.inc"
+#ifndef _WIN32
+#undef __declspec
+#endif
+
+void observer_checks(){
+    constexpr Addr World=0x1a000,Args=0x1b000;
+    clip(Root,0,90,0);put(Root+0x104,VM);
+    clip(World,Root,91,1);
+    clip(Actor,World,100,7);
+    clip(Child,Actor,201,-17);
+    put(Root+0xc8,World);put(World+0xb2,uint16_t(8));
+    put(World+0xc8,Actor);put(Actor+0xb2,uint16_t(9));
+    put(VM+0x2718,0u);put(VM+0x2618,Child);
+    put(VM+0x2ea4,0u);put(VM+0x2e24,0x18000u);put(0x18018,0x200u);
+    Tables tables;
+    Context c{&tables};
+    std::atomic<uint64_t> serial{50};
+    auto* id=tables.identities.observe(Actor,100,serial,true,true);
+    id->actor_tick=c.tick-1;
+    begin_clips(c);
+    assert(tables.clips.actor==Actor&&tables.clips.owner==Movie&&tables.clips.uid==50);
+    auto outer=start_clip(c,Actor,ClipSource::Advance,0,0);
+    auto method=start_clip(c,Child,ClipSource::Receiver,12,70);
+    clip_write(c,*id,42,6);
+    put(Child+0xf2,uint16_t(4));
+    finish_clip(c,method);
+    put(Args,Args+4);put(Args+4,RawValue{Actor,Clip,0,0});
+    auto helper=start_clip(c,Root,ClipSource::Receiver,12,71,1,Args);
+    finish_clip(c,helper);
+    put(Actor+0xf2,uint16_t(3));
+    finish_clip(c,outer);
+    flush_clips(c);
+    assert(published.uid==50&&!published.flags&&published.clips.used==4);
+    const auto* rows=published.clips.rows;
+    assert(rows[0].source==ClipSource::Advance&&rows[0].after==3&&!rows[0].name[0]);
+    assert(rows[1].source==ClipSource::Receiver&&rows[1].after==4&&rows[1].call==70);
+    assert(rows[1].vm_scope.object==Child&&rows[1].function==0x18000);
+    assert(rows[2].source==ClipSource::Write&&rows[2].write==6&&rows[2].parent==rows[1].begin);
+    assert(rows[2].vm_scope.object==Child&&rows[2].function==0x18000);
+    assert(rows[3].source==ClipSource::Argument&&rows[3].before.object==Actor);
+    assert(rows[3].call==71&&!std::strcmp(rows[3].name,"advance"));
+
+    id->actor_tick=c.tick++;
+    begin_clips(c);
+    auto detached=start_clip(c,Child,ClipSource::Advance,0,0);
+    put(Child+0xc4,World);
+    finish_clip(c,detached);
+    assert(!start_clip(c,Child,ClipSource::Receiver,12,72).index);
+    put(Child+0xc4,Actor);put(Child+0x104,VM);
+    assert(!start_clip(c,Child,ClipSource::Receiver,12,73).index);
+    clip_write(c,*id,42,7);
+    flush_clips(c);
+    assert(published.flags==ClipDetached&&published.clips.used==2);
+    assert(!rows[0].paired&&rows[1].paired&&!rows[1].vm_scope.object);
+    // A changed owner invalidates the selected actor even when its UID,
+    // address and allocation cookie are unchanged.
+    id->actor_tick=c.tick++;
+    begin_clips(c);
+    auto old=start_clip(c,Actor,ClipSource::Advance,0,0);
+    put(Actor+0x104,VM);
+    finish_clip(c,old);
+    put(Actor+0x104,Movie);
+    clip_write(c,*id,42,8);
+    flush_clips(c);
+    assert(published.flags==(ClipDetached|ClipOwner)&&published.clips.used==1&&!rows[0].paired);
+
+    // A null link is distinct from a failed read. The previous actor
+    // snapshot still verifies direct writes, but cannot verify a child.
+    id->actor_tick=c.tick++;
+    put(Actor+0x104,0u);put(Child+0x104,0u);
+    begin_clips(c);
+    assert(!start_clip(c,Child,ClipSource::Advance,0,0).index);
+    clip_write(c,*id,42,9);
+    put(Actor+0x104,Movie);
+    clip_write(c,*id,42,10);
+    flush_clips(c);
+    assert(published.uid==50&&published.flags==ClipOwner&&published.clips.used==1);
+    assert(rows[0].write==9&&rows[0].paired&&!rows[0].vm_scope.object);
 }
 }
 int main(){
+    // The actor is in a loaded movie. Dispatch and write samples still
+    // read the scope and function stacks from the active gameplay VM.
     clip(Actor,Root,100,7);clip(Child,Actor,200,-17);clip(Second,Actor,300,3);
+    owner_checks();
     ClipTrace t;
-    t.begin(10,Actor,100,50);
+    select(t,10);
     assert(t.live(50,sample(Actor)));
-    assert(clip_belongs(memory,VM,Root,Actor,Child,t.issues));
-    assert(!clip_belongs(memory,VM,Root,Actor,Root,t.issues));
+    assert(clip_belongs(memory,t.owner,Root,Actor,Child,t.issues));
+    assert(!clip_belongs(memory,t.owner,Root,Actor,Root,t.issues));
     auto actor=sample(Actor);
     auto outer=t.open(ClipSource::Advance,actor,2,0,0);
     auto first=t.open(ClipSource::Receiver,sample(Child),2,7,101);
@@ -48,10 +217,10 @@ int main(){
     auto counter=t.open(ClipSource::Write,actor,9,17,0,42);
     put(VM+0x2718,3u);put(VM+0x2618+3*4,Second);
     put(VM+0x2ea4,4u);put(VM+0x2e24+4*4,0x18000u);put(0x18018,0x200u);
-    clip_vm_sample(memory,VM,Root,Actor,t.rows[4]);
+    clip_vm_sample(memory,VM,Root,Actor,t.owner,t.rows[4]);
     assert(t.rows[4].vm_scope.object==Second&&t.rows[4].function==0x18000);
     put(VM+0x2718,64u);put(VM+0x2ea4,32u);
-    clip_vm_sample(memory,VM,Root,Actor,t.rows[3]);
+    clip_vm_sample(memory,VM,Root,Actor,t.owner,t.rows[3]);
     assert(!t.rows[3].vm_scope.object&&!t.rows[3].function);
     t.close(counter,&actor,9);
     t.close(other,&second,9);
@@ -67,20 +236,22 @@ int main(){
     for(auto token:{"\"after\":null","\"actor_after\":9","\"depth\":-17","\"write_order\":42",
                     "\"coverage\":\"partial\"","\"method\":\"onEnterFrame\"","\"call\":101"})
         assert(json.find(token)!=std::string::npos);
-    t.begin(11,Actor,100,50);
+    select(t,11);
     assert(!t.live(51,actor)&&t.issues==ClipLife);
-    t.begin(12,Actor,101,50);
-    assert(!t.live(50,actor));
-    t.begin(13,0,0,0);
-    assert(t.issues==ClipMissing);
-    t.begin(14,Actor,100,50);
+    select(t,12);
+    auto reused=actor;reused.cookie++;
+    assert(!t.live(50,reused)&&t.issues==ClipLife);
+    t.begin(13);
+    assert(t.issues==ClipMissing&&!t.actor&&!t.owner&&!t.uid);
+    select(t,14);
     put(Child+0xc4,Child);
-    assert(!clip_belongs(memory,VM,Root,Actor,Child,t.issues)&&(t.issues&ClipDepth));
-    put(Child+0x104,VM+1);
-    assert(!clip_belongs(memory,VM,Root,Actor,Child,t.issues));
-    assert(!clip_sample(memory,VM,Child,replacement));
-    assert(!clip_belongs(memory,VM,Root,Actor,UINT32_MAX,t.issues)&&(t.issues&ClipRead));
-    t.begin(15,Actor,100,50);
+    assert(!clip_belongs(memory,t.owner,Root,Actor,Child,t.issues)&&(t.issues&ClipDepth));
+    put(Child+0xc4,Actor);
+    put(Child+0x104,VM);
+    assert(!clip_belongs(memory,t.owner,Root,Actor,Child,t.issues));
+    assert(!clip_sample(memory,t.owner,Child,replacement,t.issues)&&(t.issues&ClipOwner));
+    assert(!clip_belongs(memory,t.owner,Root,Actor,UINT32_MAX,t.issues)&&(t.issues&ClipRead));
+    select(t,15);
     for(unsigned i=0;i<ClipLimit+3;++i){
         auto s=t.open(ClipSource::Argument,actor,9,7,0);
         t.close(s,&actor,9);
@@ -88,10 +259,11 @@ int main(){
     assert(t.issues==ClipOverflow&&t.used==ClipLimit&&t.omitted==3);
     t.page(page,ClipsPerPage);
     assert(page.used==ClipsPerPage&&page.first==ClipsPerPage&&page.rows[0].begin==2*ClipsPerPage+1);
-    t.begin(16,Actor,100,50);
+    select(t,16);
     auto fresh=t.open(ClipSource::Advance,actor,9,0,0);
     t.close(outer,&actor,9);
     assert(t.top==1&&!t.issues);
     t.close(fresh,&actor,9);
     assert(t.top==0&&t.order==2);
+    observer_checks();
 }

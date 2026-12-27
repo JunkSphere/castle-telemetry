@@ -7,7 +7,8 @@ constexpr unsigned ClipLimit=128,ClipsPerPage=12,ClipAncestors=12;
 enum class ClipSource:uint8_t {Advance,Receiver,Argument,Write};
 enum ClipIssue:uint32_t {
     ClipMissing=1,ClipRead=2,ClipLife=4,ClipDetached=8,ClipDepth=16,
-    ClipUnpaired=32,ClipName=64,ClipOverflow=128,ClipQueue=256
+    ClipUnpaired=32,ClipName=64,ClipOverflow=128,ClipQueue=256,
+    ClipOwner=512,ClipType=1024
 };
 struct ClipSample {
     Addr object,parent;
@@ -31,50 +32,74 @@ struct ClipPage {
 };
 struct ClipSpan {uint64_t tick=0;unsigned index=0,previous=0;};
 
-// A parent link alone is insufficient: stale nodes can point into another VM.
-// Raw frame zero is preserved, including on a newly created timeline.
-inline bool clip_sample(const Memory& m,Addr vm,Addr o,ClipSample& s){
-    uint32_t type=0,link=0;
-    s.object=o;
-    return vm&&o>=0x10000&&o<=UINT32_MAX-0x108&&m.read(o+0x18,type)&&is_clip(type)
-        &&m.read(o+0x104,link)&&link==vm&&m.read(o+0xc4,s.parent)
-        &&m.read(o+0xe8,s.cookie)&&m.read(o+0x20,s.depth)
-        &&m.read(o+0xb0,s.symbol)&&m.read(o+0xf2,s.frame);
+// A clip loaded by a different movie can have a different owner from the
+// gameplay VM. Pin its link as an identity check only. Never follow it to
+// read a stack or resolve an intern key.
+inline bool clip_owner(const Memory& m,Addr o,Addr& link,uint32_t& issues){
+    uint32_t type=0;
+    if(o<0x10000||o>UINT32_MAX-0x108||!m.read(o+0x18,type)){issues|=ClipRead;return false;}
+    if(!is_clip(type)){issues|=ClipType;return false;}
+    if(!m.read(o+0x104,link)){issues|=ClipRead;return false;}
+    // A null link can only identify the actor itself via its slot, UID
+    // and cookie. Never use a null link to accept another clip.
+    if(!link)return true;
+    // Same address bounds as get_context.
+    if(link<0x10000||link>UINT32_MAX-0xa800){issues|=ClipOwner;return false;}
+    return true;
 }
-inline bool clip_belongs(const Memory& m,Addr vm,Addr root,Addr actor,Addr o,uint32_t& issues){
+// Raw frame zero is preserved, including on a newly created timeline.
+inline bool clip_sample(const Memory& m,Addr owner,Addr o,ClipSample& s,uint32_t& issues){
+    Addr link=0;
+    if(!clip_owner(m,o,link,issues))return false;
+    if(link!=owner){issues|=ClipOwner;return false;}
+    s.object=o;
+    if(!m.read(o+0xc4,s.parent)||!m.read(o+0xe8,s.cookie)||!m.read(o+0x20,s.depth)
+       ||!m.read(o+0xb0,s.symbol)||!m.read(o+0xf2,s.frame)){issues|=ClipRead;return false;}
+    return true;
+}
+inline bool clip_belongs(const Memory& m,Addr owner,Addr root,Addr actor,Addr o,uint32_t& issues){
     for(unsigned i=0;i<=ClipAncestors;i++){
         if(!o||o==root)return false;
         if(o==actor)return true;
+        if(!owner)return false;
         uint32_t type=0,link=0;
         if(o<0x10000||o>UINT32_MAX-0x108||!m.read(o+0x18,type)){issues|=ClipRead;return false;}
         if(!is_clip(type))return false;
         if(!m.read(o+0x104,link)||!m.read(o+0xc4,o)){issues|=ClipRead;return false;}
-        if(link!=vm)return false;
+        if(link!=owner)return false;
     }
     issues|=ClipDepth;
     return false;
 }
 // A VM stack sample is evidence of the active scope at the boundary,
 // independent of the receiver. It cannot establish callback entry or exit.
-inline void clip_vm_sample(const Memory& m,Addr vm,Addr root,Addr actor,ClipEvent& row){
-    if(!vm||vm>UINT32_MAX-0x2ea8)return;
+inline void clip_vm_sample(const Memory& m,Addr vm,Addr root,Addr actor,Addr owner,ClipEvent& row){
+    if(vm<0x10000||vm>UINT32_MAX-0x2ea8)return;
     uint32_t depth=0,type=0,ignored=0;
     Addr o=0;
     if(m.read(vm+0x2ea4,depth)&&depth<32&&m.read(vm+0x2e24+4*depth,o)&&
        o>=0x10000&&o<=UINT32_MAX-0x1c&&m.read(o+0x18,type)&&type==0x200)row.function=o;
     ClipSample s{};
     if(m.read(vm+0x2718,depth)&&depth<64&&m.read(vm+0x2618+4*depth,o)&&
-       clip_belongs(m,vm,root,actor,o,ignored)&&clip_sample(m,vm,o,s))row.vm_scope=s;
+       clip_belongs(m,owner,root,actor,o,ignored)&&clip_sample(m,owner,o,s,ignored))row.vm_scope=s;
 }
 struct ClipTrace {
     ClipEvent rows[ClipLimit]{};
     uint64_t tick=0,uid=0;
-    Addr actor=0;
+    Addr actor=0,owner=0;
     uint32_t cookie=0,issues=0,order=0,used=0,omitted=0,top=0;
-    void begin(uint64_t t,Addr object,uint32_t life,uint64_t id){
-        tick=t;actor=object;cookie=life;uid=id;
-        issues=actor&&uid?0u:uint32_t(ClipMissing);
+    void begin(uint64_t t){
+        tick=t;actor=owner=cookie=0;uid=0;issues=ClipMissing;
         order=used=omitted=top=0;
+    }
+    void select(const Memory& m,Addr object,const Identity* id){
+        if(!id||id->object!=object||!id->actor_tick||id->actor_tick+1!=tick||!id->uid)return;
+        Addr link=0;
+        ClipSample s{};
+        if(!clip_owner(m,object,link,issues)||!clip_sample(m,link,object,s,issues))return;
+        if(s.cookie!=id->cookie){issues|=ClipLife;return;}
+        actor=object;owner=link;cookie=id->cookie;uid=id->uid;
+        issues=link?0u:uint32_t(ClipOwner);
     }
     bool live(uint64_t id,const ClipSample& a){
         if(actor&&a.object==actor&&id==uid&&a.cookie==cookie)return true;

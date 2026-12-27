@@ -127,6 +127,14 @@ evidence is incomplete. The first tick after actor creation can lack an
 established UID. The recorder checks the slot at tick start against the
 previous snapshot and stops following a changed life.
 
+An actor loaded from a separate movie can have a different owner from
+the gameplay VM. The recorder checks the selected actor's movie link
+throughout the tick. Child observations require the same movie owner and
+a parent chain back to the actor. A child loaded from another movie can
+therefore be absent. If the actor's link reads as null, only observations
+on the verified actor itself are eligible. A failed read or a link change
+stops tracking. Stack samples always use the active gameplay VM.
+
 Sort boundaries by `begin` and `end` within the tick. Both share one
 counter starting at 1. A point observation has equal boundaries. A zero
 end means an unfinished observation. `scope` gives the enclosing retained
@@ -168,6 +176,12 @@ its observed order without proving which anonymous action caused it.
 | 64 | Method name unavailable |
 | 128 | Per-tick limit reached and entries omitted |
 | 256 | An earlier page failed to queue |
+| 512 | Selected movie owner link null, invalid or changed |
+| 1024 | A sampled object no longer has a clip type |
+
+Earlier builds grouped owner and type failures with read failures. In
+those Logs, flags 3 with an empty page and UID 0 cannot distinguish
+these causes.
 
 ## Movement requests in detailed Logs
 

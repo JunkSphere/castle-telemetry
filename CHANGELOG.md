@@ -10,6 +10,8 @@ Detailed Logs can now trace animation clips for one actor. In **Raw records**, i
 
 Leave **Update game plugins** ticked when updating. Choose **Log** and open **File → Recording settings (INI)… → Standard rules → Gameplay**. Select one player or enemy slot starting at 1. Leave the other at 0. For write links, enable **Attributes → Changes within each tick**. Save the INI and restart the game. Both slots default to 0, which turns tracing off. Demos omit the trace.
 
+The recorder now checks the selected actor’s own movie link. Earlier test builds could show an empty trace on every tick when the actor belonged to a loaded movie. To check a new Log, look for a nonzero player UID, clip observations and matching write orders under **Raw records**. Missing observations in earlier Logs cannot be recovered.
+
 ### Known limitations
 
 - **Anonymous callbacks.** A named `onEnterFrame` call can appear when the recorder observes its dispatch. A frame change alone cannot confirm that an anonymous timeline callback ran, establish its order or show why it was skipped. Changes reversed between samples can go unseen.
