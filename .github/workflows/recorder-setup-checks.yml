@@ -1,7 +1,7 @@
 name: Windows recorder setup checks
 on:
   push:
-    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1, development/1.0.2, development/1.0.3, development/1.0.4, development/1.0.5, development/1.0.6, development/1.0.7, development/1.0.8, development/1.0.9, development/1.0.10, development/1.1.1, development/1.1.2, fix/clip-movie-owner, fix/grow-clip-trace]
+    branches: [development/0.9.0, development/0.9.1, development/0.9.2, development/0.9.3, development/0.9.4, development/0.9.5, development/0.9.6, development/0.9.7, development/0.9.8, development/0.9.9, development/1.0.0, development/1.0.1, development/1.0.2, development/1.0.3, development/1.0.4, development/1.0.5, development/1.0.6, development/1.0.7, development/1.0.8, development/1.0.9, development/1.0.10, development/1.1.1, development/1.1.2, development/1.1.3-clip-storage, fix/clip-movie-owner, fix/grow-clip-trace]
     paths:
       - installer/**
       - castle-telemetry-studio/src/gui/playback.rs
@@ -200,6 +200,15 @@ jobs:
           # Allow testers to compare a standalone Studio with the Windows-tested payload.
           studio = payload / f"castle-telemetry-studio-v{version}.exe"
           print(f"{b.sha256(studio)}  {studio.name}")
+
+      - name: Keep the Windows migration diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: default-folder-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/Installer checks/Default tests/diagnostics/*.log
+          retention-days: 3
+          if-no-files-found: warn
 
       - name: Verify background helper cancellation and game detection
         shell: pwsh

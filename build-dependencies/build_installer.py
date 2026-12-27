@@ -681,21 +681,60 @@ def check_default_rename(previous, current, root):
     old = local / "Programs/Castle Telemetry Studio"
     new = local / "Programs/Castle-Telemetry-Studio"
     quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LANG=enGB"]
+    diagnostics = root / "diagnostics"
+    diagnostics.mkdir(parents=True)
+
     def run(exe, *args):
         subprocess.run([exe, *quiet, *args], check=True, timeout=240)
 
-    def close_studio(app):
-        env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe")}
+    def close_studio(app, phase):
+        log = diagnostics / f"studio-{phase}-move.log"
+        env = {**os.environ, "CT_APP": str(app / "castle-telemetry-studio.exe"), "CT_TRACE": str(log)}
+        print(f"Patched Studio {phase} move, log {log}", flush=True)
         subprocess.run(["pwsh", "-NoProfile", "-Command", """
-            $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--direct3d','--no-reopen' -PassThru
-            for ($i=0; $i -lt 90 -and !$p.HasExited -and !$p.MainWindowHandle; $i++) {
-              Start-Sleep -Milliseconds 500
-              $p.Refresh()
+            $ErrorActionPreference = 'Stop'
+            function Write-StudioCheck([string] $message) {
+              Add-Content -LiteralPath $env:CT_TRACE -Value $message -Encoding utf8
+              Write-Host $message
             }
-            Start-Sleep -Seconds 3
-            $p.Refresh()
-            if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {
-              throw 'Could not close the patched Studio normally'
+            try {
+              Write-StudioCheck "Starting $env:CT_APP"
+              $p = Start-Process -FilePath $env:CT_APP -ArgumentList '--direct3d','--no-reopen' -PassThru
+              Write-StudioCheck "Waiting for the main window of PID $($p.Id)"
+              for ($i=0; $i -lt 90 -and !$p.HasExited -and $p.MainWindowHandle -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep -Milliseconds 500
+                $p.Refresh()
+              }
+              if ($p.HasExited) {
+                throw "Studio exited before the main window was ready (exit code $($p.ExitCode))"
+              }
+              Write-StudioCheck "Main window handle after polling: $($p.MainWindowHandle)"
+              Start-Sleep -Seconds 3
+              $p.Refresh()
+              if ($p.HasExited) {
+                throw "Studio exited before the close request (exit code $($p.ExitCode))"
+              }
+              if ($p.MainWindowHandle -eq [IntPtr]::Zero) {
+                throw 'Studio has no main window to close after waiting for startup'
+              }
+              Write-StudioCheck "Requesting close of window $($p.MainWindowHandle)"
+              if (!$p.CloseMainWindow()) {
+                if ($p.HasExited) {
+                  throw "Studio exited during the close request (exit code $($p.ExitCode))"
+                }
+                throw 'Studio rejected the close request'
+              }
+              Write-StudioCheck 'Studio accepted the close request'
+              if (!$p.WaitForExit(30000)) {
+                throw 'Studio did not exit within 30 seconds of the close request'
+              }
+              Write-StudioCheck "Studio exit code $($p.ExitCode)"
+              if ($p.ExitCode -ne 0) {
+                throw "Studio exited with code $($p.ExitCode) after the close request"
+              }
+            } catch {
+              Write-StudioCheck $_.Exception.Message
+              throw
             }
         """], check=True, env=env, timeout=100)
 
@@ -716,7 +755,7 @@ def check_default_rename(previous, current, root):
         if case == "patched":
             # The old installer and already-patched executable exercise the
             # same handoff as a real release, without downloading more packs.
-            close_studio(app)
+            close_studio(app, "before")
             until = time.monotonic() + 60
             while time.monotonic() < until:
                 if (new / "unins000.exe").is_file() and not old.exists():
@@ -730,7 +769,7 @@ def check_default_rename(previous, current, root):
             # The helper runs outside Studio and can retire on the next normal exit.
             cache = local / "CastleTelemetrySetup"
             assert any(cache.glob("move-default-*.exe"))
-            close_studio(app)
+            close_studio(app, "after")
             assert not cache.exists()
             # Tiny CI stand-in is deliberately outside the official pack list.
             (app / "resource_packs/test.cctpack").unlink()
@@ -750,7 +789,11 @@ def check_default_rename(previous, current, root):
         assert (app / "resource_packs/user.cctpack").read_bytes() == b"Custom pack"
         (app / "resource_packs/user.cctpack").unlink()
         uninstaller = app / "unins000.exe"
-        run(uninstaller)
+        log = diagnostics / f"uninstall-{case}.log"
+        print(f"Uninstall {case} using {uninstaller}, log {log}", flush=True)
+        result = subprocess.run([uninstaller, *quiet, f"/LOG={log}"], timeout=240)
+        print(f"Uninstall {case} exit code {result.returncode}, log {log}", flush=True)
+        result.check_returncode()
         until = time.monotonic() + 25
         while app.exists() and time.monotonic() < until:
             time.sleep(.25)
