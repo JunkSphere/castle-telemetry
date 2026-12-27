@@ -107,7 +107,11 @@ struct Event {ClipPage clips{};uint64_t uid=0;uint32_t flags=0;};
 Event event(Kind,Context*){return {};}
 Event published;
 std::vector<Event> pages;
-bool publish(const Event& e){published=e;pages.push_back(e);return true;}
+unsigned reject_first=UINT32_MAX;
+bool publish(const Event& e){
+    if(e.clips.first==reject_first)return false;
+    published=e;pages.push_back(e);return true;
+}
 #ifndef _WIN32
 #define __declspec(x)
 #endif
@@ -190,6 +194,23 @@ void observer_checks(){
     }
     assert(seen==total&&pages.size()==(total+ClipsPerPage-1)/ClipsPerPage);
     const auto* buffer=tables.clips.rows.get();
+
+    // A failed queue submission affects later page flags but does not
+    // consume trace storage or change the retained count.
+    for(unsigned missing:{ClipsPerPage,2*ClipsPerPage}){
+        id->actor_tick=c.tick++;
+        begin_clips(c);
+        pages.clear();
+        reject_first=missing;
+        for(unsigned i=0;i<2*ClipsPerPage+1;++i)clip_write(c,*id,42,i+1);
+        flush_clips(c);
+        assert(tables.clips.issues==ClipQueue&&pages.size()==2);
+        assert(!pages[0].flags&&!pages[0].clips.first);
+        assert(pages[1].clips.first==3*ClipsPerPage-missing);
+        assert(pages[1].flags==(missing==ClipsPerPage?uint32_t(ClipQueue):0u));
+        for(const auto& e:pages)assert(!e.clips.omitted&&e.clips.total==2*ClipsPerPage+1);
+    }
+    reject_first=UINT32_MAX;
 
     id->actor_tick=c.tick++;
     begin_clips(c);
