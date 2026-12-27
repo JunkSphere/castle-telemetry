@@ -110,14 +110,14 @@ Ordinals begin at one within each check. The last retained contact reports `trac
 
 ## Clip order in detailed Logs
 
-In 1.1.2, select one player slot with `clip_player` or one enemy slot with
+From 1.1.2, select one player slot with `clip_player` or one enemy slot with
 `clip_enemy`. Slots start at 1 and must fit the corresponding actor limit.
 Both default to 0, including in paranoid mode. Demo recording ignores them.
 For example, `clip_player=1`, `clip_enemy=0` and `intra_tick=1` follow P1
 and link changes to tracked actor properties. Use a short capture because
 this adds work to the game thread and increases the file size.
 
-The session header includes both selectors and `clip_limit`. A value of
+The session header includes both selectors and `clip_limit`. From 1.1.3, a value of
 0 means the buffer grows on demand. Each gameplay context reuses its
 allocated capacity across ticks. A positive value gives the fixed
 per-tick limit used by earlier recorders (128). Readers should use

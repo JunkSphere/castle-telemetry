@@ -1,10 +1,22 @@
 # Castle Telemetry changelog
 
-[1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## Unreleased
+## 1.1.3
 
-- **[Clip trace storage](https://github.com/JunkSphere/castle-telemetry/issues/21).** The recorder now grows the clip buffer as needed and reuses it on later ticks. This removes the 128-observation cutoff from new detailed Logs. Earlier Logs keep their original gaps. Check `trace_omitted` and page offsets for any missing observations.
+[Released 27 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.3) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.3-desktop.1)
+
+The recorder now keeps [clip observations beyond 128 per tick](https://github.com/JunkSphere/castle-telemetry/issues/21) in detailed Logs. When a tick gets busy, the buffer grows to retain later calls, nested spans and linked writes to tracked actor properties. It reuses the allocated memory on later ticks.
+
+Leave **Update game plugins** ticked when updating Studio, then restart the game and record a new Log. Clip tracing stays off by default. Existing recordings keep their original gaps. Demos omit the trace.
+
+### Reading the trace
+
+In **Raw records**, `clip_limit=0` in the session header indicates dynamic storage. Follow each tick’s `clip_trace` pages in `first` order through `total`. If memory runs out, the recorder keeps the entries it already has and reports `trace_omitted`. Check for missing pages and `dropped_records` separately. See the [Log format](https://github.com/JunkSphere/castle-telemetry/blob/v1.1.3/castle-telemetry/docs/LOG_FORMAT.md#clip-order-in-detailed-logs).
+
+### Known limitations
+
+A frame change alone cannot confirm that an anonymous timeline callback ran. The trace cannot identify which handler wrote a child clip’s own counter. [Issue #20](https://github.com/JunkSphere/castle-telemetry/issues/20) remains open for both gaps.
 
 ## 1.1.2
 
