@@ -60,7 +60,7 @@ jobs:
 
           Launch **Castle Telemetry Studio** from Applications or run `~/.local/bin/castle-telemetry-studio`.
 
-          Studio 1.0.10 shows actor arguments separately from the receiver of a `random(n)` call. You can also inspect which actors a projectile reached when the recorder observed a contact directly. Both features require a new Log with the corresponding recording options enabled.
+          Studio 1.0.10 shows which actors a projectile reached when the recorder observed a contact directly. The viewer can also display actor arguments separately from the receiver of a `random(n)` call. A [live test of the 1.0.10 recorder](https://github.com/JunkSphere/castle-telemetry/issues/18#issuecomment-8108837275) found these arguments missing from the Log. Receiver labels still work.
 
           The portable archive includes Studio and a sample Log. The terminal installer also downloads the packs. Neither installs the game recorder. Native audio playback and in-app updates are unavailable.
 
