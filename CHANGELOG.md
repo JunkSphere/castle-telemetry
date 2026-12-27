@@ -2,9 +2,10 @@
 
 [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
-## Unreleased
+## 1.1.3 (unreleased)
 
 - **[Clip trace storage](https://github.com/JunkSphere/castle-telemetry/issues/21).** The recorder now grows the clip buffer as needed and reuses it on later ticks. This removes the 128-observation cutoff from new detailed Logs. Earlier Logs keep their original gaps. Check `trace_omitted` and page offsets for any missing observations.
+- **Music requests.** With sound recording enabled, the recorder captures the game's `FadeOut` request. Studio shows its first argument in **Sounds**. The request alone does not give Studio the volume curve.
 
 ## 1.1.2
 

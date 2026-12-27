@@ -660,7 +660,7 @@ impl App {
                             ui.monospace(format!("Volume {}  ·  Pan {:+}", cue.volume, cue.pan))
                                 .on_hover_text(crate::gui::i18n::tr("Volume runs from 0 to 1. Pan runs from −1 (left) to +1 (right)."));
                         }
-                    } else if !cue.music()
+                    } else if (!cue.music() || cue.action == "music_fade_out")
                         && let Some(arg) = cue.arg
                     {
                         ui.label(format!("{arg}"));

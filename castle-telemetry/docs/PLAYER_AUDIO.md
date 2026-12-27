@@ -24,6 +24,8 @@ The MovieClip method table at RVA 0x11b8a0 routes IDs 55, 56, 60, 61 and 62 thro
 
 The sound event carries action, sound_object, parent_call, asset, sha256, track, typed arguments and the available attachment, gain, pan and previous handle. The event order in a tick is the gameplay log sequence. The playback backend reads only matching verified resource pages. No recording-supplied filename is opened by Studio.
 
+With sound capture enabled, the recorder matches the exact VM method name `FadeOut` and emits `music_fade_out` at dispatch. The separate visual method `f_FadeOut` does not qualify. The first two typed arguments are preserved when present. The track is null because the first argument is a fade parameter. The optional second argument does not request looping. The event records a request only. Its argument has no verified time unit or gain curve. Studio shows the parameter and leaves earlier recordings unchanged.
+
 ## Tests
 
 Run the portable player_names_test and sound_test alongside the other C++ tests. See the Windows guide for a live test. The Studio build now compiles windows/audio.cpp using cl for MSVC or x86_64-w64-mingw32-clang++ for LLVM-MinGW. CXX overrides that choice. Resource pack source builds need matching local assets or the packaging option --without-packs.
