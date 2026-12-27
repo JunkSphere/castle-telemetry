@@ -3145,6 +3145,7 @@ impl App {
                         1 => {
                             event == "entity"
                                 || event == "movement_trace"
+                                || event == "clip_trace"
                                 || event == "appearance"
                                 || event == "camera_state"
                                 || event == "tick_end"
@@ -3241,7 +3242,21 @@ fn record_caption(event: &str, v: &Value) -> String {
             let _ = write!(label, " · {result}");
         }
     }
-    if matches!(event, "movement_trace" | "projectile_contact") {
+    if event == "clip_trace" {
+        if let Some(coverage) = text("coverage") {
+            let _ = write!(label, " · {coverage}");
+        }
+        if let Some(first) = v["first"].as_u64() {
+            let _ = write!(label, " · first {first}");
+        }
+        if let Some(clips) = v["clips"].as_array() {
+            let _ = write!(label, " · {}", clips.len());
+            if let Some(total) = v["total"].as_u64() {
+                let _ = write!(label, "/{total}");
+            }
+        }
+    }
+    if matches!(event, "movement_trace" | "clip_trace" | "projectile_contact") {
         if event == "movement_trace" && let Some(moves) = v["moves"].as_array() {
             let _ = write!(label, " · {}", moves.len());
         }
@@ -3269,6 +3284,12 @@ fn record_captions_show_only_recorded_details() {
         "projectile_contact · UID 8 → ? · unknown · trace_omitted 2");
     assert_eq!(record_caption("movement_trace", &json!({"moves":[{}],"trace_omitted":2})),
         "movement_trace · 1 · trace_omitted 2");
+    assert_eq!(record_caption("clip_trace", &json!({"uid":8,"coverage":"partial",
+        "first":16,"total":18,"clips":[{},{}],"trace_omitted":3})),
+        "clip_trace · partial · first 16 · 2/18 · trace_omitted 3 · UID 8");
+    assert_eq!(record_caption("clip_trace", &json!({"coverage":"partial",
+        "first":0,"total":0,"clips":[],"trace_omitted":0})),
+        "clip_trace · partial · first 0 · 0/0");
     assert_eq!(record_caption("rng_site", &json!({"rng_call_id":11,"uid":3})),
         "rng_site · UID 3 · RNG #11");
     assert_eq!(record_caption("session", &json!({"build":"analysis-1", "schema":1})),
@@ -3313,22 +3334,33 @@ fn record_header(
                 let raw = |ui: &mut egui::Ui| {
                     ui.add(egui::Label::new(egui::RichText::new(json).monospace()).extend().selectable(true));
                 };
-                if event == "movement_trace" && let Some(moves) = filtered["moves"].as_array() {
-                    // Show each request immediately beside its result. Keep the
-                    // raw record available for nested calls and collision checks.
-                    egui::Grid::new("movement").striped(true).show(ui, |ui| {
-                        let columns = ["ordinal", "uid", "start_x", "start_y", "dx", "dy",
-                            "end_x", "end_y", "body_y_before", "body_y_after", "cause"];
-                        for key in columns {
-                            ui.strong(key);
+                // Show the observed before/after values side by side. Keep
+                // the full page available for identities and nested calls.
+                let trace: Option<(&str, usize, &[&str])> = match event {
+                    "movement_trace" => Some(("moves", 32, &[
+                        "ordinal", "uid", "start_x", "start_y", "dx", "dy",
+                        "end_x", "end_y", "body_y_before", "body_y_after", "cause",
+                    ])),
+                    "clip_trace" => Some(("clips", 16, &[
+                        "begin", "end", "scope", "source", "method", "depth",
+                        "symbol", "frame", "after", "actor_frame", "actor_after",
+                    ])),
+                    _ => None,
+                };
+                if let Some((key, limit, columns)) = trace
+                    && let Some(rows) = filtered[key].as_array()
+                {
+                    egui::Grid::new(event).striped(true).show(ui, |ui| {
+                        for &column in columns {
+                            ui.strong(column);
                         }
                         ui.end_row();
-                        for row in moves.iter().take(32) {
-                            for key in columns {
-                                if row[key].is_null() {
+                        for row in rows.iter().take(limit) {
+                            for &column in columns {
+                                if row[column].is_null() {
                                     ui.weak("—");
                                 } else {
-                                    ui.monospace(attributes::value_text(&row[key]));
+                                    ui.monospace(attributes::value_text(&row[column]));
                                 }
                             }
                             ui.end_row();

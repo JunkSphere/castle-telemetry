@@ -73,6 +73,9 @@ fn header(row: &mut Value, properties: &BTreeSet<String>) -> Result<()> {
     map.remove("rng_sites");
     map.remove("movement_trace");
     map.remove("movement_limit");
+    map.remove("clip_player");
+    map.remove("clip_enemy");
+    map.remove("clip_limit");
     map.remove("projectile_contacts");
     map.remove("projectile_contact_limit");
     Ok(())
@@ -128,7 +131,8 @@ impl Filter {
             }
             // A playback export must not quietly share embedded mod code.
             "script_archive" | "script_gap" => return Ok(false),
-            "attribute_writes" | "property" | "rng" | "movement_trace" | "projectile_contact" => return Ok(false),
+            "attribute_writes" | "property" | "rng" | "movement_trace" | "clip_trace"
+            | "projectile_contact" => return Ok(false),
             kind if kind.starts_with("vm_") || kind.starts_with("rng_") => return Ok(false),
             // call_exit, attack_tree and nested callers reference call_enter.
             // Keep both sides, even where a call straddles a tick boundary.
@@ -326,6 +330,7 @@ mod tests {
         let mut header = json!({"event":"session","demo":true,"script_capture":true,"combat":true,"role_evidence":true,
             "properties":["x","unselected"],"intra_tick":true,"rng_enabled":true,
             "rng_stream":2,"rng_sites":true,"movement_trace":true,"movement_limit":32,
+            "clip_player":1,"clip_enemy":0,"clip_limit":128,
             "projectile_contacts":true,"projectile_contact_limit":16,"hitboxes":true,
             "all_attributes":true,"stat_arrays":true,
             "selection":{"equipment":[{"uid":5,"applied":3}]}});
@@ -341,12 +346,15 @@ mod tests {
         assert!(header.get("rng_sites").is_none());
         assert!(header.get("movement_trace").is_none());
         assert!(header.get("movement_limit").is_none());
+        assert!(header.get("clip_player").is_none());
+        assert!(header.get("clip_enemy").is_none());
+        assert!(header.get("clip_limit").is_none());
         assert!(header.get("projectile_contacts").is_none());
         assert!(header.get("projectile_contact_limit").is_none());
         assert_eq!(header["hitboxes"], true);
         assert!(header.get("script_capture").is_none());
         for event in ["script_archive", "script_gap", "attribute_writes", "property", "vm_tree", "vm_set", "vm_name", "vm_fields",
-                      "vm_snapshot", "vm_args", "rng_draw", "rng_site", "movement_trace", "projectile_contact"] {
+                      "vm_snapshot", "vm_args", "rng_draw", "rng_site", "movement_trace", "clip_trace", "projectile_contact"] {
             assert!(!filter.filter(&mut json!({"event":event}), &props())?);
         }
         let mut end = json!({"event":"tick_end","writes":8,"write_flags":1,"flags":4});

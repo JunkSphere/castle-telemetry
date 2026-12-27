@@ -27,6 +27,7 @@ Each line is one JSON object. The first `session` record defines `qpc_frequency`
 | call_enter | `call_id`, nearest traced `parent_call_id`, receiver, dispatch name and name ID, declared argc, copied args |
 | call_exit | Matching `call_id`, copied return value, inclusive duration |
 | projectile_contact | Direct recipient and reaction evidence for one `f_ProjectileHit` check |
+| clip_trace | Ordered observations of one actor and its child clips in a gameplay tick |
 | movement_trace | Ordered per-axis movement requests and measured outcomes for one gameplay context and tick |
 | rng_site | Optional `random(n)` location and receiver evidence keyed by `rng_call_id` in the binary RNG stream |
 | identity | Observed pool acquisition/reinsertion and resulting UID |
@@ -106,6 +107,67 @@ The projectile position comes from check entry. Its body offset uses the display
 - `unknown` with ordinal zero and a null target means no direct recipient was established. A true return, proximity and same-tick HP changes alone never supply a recipient.
 
 Ordinals begin at one within each check. The last retained contact reports `trace_omitted` when more than 16 recipients were observed. The regular call budget, 64-level dispatch limit and queue limits apply. Missing rows in older Logs, Demos or incomplete traces give no evidence about whether the shot hit.
+
+## Clip order in detailed Logs
+
+In 1.1.2, select one player slot with `clip_player` or one enemy slot with
+`clip_enemy`. Slots start at 1 and must fit the corresponding actor limit.
+Both default to 0, including in paranoid mode. Demo recording ignores them.
+For example, `clip_player=1`, `clip_enemy=0` and `intra_tick=1` follow P1
+and link changes to tracked actor properties. Use a short capture because
+this adds work to the game thread and increases the file size.
+
+The session header includes both selectors and `clip_limit` (128). A
+`clip_trace` page carries the selected actor's `uid`, a zero-based `first`
+offset, the number of retained observations in `total`, the number beyond
+the limit in `trace_omitted`, and up to 12 entries in `clips`. Group pages
+by context and tick. Check contiguous offsets through `total`, even when
+a page has no entries. A missing page or recorder queue loss means the
+evidence is incomplete. The first tick after actor creation can lack an
+established UID. The recorder checks the slot at tick start against the
+previous snapshot and stops following a changed life.
+
+Sort boundaries by `begin` and `end` within the tick. Both share one
+counter starting at 1. A point observation has equal boundaries. A zero
+end means an unfinished observation. `scope` gives the enclosing retained
+observation's begin number, or 0. A nonzero `call` links to a call ID when
+available. Each entry has one observed source.
+
+| Source | Evidence |
+| --- | --- |
+| `advance` | Entry to the native clip advance and its return |
+| `receiver` | Method dispatch on this clip, with the intern key and resolved method name when available |
+| `argument0` | The clip was the first argument of a method on a different receiver |
+| `write` | A changed actor property with its intern key and `write_order` in the same tick's attribute writes |
+
+Use `clip` (address), `cookie` (life), `parent`, signed `depth` and `symbol`
+to distinguish replacements, including at a reused depth. The raw playhead
+values at entry are `frame` and `actor_frame`. They preserve zero.
+`after` and `actor_after` are null when the original clip can no longer be
+verified. A difference bounds a frame change to that interval. Nested
+intervals can contain the same change. Where available at a dispatch or
+write, `vm_scope` samples a verified clip in the selected tree from the VM
+scope stack and `vm_function` identifies the function object by address.
+These are context samples. No action bytes or argument payloads are copied.
+
+Coverage is always `partial`. A named `onEnterFrame` dispatch is visible
+when it uses the observed method path. An advance alone cannot establish
+whether an anonymous timeline action ran. The observer cannot identify
+every skipped handler, an action executed entirely between samples, or a
+change reversed before the next sample. A write in a nested scope gives
+its observed order without proving which anonymous action caused it.
+
+| Flag | Meaning |
+| ---: | --- |
+| 1 | Slot unavailable, invalid, conflicting or missing a previous actor snapshot |
+| 2 | A required read failed |
+| 4 | Actor life changed |
+| 8 | Clip identity or ancestry could no longer be verified on return |
+| 16 | Parent traversal exceeded 12 links |
+| 32 | Unpaired boundaries |
+| 64 | Method name unavailable |
+| 128 | Per-tick limit reached and entries omitted |
+| 256 | An earlier page failed to queue |
 
 ## Movement requests in detailed Logs
 

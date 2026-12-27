@@ -117,6 +117,11 @@ void read_config(const wchar_t* ini) {
         config.call_budget=UINT32_MAX;config.name_batch=4096;
     }
     config.projectile_contacts=!config.demo&&config.hitboxes&&option(ini,L"projectile_contacts",0,0,1)!=0;
+    if(!config.demo){
+        config.clip_player=option(ini,L"clip_player",0,0,MaxPlayers+1);
+        config.clip_enemy=option(ini,L"clip_enemy",0,0,MaxEnemies+1);
+        config.clip_trace=config.clip_player||config.clip_enemy;
+    }
     config.movement_trace=!config.demo&&option(ini,L"movement_trace",0,0,1)!=0;
     config.rng_sites=!config.demo&&config.rng_enabled&&option(ini,L"rng_sites",0,0,1)!=0;
 }
@@ -176,6 +181,7 @@ static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
     if(e.kind==Kind::AttributeName)type="vm_name";
     if(e.kind==Kind::KeyQueries)type="key_queries";
     if(e.kind==Kind::ProjectileContact)type="projectile_contact";
+    if(e.kind==Kind::ClipTrace)type="clip_trace";
     if(e.kind==Kind::Movement)type="movement_trace";
     if(e.kind==Kind::RngSite)type="rng_site";
     std::string r="{\"event\":"+quoted(type)+",\"seq\":"+num(seq);
@@ -188,6 +194,7 @@ static std::string encode(const Event& e,uint64_t seq,demo::Timing& timing) {
     case Kind::Context:r+=",\"vm\":"+addr(e.object)+",\"root\":"+addr(e.cookie)+",\"names\":"+num(e.count);break;
     case Kind::TickBegin:r+=",\"root\":"+addr(e.object);break;
     case Kind::ProjectileContact:append_projectile_contact(r,e.parent_call,e.contact);break;
+    case Kind::ClipTrace:append_clip_trace(r,e.uid,e.clips);break;
     case Kind::Movement:append_movement_trace(r,e.movement);break;
     case Kind::RngSite:r+=rng_site_fields(e.call,e.rng_site);break;
     case Kind::Writes:
@@ -620,6 +627,7 @@ DWORD WINAPI worker(void*) {
     header+=",\"intra_tick\":"+std::string(config.intra_tick?"true":"false");
     if(config.combat&&!config.demo)header+=",\"health_events\":true";
     if(config.projectile_contacts)header+=",\"projectile_contacts\":true,\"projectile_contact_limit\":"+num(ProjectileContactLimit);
+    if(config.clip_trace)header+=",\"clip_player\":"+num(config.clip_player)+",\"clip_enemy\":"+num(config.clip_enemy)+",\"clip_limit\":"+num(ClipLimit);
     if(config.movement_trace)header+=",\"movement_trace\":true,\"movement_limit\":"+num(MovementLimit);
     if(config.rng_sites)header+=",\"rng_sites\":true";
     if(config.ordered_inputs)header+=",\"ordered_inputs\":true,\"input_query_limit\":"+num(InputQueryLimit);

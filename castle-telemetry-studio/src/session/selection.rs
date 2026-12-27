@@ -844,6 +844,44 @@ fn log_selection_preserves_movement_and_call_ids_across_rng_resequencing() -> Re
 }
 
 #[test]
+fn log_selection_preserves_partial_clip_pages_and_the_selected_slot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("source.cctlog");
+    let output = dir.path().join("selection.cctlog");
+    let first_page: Vec<_> = (0..16).map(|i| json!({
+        "source":"advance","begin":2*i+1,"end":2*i+2,"frame":i,"after":i+1
+    })).collect();
+    let rows = [
+        json!({"event":"session","schema":1,"qpc_frequency":1000,"demo":false,
+            "clip_player":0,"clip_enemy":3,"clip_limit":128}),
+        json!({"event":"clip_trace","context":2,"tick":7,"uid":12,"coverage":"partial",
+            "first":0,"total":17,"trace_omitted":0,"clips":first_page}),
+        json!({"event":"clip_trace","context":2,"tick":7,"uid":12,"coverage":"partial",
+            "first":16,"total":17,"trace_omitted":0,"clips":[
+                {"source":"receiver","begin":33,"end":34,"after":null,"actor_after":null}
+            ]}),
+        json!({"event":"tick_end","context":2,"tick":7,"qpc":70}),
+        json!({"event":"stopped"}),
+    ];
+    let mut writer = Writer::new(std::fs::File::create(&input)?)?;
+    for row in &rows {
+        writer.frame(1, format!("{row}\n").as_bytes())?;
+    }
+    drop(writer.finish()?);
+    let mut source = Session::open(&input, |_| {})?;
+    source.export_selection(2, 7, 7, &output, |_| {})?;
+    let mut clip = Session::open(&output, |_| {})?;
+    for session in [&mut source, &mut clip] {
+        let header = session.info.metadata.iter().find(|v| v["event"] == "session").unwrap();
+        for key in ["clip_player", "clip_enemy", "clip_limit"] {
+            assert_eq!(header[key], rows[0][key]);
+        }
+        assert_eq!(session.detail(0)?.records, &rows[1..4]);
+    }
+    Ok(())
+}
+
+#[test]
 fn log_selection_keeps_ordered_inputs_and_health_events_alongside_legacy_rows() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let input = dir.path().join("source.cctlog");

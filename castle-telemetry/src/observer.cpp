@@ -90,6 +90,7 @@ struct RuntimeTables {
     WorldLife lives[1+MaxAnimals+MaxEffects]{};
     OrderedInputs ordered{};
     MovementTrace movement{};
+    ClipTrace clips{};
     ProjectileCheck contacts[TraceDepth]{};
 };
 
@@ -227,7 +228,7 @@ static void refresh_context(Context& c) {
         memset(c.tables->pools,0,sizeof(c.tables->pools));for(auto& life:c.tables->lives)life={};
         for(auto& start:c.tables->effects)start={};
         for(auto& origin:c.tables->origins)origin={};
-        c.tables->depth=0;c.tables->movement.begin();
+        c.tables->depth=0;c.tables->movement.begin();c.tables->clips.tick=0;
         for(auto& s:c.tables->contacts)s.phase=ContactPhase::Idle;
         for(auto& call:c.tables->dispatch)call={};
         c.tables->identities.clear();c.tables->writes.begin();memset(c.tables->sent_names,0,sizeof(c.tables->sent_names));c.id=next_context.fetch_add(1);c.tick=0;c.game=false;c.menu=false;c.pause_screen=false;c.announced=false;c.diag_names=0;
@@ -459,6 +460,7 @@ static void flush_writes(Context& c) {
     if(!publish(e))w.issues|=AttributeQueue;
     w.used=0;
 }
+#include "clip_observer.inc"
 static void note_write(Context& c,Identity& actor,uint16_t key,WriteCell before,WriteCell after){
     auto& w=c.tables->writes;
     if(before.status==ReadStatus::Fault||after.status==ReadStatus::Fault){w.issues|=AttributeRead;return;}
@@ -466,6 +468,7 @@ static void note_write(Context& c,Identity& actor,uint16_t key,WriteCell before,
     const auto stamp=qpc();
     auto& row=w.rows[w.used++];
     row={++w.order,stamp,actor.uid,key,before,after};
+    if(config.clip_trace)clip_write(c,actor,key,row.order);
     announce_name(c,key,w.issues,false);
     if(before.type==String)announce_name(c,uint16_t(before.bits),w.issues,true);
     if(after.type==String)announce_name(c,uint16_t(after.bits),w.issues,true);
@@ -1060,7 +1063,7 @@ static void __fastcall hook_node(void* self,void*,float delta) {
     Frame scope{current_frame,c,false,0,0};current_frame=&scope;
     original_node(self,delta);
     if(scope.advanced&&c&&enabled.load(std::memory_order_relaxed)) {
-        ObserveScope saved;flush_writes(*c);flush_movement(*c);
+        ObserveScope saved;flush_writes(*c);flush_movement(*c);flush_clips(*c);
         if(config.screens&&!c->game&&!c->menu&&!c->pause_screen&&pause_layout(memory,c->root))
             c->pause_screen=true;
         if(c->game){snapshot(*c,scope.start,scope.advances>1);observe_inputs(*c,false);}
@@ -1083,7 +1086,7 @@ static __declspec(noinline) void before_advance(void* self) {
     if(f&&f->context&&f->context->root==Addr(uintptr_t(self))) {
         auto& c=*f->context;
         if(f->advanced){
-            flush_writes(c);flush_movement(c);
+            flush_writes(c);flush_movement(c);flush_clips(c);
             // A second advance would otherwise discard the first trace
             // before the enclosing node has a chance to flush it.
             if(config.ordered_inputs&&c.game){auto queries=event(Kind::KeyQueries,&c);publish_queries(c,queries);}
@@ -1094,6 +1097,7 @@ static __declspec(noinline) void before_advance(void* self) {
         c.input={};
         if(config.ordered_inputs)c.tables->ordered.begin();
         if(config.movement_trace)c.tables->movement.begin();
+        if(config.clip_trace&&c.game)begin_clips(c);
         if(c.game)observe_inputs(c,true);
         if(config.diagnostic_properties&&!(c.diag_names&1)&&c.names_done==c.names_count){dump_properties(c,c.root,"root");c.diag_names|=1;}
         if(!c.announced){auto e=event(Kind::Context,&c);e.object=c.vm;e.cookie=c.root;e.count=c.names_count;publish(e);c.announced=true;}
@@ -1106,8 +1110,17 @@ static __declspec(noinline) void before_advance(void* self) {
     } else unscoped_advances.fetch_add(1);
 }
 static uint32_t __fastcall hook_advance(void* self,void*,uint32_t frame) {
-    if(enabled.load(std::memory_order_relaxed)&&uintptr_t(_ReturnAddress())==image_base+kAdvanceReturn)before_advance(self);
-    return original_advance(self,frame);
+    if(!enabled.load(std::memory_order_relaxed))return original_advance(self,frame);
+    if(uintptr_t(_ReturnAddress())==image_base+kAdvanceReturn)before_advance(self);
+    if(!config.clip_trace||!current_frame||!current_frame->advanced||!current_frame->context||
+       !enabled.load(std::memory_order_relaxed))return original_advance(self,frame);
+    HookCount guard;
+    if(!enabled.load())return original_advance(self,frame);
+    auto& c=*current_frame->context;
+    auto span=start_clip(c,Addr(uintptr_t(self)),ClipSource::Advance,0,c.parent_call);
+    const auto result=original_advance(self,frame);
+    if(span.index)finish_clip(c,span);
+    return result;
 }
 #include "health_observer.inc"
 #include "movement_observer.inc"
@@ -1398,7 +1411,13 @@ static void __fastcall hook_call(void* self,void*,void* vm,uint32_t name,int arg
     HookCount use;
     if(!enabled.load()){original_call(self,vm,name,argc,args,result,abort_flag);return;}
     CallState state;before_call(state,self,vm,name,argc,args);
+    ClipSpan span;
+    if(config.clip_trace&&state.c&&(state.evidence!=NumericSetter||config.player_names)){
+        span=start_clip(*state.c,Addr(uintptr_t(self)),ClipSource::Receiver,uint16_t(name),
+                        state.traced?state.id:0,argc,Addr(uintptr_t(args)));
+    }
     original_call(self,vm,name,argc,args,result,abort_flag);
+    if(span.index)finish_clip(*state.c,span);
     after_call(state,name,result);
 }
 bool install_hooks(uintptr_t base,char* error,size_t n) {

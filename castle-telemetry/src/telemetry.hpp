@@ -4,6 +4,7 @@
 #include "player_ping.hpp"
 #include "ordered_inputs.hpp"
 #include "movement.hpp"
+#include "clip_trace.hpp"
 #include "projectile_contacts.hpp"
 #include "rng_site.hpp"
 #include "health_events.hpp"
@@ -18,7 +19,7 @@
 namespace ct {
 static_assert(std::atomic<uint64_t>::is_always_lock_free,"Callback counters require lock-free x86 atomics");
 constexpr unsigned MaxProps=24,MaxArgs=12,MaxPlayers=16,MaxEnemies=512,MaxWanted=800,InlineContexts=64;
-enum class Kind:uint32_t {Context=1,TickBegin,TickEnd,Entity,CallEnter,CallExit,Identity,Property,Diagnostic,SceneState,CameraState,Appearance,InputMapping,InputState,KeyQueries,AttributeName,DisplayPage,AttributePage,Writes,ScreenPage,VmPage,VmFields,VmAssignment,VmSummary,VmArgs,DisplayText,AttackPage,VisualPage,DropOrigin,PlayerName,Sound,Movement,RngSite,ProjectileContact};
+enum class Kind:uint32_t {Context=1,TickBegin,TickEnd,Entity,CallEnter,CallExit,Identity,Property,Diagnostic,SceneState,CameraState,Appearance,InputMapping,InputState,KeyQueries,AttributeName,DisplayPage,AttributePage,Writes,ScreenPage,VmPage,VmFields,VmAssignment,VmSummary,VmArgs,DisplayText,AttackPage,VisualPage,DropOrigin,PlayerName,Sound,Movement,RngSite,ProjectileContact,ClipTrace};
 struct Event {
     Kind kind=Kind::Diagnostic;
     uint32_t context=0,thread=0,flags=0,object=0,cookie=0,index=0,count=0;
@@ -41,6 +42,7 @@ struct Event {
         Captured values[MaxProps>CameraFieldCount?MaxProps:CameraFieldCount];
         QueryReport queries;
         MovementReport movement;
+        ClipPage clips;
         RngSite rng_site;
         ProjectileContact contact;
         DrawNode draw[DrawPage];
@@ -50,6 +52,7 @@ struct Event {
         char intern[AttrTextSize];
     };
     static_assert(sizeof(QueryReport)<=sizeof(values),"ordered queries must fit in the existing event");
+    static_assert(sizeof(ClipPage)<=sizeof(values));
     static_assert(sizeof(MovementReport)<=sizeof(values),"movement trace must fit in the existing event");
     static_assert(sizeof(RngSite)<=sizeof(values),"RNG site must fit in the existing event");
     static_assert(sizeof(ProjectileContact)<=sizeof(values));
@@ -72,6 +75,8 @@ struct Config {
     bool auxiliary_ticks=false;
     unsigned world_budget_us=0,placement_budget_us=0;
     bool diagnostic_properties=false,trace_all=false,diagnostic_only=false,rng_enabled=true;
+    unsigned clip_player=0,clip_enemy=0;
+    bool clip_trace=false;
     bool ordered_inputs=false,movement_trace=false,rng_sites=false,projectile_contacts=false;
 };
 extern HMODULE self_module;

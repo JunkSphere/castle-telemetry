@@ -35,6 +35,8 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
                 | "player_names"
                 | "ordered_inputs"
                 | "movement_trace"
+                | "clip_player"
+                | "clip_enemy"
                 | "rng_sites"
                 | "projectile_contacts"
                 | "sounds"
@@ -74,7 +76,7 @@ fn hint(d: &Draft, key: &str) -> Option<&'static str> {
 
 fn available(d: &Draft, key: &str) -> bool {
     match key {
-        "ordered_inputs" | "movement_trace" => !d.on("demo"),
+        "ordered_inputs" | "movement_trace" | "clip_player" | "clip_enemy" => !d.on("demo"),
         "rng_sites" => !d.on("demo") && (d.on("rng_enabled") || d.on("paranoid")),
         "projectile_contacts" => !d.on("demo") && (d.on("hitboxes") || d.on("paranoid")),
         _ => true,
@@ -86,6 +88,7 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
     let default = &DEFAULTS[key];
     let mut reset = false;
     let available = available(d, key);
+    let clip_limit = d.clip_limit(key);
     let value = d.values.get_mut(key).unwrap();
     ui.push_id(key, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -106,11 +109,13 @@ fn edit(ui: &mut egui::Ui, d: &mut Draft, f: &Field) {
                 }
                 Kind::Number(lo, hi) => {
                     ui.strong(tr(f.label));
-                    ui.add(
+                    ui.add_enabled(
+                        available,
                         egui::TextEdit::singleline(value)
                             .desired_width(92.)
                             .font(egui::TextStyle::Monospace),
                     );
+                    let hi = clip_limit.map_or(hi, |(_, max)| hi.min(max));
                     ui.small(format!("{lo}–{hi}"));
                 }
                 Kind::List(sep, max) => {
@@ -338,14 +343,22 @@ mod tests {
         d.values.insert("rng_enabled".into(), "0".into());
         assert!(!available(&d, "rng_sites"));
         assert!(available(&d, "movement_trace"));
+        assert!(available(&d, "clip_player"));
+        assert!(available(&d, "clip_enemy"));
         assert!(available(&d, "projectile_contacts"));
         d.values.insert("hitboxes".into(), "0".into());
         assert!(!available(&d, "projectile_contacts"));
         d.values.insert("paranoid".into(), "1".into());
         assert!(available(&d, "rng_sites"));
         assert!(available(&d, "projectile_contacts"));
+        for key in ["clip_player", "clip_enemy"] {
+            assert!(available(&d, key));
+            assert!(hint(&d, key).is_none());
+            assert_eq!(d.values[key], "0");
+        }
         d.values.insert("demo".into(), "1".into());
-        for key in ["movement_trace", "rng_sites", "ordered_inputs", "projectile_contacts"] {
+        for key in ["movement_trace", "rng_sites", "ordered_inputs", "projectile_contacts",
+                    "clip_player", "clip_enemy"] {
             assert!(!available(&d, key));
             assert!(hint(&d, key).is_none());
         }

@@ -141,6 +141,18 @@ impl Draft {
     pub fn revert(&mut self) {
         self.values = self.starting.clone();
     }
+    pub fn clip_limit(&self, key: &str) -> Option<(&'static str, u32)> {
+        let limit = match key {
+            "clip_player" => "max_players",
+            "clip_enemy" => "max_enemies",
+            _ => return None,
+        };
+        // Paranoid expands the scan to the native bounds in the schema.
+        if self.on("paranoid") {
+            return None;
+        }
+        Some((limit, self.values[limit].trim().parse().ok()?))
+    }
     pub fn validate(&self, key: &str) -> Result<(), String> {
         let v = &self.values[key];
         if self.changed(key) && !v.is_ascii() && !self.doc.supports_unicode() {
@@ -149,7 +161,23 @@ impl Draft {
         if self.changed(key) && v.trim_matches([' ', '\t']) != v {
             return Err("Remove spaces at the start or end of the value.".to_owned());
         }
-        schema::validate(key, v)
+        schema::validate(key, v)?;
+        let other = match key {
+            "clip_player" => "clip_enemy",
+            "clip_enemy" => "clip_player",
+            _ => return Ok(()),
+        };
+        let slot = v.trim().parse::<u32>().expect("validated slot");
+        if slot == 0 {
+            return Ok(());
+        }
+        if self.values[other].trim().parse::<u32>().is_ok_and(|n| n > 0) {
+            return Err(format!("Choose one slot for clip tracing. Set {other} to 0."));
+        }
+        if let Some((limit, max)) = self.clip_limit(key) && slot > max {
+            return Err(format!("Choose a slot up to {max} or raise {limit} under Performance."));
+        }
+        Ok(())
     }
     pub fn error(&self) -> Option<String> {
         FIELDS.iter().find_map(|f| {
@@ -246,6 +274,66 @@ mod tests {
             assert!(traces.iter().all(|key| !d.on(key)));
             d.revert();
             assert!(traces.iter().all(|key| d.on(key)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clip_tracing_preserves_existing_inis_and_requires_one_explicit_slot() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join(NAME);
+        let legacy = "[telemetry]\r\nparanoid=1\r\nmod_setting=1\r\n";
+        fs::write(&path, legacy)?;
+        let mut d = Draft::new(Some(path.clone()))?;
+        assert_eq!(d.bytes()?, legacy.as_bytes());
+        assert_eq!(d.values["clip_player"], "0");
+        assert_eq!(d.values["clip_enemy"], "0");
+        d.values.insert("clip_player".into(), "2".into());
+        d.values.insert("clip_enemy".into(), "8".into());
+        assert!(d.validate("clip_player").is_err());
+        assert!(d.validate("clip_enemy").is_err());
+        assert!(d.save(&path).is_err());
+        assert_eq!(fs::read_to_string(&path)?, legacy);
+        d.reset_rule("clip_player");
+        d.save(&path)?;
+        assert_eq!(d.values["clip_enemy"], "8");
+        assert!(d.preview()?.contains("mod_setting=1"));
+        // Temporarily changing the format retains the saved Log preference.
+        d.values.insert("demo".into(), "1".into());
+        d.save(&path)?;
+        assert_eq!(d.values["clip_enemy"], "8");
+        for preset in Preset::ALL {
+            d.apply(preset);
+            assert_eq!(d.values["clip_player"], "0");
+            assert_eq!(d.values["clip_enemy"], "0");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clip_slots_respect_the_effective_scan_limits() -> Result<()> {
+        for (key, limit, smaller, bound) in [
+            ("clip_player", "max_players", 10, 16),
+            ("clip_enemy", "max_enemies", 4, 512),
+        ] {
+            let mut d = Draft::new(None)?;
+            d.values.insert(limit.into(), smaller.to_string());
+            for slot in [0, 1, smaller] {
+                d.values.insert(key.into(), slot.to_string());
+                assert!(d.error().is_none());
+            }
+            d.values.insert(key.into(), (smaller + 1).to_string());
+            assert!(d.validate(key).unwrap_err().contains(limit));
+            d.values.insert("paranoid".into(), "1".into());
+            d.values.insert(key.into(), bound.to_string());
+            assert!(d.error().is_none());
+            d.values.insert(key.into(), (bound + 1).to_string());
+            assert!(d.validate(key).is_err());
+            d.values.insert(key.into(), bound.to_string());
+            d.values.insert("paranoid".into(), "0".into());
+            assert!(d.bytes().is_err());
+            d.values.insert(limit.into(), bound.to_string());
+            assert!(d.error().is_none());
         }
         Ok(())
     }

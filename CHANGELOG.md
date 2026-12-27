@@ -2,6 +2,11 @@
 
 [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
 
+## 1.1.2 (unreleased)
+
+- Detailed Logs can trace clip advances, method calls and property changes for one player or enemy. Select a slot in the recorder settings and inspect `clip_trace` under Raw records. Both selectors default to zero.
+- The [Log format](castle-telemetry/docs/LOG_FORMAT.md#clip-order-in-detailed-logs) explains how to read nested events, replaced clips and incomplete callback coverage.
+
 ## 1.1.1
 
 [Released 27 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1) · [Experimental Linux viewer](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.1-desktop.1)

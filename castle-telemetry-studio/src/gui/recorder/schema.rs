@@ -107,6 +107,20 @@ pub(super) const FIELDS: &[Field] = &[
     ),
     field(
         "Gameplay",
+        "clip_player",
+        Number(0, 16),
+        "Player slot for clip tracing",
+        "Logs only. Trace animation clips for one player or ally up to max_players. Set clip_enemy to 0 first. Leave both at 0 to keep tracing off, even in Paranoid mode.",
+    ),
+    field(
+        "Gameplay",
+        "clip_enemy",
+        Number(0, 512),
+        "Enemy slot for clip tracing",
+        "Logs only. Trace animation clips for one enemy up to max_enemies. Set clip_player to 0 first. Capture is partial and limited to 128 observations per tick.",
+    ),
+    field(
+        "Gameplay",
         "ordered_inputs",
         Toggle,
         "Record input checks in order",
