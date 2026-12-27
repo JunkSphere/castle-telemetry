@@ -48,13 +48,13 @@ jobs:
           assert run["path"] == ".github/workflows/windows-release.yml" and run["conclusion"] == "success"
           assert api("branches/main")["commit"]["sha"] == target
           # The replacement recorder workflow pins all three source checkouts to the release.
-          setup_check = "526777dd791a17462118e133bbcb4563ceb271a1"
+          setup_check = "f0788297067fee384f5ae163b7d57fc4610ac002"
           source_check = api(f"commits/{setup_check}")
           assert [parent["sha"] for parent in source_check["parents"]] == [target]
           assert [f["filename"] for f in source_check["files"]] == [".github/workflows/recorder-setup-checks.yml"]
           assert source_check["files"][0]["patch"].splitlines().count(f"+          ref: {target}") == 3
           for check_id, workflow, branch, check_commit in [
-              (52119571503, "recorder-setup-checks.yml", "checks/recorder-1.1.1", setup_check),
+              (52120572476, "recorder-setup-checks.yml", "checks/recorder-1.1.1-retry", setup_check),
               (52118208058, "linux-studio.yml", "development/1.1.1", target),
           ]:
               check = api(f"actions/runs/{check_id}")
@@ -474,8 +474,8 @@ jobs:
           gh api "$repo/actions/runs/$RELEASE_RUN" | jq -e --arg sha "$TARGET" '
             .head_sha == $sha and .head_branch == "main" and .event == "push" and
             .path == ".github/workflows/windows-release.yml" and .conclusion == "success"'
-          gh api "$repo/actions/runs/52119571503" | jq -e --arg sha "526777dd791a17462118e133bbcb4563ceb271a1" '
-            .head_sha == $sha and .head_branch == "checks/recorder-1.1.1" and .event == "push" and
+          gh api "$repo/actions/runs/52120572476" | jq -e --arg sha "f0788297067fee384f5ae163b7d57fc4610ac002" '
+            .head_sha == $sha and .head_branch == "checks/recorder-1.1.1-retry" and .event == "push" and
             .path == ".github/workflows/recorder-setup-checks.yml" and .conclusion == "success"'
           gh api "$repo/actions/runs/52118208058" | jq -e --arg sha "$TARGET" '
             .head_sha == $sha and .head_branch == "development/1.1.1" and .event == "push" and
