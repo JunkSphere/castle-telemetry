@@ -154,6 +154,19 @@ void actor_arguments(){
         return site;
     };
     auto first=enter(A);
+    // Reuse a populated dispatch slot. Failed reads must not look like a
+    // successful scan of scalar arguments or retain the previous actor.
+    auto unreadable=first;
+    for(Addr vector:{Addr(0),Addr(sizeof(image)),Args}){
+        put(Args,Addr(sizeof(image)));
+        rng_snapshot_args(unreadable,memory,actors,VM,50,Active,vector,1);
+        auto site=roll(unreadable);
+        assert(site.arg_status==ArgStatus::SnapshotMissing&&!site.actor_args[0]);
+    }
+    put(VM+0x2ea4,0u);
+    argument(1,B);
+    rng_snapshot_args(unreadable,memory,actors,VM,50,Active,Args,2);
+    assert(!roll(unreadable).actor_args[0]&&roll(unreadable).actor_args[1]==52);
     auto nested=enter(0,1);
     assert(!roll(nested,2).actor_args[0]&&roll(nested,2).arg_status==ArgStatus::NoActor);
     assert(roll(first,2).arg_status==ArgStatus::DepthMismatch&&!roll(first,2).actor_args[0]);

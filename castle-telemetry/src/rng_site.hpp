@@ -80,12 +80,13 @@ inline void rng_snapshot_args(RngInvocation& call,const Memory& m,const Identity
                               Addr vm,uint64_t tick,uint16_t active,Addr args,unsigned count) {
     call={};
     if(!tick||!args)return;
-    call.tick=tick;
     call.caller_depth=UINT32_MAX;
     for(unsigned i=0;i<count&&i<RngArgLimit;++i){
         Addr ptr=0;RawValue arg{};
-        if(args>UINT32_MAX-i*4||!m.read(args+i*4,ptr)||!m.read(ptr,arg)||
-           (!is_clip(arg.type)&&arg.type!=Object)||!arg.object)continue;
+        if(args>UINT32_MAX-i*4||!m.read(args+i*4,ptr)||!ptr||!m.read(ptr,arg))continue;
+        // A snapshot exists only once at least one argument was readable.
+        call.tick=tick;
+        if((!is_clip(arg.type)&&arg.type!=Object)||!arg.object)continue;
         call.candidates|=uint8_t(1u<<i);
         const auto uid=rng_argument_uid(m,actors,arg.object,tick,active);
         if(!uid)continue;

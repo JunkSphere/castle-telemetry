@@ -1151,7 +1151,8 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
     if(config.drops||detailed_health()||config.rng_sites||config.movement_trace||config.projectile_contacts){
         const unsigned i=c->tables->depth++;
         if(i<TraceDepth){
-            const auto count=uint16_t(args&&argc>0&&argc<=1024?argc:0);
+            // Preserve the reported count even when the argument vector is unavailable.
+            const auto count=uint16_t(argc>0&&argc<=1024?argc:0);
             c->tables->dispatch[i]={uint16_t(name),count,count?Addr(uintptr_t(args)):0u,Addr(uintptr_t(self))};
             if(config.rng_sites&&count)rng_snapshot_args(c->tables->rng_args[i],memory,c->tables->identities,
                 c->vm,c->tick,c->names[active_key],Addr(uintptr_t(args)),count);

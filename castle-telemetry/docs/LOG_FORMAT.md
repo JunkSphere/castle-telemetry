@@ -278,7 +278,7 @@ Recorder 1.1.0 adds `actor_arg_status` to the optional `rng_site` event. It desc
 | `partial` | Some captured actors passed and some failed. Only verified slots appear. |
 | `no_args` / `no_actor` | No arguments, or no object candidates in the sampled slots. |
 | `snapshot_rejected` | Object candidates existed, but no active actor could be verified at entry. |
-| `snapshot_missing` | No matching entry sample was available for this tick. |
+| `snapshot_missing` | No matching entry sample was available for this tick, including when the call reported arguments but none of the sampled slots could be read. |
 | `dispatch_mismatch` | No matching direct named dispatch was established. |
 | `depth_mismatch` | Neither the interpreter frame nor the depth transition could confirm this invocation. Inspect `actor_arg_entry_depth` and `actor_arg_site_depth`. A null depth was unavailable or outside the 32-slot stack. |
 | `actor_changed` | None of the captured identities could be verified again at the roll. |
