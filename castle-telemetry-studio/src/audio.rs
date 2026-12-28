@@ -165,7 +165,10 @@ impl Cue {
         let action = v["action"].as_str().unwrap_or("");
         let music = action.starts_with("music_");
         let arg = |i: usize| &v["args"][i]["value"];
-        let repeat = if music {
+        let repeat = if !matches!(action, "music_start" | "start") {
+            // Control arguments (including the optional fade flag) never start loops.
+            false
+        } else if music {
             arg(1).as_bool().unwrap_or_else(|| {
                 arg(1)
                     .as_f64()
@@ -246,6 +249,28 @@ mod tests {
         b[22] = 1;
         b[40] = 4;
         assert!(Clip::parse(&b).is_ok());
+    }
+    #[test]
+    fn fade_request_keeps_the_argument_separate_from_track_and_loop() {
+        for args in [
+            serde_json::json!([{"value":75}]),
+            serde_json::json!([{"value":75},{"value":true}]),
+        ] {
+            let c = Cue::parse(&serde_json::json!({"action":"music_fade_out","args":args}));
+            assert!(c.music() && !c.repeat && !c.start());
+            assert_eq!(c.arg, Some(75.));
+            assert_eq!(c.track, None);
+            assert!(c.id.is_empty() && c.asset.is_empty());
+        }
+    }
+    #[test]
+    fn control_arguments_do_not_request_loops() {
+        for action in ["music_unregister", "music_stop", "music_clear", "music_register", "volume"] {
+            let c = Cue::parse(&serde_json::json!({"action":action,"args":[{"value":10}]}));
+            assert!(!c.repeat);
+        }
+        let start = Cue::parse(&serde_json::json!({"action":"music_start","args":[{"value":10}]}));
+        assert!(start.repeat);
     }
     #[test]
     fn require_usable_evidence() {

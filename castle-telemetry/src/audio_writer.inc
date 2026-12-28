@@ -3,20 +3,22 @@ static std::wstring audio_data;
 static bool hash_file(const wchar_t*,char[65]);
 static std::string encode_audio(const Event& e){
     static std::map<std::string,std::string> digests;
-    static std::map<int32_t,std::string> music;
-    const bool track=music_op(e.index)!=nullptr;
+    static std::map<uint32_t,std::map<int32_t,std::string>> registrations;
+    const bool fade=!strcmp(e.name,FadeOutAction);
+    const bool track=!fade&&music_op(e.index)!=nullptr;
     auto text=[](const Captured& s){return s.type==String&&s.string_status==1?std::string(s.text):std::string();};
     std::string asset=text(e.values[2]);
     int32_t number=0;
     const auto& arg=e.values[0];
     bool known=track&&e.count&&integer({0,arg.type,arg.bits,ReadStatus(arg.status)},number);
-    if(e.index==0x3e)music.clear();
+    if(track&&e.index==0x3e)registrations.erase(e.context);
     if(known){
+        auto& music=registrations[e.context];
         if(e.index==0x38)music[number]=text(e.values[1]);
         auto it=music.find(number);if(it!=music.end())asset=it->second;
         if(e.index==0x3d)music.erase(number);
     }
-    const std::string path=audio_path(asset,track);
+    const std::string path=fade?std::string():audio_path(asset,track);
     std::string digest;
     if(!path.empty()){
         auto it=digests.find(path);
@@ -34,7 +36,7 @@ static std::string encode_audio(const Event& e){
         +",\"track\":"+(known?std::to_string(number):"null")+",\"args\":[";
     for(unsigned i=0;i<e.count;++i){if(i)s+=',';s+=field(i);}
     s+="]";
-    if(!track)s+=",\"attached\":"+std::string(!(e.flags&2)?"null":(e.flags&4)?"true":"false")+
+    if(!track&&!fade)s+=",\"attached\":"+std::string(!(e.flags&2)?"null":(e.flags&4)?"true":"false")+
         ",\"volume\":"+field(3)+",\"pan\":"+field(4)+",\"previous_handle\":"+((e.flags&2)?std::to_string(int16_t(e.cookie)):"null");
     return s;
 }

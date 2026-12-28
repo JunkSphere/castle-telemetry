@@ -33,8 +33,8 @@ static bool pause_keys_ready=false;
 static uint16_t state_keys[4],walking_key,hp_key,attacker_key,owner_key,critical_key;
 static uint16_t stock_key,uses_key,stats_key,pickup_key,player_ref_key;
 static bool detailed_health(){return config.combat&&!config.demo;}
-enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue,NumericSetter,ManualPot,AutoPot};
-static_assert(uint8_t(AutoPot)<uint8_t(MoveH),"Movement and other evidence use the same name cache");
+enum EvidenceCall:uint8_t {NoEvidence=0,Walk,Close,WalkInit,Death,Damage,Heal,ShowValue,NumericSetter,ManualPot,AutoPot,MusicFadeOut};
+static_assert(uint8_t(MusicFadeOut)<uint8_t(MoveH),"Movement and other evidence use the same name cache");
 static uint16_t prop_keys[MaxProps],path_keys[8],player_keys[MaxPlayers],enemy_keys[MaxEnemies];
 static uint16_t laser_key,container_key,active_key,enemy_count_key,loader_key,enemy_slot_key;
 static uint16_t map_key,main_key,level_path_key,level_id_key,loaded_key,main_function_key,load_function_key,main_state_key;
@@ -406,6 +406,7 @@ static uint8_t classify(Context& c,uint16_t id) {
         code=NumericSetter;
         if(config.screens)flag|=1;
     }
+    if(config.sounds&&music_fade_out(name))code=MusicFadeOut;
     // Movement sampling is independent of the call trace budget.
     if(config.movement_trace&&!code)code=movement_method(name);
     cached=flag;return flag;
@@ -1141,7 +1142,12 @@ struct CallState {
 // Keep event/FXSAVE buffers out of the stack frames retained through recursive AS calls.
 static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,uint32_t name,int argc,void* args) {
     ObserveScope saved;s.c=get_context(Addr(uintptr_t(vm)));auto* c=s.c;if(!c)return;
-    if(config.sounds)if(auto op=music_op(uint16_t(name)))sound_request(*c,op,Addr(uintptr_t(self)),uint16_t(name),argc,Addr(uintptr_t(args)),true);
+    s.classification=classify(*c,uint16_t(name));if(config.paranoid)s.classification|=1;
+    s.evidence=c->tables->evidence[uint16_t(name)];
+    if(config.sounds){
+        const auto op=s.evidence==MusicFadeOut?FadeOutAction:music_op(uint16_t(name));
+        if(op)sound_request(*c,op,Addr(uintptr_t(self)),uint16_t(name),argc,Addr(uintptr_t(args)),true);
+    }
     if(config.drops||detailed_health()||config.rng_sites||config.movement_trace||config.projectile_contacts){
         const unsigned i=c->tables->depth++;
         if(i<TraceDepth){
@@ -1152,7 +1158,6 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
         }
     }
     if(config.projectile_contacts)projectile_dispatch(*c);
-    s.classification=classify(*c,uint16_t(name));if(config.paranoid)s.classification|=1;
     if(config.player_names&&name&&argc==1&&args&&frame_for(c)&&
        (name==c->names[tag_keys.local_get]||name==c->names[tag_keys.player_get])){
         Addr a=0;RawValue r{};int32_t i=0;
@@ -1160,7 +1165,6 @@ static __declspec(noinline) void before_call(CallState& s,void* self,void* vm,ui
         if(read(Addr(uintptr_t(args)),a)&&read(a,r)&&integer(from_raw(r),i)&&i>=0&&i<(s.local_name?8:4))
             s.name_index=int8_t(i);
     }
-    s.evidence=c->tables->evidence[uint16_t(name)];
     if(s.evidence>=MoveH&&s.evidence<=BspIndex&&!begin_movement(*c,s.evidence))s.evidence=NoEvidence;
     if(s.evidence==AutoPot||s.evidence==ManualPot)begin_potion_scope(*c,s.evidence);
     // The numeric methods coerce their arguments, which can be strings.
