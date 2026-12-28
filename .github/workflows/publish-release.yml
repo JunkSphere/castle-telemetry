@@ -212,7 +212,7 @@ jobs:
               let studio = base.join("Studio").join(STUDIO_EXE);
               let plugins = PathBuf::from(preferences["plugins"].as_str().unwrap());
               assert_eq!(plugins.canonicalize()?, base.join("CastleCrashers/plugins").canonicalize()?);
-              assert_eq!(binary_version(&studio)?, [1, 1, 2]);
+              assert_eq!(binary_version(&studio)?, [1, 1, 3]);
               let viewer = Plan::make(release.clone(), Install { studio: studio.clone(), plugins: None })?;
               assert!(viewer.changes.iter().all(|c| !matches!(c.entry.kind, Kind::Dll | Kind::Helper)));
               let plan = Plan::make(release, Install { studio: studio.clone(), plugins: Some(plugins) })?;
@@ -233,7 +233,7 @@ jobs:
               for change in &plan.changes {
                   assert_eq!(file_hash(&change.new)?, change.entry.sha256);
                   if matches!(change.entry.kind, Kind::Studio | Kind::Dll | Kind::Helper) {
-                      assert_eq!(binary_version(&change.new)?, [1,1,3]);
+                      assert_eq!(binary_version(&change.new)?, [1,1,4]);
                   }
               }
               println!("Verified the 1.1.3 direct updater using {} ZIP bytes with all official packs and settings preserved", plan.download_bytes());
