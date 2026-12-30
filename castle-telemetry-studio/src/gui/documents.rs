@@ -19,6 +19,9 @@ pub(super) struct Tabs {
 }
 fn name(path: &Path) -> String {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    if let Some((stamp, suffix)) = castle_telemetry_studio::recording_name::split_timestamp(&name) {
+        return format!("{}   {}{suffix}", stamp[..8].replace('-', ":"), stamp[9..].replace('-', "/"));
+    }
     if let Some(stamp) = name
         .strip_prefix("telemetry-")
         .and_then(|s| s.split('-').next())
@@ -29,6 +32,13 @@ fn name(path: &Path) -> String {
             .enumerate()
             .all(|(i, b)| i == 8 || b.is_ascii_digit())
     {
+        let suffix = if name.ends_with("-art") {
+            format!(" · {}", crate::gui::i18n::tr("Art"))
+        } else if let Some((_, suffix @ ("compressed" | "max" | "linked"))) = name.rsplit_once('-') {
+            format!(" · {suffix}")
+        } else {
+            String::new()
+        };
         return format!(
             "{}/{}/{}   {}:{}:{}{}",
             &stamp[6..8],
@@ -37,11 +47,7 @@ fn name(path: &Path) -> String {
             &stamp[9..11],
             &stamp[11..13],
             &stamp[13..15],
-            if name.ends_with("-art") {
-                format!(" · {}", crate::gui::i18n::tr("Art"))
-            } else {
-                String::new()
-            }
+            suffix
         );
     }
     name.into_owned()
@@ -198,7 +204,7 @@ impl App {
         // The updater, preferences and any live operations belong to Studio.
         mem::swap(&mut self.fullscreen, &mut other.fullscreen);
         mem::swap(&mut self.updates, &mut other.updates);
-        self.log_browser.swap_names(&mut other.log_browser);
+        self.log_browser.swap_shared(&mut other.log_browser);
         mem::swap(&mut self.opening, &mut other.opening);
         mem::swap(&mut self.settings, &mut other.settings);
         mem::swap(
@@ -788,5 +794,6 @@ mod tests {
             name(Path::new("telemetry-20260802T091553-99-art.cctlog")),
             "02/08/2026   09:15:53 · Art"
         );
+        assert_eq!(name(Path::new("19-18-55_29-12-2026-2-max.cctlog")), "19:18:55   29/12/2026-2-max");
     }
 }

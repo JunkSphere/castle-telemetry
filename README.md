@@ -2,7 +2,7 @@
 
 Record a Castle Crashers session and replay it one tick at a time. Pause a fight in Studio to compare an attack’s hitbox with the target’s position and health. Follow characters beyond the camera’s edge, graph their movement or save a single encounter to share.
 
-**[Download 1.1.4 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
+**[Download 1.1.5 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe)** · [Installation and controls](START_HERE.md) · [Feature guide](FEATURES.md) · [All releases](https://github.com/JunkSphere/castle-telemetry/releases)
 
 <p align="center">
   <a href="docs/screenshots/game-behaviour.webp"><img src="docs/screenshots/game-behaviour.webp" alt="Studio showing player health and an attack hitbox" width="32%"></a>
@@ -49,13 +49,13 @@ To [export a clip](START_HERE.md#export-a-clip-or-smaller-copy), tick **Export s
 
 Recordings stay on your computer until you share them. Check names, private text and mod permissions first. Even a short clip can contain complete scripts.
 
-## What’s new in 1.1.4
+## What’s new in 1.1.5
 
-Studio now shows recorded music fade requests. The recorder keeps music registrations separate for each game context and reports when it cannot read any arguments for a random call. Update the game plugin and record a new Log to see these changes.
+After compression, open **Manage recordings…** to see the new copy selected in its folder. Use **Compressed** to find earlier copies with the suggested filename suffixes. Hover over a row to check why a time or mod estimate is still loading. Opening a toolbar menu with the mouse no longer highlights the first command.
 
-Playback timing is unchanged. Studio shows the fade parameter while its duration and volume curve await live verification.
+Update the game plugins to give new recordings shorter names such as `19-18-55_29-12-2026.cctlog`. The UTC time comes first, followed by the day, month and year. Existing recordings keep their names.
 
-[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.4) · [Experimental Linux release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.4-desktop.1) · [Full changelog](CHANGELOG.md#114)
+[Windows release](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.5) · [Experimental Linux release 1.1.4](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.4-desktop.1) · [Full changelog](CHANGELOG.md#115)
 
 ## Development
 

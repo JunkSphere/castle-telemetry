@@ -547,14 +547,13 @@ enum Work {
     ),
     Demo { out: PathBuf, range: Option<(u32, u64, u64)>, mode: DemoExport },
     PlaybackCopy { input: PathBuf, output: PathBuf, open_after: bool, progress: &'static str },
-    // Resolve the labels on the UI thread, where the language is selected.
+    // Resolve the progress label on the UI thread, where the language is selected.
     Compress {
         maximum: bool,
         link_code: Option<ModChoice>,
         input: PathBuf,
         output: PathBuf,
         progress: &'static str,
-        saved: &'static str,
     },
     Compact(PathBuf, PathBuf),
     Convert(PathBuf, PathBuf, log_browser::Source),
@@ -588,6 +587,7 @@ enum Reply {
     ExportOptions(recording_export::Options),
     Done(String),
     SavedCopy(String, Option<usize>, PathBuf),
+    Compressed(container::compression::Report, PathBuf),
     PlaybackReady(PathBuf, u64, egui::Context, bool),
     Error(String),
 }
@@ -829,7 +829,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             Operation::PlaybackOutput.file(&path);
                             Reply::PlaybackReady(path, report.after, ctx.clone(), open_after)
                         }
-                        Work::Compress { maximum, link_code, input, output, progress, saved } => {
+                        Work::Compress { maximum, link_code, input, output, progress } => {
                             use castle_telemetry_studio::compression;
                             let update = |s: &str| {
                                 let text = match s.strip_prefix("Compressing recording") {
@@ -845,12 +845,7 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                                 compression::copy_with_level(&input, &output, maximum, update)?
                             };
                             Operation::Compress.file(&output);
-                            let summary = format!(
-                                "{saved} · {:.2} MB → {:.2} MB",
-                                report.before as f64 / 1_000_000.,
-                                report.after as f64 / 1_000_000.,
-                            );
-                            Reply::SavedCopy(summary, report.linked_code, output)
+                            Reply::Compressed(report, output)
                         }
                         Work::Compact(path, out) => {
                             castle_telemetry_studio::compact::copy(&path, &out, |s| {
@@ -872,11 +867,11 @@ fn spawn(ctx: egui::Context, load: container::LoadControl) -> (mpsc::SyncSender<
                             Reply::ExportOptions(recording_export::Options::read(path, &load)?)
                         }
                         Work::ExportFile(job) => {
-                            let Some(status) = job.run(&load, |s| {
+                            let Some(reply) = job.run(&load, |s| {
                                 let _ = otx.send(Reply::Progress(s.into()));
                                 ctx.request_repaint();
                             })? else { return Ok(Reply::Cancelled(ctx.clone())); };
-                            Reply::Done(status)
+                            reply
                         }
                         Work::Split(path, out, limit) => {
                             let paths = parts::split_for_load(&path, &out, limit, &load, |message| {
@@ -1391,6 +1386,17 @@ impl App {
             position == self.cursor
         }
     }
+    fn saved_copy(&mut self, mut summary: String, linked: Option<usize>, output: &std::path::Path) {
+        if self.file_progress.take().is_none() { self.audio = Default::default(); }
+        self.busy = false;
+        match linked {
+            None => {}
+            Some(0) => summary.push_str(&format!(" · {}", i18n::tr("No new script links"))),
+            Some(n) => summary.push_str(&format!(" · {} {n} · {}",
+                i18n::tr("Linked scripts"), i18n::tr("Matching playback packs required to read code"))),
+        }
+        self.status = format!("{summary} · {}", output.display());
+    }
     fn poll(&mut self) {
         while let Some(reply) = self.documents.pending.take().or_else(|| self.rx.try_recv().ok()) {
             match reply {
@@ -1537,16 +1543,12 @@ impl App {
                     if open_after { self.open_tab(&ctx, path); }
                     return;
                 }
-                Reply::SavedCopy(mut summary, linked, output) => {
-                    self.audio = Default::default();
-                    self.busy = false;
-                    match linked {
-                        None => {}
-                        Some(0) => summary.push_str(&format!(" · {}", i18n::tr("No new script links"))),
-                        Some(n) => summary.push_str(&format!(" · {} {n} · {}",
-                            i18n::tr("Linked scripts"), i18n::tr("Matching playback packs required to read code"))),
-                    }
-                    self.status = format!("{summary} · {}", output.display());
+                Reply::SavedCopy(summary, linked, output) => self.saved_copy(summary, linked, &output),
+                Reply::Compressed(report, output) => {
+                    let summary = format!("{} · {:.2} MB → {:.2} MB", i18n::tr("Compressed copy saved"),
+                        report.before as f64 / 1_000_000., report.after as f64 / 1_000_000.);
+                    self.saved_copy(summary, report.linked_code, &output);
+                    self.log_browser.compressed_copy = Some(output);
                 }
                 Reply::ExportOptions(options) => {
                     self.file_progress = None;

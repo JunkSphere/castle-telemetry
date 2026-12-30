@@ -2,7 +2,7 @@
 
 Use Studio to replay a fight, check a hit or share a clip. You can open recordings without installing Castle Crashers. To record a new run, [install the recorder and helper](START_HERE.md) alongside the game.
 
-This guide covers [Castle Telemetry 1.1.3 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.3). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
+This guide covers [Castle Telemetry 1.1.5 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.5). See the [changelog](CHANGELOG.md) for earlier versions or the [desktop preview guide](https://github.com/JunkSphere/castle-telemetry/blob/main/docs/desktop-preview.md) for Linux and macOS.
 
 | Task | Where to start |
 | --- | --- |
@@ -20,9 +20,13 @@ This guide covers [Castle Telemetry 1.1.3 for Windows](https://github.com/JunkSp
 
 Once the recorder is installed, play normally. Studio can stay closed. By default, the recorder saves sessions in `CastleCrashers\telemetry-logs`.
 
+The recorder uses UTC filenames such as `19-18-55_29-12-2026.cctlog`. A second recording with the same name gets `-2` before the extension. The session header keeps the process ID, start time and high-resolution clock data.
+
 1. Choose **File → Manage recordings…** (**Ctrl+O**). Search by name or date, or filter by file type. The list shows session times in UTC, file size, artwork status and the estimated mod.
 2. Use **Up** and **Down** to highlight a recording and press **Enter**. Choose **Folder…** to search another directory or **File Explorer…** to browse on Windows. You can also drop a file into Studio.
 3. To compare runs, open a second recording with **+**. Each tab remembers its position, zoom and selected actor. Switching tabs pauses playback. Close unused tabs to free memory.
+
+After compression, **Manage recordings…** selects the new copy on your next visit. Copies sort by the original session time. Use **Compressed** for files with Studio’s suggested `-compressed`, `-max` or `-linked` suffix, or search **All** by filename. Hover over a row for details about pending times and mod estimates.
 
 In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. For a clip, use **Ctrl+E** on an open timeline or [enter the range directly](#sharing-and-recovery) in **Manage recordings…**.
 

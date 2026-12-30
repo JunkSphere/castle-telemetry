@@ -294,7 +294,6 @@ impl App {
                                     input: path,
                                     output,
                                     progress: i18n::tr("Compressing recording"),
-                                    saved: i18n::tr("Compressed copy saved"),
                                 });
                             }
                         }
@@ -349,7 +348,7 @@ impl App {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 3.;
                 toolbar_menu(ui, crate::gui::i18n::tr("File"), |ui| {
-                    let mut nav = dropdown::Cursor::new(ui);
+                    let mut nav = dropdown::Cursor::menu(ui);
                     ui.set_min_width(218.);
                     for (key, name, why) in [
                         (
@@ -401,7 +400,7 @@ impl App {
                 });
                 self.config_menu(ui);
                 toolbar_menu(ui, crate::gui::i18n::tr("Export"), |ui| {
-                    let mut nav = dropdown::Cursor::new(ui);
+                    let mut nav = dropdown::Cursor::menu(ui);
                     ui.set_min_width(246.);
                     self.selection_button(ui, Some(&mut nav));
                     for (key, name, why) in [
@@ -464,7 +463,7 @@ impl App {
                     }
                 } else {
                     toolbar_menu(ui, crate::gui::i18n::tr("More"), |ui| {
-                        let mut nav = dropdown::Cursor::new(ui);
+                        let mut nav = dropdown::Cursor::menu(ui);
                         let row = ui.button(crate::gui::i18n::tr("Settings"));
                         if nav.activate(ui, &row, false) {
                             self.prefs.open = true;
@@ -584,7 +583,7 @@ impl App {
             }
             ui.add_enabled_ui(cat.linked.playback_inputs == 0, |ui| {
                 let submenu = ui.menu_button(crate::gui::i18n::tr("Save smaller copy"), |ui| {
-                    let mut choices = dropdown::Cursor::new(ui);
+                    let mut choices = dropdown::Cursor::menu(ui);
                     let packs = inventory.iter().filter_map(|row| row.regular.as_ref());
                     let Some(base) = packs.clone().find(|r| r.id == Edition::Vanilla0614) else {
                         return;
@@ -720,7 +719,7 @@ impl App {
             }
             if first < labels.len() {
                 ui.menu_button(if self.tab >= first { labels[self.tab] } else { i18n::tr("More views") }, |ui| {
-                    let mut nav = dropdown::Cursor::new(ui);
+                    let mut nav = dropdown::Cursor::menu(ui);
                     let mut next = self.tab;
                     for (i, label) in labels.into_iter().enumerate().skip(first) {
                         nav.select_value(ui, &mut next, i, label);

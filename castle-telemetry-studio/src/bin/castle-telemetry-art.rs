@@ -44,7 +44,7 @@ const INSTALLED_HELPER: &str = "castle-telemetry-art.exe";
 // Only the recorder's original filename. Do not accept art copies, split
 // parts, user-supplied extensions, alternate streams or renamed files.
 fn recording_name(name: &str) -> bool {
-    let Some((stem, extension)) = name.strip_prefix("telemetry-").and_then(|s| s.rsplit_once('.')) else {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };
     // The recorder always writes these exact lowercase suffixes. Keep the
@@ -52,7 +52,9 @@ fn recording_name(name: &str) -> bool {
     if !matches!(extension, "cctlog" | demo::EXTENSION) {
         return false;
     }
-    let mut fields = stem.split('-');
+    if castle_telemetry_studio::recording_name::is_capture_stem(stem) { return true; }
+    let Some(legacy) = stem.strip_prefix("telemetry-") else { return false };
+    let mut fields = legacy.split('-');
     let (Some(time), Some(pid), Some(counter), None) =
         (fields.next(), fields.next(), fields.next(), fields.next()) else { return false };
     let decimal = |s: &str| !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit());
@@ -371,6 +373,10 @@ mod tests {
         let demo = path.with_file_name(DEMO);
         assert_eq!(parse(&["--cache-on-exit", demo.to_str().unwrap()]),
             Some(Command::CacheOnExit(demo.clone())));
+        for name in ["19-18-55_29-12-2026.cctlog", "00-00-01_29-02-2028-2.cctdemo", "23-59-59_31-12-2026-999.cctlog"] {
+            let log = path.with_file_name(name);
+            assert_eq!(parse(&["--cache-on-exit", log.to_str().unwrap()]), Some(Command::CacheOnExit(log)));
+        }
         for args in [
             &["--cache-on-exit"][..],
             &["--cache-on-exit", DEMO],
@@ -382,6 +388,15 @@ mod tests {
             assert_eq!(parse(args), None);
         }
         for bad in [
+            "19-18-55_29-12-2026-max.cctlog",
+            "19-18-55_29-12-2026-2-art.cctdemo",
+            "19-18-55_29-12-2026-1.cctlog",
+            "19-18-55_29-12-2026-02.cctlog",
+            "19-18-55_29-12-2026-1000.cctlog",
+            "19-18-55_29-12-2026.cctlog:alt",
+            "19-18-55_29-12-2026.CCTLOG",
+            "19-18-55_29-02-2026.cctlog",
+            "24-00-00_29-12-2026.cctlog",
             "telemetry-20261216T094813-18160-861542207556-art.cctlog",
             "telemetry-20261216T094813-18160-861542207556-art.cctdemo",
             "telemetry-20261216T094813-18160-861542207556.cctdemo:alt",

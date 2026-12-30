@@ -1,5 +1,5 @@
 //! Exports from Manage recordings never depend on the current tab.
-use super::{DemoExport, Info, dialogs::Operation, egui, i18n::tr, mods};
+use super::{DemoExport, Info, Reply, dialogs::Operation, egui, i18n::tr, mods};
 use anyhow::{Context, Result, ensure};
 use castle_telemetry_studio::{
     compact, compression, container::{Container, LoadControl, MAX_FRAME}, demo, session::Session,
@@ -243,7 +243,7 @@ impl Options {
 }
 
 impl Job {
-    pub(super) fn run(self, load: &LoadControl, mut progress: impl FnMut(&str)) -> Result<Option<String>> {
+    pub(super) fn run(self, load: &LoadControl, mut progress: impl FnMut(&str)) -> Result<Option<Reply>> {
         let Self { input, output, format } = self;
         let (operation, title, _) = format.properties();
         load.check()?;
@@ -260,21 +260,22 @@ impl Job {
             if !load.finish() { return Ok(None); }
             let folder = dir.keep();
             operation.folder(&output);
-            return Ok(Some(format!("Lossless streams exported to {}", folder.display())));
+            return Ok(Some(Reply::Done(format!("Lossless streams exported to {}", folder.display()))));
         }
         ensure!(!output.try_exists()?, "Choose a new filename. Existing files are never replaced.");
         let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let work = tempfile::Builder::new().prefix(".cct-export-").tempdir_in(parent)?;
         let file = work.path().join(output.file_name().context("Choose a filename")?);
-        let message = match format {
+        let reply = match format {
             Format::Streams => unreachable!(),
-            Format::Selection(range, target) => range.save(target, &input, &file, &output, load, &mut progress)?,
-            Format::Demo(mode) => demo::copy_for_load(&input, &file, mode.options(), load, &mut progress)?.message(&output),
-            Format::Compact => compact::copy_for_load(&input, &file, load, &mut progress)?.message(&output),
+            Format::Selection(range, target) => Reply::Done(range.save(target, &input, &file, &output, load, &mut progress)?),
+            Format::Demo(mode) => Reply::Done(demo::copy_for_load(&input, &file, mode.options(), load, &mut progress)?.message(&output)),
+            Format::Compact => Reply::Done(compact::copy_for_load(&input, &file, load, &mut progress)?.message(&output)),
             Format::Compressed | Format::Maximum | Format::Linked => {
                 let link = (format == Format::Linked).then_some(compression::LinkChoice::Recording(mods::remember::recall));
-                compression::compress_for_load(&input, &file, format != Format::Compressed, link,
-                    load, &mut progress)?.message(&output)
+                let report = compression::compress_for_load(&input, &file, format != Format::Compressed,
+                    link, load, &mut progress)?;
+                Reply::Compressed(report, output.clone())
             }
         };
         // A cancellation accepted even on the last progress update discards
@@ -283,7 +284,7 @@ impl Job {
         tempfile::TempPath::try_from_path(file)?.persist_noclobber(&output)
             .context("Could not save exported recording")?;
         operation.file(&output);
-        Ok(Some(message))
+        Ok(Some(reply))
     }
 }
 
@@ -305,6 +306,68 @@ mod tests {
         let mut writer = Writer::new(Vec::new())?;
         writer.frame(1, LOG)?;
         fs::write(path, writer.finish()?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn manage_recordings_reveals_the_compressed_copy_from_either_export_menu() -> Result<()> {
+        use crate::gui::log_browser::{Action, Source};
+        let dir = tempfile::tempdir()?;
+        let logs = dir.path().join("telemetry-logs");
+        fs::create_dir(&logs)?;
+        let input = logs.join("telemetry-20260201T000000-1.cctlog");
+        source(&input)?;
+        // Newer sessions fill the viewport. The compressed copy keeps the old date.
+        for day in 2..=16 {
+            source(&logs.join(format!("telemetry-202602{day:02}T000000-1.cctlog")))?;
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::create(ctx.clone(), None, false);
+        for maximum in [false, true] {
+            let suffix = if maximum { "max" } else { "compressed" };
+            let name = format!("telemetry-20260201T000000-1-{suffix}.cctlog");
+            let output = logs.join(&name);
+            app.work(if maximum {
+                Work::ExportFile(Job { input: input.clone(), output: output.clone(), format: Format::Maximum })
+            } else {
+                Work::Compress {
+                    input: input.clone(), output: output.clone(), maximum, link_code: None,
+                    progress: "Compressing recording",
+                }
+            });
+            let start = std::time::Instant::now();
+            while app.busy {
+                app.poll();
+                ensure!(start.elapsed() < Duration::from_secs(30), "Export timed out");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            ensure!(!app.error && output.is_file(), "{}", app.status);
+            // Also cover the case where the normal start folder differs
+            // from the successful export's destination.
+            app.log_browser.launch(Some(if maximum { dir.path().to_owned() } else { logs.clone() }));
+            let listed = std::time::Instant::now();
+            let mut frame = |events| {
+                let mut action = None;
+                let mut out = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100., 800.))),
+                    events, ..Default::default()
+                }, |ui| {
+                    if let Some(a) = app.log_browser.show(ui.ctx(), true) { action = Some(a); }
+                });
+                out.textures_delta.clear();
+                let visible = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                    if t.galley.text() == name && s.clip_rect.contains(t.visual_bounding_rect().center())));
+                (visible, action)
+            };
+            while !frame(vec![]).0 {
+                ensure!(listed.elapsed() < Duration::from_secs(5), "{name} was not visible");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let enter = [true, false].map(|pressed| egui::Event::Key {
+                key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+            });
+            assert_eq!(frame(enter.into()).1, Some(Action::Open { path: output, original: false, source: Source::List }));
+        }
         Ok(())
     }
 

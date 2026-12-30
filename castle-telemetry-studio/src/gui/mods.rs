@@ -55,7 +55,7 @@ impl App {
                 ui.small(i18n::tr("Studio remembers the selected pack for Logs with the same PAK fingerprints. Auto-detect mod clears this choice."));
             }
             // Auto sits above the scrolling packs, but they form a single list.
-            let mut nav = dropdown::Cursor::new(ui);
+            let mut nav = dropdown::Cursor::menu(ui);
             let mut option = |ui: &mut egui::Ui, choice: Select, label: &str| {
                 let selected = self.mod_choice == choice;
                 let row = ui.selectable_label(selected, label);

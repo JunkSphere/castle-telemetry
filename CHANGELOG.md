@@ -1,6 +1,17 @@
 # Castle Telemetry changelog
 
-[1.1.4](#114) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.1.5](#115) · [1.1.4](#114) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.1.5
+
+[Released 30 December 2026](https://github.com/JunkSphere/castle-telemetry/releases/tag/v1.1.5)
+
+- After compression, open **Manage recordings…** (**Ctrl+O**) to see the saved copy selected in its folder. The list keeps the original session date. Choose **Compressed** to find copies ending in `-compressed`, `-max` or `-linked`, or search **All** by filename.
+- **Reading session times…** appears while Studio checks the recording. Hover over a row to see what Studio is checking. **Unknown** means Studio could not determine that time.
+- Opening a toolbar menu with the mouse no longer highlights the first available command. You can still use the arrow keys and **Enter**.
+- New Logs and Demos use the UTC start time followed by the day, month and year, such as `14-05-09_30-12-2026.cctlog`. If that filename is taken, the recorder adds `-2`, `-3` and so on. The recording still contains the process ID and timing data.
+
+For the shorter filenames, leave **Update game plugins** ticked when updating Studio, then restart the game. Existing recordings keep their names and data.
 
 ## 1.1.4
 

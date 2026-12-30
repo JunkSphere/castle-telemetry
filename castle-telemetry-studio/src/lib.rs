@@ -15,6 +15,7 @@ pub use container::compression;
 pub mod demo;
 pub mod container;
 pub mod parts;
+pub mod recording_name;
 pub mod recovery;
 pub mod rng;
 pub mod scenes;

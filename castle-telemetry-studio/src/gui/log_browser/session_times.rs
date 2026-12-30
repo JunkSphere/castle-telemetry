@@ -42,7 +42,7 @@ impl Scan {
                 read(path, false, load).unwrap_or_default()
             }).clone();
         }
-        if kind == Kind::Original && let Some(t) = super::compatibility::edge_times(path) {
+        if kind.standalone() && let Some(t) = super::compatibility::edge_times(path) {
             return t;
         }
         read(path, kind == Kind::Legacy, load).unwrap_or_default()

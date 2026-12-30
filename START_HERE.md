@@ -1,6 +1,6 @@
 # Getting started on Windows
 
-[Download 1.1.4 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
+[Download 1.1.5 for Windows](https://github.com/JunkSphere/castle-telemetry/releases/latest/download/castle-telemetry-setup.exe) · [All features](FEATURES.md) · [Changelog](CHANGELOG.md)
 
 You can watch a Castle Crashers recording in Studio without installing the game. To record your own runs, install the recorder alongside Castle Crashers.
 
@@ -24,6 +24,8 @@ If you already have Studio, see [Windows updates](#windows-updates). A fresh ins
 
 **Your first recording** — Start Castle Crashers and play as usual. Studio can stay closed. Exit the game normally, open Studio and choose **Manage recordings…**. The newest recording appears first.
 
+New filenames show the UTC start time followed by the day, month and year. For example, `19-18-55_29-12-2026.cctlog` started at 19:18:55 UTC on 29 December 2026. Demos use `.cctdemo`. If the name is already taken, the recorder adds `-2`, `-3` and so on. Older recordings keep their names.
+
 **Adding recording later** — Back up any customised recorder INI. Close Studio and the game, run the installer matching your Studio version and choose **Add the recorder and helper (resets the recorder INI)**. Select the folder containing `castle.exe`. Studio keeps its preferences and recording folder.
 
 ## Opening recordings
@@ -33,7 +35,9 @@ Choose **Manage recordings…** in Studio or double-click a file in File Explore
 - **Name a run.** The first time you open a Log, enter a name or choose **Skip**. Studio remembers your choice. To turn off these prompts, go to **Settings → Recordings**. Choose a Log in **Manage recordings…** and select **Rename…** to set, edit or clear its local display name. You can search by either name. The original filename stays visible and all parts of a split Log share one name.
 - **Export without opening.** In **Manage recordings…** (**Ctrl+O**), select a Log, Demo or any part of a complete split set. Choose **Export…** for whole-file options such as compression, Demo conversion and original streams. Studio shows the options available for that recording. **Split for sharing…** and **Extract for playback…** are also available directly. Your current tab and playback position stay the same. See [Export a clip](#export-a-clip-or-smaller-copy) for shorter ranges.
 - **Find a run.** Studio lists recordings newest first and groups originals with their artwork copies. Choose **File Explorer…** to browse elsewhere. Each file dialog remembers the last folder you used successfully. Cancelling leaves it unchanged.
-- **Check the time and mod.** Session times are in UTC. The ≈ symbol marks an estimate from the original filename and recording clock. Unknown times stay blank or show a dash. Studio estimates the mod from file fingerprints and installed packs, then checks it when you open the recording.
+- **Find a compressed copy.** The next time you open **Manage recordings…** after compression, Studio selects the saved copy in its folder. It keeps the original session time. The **Compressed** filter finds copies with the suggested `-compressed`, `-max` or `-linked` suffix. For a custom filename, search under **All**.
+- **Check a pending time.** Hover over a row for details while Studio reads the start and end times. **Unknown** means Studio could not determine that time from the recording.
+- **Check the time and mod.** Session times are in UTC. The ≈ symbol marks an estimate from the original filename and recording clock. Studio estimates the mod from file fingerprints and installed packs, then checks it when you open the recording.
 - **Choose artwork.** If prompted, select **Cache artwork now** for pictures or **Continue without artwork** to inspect the gameplay data immediately. **Open original** skips the artwork cache and prompt. See [Loading artwork](#loading-artwork) if anything is missing.
 
 ### Compare recordings

@@ -10,7 +10,7 @@ use castle_telemetry_studio::{container::LoadControl, demo};
 use compatibility::Issue;
 pub(super) use compatibility::Review;
 use super::{egui, list_focus, navigation::{PLAYBACK_COPY, PLAYBACK_HINT}};
-use crate::gui::dialogs::Operation;
+use crate::gui::{dialogs::Operation, i18n::tr};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -24,16 +24,22 @@ enum Kind {
     All,
     Art,
     Original,
+    Compressed,
     Part,
     Legacy,
     Unavailable,
 }
 impl Kind {
+    fn standalone(self) -> bool {
+        matches!(self, Self::Original | Self::Compressed)
+    }
+
     fn label(self) -> &'static str {
         crate::gui::i18n::tr(match self {
             Self::All => "All",
             Self::Art => "Artwork",
             Self::Original => "Original",
+            Self::Compressed => "Compressed",
             Self::Part => "Split",
             Self::Legacy => "JSONL",
             Self::Unavailable => "Unsupported",
@@ -83,7 +89,7 @@ impl Entry {
     }
 
     fn can_extract(&self) -> bool {
-        !self.unavailable() && matches!(self.kind, Kind::Original | Kind::Art | Kind::Part)
+        !self.unavailable() && (self.kind.standalone() || matches!(self.kind, Kind::Art | Kind::Part))
     }
 
     fn can_split(&self) -> bool {
@@ -98,6 +104,9 @@ impl Entry {
 // The filename and file modification time remain fallback sort keys only.
 // Session dates shown in the list must come from session_times.
 fn date(name: &str, modified: Option<SystemTime>) -> String {
+    if let Some((stamp, _)) = castle_telemetry_studio::recording_name::split_timestamp(name) {
+        return format!("{}-{}-{}  {}", &stamp[15..], &stamp[12..14], &stamp[9..11], stamp[..8].replace('-', ":"));
+    }
     if let Some(stamp) = name.strip_prefix("telemetry-").and_then(|v| v.get(..15))
         && stamp.bytes().enumerate().all(|(i, b)| {
             if i == 8 {
@@ -241,20 +250,29 @@ fn scan(dir: &Path, load: &LoadControl) -> std::io::Result<Vec<Entry>> {
         for f in fs::read_dir(&location)?.flatten() {
             if load.cancelled() { return Ok(Vec::new()); }
             let path = f.path();
-            let Some(ext) = path.extension() else {
-                continue;
-            };
+            let ext = path.extension().unwrap_or_default();
             let name = f.file_name().to_string_lossy().into_owned();
             let lower = name.to_lowercase();
+            // Studio's suggested export names are a hint for the list only.
+            // Opening a recording always checks its actual container.
+            let stem = lower.rsplit_once('.').map_or(lower.as_str(), |(s, _)| s);
+            let compressed = ["-max", "-compressed", "-linked"].iter().any(|suffix| stem.ends_with(suffix));
             let kind = if ext.eq_ignore_ascii_case("cctpart") {
                 Kind::Part
             } else if ext.eq_ignore_ascii_case("jsonl") {
                 Kind::Legacy
+            } else if compressed && demo::is_recording(&path) {
+                Kind::Compressed
+            } else if compressed && path.extension().is_none() {
+                // A copy missing its extension must still have a recording header.
+                if !f.file_type().is_ok_and(|t| t.is_file())
+                    || castle_telemetry_studio::container::require_cct(&path).is_err() { continue; }
+                Kind::Compressed
             } else if !demo::is_recording(&path) {
                 continue;
             } else if named(&location, "with-artwork")
                 || named(&location, "ready")
-                || lower.rsplit_once('.').and_then(|(stem, _)| artwork_stem(stem)).is_some()
+                || artwork_stem(stem).is_some()
             {
                 Kind::Art
             } else {
@@ -302,7 +320,7 @@ fn scan(dir: &Path, load: &LoadControl) -> std::io::Result<Vec<Entry>> {
     // extension, but verify the telemetry bytes before pairing either one.
     let mut originals = std::collections::BTreeMap::<String, Vec<usize>>::new();
     for (i, row) in entries.iter().enumerate() {
-        if row.kind == Kind::Original && !row.unavailable()
+        if row.kind.standalone() && !row.unavailable()
             && let Some(stem) = row.path.file_stem().and_then(|s| s.to_str())
         {
             originals.entry(stem.to_lowercase()).or_default().push(i);
@@ -375,6 +393,7 @@ pub(super) enum Action {
 #[derive(Default)]
 pub(super) struct Browser {
     pub(super) export_options: Option<super::recording_export::Options>,
+    pub(super) compressed_copy: Option<PathBuf>,
     names: names::Names,
     editor: Option<names::Editor>,
     open: bool,
@@ -401,10 +420,14 @@ impl Browser {
         self.open || self.review.is_some() || self.editor.is_some()
     }
     pub(super) fn reset(&mut self) {
-        *self = Self { names: std::mem::take(&mut self.names), ..Self::default() };
+        // An external open also resets the browser. Consume the saved path
+        // only after a visit to Manage recordings or an explicit folder change.
+        let compressed_copy = if self.open { None } else { self.compressed_copy.take() };
+        *self = Self { compressed_copy, names: std::mem::take(&mut self.names), ..Self::default() };
     }
-    pub(super) fn swap_names(&mut self, other: &mut Self) {
+    pub(super) fn swap_shared(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.names, &mut other.names);
+        std::mem::swap(&mut self.compressed_copy, &mut other.compressed_copy);
     }
     pub(super) fn has_name_editor(&self) -> bool {
         self.editor.is_some()
@@ -418,7 +441,11 @@ impl Browser {
         self.reset();
         self.names.load();
         self.open = true;
-        self.folder = initial.map(root);
+        // A compressed recording keeps its original session date, possibly
+        // many screens down. Reveal it once without changing folder history.
+        self.compressed_copy = self.compressed_copy.take().filter(|p| p.is_file());
+        self.folder = self.compressed_copy.as_deref().and_then(Path::parent)
+            .map(Path::to_owned).or(initial).map(root);
         self.focus_search = true;
         self.refresh();
     }
@@ -494,7 +521,7 @@ impl Browser {
                 (if self.filter == Kind::All {
                     // Group copies in the default view, but let the user find
                     // a paired copy by searching for its actual filename.
-                    e.original.is_none() || !q.is_empty()
+                    e.original.is_none() || !q.is_empty() || self.compressed_copy.as_ref() == Some(&e.path)
                 } else if self.filter == Kind::Unavailable {
                     e.unavailable()
                 } else {
@@ -513,7 +540,14 @@ impl Browser {
                 Ok(Event::List(res)) => {
                     self.loading = false;
                     match res {
-                        Ok(rows) => {
+                        Ok(mut rows) => {
+                            // A custom export name may omit Studio's usual suffix.
+                            if let Some(path) = &self.compressed_copy
+                                && let Some(row) = rows.iter_mut().find(|row| row.path == *path)
+                                && row.kind == Kind::Original
+                            {
+                                row.kind = Kind::Compressed;
+                            }
                             self.pending_times = rows.iter().filter(|e| e.pending_time).count();
                             self.rows = rows;
                         }
@@ -522,6 +556,11 @@ impl Browser {
                         }
                     }
                     self.filter_rows();
+                    if let Some(copy) = &self.compressed_copy
+                        && let Some(pos) = self.matches.iter().position(|&i| self.rows[i].path == *copy)
+                    {
+                        self.selected = pos;
+                    }
                 }
                 Ok(Event::Estimate(i, name)) => self.rows[i].estimate = Some(name),
                 Ok(Event::Times(i, times)) => {
@@ -624,17 +663,23 @@ impl Browser {
                 "Unknown"
             });
         let name = if name == "Unknown" { crate::gui::i18n::tr("Unknown") } else { name };
+        let pending = e.pending_time && self.pending_times > 0;
+        let missing = e.times.start.is_empty() || e.times.end.is_empty();
+        let reading_both = pending && e.times.start.is_empty() && e.times.end.is_empty();
         let stamp = |value: &str| {
             if value.is_empty() {
-                if e.pending_time && self.pending_times > 0 { return "…".into(); }
-                return crate::gui::i18n::tr("Unknown").to_owned();
+                return tr(if pending { "Loading" } else { "Unknown" }).to_owned();
             }
             let prefix = if e.times.approximate { "≈ " } else { "" };
             format!("{prefix}{}/{}/{}{}", &value[8..10], &value[5..7], &value[..4], &value[10..])
         };
         let start = stamp(&e.times.start);
         let end = stamp(&e.times.end);
-        let when = format!("{start}  →  {end}");
+        let when = if reading_both {
+            tr("Reading session times…").to_owned()
+        } else {
+            format!("{start}  →  {end}")
+        };
         let issue = e.issue();
         let alias = self.names.get(e.key.as_deref());
         if wide {
@@ -656,8 +701,12 @@ impl Browser {
         } else {
             // Keep the complete calendar date on both lines across midnight.
             let split = (180. / r.width()).clamp(0.56, 0.82);
-            cell(0., split, 11., &start, false);
-            cell(0., split, 29., &format!("→ {end}"), false);
+            if reading_both {
+                cell(0., split, 20., &when, false);
+            } else {
+                cell(0., split, 11., &start, false);
+                cell(0., split, 29., &format!("→ {end}"), false);
+            }
             if let Some(alias) = alias { cell(0., 1., 47., alias, false); }
             cell(0., 1., if alias.is_some() { 65. } else { 47. }, &file, true);
             cell(split, 1., 11., if e.unavailable() { Kind::Unavailable.label() } else { name }, false);
@@ -668,13 +717,23 @@ impl Browser {
             self.selected = pos;
         }
         let open = response.double_clicked();
-        let hint = issue.map(Issue::note).unwrap_or(hint);
-        response.on_hover_text(format!(
-            "{}\n{when} UTC  ·  {} B\n{}   {name}\n{hint}",
-            e.path.display(),
-            e.size,
-            crate::gui::i18n::tr("Estimated mod")
-        ));
+        response.on_hover_ui(|ui| {
+            if missing {
+                ui.label(tr(if pending {
+                    "Studio is reading the recorded start and end times. Large or split recordings can take longer."
+                } else {
+                    "Unknown means Studio could not determine this time from the recording."
+                }));
+            }
+            if name == "…" {
+                ui.label(tr("Studio is checking the recording to estimate which mod was used."));
+            }
+            ui.label(e.path.display().to_string());
+            if !reading_both { ui.label(format!("{when} UTC")); }
+            ui.label(format!("{} B  ·  {}   {name}", e.size, tr("Estimated mod")));
+            if let Some(issue) = issue { ui.label(issue.note()); }
+            else if name != "…" { ui.label(hint); }
+        });
         open.then(|| e.path.clone())
     }
     // A directly opened file and a browser selection share this review.
@@ -789,7 +848,7 @@ impl Browser {
             }
             let mut changed=edit.changed();
             ui.horizontal_wrapped(|ui| {
-                for kind in [Kind::All, Kind::Art, Kind::Original, Kind::Part, Kind::Legacy, Kind::Unavailable] {
+                for kind in [Kind::All, Kind::Art, Kind::Original, Kind::Compressed, Kind::Part, Kind::Legacy, Kind::Unavailable] {
                     changed |= ui.selectable_value(&mut self.filter,kind,kind.label()).changed();
                 }
                 if !self.query.is_empty() && ui.button(crate::gui::i18n::tr("Clear")).clicked(){self.query.clear();changed=true}
@@ -875,7 +934,7 @@ impl Browser {
                 }
                 let title=match selected.map(|e|e.kind){
                     Some(Kind::Art)=>"Open artwork copy",
-                    Some(Kind::Original)=>"Open recording",
+                    Some(Kind::Original | Kind::Compressed)=>"Open recording",
                     Some(Kind::Part)=>"Open split recording",
                     _=>"Open",
                 };
@@ -884,7 +943,7 @@ impl Browser {
                     explicit_original=false;
                     choice=selected.map(|e|e.path.clone());
                 }
-                if let Some(row) = selected.filter(|e| e.kind == Kind::Original) {
+                if let Some(row) = selected.filter(|e| e.kind.standalone()) {
                     if ui.button(crate::gui::i18n::tr("Open original")).on_hover_text(crate::gui::i18n::tr("Skip artwork for this recording")).clicked() {
                         explicit_original = true;
                         choice = Some(row.path.clone());
@@ -1029,6 +1088,7 @@ mod tests {
 
     #[test]
     fn issue_005_fallback_sort_keys_use_filename_then_utc_file_time() {
+        assert_eq!(date("19-18-55_29-12-2026-2-max.cctlog", Some(UNIX_EPOCH)), "2026-12-29  19:18:55");
         assert_eq!(
             date(
                 "telemetry-20260417T092607-100-art.cctlog",
@@ -1090,6 +1150,100 @@ mod tests {
                         && s.clip_rect.contains(t.visual_bounding_rect().center()))), "{stamp}");
             }
         }
+    }
+
+    #[test]
+    fn saved_copy_only_changes_the_next_visit_and_never_overrides_a_folder_choice() {
+        let temp = tempfile::tempdir().unwrap();
+        let logs = temp.path().join("telemetry-logs");
+        let save = temp.path().join("Exported");
+        for dir in [&logs, &save] { fs::create_dir(dir).unwrap(); }
+        let copy = save.join("Custom.cctlog");
+        fs::write(&copy, sample(false, false)).unwrap();
+        let mut b = Browser { compressed_copy: Some(copy.clone()), ..Default::default() };
+        b.reset();
+        b.launch(Some(logs.clone()));
+        assert_eq!(b.folder, Some(save));
+        b.launch(Some(logs.clone()));
+        assert_eq!(b.folder.as_ref(), Some(&logs));
+        assert!(b.compressed_copy.is_none());
+        b.reset();
+        b.compressed_copy = Some(copy.with_file_name("gone.cctlog"));
+        b.launch(Some(logs.clone()));
+        assert_eq!(b.folder, Some(logs));
+    }
+
+    #[test]
+    fn compressed_search_finds_both_file_extensions_and_verified_extensionless_exports() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("telemetry-logs");
+        fs::create_dir(&dir).unwrap();
+        let stem = "telemetry-20261229T191855-12345-1000000000000-max";
+        let log = dir.join(format!("{stem}.cctlog"));
+        let old = dir.join(stem);
+        let demo = dir.join("19-18-55_29-12-2026-compressed.CCTDEMO");
+        fs::write(&log, sample(false, false)).unwrap();
+        fs::copy(&log, &old).unwrap();
+        fs::write(&demo, sample(true, false)).unwrap();
+        fs::write(dir.join("unrelated-max"), b"ignore").unwrap();
+        fs::write(dir.join("unrelated-max.tmp"), sample(false, false)).unwrap();
+        fs::write(dir.join("19-18-55_29-12-2026.cctlog"), sample(false, false)).unwrap();
+        let mut browser = Browser { rows: scan(&dir).unwrap(), ..Default::default() };
+        browser.filter_rows();
+        assert_eq!(browser.matches.len(), 4);
+        browser.query = stem.into();
+        browser.filter_rows();
+        assert_eq!(browser.matches.len(), 2);
+        for path in [&log, &old] {
+            assert!(browser.matches.iter().any(|&i| browser.rows[i].path == *path));
+        }
+        browser.filter = Kind::Compressed;
+        browser.query = "29/12/2026".into();
+        browser.filter_rows();
+        assert_eq!(browser.matches.len(), 3);
+        assert!(browser.matches.iter().all(|&i| browser.rows[i].can_split()));
+        browser.query = "compressed".into();
+        browser.filter_rows();
+        assert_eq!(browser.rows[browser.matches[0]].path, demo);
+    }
+
+    #[test]
+    fn row_hover_explains_pending_and_unknown_times() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("session-max.cctlog"), sample(false, false)).unwrap();
+        let mut browser = Browser { rows: scan(dir.path()).unwrap(), pending_times: 1, ..Default::default() };
+        browser.filter_rows();
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| {
+            style.interaction.tooltip_delay = 0.;
+            style.interaction.show_tooltips_only_when_still = false;
+            style.animation_time = 0.;
+        });
+        let frame = |browser: &mut Browser, wide: bool| {
+            let mut out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,
+                    egui::vec2(if wide { 780. } else { 390. }, 350.))),
+                events: vec![egui::Event::PointerMoved(egui::pos2(32., 24.))],
+                ..Default::default()
+            }, |ui| { browser.paint_row(ui, 0, 58., wide, ""); });
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            }).collect::<Vec<_>>().join("\n")
+        };
+        for wide in [false, true] {
+            // Let egui register the row and measure the tooltip before painting.
+            for _ in 0..3 { frame(&mut browser, wide); }
+            let text = frame(&mut browser, wide);
+            assert!(text.contains("Reading session times…") && !text.contains("…  →  …"), "{text}");
+            assert!(text.contains("Large or split recordings can take longer."), "{text}");
+        }
+        browser.rows[0].times.start = "2026-12-29  19:18:55".into();
+        assert!(frame(&mut browser, true).contains("29/12/2026  19:18:55  →  Loading"));
+        browser.rows[0].pending_time = false;
+        let text = frame(&mut browser, true);
+        assert!(text.contains("Unknown means Studio could not determine this time"), "{text}");
     }
 
     #[test]

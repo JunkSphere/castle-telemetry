@@ -422,7 +422,7 @@ impl App {
     }
     pub(super) fn analysis_menu(&mut self, ui: &mut egui::Ui) {
         super::navigation::toolbar_menu(ui, crate::gui::i18n::tr("Analysis"), |ui| {
-            let mut nav = dropdown::Cursor::new(ui);
+            let mut nav = dropdown::Cursor::menu(ui);
             for (title, code) in [("Graphs…", false), ("Custom analysis…", true)] {
                 let row = ui.add_enabled(!self.indices.is_empty(), egui::Button::new(crate::gui::i18n::tr(title)));
                 if nav.activate(ui, &row, false) {

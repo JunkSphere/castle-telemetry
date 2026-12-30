@@ -8,6 +8,7 @@ struct Position {
     index: usize,
     count: usize,
     follow_pointer: bool,
+    focus: Option<egui::Id>,
 }
 
 pub(super) struct Cursor {
@@ -18,28 +19,55 @@ pub(super) struct Cursor {
     reveal: bool,
     navigated: bool,
     enter: bool,
+    pointer_menu: bool,
+}
+
+enum Mode {
+    Choices,
+    Commands,
+    Controls,
 }
 
 impl Cursor {
     // Construct inside the popup so different windows, nested lists and
     // different ComboBoxes in the same window each have their own cursor.
     pub(super) fn new(ui: &egui::Ui) -> Self {
-        Self::begin(ui, true)
+        Self::begin(ui, Mode::Choices)
+    }
+
+    // egui uses the same popup kind for menus and combo boxes. Only the
+    // latter start with a keyboard cursor on the currently applied value.
+    pub(super) fn menu(ui: &egui::Ui) -> Self {
+        Self::begin(ui, Mode::Commands)
     }
 
     // Menus with native controls (checkboxes, submenu buttons, etc.) use
     // egui's own Enter handling on the row we focus.
     pub(super) fn controls(ui: &egui::Ui) -> Self {
-        Self::begin(ui, false)
+        Self::begin(ui, Mode::Controls)
     }
 
-    fn begin(ui: &egui::Ui, handle_enter: bool) -> Self {
+    fn begin(ui: &egui::Ui, mode: Mode) -> Self {
         let ctx = ui.ctx();
         let id = ui.make_persistent_id("dropdown-cursor");
         let pass = ctx.cumulative_pass_nr();
         let previous = ctx.data(|d| d.get_temp::<Position>(id))
             .filter(|p| pass.saturating_sub(p.pass) <= 1 && p.count != 0);
         let mut index = previous.map_or(0, |p| p.index);
+        // Menus have a keyboard starting position, but opening them with
+        // the mouse should leave highlighting to egui's normal hover.
+        let menu = !matches!(mode, Mode::Choices);
+        let handle_enter = !matches!(mode, Mode::Controls);
+        // Keep the keyboard cursor through stationary repaints, including
+        // while scrolling to a row. New pointer input hands control back.
+        let mut follow_pointer = ui.input(|i| match previous {
+            None => menu && !i.key_pressed(egui::Key::Enter) && !i.key_pressed(egui::Key::Space),
+            Some(old) => old.follow_pointer || i.events.iter().any(|e| match e {
+                egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. } => true,
+                egui::Event::PointerButton { .. } => menu,
+                _ => false,
+            }),
+        });
         let mut reveal = previous.is_none();
         let mut navigated = false;
         let mut enter = false;
@@ -67,7 +95,9 @@ impl Cursor {
                             index = (index + 1).min(old.count - 1);
                             navigated = true;
                         }
-                        egui::Key::Enter if handle_enter => enter |= !repeat,
+                        egui::Key::Enter if handle_enter && (!menu || !follow_pointer || navigated) => {
+                            enter |= !repeat;
+                        }
                         egui::Key::ArrowUp | egui::Key::ArrowDown => {}
                         _ => return true,
                     }
@@ -81,15 +111,16 @@ impl Cursor {
                 ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
         }
-        // A stationary pointer must not take the cursor back while an arrow
-        // key scrolls the list. A real pointer or wheel event hands it back.
-        let follow_pointer = !reveal && (previous.is_some_and(|p| p.follow_pointer)
-            || ui.input(|i| i.events.iter().any(|e| matches!(e,
-                egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. }
-            ))));
+        if navigated || enter { follow_pointer = false; }
+        let pointer_menu = menu && follow_pointer;
+        let mut focus = previous.and_then(|p| p.focus);
+        // Release only this cursor's focus before the row widgets paint.
+        if pointer_menu && let Some(row) = focus.take() {
+            ui.memory_mut(|m| m.surrender_focus(row));
+        }
         Self {
-            ctx: ctx.clone(), id, pos: Position { pass, index, count: 0, follow_pointer },
-            opening: previous.is_none(), reveal, navigated, enter,
+            ctx: ctx.clone(), id, pos: Position { pass, index, count: 0, follow_pointer, focus },
+            opening: previous.is_none(), reveal, navigated, enter, pointer_menu,
         }
     }
 
@@ -128,8 +159,13 @@ impl Cursor {
             self.reveal = true;
         }
         if self.pos.index != index { return false; }
+        if self.pointer_menu {
+            if self.opening && selected { r.scroll_to_me(None); }
+            return clicked;
+        }
         if self.reveal {
             r.request_focus();
+            self.pos.focus = Some(r.id);
             r.scroll_to_me(None);
         }
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter {
@@ -186,6 +222,62 @@ impl Drop for Cursor {
 mod tests {
     use super::*;
     use egui::Key::{ArrowDown, ArrowUp, Enter};
+
+    #[test]
+    fn pointer_opened_menu_only_outlines_rows_during_keyboard_navigation() {
+        use egui::{Event, Modifiers, PointerButton, Shape};
+        for controls in [false, true] {
+            let ctx = egui::Context::default();
+            let frame = |events| {
+                let mut button = egui::Rect::NOTHING;
+                let mut rows = Vec::new();
+                let mut chosen = None;
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        button = crate::gui::navigation::toolbar_menu(ui, "File", |ui| {
+                            rows.clear();
+                            let mut nav = if controls { Cursor::controls(ui) } else { Cursor::menu(ui) };
+                            for i in 0..3 {
+                                let r = ui.add_enabled(i != 0, egui::Button::new(format!("Item {i}")));
+                                if nav.activate(ui, &r, false) { chosen = Some(i); }
+                                rows.push(r);
+                            }
+                        }).rect;
+                    });
+                });
+                out.textures_delta.clear();
+                let outlined = rows.iter().position(|r| out.shapes.iter().any(|s| {
+                    matches!(&s.shape, Shape::Rect(rect) if rect.rect == r.rect && rect.stroke.width > 0.)
+                }));
+                let focused = rows.iter().position(egui::Response::has_focus);
+                assert_eq!(outlined, focused);
+                (button.center(), rows, focused, chosen)
+            };
+            let pos = frame(vec![]).0;
+            let click = |pressed| Event::PointerButton {
+                pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            let press = |key| [true, false].map(|pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+            }).to_vec();
+            frame(vec![Event::PointerMoved(pos), click(true)]);
+            frame(vec![click(false)]);
+            let (_, rows, focus, _) = frame(vec![]);
+            assert_eq!(rows.len(), 3);
+            assert_eq!(focus, None);
+            assert_eq!(frame(press(Enter)).3, None);
+            let hover = rows[2].rect.center();
+            let (_, rows, focus, _) = frame(vec![Event::PointerMoved(hover)]);
+            assert!(rows[2].hovered());
+            assert_eq!(focus, None);
+            assert_eq!(frame(press(ArrowUp)).2, Some(1));
+            assert_eq!(frame(vec![]).2, Some(1));
+            assert_eq!(frame(vec![Event::PointerMoved(pos)]).2, None);
+            assert_eq!(frame(vec![]).2, None);
+            assert_eq!(frame(press(ArrowDown)).2, Some(2));
+            assert_eq!(frame(press(Enter)).3, Some(2));
+        }
+    }
 
     #[test]
     fn skips_disabled_commands_and_clamps_at_both_ends() {

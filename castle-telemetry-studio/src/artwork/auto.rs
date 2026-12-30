@@ -848,9 +848,8 @@ fn finish_inner(input: &Path, first_open: bool, mut progress: impl FnMut(&str)) 
         dir.file_name()
             .is_some_and(|s| s.eq_ignore_ascii_case("telemetry-logs"))
             && crate::demo::is_recording(input)
-            && input
-                .file_name()
-                .is_some_and(|s| s.to_string_lossy().starts_with("telemetry-")),
+            && input.file_stem().and_then(|s| s.to_str()).is_some_and(|stem|
+                stem.starts_with("telemetry-") || crate::recording_name::is_capture_stem(stem)),
         "Expected a native telemetry capture"
     );
     let output = ready_path(input)?;
@@ -967,6 +966,7 @@ mod regeneration_tests {
     fn artwork_copy_keeps_the_recording_type() -> Result<()> {
         let root = Path::new("telemetry-logs");
         for (source, expected) in [
+            ("19-18-55_29-12-2026-2.cctdemo", "19-18-55_29-12-2026-2-art.cctdemo"),
             ("telemetry-run.cctlog", "telemetry-run-art.cctlog"),
             ("telemetry-run.cctdemo", "telemetry-run-art.cctdemo"),
             ("telemetry-run.CCTDEMO", "telemetry-run-art.cctdemo"),
