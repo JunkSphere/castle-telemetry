@@ -111,6 +111,7 @@ pub struct Session {
 struct Fields {
     skip_discovery: bool,
     fx_seen: std::collections::HashSet<u32>,
+    numeric_writes_seen: bool,
     path: String,
     names: std::collections::HashSet<String>,
 }
@@ -350,7 +351,7 @@ impl Session {
             let event = v["event"].as_str().unwrap_or("unknown");
             ensure!(event.len() <= 128, "Invalid length of event name");
             if matches!(event, "session" | "script_archive" | "script_gap" | "art_source" | "actor_source") {
-                scripts.push(&v);
+                scripts.push(v);
                 // Script chunks have their own Session view. Keep large binary
                 // payloads out of the tick index and generic diagnostics list.
                 if matches!(event, "script_archive" | "script_gap") {
@@ -377,14 +378,14 @@ impl Session {
                 }
             }
             if event == "entity" && (playback || v.get("attrs").is_some()) {
-                info.attributes.ingest(&v)?;
+                info.attributes.ingest(v)?;
             }
             let position = v["context"].as_u64().zip(v["tick"].as_u64());
             // The selection header carries the equipment assignment at the cut.
             if playback || event == "session" || selection.is_some_and(|(ctx, first, _)| {
                 position.is_some_and(|(c, t)| c == u64::from(ctx) && t <= first)
             }) {
-                collector.ingest(&mut info.analysis, &info.attributes, event, &v);
+                collector.ingest(&mut info.analysis, &info.attributes, event, v);
             }
             if event == "session" {
                 ensure!(v["schema"] == 1, "Unsupported gameplay schema");
@@ -407,7 +408,7 @@ impl Session {
                 if selection.is_some_and(|(ctx, _, last)| c != u64::from(ctx) || t > last) {
                     return Ok(());
                 }
-                if playback && event == "call_enter" && is_attack_check(&v) {
+                if playback && event == "call_enter" && is_attack_check(v) {
                     let ticks = info.attack_ticks.entry(c as u32).or_default();
                     if ticks.last() != Some(&t) {
                         ticks.push(t);
@@ -417,10 +418,10 @@ impl Session {
                     info.audio
                         .entry((c as u32, t))
                         .or_default()
-                        .push(crate::audio::Cue::parse(&v));
+                        .push(crate::audio::Cue::parse(v));
                 }
                 if playback && matches!(event, "entity" | "appearance") {
-                    visual_types.observe(event, c as u32, t, &v);
+                    visual_types.observe(event, c as u32, t, v);
                 }
                 let loc = Location { offset, length };
                 // Keep appearance and input baselines even when they predate the cut.
@@ -461,7 +462,7 @@ impl Session {
                         .checked_add(1)
                         .context("Too many entities in one tick")?;
                     if playback {
-                        info.slots.observe(c as u32, t, &v, loc);
+                        info.slots.observe(c as u32, t, v, loc);
                     }
                 }
             } else if matches!(
@@ -476,7 +477,7 @@ impl Session {
                     | "art_source"
                     | "actor_source"
             ) {
-                index.push_global(&mut info.metadata, v)?;
+                index.push_global(&mut info.metadata, v.take())?;
             } else if playback {
                 index.push_global(&mut info.unscoped_json, Location { offset, length })?;
             }

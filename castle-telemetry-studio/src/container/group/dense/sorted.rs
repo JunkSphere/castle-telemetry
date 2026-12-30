@@ -3,13 +3,12 @@
 //! alphabet is sorted by first use. After each run the writer moves the
 //! head to its rank at the next run. This makes the upcoming two symbols
 //! available to both models without looking into unrecorded data.
-use super::{bwt, mix::{LOG, squash}, number, put, take};
+use super::{bwt, mix::{K, LOG, predict}, number, put, take};
 use crate::container::range::{Decoder, Encoder};
 use anyhow::{Result, ensure};
 
 const MAX_BYTES: usize = 64 << 20;
 const MAX_RUNS: usize = 4 << 20;
-const K: usize = 10;
 const SLOTS: usize = 1 << 21;
 const ROWS: usize = 769;
 
@@ -46,11 +45,7 @@ impl Model {
                 let [a, b] = self.counts[id];
                 logits[j] = i32::from(LOG[b as usize]) - i32::from(LOG[a as usize]);
             }
-            let mut score = 0;
-            for row in rows {
-                for j in 0..K { score += self.weights[row][j] * logits[j]; }
-            }
-            let p = squash(score >> 15);
+            let p = predict(&self.weights, rows, &logits);
             let actual = code(p, y)?;
             let error = actual as i32 * 65536 - p as i32;
             for j in 0..K {

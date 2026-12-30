@@ -5,7 +5,7 @@
 use crate::container::range::{Decoder, Encoder};
 use anyhow::{Result, ensure};
 
-const K: usize = 10;
+pub(super) const K: usize = 10;
 const SLOTS: usize = 1 << 20;
 
 // round(128 * ln(n + 0.2)), then round(65536 / (1 + exp(-n/8))).
@@ -54,6 +54,20 @@ pub(super) fn squash(score: i32) -> u32 {
     let r = (x & 15) as u32;
     let p = (u32::from(PROB[n]) * (16-r) + u32::from(PROB[n+1]) * r + 8) >> 4;
     if score >= 0 { p } else { 65536 - p }
+}
+
+// Every row uses the same ten logits. Sum the weights first to do one
+// multiplication per context. The integer score is exact in either order:
+// at most five rows, weights bounded by 16384 and logit differences by 915.
+#[inline]
+pub(super) fn predict<const N: usize>(weights: &[[i32; K]], rows: [usize; N], logits: &[i32; K]) -> u32 {
+    let mut score = 0;
+    for j in 0..K {
+        let mut weight = 0;
+        for row in rows { weight += weights[row][j]; }
+        score += weight * logits[j];
+    }
+    squash(score >> 15)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -111,11 +125,7 @@ fn process(data: &mut [u8], index: usize, mut next: impl FnMut(u32, u32) -> Resu
                 }
                 let rows = [0, 1 + prev, 257 + (classes as usize & 31)*8 + bit_no,
                     513 + order, 524 + prefix];
-                let mut sum = 0;
-                for row in rows {
-                    for j in 0..K { sum += weights[row][j] * logits[j]; }
-                }
-                let p = squash(sum >> 15);
+                let p = predict(&weights, rows, &logits);
                 let bit = next(p, u32::from((*byte >> bit_no) & 1))? as usize;
                 let error = (bit as i32 * 65536) - p as i32;
                 let update = logits.map(|v| (v * error + (1 << 18)) >> 19);
@@ -165,6 +175,15 @@ pub(super) fn decode(src: &[u8], n: usize, index: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_context_models_match_the_original_streams() -> Result<()> {
+        // Checksums from Studio 1.1.5, independent of today's decoder.
+        let plain: Vec<u8> = (0..16384u32).map(|i| ((i * 7 >> (i % 8)) % 53) as u8).collect();
+        assert_eq!(crc32fast::hash(&encode(&plain, 7)?), 0xc4706e5c);
+        assert_eq!(crc32fast::hash(&super::super::sorted::encode(&plain)?), 0x94e9470f);
+        Ok(())
+    }
 
     #[test]
     fn context_stream_checks_length_and_terminator() -> Result<()> {

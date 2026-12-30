@@ -37,6 +37,27 @@ struct Page<'a> {
     _first: u32,
 }
 
+// Numeric property writes contain many small, nested arrays. Validate the
+// native tuple format without allocating a JSON tree for every change.
+// Strings, object references, missing values and new shapes take the full path.
+type NumericWrite<'a> = (u64, u64, u64, &'a str, [u32; 2], [u32; 2]);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NumericWrites<'a> {
+    event: &'a str,
+    seq: u64,
+    context: u32,
+    tick: u64,
+    qpc: u64,
+    #[serde(rename = "thread")]
+    _thread: u32,
+    #[serde(rename = "flags")]
+    _flags: u32,
+    #[serde(borrow)]
+    changes: Vec<NumericWrite<'a>>,
+}
+
 // An omitted key is distinct from an explicit null. Unknown shapes,
 // including nulls, must go through the ordinary JSON field discovery.
 fn present<'de, D, T>(input: D) -> std::result::Result<Option<T>, D::Error>
@@ -165,6 +186,19 @@ impl Batch {
         self.rows.clear();
         for &(off, start, end) in &self.lines {
             let slice = &self.bytes[start..end];
+            // The first complete row discovers every field. Later rows only
+            // need timing and location here. Tick details use the original bytes.
+            if slice.starts_with(b"{\"event\":\"attribute_writes\",")
+                && slice.len() <= 8192
+                && let Ok(row) = serde_json::from_slice::<NumericWrites<'_>>(slice)
+                && !row.changes.is_empty()
+                && std::mem::replace(&mut fields.numeric_writes_seen, true)
+            {
+                let v = serde_json::json!({"event": row.event, "seq": row.seq,
+                    "context": row.context, "tick": row.tick, "qpc": row.qpc});
+                self.rows.push((off, (end - start) as u32, v));
+                continue;
+            }
             if (slice.starts_with(b"{\"event\":\"display_tree\",")
                 || slice.starts_with(b"{\"event\":\"visual_tree\",")
                 || slice.starts_with(b"{\"event\":\"screen_tree\",")
@@ -219,10 +253,10 @@ struct Worker {
     rx: Receiver<Result<Batch>>,
 }
 impl Worker {
-    fn collect(&self, visit: &mut impl FnMut(u64, u32, Value) -> Result<()>) -> Result<Batch> {
+    fn collect(&self, visit: &mut impl FnMut(u64, u32, &mut Value) -> Result<()>) -> Result<Batch> {
         let mut b = self.rx.recv().context("Index worker stopped")??;
-        for (off, len, v) in b.rows.drain(..) {
-            visit(off, len, v)?
+        for (off, len, v) in &mut b.rows {
+            visit(*off, *len, v)?
         }
         Ok(b)
     }
@@ -230,7 +264,7 @@ impl Worker {
 pub(super) fn scan(
     c: &mut Container,
     fields: &mut Fields,
-    visit: impl FnMut(u64, u32, Value) -> Result<()>,
+    visit: impl FnMut(u64, u32, &mut Value) -> Result<()>,
 ) -> Result<()> {
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
@@ -250,13 +284,13 @@ pub(super) fn scan(
 fn scan_with(
     c: &mut Container,
     fields: &mut Fields,
-    mut visit: impl FnMut(u64, u32, Value) -> Result<()>,
+    mut visit: impl FnMut(u64, u32, &mut Value) -> Result<()>,
     workers: usize,
 ) -> Result<()> {
     if workers == 0 {
-        return c.visit_json(|off, len, v| {
+        return c.visit_json(|off, len, mut v| {
             fields.observe(v["event"].as_str().unwrap_or("unknown"), &v);
-            visit(off, len, v)
+            visit(off, len, &mut v)
         });
     }
     thread::scope(|scope| -> Result<()> {
@@ -287,12 +321,17 @@ fn scan_with(
         let mut issued = 0;
         let mut dispatch = |b: &mut Batch| -> Result<()> {
             let w = &pool[issued % workers];
-            let free = if issued >= workers {
+            let mut free = if issued >= workers {
                 w.collect(&mut visit)?
             } else {
                 Batch::default()
             };
-            w.tx.send(std::mem::replace(b, free))
+            // Return parsed rows to the worker that allocated them. Its next
+            // parse clears them in parallel with indexing, instead of making
+            // the ordered reader free every nested JSON allocation.
+            std::mem::swap(&mut b.bytes, &mut free.bytes);
+            std::mem::swap(&mut b.lines, &mut free.lines);
+            w.tx.send(free)
                 .map_err(|_| anyhow::anyhow!("Reader closed"))?;
             issued += 1;
             Ok(())
@@ -336,6 +375,39 @@ mod tests {
         let start = batch.bytes.len();
         batch.bytes.extend_from_slice(line.as_bytes());
         batch.lines.push((start as u64, start, batch.bytes.len()));
+    }
+
+    #[test]
+    fn numeric_writes_discover_fields_and_keep_other_layouts_intact() {
+        let mut fields = Fields::default();
+        let mut pages = PageLayouts::default();
+        let mut batch = Batch::default();
+        let prefix = r#"{"event":"attribute_writes","seq":1,"tick":2,"context":3,"qpc":4,"thread":5,"flags":0,"changes":"#;
+        let changes = r#"[[1,2,3,"x",[16,0],[16,4294967295]]]"#;
+        let native = format!("{prefix}{changes}}}");
+        push(&mut batch, &native);
+        push(&mut batch, &native);
+        batch.parse(&mut fields, &mut pages).unwrap();
+        let original = serde_json::from_str::<Value>(&native).unwrap();
+        assert_eq!(batch.rows[0].2, original);
+        assert!(fields.names.contains("attribute_writes.changes[][][]"));
+        let (off, len, indexed) = &batch.rows[1];
+        assert_eq!((*off, *len), (native.len() as u64, native.len() as u32));
+        assert_eq!(indexed, &serde_json::json!({"event":"attribute_writes","seq":1,"tick":2,"context":3,"qpc":4}));
+        for row in [
+            native.replace("[16,0]", "null"),
+            native.replace("[16,0]", r#"[4,6,"name",1]"#),
+            native.replace("[16,0]", "[5,6,7,8]"),
+            native.replace(changes, "[]"),
+            native.replace("\"flags\":0", "\"flags\":0,\"extra\":42"),
+        ] {
+            push(&mut batch, &row);
+            batch.parse(&mut fields, &mut pages).unwrap();
+            assert_eq!(batch.rows[0].2, serde_json::from_str::<Value>(&row).unwrap());
+        }
+        assert!(fields.names.contains("attribute_writes.extra"));
+        push(&mut batch, &native[..native.len()-1]);
+        assert!(batch.parse(&mut fields, &mut pages).is_err());
     }
 
     #[test]
@@ -448,6 +520,38 @@ mod tests {
             visual_type(&batch.rows[3].2, &Value::Null),
             "Unlabelled FX · root 12/250"
         );
+    }
+    #[test]
+    fn retained_metadata_survives_reusing_the_same_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("metadata.jsonl");
+        let out = dir.path().join("metadata.cctlog");
+        let mut lines =
+            String::from("{\"event\":\"session\",\"schema\":1,\"qpc_frequency\":10000000}\n");
+        for n in 0..4 {
+            use std::fmt::Write;
+            writeln!(lines, r#"{{"event":"actor_source","data":{{"id":{n}}}}}"#).unwrap();
+            // Force another batch before the next retained row.
+            lines.push_str(&"{\"event\":\"case\",\"payload\":[1,2,3]}\n".repeat(2048));
+        }
+        std::fs::write(&json, lines).unwrap();
+        crate::container::convert(&json, None, &out).unwrap();
+        for workers in [0, 1, 2] {
+            let mut metadata = Vec::new();
+            let mut c = Container::open(&out).unwrap();
+            let mut fields = Fields::default();
+            scan_with(&mut c, &mut fields, |_, _, v| {
+                if v["event"] == "actor_source" {
+                    metadata.push(v.take());
+                }
+                Ok(())
+            }, workers).unwrap();
+            assert_eq!(metadata.len(), 4);
+            for (id, row) in metadata.iter().enumerate() {
+                assert_eq!(row["data"]["id"], id);
+            }
+            assert!(fields.names.contains("actor_source.data.id"));
+        }
     }
     #[test]
     fn parallel_scan_preserves_offsets_fields_and_order() {

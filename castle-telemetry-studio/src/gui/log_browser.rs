@@ -7,11 +7,12 @@ pub(super) fn log_key(path: &Path, demo: bool) -> Option<String> {
 mod session_times;
 mod tail;
 use castle_telemetry_studio::{container::LoadControl, demo};
-use compatibility::Issue;
+use compatibility::{Issue, Stamp};
 pub(super) use compatibility::Review;
 use super::{egui, list_focus, navigation::{PLAYBACK_COPY, PLAYBACK_HINT}};
 use crate::gui::{dialogs::Operation, i18n::tr};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -48,6 +49,7 @@ impl Kind {
 }
 struct Entry {
     key: Option<String>,
+    stamp: Option<Stamp>,
     path: PathBuf,
     kind: Kind,
     demo: bool,
@@ -299,6 +301,7 @@ fn scan(dir: &Path, load: &LoadControl) -> std::io::Result<Vec<Entry>> {
             let search = format!("{lower} {} {} {}", date(&name, None), times.start, times.end);
             entries.push(Entry {
                 key: log_key(&path, demo),
+                stamp: Stamp::read(&meta),
                 demo,
                 review,
                 path,
@@ -351,18 +354,37 @@ enum Event {
     Times(usize, session_times::Times),
 }
 
+// Only the last folder's completed clocks are reusable. Check names, file
+// identity, compatibility and artwork pairings afresh on every listing.
+struct SavedTimes {
+    stamp: Stamp,
+    key: Option<String>,
+    times: session_times::Times,
+}
+type PreviousTimes = HashMap<PathBuf, SavedTimes>;
+
 // All messages for a listing use stable row IDs. Only the visible index
 // is sorted again when a previously unknown start time arrives.
 fn list_recordings(
     path: &Path,
     load: &LoadControl,
     send: &mpsc::Sender<Event>,
+    mut previous: PreviousTimes,
     mut resolve: impl FnMut(&Path, Kind, &LoadControl) -> session_times::Times,
 ) {
-    let rows = match scan(path, load) {
+    let mut rows = match scan(path, load) {
         Ok(rows) => rows,
         Err(e) => { let _ = send.send(Event::List(Err(e))); return; }
     };
+    for row in &mut rows {
+        if row.pending_time && let Some(saved) = previous.remove(&row.path)
+            && row.stamp.as_ref() == Some(&saved.stamp) && row.key == saved.key
+            && (row.times.start == saved.times.start || (row.times.start.is_empty() && row.key.is_some()))
+        {
+            row.set_times(saved.times);
+        }
+    }
+    drop(previous);
     let mut dates: Vec<_> = rows.iter().enumerate().filter(|(_, e)| e.pending_time)
         .map(|(i, e)| (i, e.path.clone(), e.kind)).collect();
     if load.cancelled() || send.send(Event::List(Ok(rows))).is_err() { return; }
@@ -402,6 +424,7 @@ pub(super) struct Browser {
     events: Option<mpsc::Receiver<Event>>,
     listing: Option<Listing>,
     pending_times: usize,
+    previous_times: PreviousTimes,
     rows: Vec<Entry>,
     matches: Vec<usize>,
     filter: Kind,
@@ -419,15 +442,27 @@ impl Browser {
     pub(super) fn is_open(&self) -> bool {
         self.open || self.review.is_some() || self.editor.is_some()
     }
+    fn take_times(&mut self) -> PreviousTimes {
+        if self.rows.is_empty() { return std::mem::take(&mut self.previous_times); }
+        // An unchanged part can acquire or lose sibling files. Always check
+        // the complete set again. Never cache pending or missing end times.
+        self.rows.drain(..)
+            .filter(|e| !matches!(e.kind, Kind::Part | Kind::Legacy)
+                && !e.pending_time && !e.times.start.is_empty() && !e.times.end.is_empty())
+            .filter_map(|e| Some((e.path, SavedTimes { stamp: e.stamp?, key: e.key, times: e.times })))
+            .take(1024).collect()
+    }
     pub(super) fn reset(&mut self) {
         // An external open also resets the browser. Consume the saved path
         // only after a visit to Manage recordings or an explicit folder change.
         let compressed_copy = if self.open { None } else { self.compressed_copy.take() };
-        *self = Self { compressed_copy, names: std::mem::take(&mut self.names), ..Self::default() };
+        *self = Self { compressed_copy, previous_times: self.take_times(),
+            names: std::mem::take(&mut self.names), ..Self::default() };
     }
     pub(super) fn swap_shared(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.names, &mut other.names);
         std::mem::swap(&mut self.compressed_copy, &mut other.compressed_copy);
+        std::mem::swap(&mut self.previous_times, &mut other.previous_times);
     }
     pub(super) fn has_name_editor(&self) -> bool {
         self.editor.is_some()
@@ -458,7 +493,7 @@ impl Browser {
         self.work = None;
         self.loading = false;
         self.issue = None;
-        self.rows.clear();
+        let previous = self.take_times();
         self.filter_rows();
         let Some(path) = self.folder.clone() else {
             return;
@@ -473,7 +508,7 @@ impl Browser {
             .name("recording-list".to_owned())
             .spawn(move || {
                 let mut clocks = session_times::Scan::default();
-                list_recordings(&path, &load, &dates, |file, kind, control|
+                list_recordings(&path, &load, &dates, previous, |file, kind, control|
                     clocks.read(file, kind, control));
             });
         if let Err(e) = worker {
@@ -1020,6 +1055,54 @@ mod tests {
     }
 
     #[test]
+    fn reopening_reuses_only_completed_times_for_unchanged_recordings() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("session-max.cctlog");
+        let part = dir.path().join("first.cctpart");
+        let unfinished = dir.path().join("live.cctlog");
+        let mut writer = container::Writer::new(Vec::new()).unwrap();
+        writer.frame(1, br#"{"event":"session","schema":1,"start_utc_ms":1609459199000,"start_qpc":100,"qpc_frequency":1000}
+{"event":"stopped","qpc":2100}
+"#).unwrap();
+        fs::write(&log, writer.finish().unwrap()).unwrap();
+        fs::write(&part, b"CCTPART1").unwrap();
+        fs::write(&unfinished, sample(false, false)).unwrap();
+        let mut browser = Browser::default();
+        let list = |browser: &mut Browser| {
+            let (tx, rx) = mpsc::channel();
+            browser.events = Some(rx);
+            let mut reads = Vec::new();
+            let mut clocks = session_times::Scan::default();
+            list_recordings(dir.path(), &LoadControl::default(), &tx, browser.take_times(), |path, kind, load| {
+                reads.push(path.to_owned());
+                clocks.read(path, kind, load)
+            });
+            browser.poll();
+            reads
+        };
+        assert_eq!(list(&mut browser).len(), 3);
+        browser.reset();
+        assert_eq!(browser.previous_times.len(), 1);
+        assert_eq!(list(&mut browser), [unfinished.as_path(), part.as_path()]);
+        browser.query = "1/1/2021".into();
+        browser.filter_rows();
+        assert_eq!(browser.matches.len(), 1);
+        let row = &browser.rows[browser.matches[0]];
+        assert_eq!(row.path, log);
+        assert_eq!(row.times.end, "2021-01-01  00:00:01");
+        assert!(!row.pending_time);
+        // Keep the length and modification time identical. The fresh recording
+        // key must still reject a different file at the same path.
+        let modified = row.modified.unwrap();
+        let mut bytes = fs::read(&log).unwrap();
+        bytes[40] ^= 1; // First frame CRC.
+        fs::write(&log, bytes).unwrap();
+        fs::File::options().write(true).open(&log).unwrap().set_modified(modified).unwrap();
+        assert_eq!(list(&mut browser).len(), 3);
+        assert!(browser.matches.is_empty());
+    }
+
+    #[test]
     fn issue_005_list_is_usable_before_split_validation_and_refresh_cancels_it() {
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("recording.cctpart");
@@ -1033,7 +1116,7 @@ mod tests {
             ..Default::default()
         };
         let mut reads = 0;
-        list_recordings(dir.path(), &load, &tx, |_, kind, control| {
+        list_recordings(dir.path(), &load, &tx, PreviousTimes::new(), |_, kind, control| {
             reads += 1;
             assert!(kind == Kind::Part);
             // Resolve nothing until the UI has consumed the first message.

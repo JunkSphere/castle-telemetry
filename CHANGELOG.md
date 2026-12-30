@@ -1,6 +1,12 @@
 # Castle Telemetry changelog
 
-[1.1.5](#115) · [1.1.4](#114) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+[1.1.6](#116-unreleased) · [1.1.5](#115) · [1.1.4](#114) · [1.1.3](#113) · [1.1.2](#112) · [1.1.1](#111) · [1.1.0](#110) · [1.0.10](#1010) · [1.0.9](#109) · [1.0.8](#108) · [1.0.7](#107) · [1.0.6](#106) · [1.0.5](#105) · [1.0.4](#104) · [1.0.3](#103) · [1.0.2](#102) · [1.0.1](#101) · [1.0.0](#100) · [0.9.9](#099) · [0.9.8](#098) · [0.9.7](#097) · [0.9.6](#096) · [0.9.5](#095) · [0.9.4](#094) · [0.9.3](#093) · [0.9.2](#092) · [0.9.1](#091) · [0.9.0](#090) · [0.8.2](#082) · [0.8.1](#081) · [0.8.0](#080) · [0.7.9](#079) · [0.7.8](#078) · [0.7.7](#077) · [All downloads](https://github.com/JunkSphere/castle-telemetry/releases)
+
+## 1.1.6 (unreleased)
+
+- Studio can prepare the timeline while reader threads clear earlier records. It also reads repeated numeric attribute changes without building a separate tree of values for every change. The full details remain available when you select a tick.
+- Standard compression uses a shorter search for matching gameplay data. Some copies may be slightly larger. **Maximum compression** keeps the full search and distributes work across available cores. Both modes remain lossless.
+- **Manage recordings…** remembers completed session times for up to 1,024 unchanged recordings in the last folder. Studio still checks file compatibility, split sets and incomplete recordings on each visit.
 
 ## 1.1.5
 

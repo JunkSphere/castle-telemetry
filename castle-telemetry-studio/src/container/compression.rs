@@ -31,17 +31,22 @@ impl Report {
     }
 }
 
+// Spend less time searching each block in standard compression. Preserve
+// the full search for Maximum, Save as Demo and the binary RNG stream.
+#[derive(Clone, Copy)]
+enum Search { Standard = 5, Full = 6 }
+
 // Larger offline blocks contain recurring rows many frames apart. Search
 // the whole 8 MiB block, favouring longer matches with smaller hash tables.
 // These settings only affect the encoder. Every frame remains independent.
-fn archive(bytes: &[u8]) -> Result<Vec<u8>> {
+fn archive(bytes: &[u8], search: Search) -> Result<Vec<u8>> {
     use zstd::zstd_safe::CParameter;
     let mut encoder = zstd::bulk::Compressor::new(9)?;
     for setting in [
         CParameter::WindowLog(23),
         CParameter::HashLog(19),
         CParameter::ChainLog(20),
-        CParameter::SearchLog(6),
+        CParameter::SearchLog(search as u32),
         CParameter::MinMatch(6),
     ] {
         encoder.set_parameter(setting)?;
@@ -51,24 +56,24 @@ fn archive(bytes: &[u8]) -> Result<Vec<u8>> {
 
 // Return only independently decodable frames that pass an exact round trip.
 // The source may split an integer or a UTF-8 sequence at either edge.
-fn pack(raw: &[u8], parallel: bool) -> Result<Option<(u32, Vec<u8>)>> {
+fn pack(raw: &[u8], parallel: bool, search: Search) -> Result<Option<(u32, Vec<u8>)>> {
     let Some(columns) = delta::encode(raw) else { return Ok(None) };
     // Run the two independent trials together when a core is free. Always
     // compare both encodings, with the same parameters and tie breaker.
-    let drawings = || scene::encode(&columns).map(|pages| archive(&pages)).transpose();
+    let drawings = || scene::encode(&columns).map(|pages| archive(&pages, search)).transpose();
     let (mut stored, candidate) = if parallel && columns.len() >= MAX_FRAME
         && memchr::memmem::find(&columns, b",\"nodes\":\"").is_some()
     {
         thread::scope(|scope| -> Result<_> {
-            let Ok(job) = thread::Builder::new().spawn_scoped(scope, || archive(&columns)) else {
-                return Ok((archive(&columns)?, drawings()?));
+            let Ok(job) = thread::Builder::new().spawn_scoped(scope, || archive(&columns, search)) else {
+                return Ok((archive(&columns, search)?, drawings()?));
             };
             let candidate = drawings();
             let original = job.join().map_err(|_| anyhow::anyhow!("Compression worker stopped"))??;
             Ok((original, candidate?))
         })?
     } else {
-        (archive(&columns)?, drawings()?)
+        (archive(&columns, search)?, drawings()?)
     };
     let mut codec = 3;
     if let Some(candidate) = candidate && candidate.len() < stored.len() {
@@ -93,7 +98,7 @@ impl<W: Write> Writer<W> {
         ensure!(!raw.is_empty() && raw.len() <= COMPRESSED_BLOCK, "Invalid gameplay block");
         // Save as Demo has already projected these rows onto the Demo schema.
         let parallel = raw.len() > MAX_FRAME && thread::available_parallelism().is_ok_and(|n| n.get() >= 3);
-        if let Some((codec, stored)) = pack(raw, parallel)? {
+        if let Some((codec, stored)) = pack(raw, parallel, Search::Full)? {
             self.emit(1, codec, raw, &stored)
         } else {
             // High-entropy data or no metadata. Keep the original frame bounds.
@@ -123,7 +128,7 @@ enum Group {
     Original(Vec<Packet>, Vec<u8>),
 }
 
-fn compress(packets: Vec<Packet>, stream: usize, parallel: bool) -> Result<Group> {
+fn compress(packets: Vec<Packet>, stream: usize, parallel: bool, search: Search) -> Result<Group> {
     // An older Studio may already have grouped the input. Revisit even a
     // single block, keeping its original payload on a tie or expansion.
     let mut raw = Vec::with_capacity(packets.iter().map(|p| p.frame.raw).sum());
@@ -133,13 +138,13 @@ fn compress(packets: Vec<Packet>, stream: usize, parallel: bool) -> Result<Group
         raw.extend_from_slice(&p.clone().decode()?);
     }
     if stream == 0 {
-        if let Some((codec, stored)) = pack(&raw, parallel)? && 32 + stored.len() < original {
+        if let Some((codec, stored)) = pack(&raw, parallel, search)? && 32 + stored.len() < original {
             return Ok(Group::Encoded(codec, raw, stored));
         }
     } else {
         // Coalesce the recorder's short binary RNG flushes. Keep the standard
         // 1 MiB bound and codec 1. No RNG record is parsed or resampled.
-        let stored = archive(&raw)?;
+        let stored = archive(&raw, Search::Full)?;
         if stored.len() < raw.len() && 32 + stored.len() < original {
             ensure!(zstd::bulk::decompress(&stored, raw.len())? == raw, "RNG round trip failed");
             return Ok(Group::Encoded(1, raw, stored));
@@ -171,7 +176,7 @@ fn next_group(source: &mut Container, stream: usize, index: &mut usize) -> Resul
 }
 
 fn transcode(
-    source: &mut Container, writer: &mut Writer<impl Write>, mut progress: impl FnMut(&str),
+    source: &mut Container, writer: &mut Writer<impl Write>, search: Search, mut progress: impl FnMut(&str),
 ) -> Result<()> {
     // Order is significant within a logical stream only. Bounded batches avoid
     // loading a long recording into RAM and keep output order deterministic.
@@ -206,7 +211,7 @@ fn transcode(
                     let parallel = slot < cores - lanes;
                     slot = (slot + 1) % lanes;
                     let job = thread::Builder::new()
-                        .spawn_scoped(scope, move || compress(packets, stream, parallel))?;
+                        .spawn_scoped(scope, move || compress(packets, stream, parallel, search))?;
                     jobs.push_back((size, job));
                 }
                 let (size, job) = jobs.pop_front().context("Missing compression group")?;
@@ -457,7 +462,8 @@ pub fn compress_for_load(
     } else {
         let sink = BufWriter::new(file.as_file_mut());
         let mut writer = if source.lengths[2] == 0 { Writer::new(sink)? } else { Writer::with_assets(sink)? };
-        transcode(&mut source, &mut writer, &mut progress)?;
+        let search = if maximum { Search::Full } else { Search::Standard };
+        transcode(&mut source, &mut writer, search, &mut progress)?;
         writer.finish()?.flush()?;
         super::group::optimise(&mut file, dir, maximum, load, &mut progress)?;
     }
@@ -849,7 +855,7 @@ mod tests {
         let again = dir.path().join("again.cctdemo");
         let raw = tree_recording(true, 300)?;
         let mut w = Writer::new(Vec::new())?;
-        w.emit(1, 3, &raw, &archive(&delta::encode(&raw).unwrap())?)?;
+        w.emit(1, 3, &raw, &archive(&delta::encode(&raw).unwrap(), Search::Full)?)?;
         fs::write(&src, w.finish()?)?;
         let report = copy(&src, &dst, |_| {})?;
         assert!(report.after < report.before);
@@ -927,8 +933,10 @@ mod tests {
         let raw = tree_recording(true, 150)?;
         let rows = raw.repeat((3 * MAX_FRAME).div_ceil(raw.len()));
         ensure!(rows.len() <= COMPRESSED_BLOCK && delta::encode(&rows).unwrap().len() >= MAX_FRAME);
-        let serial = pack(&rows, false)?;
-        ensure!(serial.is_some() && serial == pack(&rows, true)?);
+        for search in [Search::Standard, Search::Full] {
+            let serial = pack(&rows, false, search)?;
+            ensure!(serial.is_some() && serial == pack(&rows, true, search)?);
+        }
         Ok(())
     }
 
@@ -939,7 +947,7 @@ mod tests {
         let raw = tree_recording(true, 150)?;
         let header = raw.iter().position(|&b| b == b'\n').unwrap() + 1;
         let rows = raw[header..].strip_suffix(b"{\"event\":\"stopped\"}\n").unwrap();
-        let (codec, packed) = pack(rows, false)?.unwrap();
+        let (codec, packed) = pack(rows, false, Search::Full)?.unwrap();
         assert_eq!(codec, 4);
         let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
         let mut w = Writer::with_assets(file.as_file_mut())?;

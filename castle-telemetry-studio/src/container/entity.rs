@@ -131,6 +131,20 @@ struct Values {
     codes: Vec<u8>,
 }
 
+// Most commas do not introduce a predicted field. Select one possible
+// key before doing the full comparison, including for partial rows.
+fn numeric_field(src: &[u8]) -> Option<(usize, &[u8])> {
+    if src.first() == Some(&21) { return Some((10, &src[1..])); }
+    let id = match src.get(2)? {
+        b'f' => 0, b'i' => 1, b'c' => 3, b'd' => 4, b's' => 5, b'u' => 6, b'a' => 7,
+        b'b' if src.starts_with(KEYS[2]) => 2,
+        b'b' if src.starts_with(KEYS[8]) => 8,
+        b'b' => 9,
+        _ => return None,
+    };
+    Some((id, src.strip_prefix(KEYS[id])?))
+}
+
 impl Values {
     fn add(&mut self, row: &[u8]) -> Option<()> {
         self.history.positions = [0; 3];
@@ -155,8 +169,7 @@ impl Values {
                 b',' | 21 => {}
                 _ => continue,
             }
-            let Some(id) = KEYS.iter().position(|key| field.starts_with(key)) else { continue };
-            let data = &field[KEYS[id].len()..];
+            let Some((id, data)) = numeric_field(field) else { continue };
             let Some((value, flags, width)) = number(data, id) else { continue };
             if id < 8 {
                 difference(&mut self.columns[id], &mut self.history.integers[id], value);
@@ -523,6 +536,18 @@ mod tests {
         body.extend_from_slice(b"{\"event\":\"entity\",\"uid\":7,\"frame\":5}\npartial");
         block(&mut input, &body);
         input
+    }
+
+    #[test]
+    fn predicted_keys_match_only_complete_fields() {
+        for (id, key) in KEYS.iter().enumerate() {
+            let field = [*key, b"123"].concat();
+            assert_eq!(numeric_field(&field), Some((id, b"123".as_slice())));
+            for i in 0..key.len() {
+                assert!(numeric_field(&key[..i]).is_none());
+            }
+        }
+        assert!(numeric_field(b",\"body_offset_z\":1").is_none());
     }
 
     #[test]

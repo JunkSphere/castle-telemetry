@@ -217,23 +217,34 @@ fn field(data: &[u8], i: usize, layouts: &[Layout], control: &LoadControl) -> Re
 }
 
 pub(super) fn encode(columns: &[Vec<u8>], layouts: &[Layout], control: &LoadControl) -> Result<Vec<Vec<u8>>> {
-    // Limit independent match finders to four. Schedule larger columns
-    // first and write in field order regardless of completion order.
     let lanes = thread::available_parallelism().map_or(1, usize::from).min(4);
-    // The large motion suffix array is the only trial that can need
-    // hundreds of MiB by itself. Do not overlap it with the match finders.
-    let mut order: Vec<_> = (0..columns.len()).filter(|&i| i != 9).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(columns[i].len()));
+    encode_with_lanes(columns, layouts, control, lanes)
+}
+
+fn encode_with_lanes(columns: &[Vec<u8>], layouts: &[Layout], control: &LoadControl, lanes: usize)
+    -> Result<Vec<Vec<u8>>>
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // A large motion suffix array can need hundreds of MiB by itself.
+    // Keep that trial isolated. Small motion fields can share the queue.
+    let separate = columns[9].len() > crate::container::MAX_FRAME;
     let mut stored = vec![Vec::new(); columns.len()];
-    stored[9] = field(&columns[9], 9, layouts, control)?;
+    if separate { stored[9] = field(&columns[9], 9, layouts, control)?; }
+    // Two equal-sized columns can have very different prediction costs.
+    // Let each free worker take the largest remaining one, keeping the
+    // same cap on match finders and serialising results in field order.
+    let mut order: Vec<_> = (0..columns.len()).filter(|&i| !separate || i != 9).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(columns[i].len()));
+    let next = AtomicUsize::new(0);
     thread::scope(|scope| -> Result<()> {
         let mut workers = Vec::new();
-        for lane in 0..lanes {
-            let jobs = order.iter().skip(lane).step_by(lanes);
-            workers.push(thread::Builder::new().spawn_scoped(scope, move || -> Result<Vec<_>> {
-                jobs.map(|&i| {
-                    Ok((i, field(&columns[i], i, layouts, control)?))
-                }).collect()
+        for _ in 0..lanes {
+            workers.push(thread::Builder::new().spawn_scoped(scope, || -> Result<Vec<_>> {
+                let mut done = Vec::new();
+                while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    done.push((i, field(&columns[i], i, layouts, control)?));
+                }
+                Ok(done)
             })?);
         }
         for worker in workers {
@@ -249,6 +260,18 @@ pub(super) fn encode(columns: &[Vec<u8>], layouts: &[Layout], control: &LoadCont
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_fields_match_serial_encoding() -> Result<()> {
+        let mut columns = vec![Vec::new(); super::super::FIELDS];
+        for i in [3, 9, 13, 14, 20, 30, 38] {
+            columns[i] = (0..20000usize).map(|n| (n / (i + 1)) as u8).collect();
+        }
+        let control = LoadControl::default();
+        let expected = encode_with_lanes(&columns, &[], &control, 1)?;
+        assert_eq!(encode_with_lanes(&columns, &[], &control, 4)?, expected);
+        Ok(())
+    }
 
     #[test]
     fn rejects_wrong_output_size_truncation_and_corruption() -> Result<()> {

@@ -114,7 +114,7 @@ fn preview(f: &mut File) -> Option<Preview> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     size: u64,
     modified: SystemTime,
     created: Option<SystemTime>,
@@ -132,7 +132,7 @@ fn plain(m: &fs::Metadata) -> bool {
 }
 
 impl Stamp {
-    fn read(m: &fs::Metadata) -> Option<Self> {
+    pub(super) fn read(m: &fs::Metadata) -> Option<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         if !m.is_file() || !plain(m) { return None; }
