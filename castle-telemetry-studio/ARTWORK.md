@@ -18,6 +18,8 @@ You can switch tabs while Studio indexes a recording or prepares its artwork.
 
 ### Missing artwork
 
+A missing pack entry means Studio could not find that filename in the selected pack. It does not establish that you edited the game. The recorder can check both a numbered enemy file and its family file. If a single numbered file is missing from an otherwise verified match, Studio can use an installed copy with the same name and recorded SHA-256. For Troll Mod recordings with `efish2.pak`, keep the Industrial Prince **playback pack** installed alongside Vanilla and Troll. You can keep playing Troll Mod with the auto-restock map.
+
 1. Choose **File → Auto artwork** to try your installed packs. If you already see **Check game files**, continue to the next step.
 2. If the packs cannot supply the artwork, choose the `CastleCrashers\data` folder used for this session. Select **Check PAK hashes**. Checking files leaves the recording unchanged.
 3. Review the SHA-256 results. Studio blocks the copy if hashes disagree or a file with a recorded hash is missing. Older logs may allow a match by name alone. Check that the game and mod versions are right before accepting those matches.

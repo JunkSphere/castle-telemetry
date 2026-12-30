@@ -530,17 +530,49 @@ fn map_viewport(tree: &Tree, id: u16, records: &[Value]) -> Option<[f64; 4]> {
     {
         return None;
     }
+    let camera = records.iter().find(|v| v["event"] == "camera_state")?;
+    stage_viewport(tree, camera)
+}
+
+fn stage_viewport(tree: &Tree, record: &Value) -> Option<[f64; 4]> {
     let [a, b, c, d, x, y] = tree.nodes.first()?.matrix;
     if b.abs() > 1e-5 || c.abs() > 1e-5 || a <= 0. || d <= 0. {
         return None;
     }
-    let record = records.iter().find(|v| v["event"] == "camera_state")?;
     let width = session::property(record, "GAME_WIDTH")?;
     let height = session::property(record, "GAME_HEIGHT")?;
     let bounds = [x, x + a * width, y, y + d * height];
     (width > 0. && height > 0. && bounds.iter().all(|v| v.is_finite() && v.abs() <= 1e9))
         .then_some(bounds)
 }
+
+// Loading can begin while the outgoing level and its effects are still on
+// stage. Flag 4 alone means the scene is no longer marked loaded. Recover a
+// viewport only when this tick's visible game transform confirms every edge.
+// Raw camera validity and the timing of the next scene remain unchanged.
+fn transition_viewport(tree: &Tree, world: Option<&World>, records: &[Value]) -> Option<[f64; 4]> {
+    let camera = records.iter().find(|r| r["event"] == "camera_state")?;
+    if tree.world_only || camera["flags"] != 4 || camera["frame_valid"] != false
+        || !records.iter().any(|r| r["event"] == "tick_end" && capture_details::loading(r))
+    {
+        return None;
+    }
+    let anchor = tree.nodes.iter().position(|n| n.game && n.visible)?;
+    // Map anchors are direct children of the loader and have their own viewport.
+    if tree.nodes[anchor].level < 2
+        || world.is_some_and(|w| w.map_id().is_some() || !anchor_matches(w, tree, anchor))
+    {
+        return None;
+    }
+    let bounds = stage_viewport(tree, camera)?;
+    for (edge, projected) in ["left", "right", "top", "bottom"].into_iter().zip(bounds) {
+        if (session::property(camera, edge)? - projected).abs() > 0.05 {
+            return None;
+        }
+    }
+    Some(bounds)
+}
+
 fn allowed(tree: &Tree, hidden: &BTreeSet<u64>, blocked: &BTreeSet<u16>) -> Vec<bool> {
     let mut state = Vec::with_capacity(tree.nodes.len());
     for n in &tree.nodes {
@@ -818,6 +850,25 @@ impl Browser {
             }
         }
     }
+    pub(super) fn camera_bounds(&self, d: &Detail, scene: Option<&assets::Scene>) -> Option<[f64; 4]> {
+        if let Some(bounds) = d.records.iter().find_map(session::camera) {
+            return Some(bounds);
+        }
+        if !d.records.iter().any(|r| r["event"] == "camera_state" && r["flags"] == 4) {
+            return None;
+        }
+        let at = (d.context, d.tick);
+        let world = scene.and_then(|s| s.world.as_ref());
+        if let Some(sample) = self.sample.as_ref().filter(|s| s.at == at) {
+            return transition_viewport(&sample.tree, world, &d.records);
+        }
+        if let Some((_, tree)) = self.pending.as_ref().filter(|(key, _)| *key == at) {
+            return transition_viewport(tree.as_ref().ok()?.as_ref()?, world, &d.records);
+        }
+        // The placement sample is useful even without installed artwork.
+        transition_viewport(&Tree::read(&d.records).ok()??, world, &d.records)
+    }
+
     // A scene-load event can precede removal of the previous stage.
     // Resolve from this tick only. Never infer missing placements from time.
     pub(super) fn resolve_scene<'a>(&mut self, info: &'a Info, d: &Detail) -> &'a str {
@@ -1602,6 +1653,57 @@ mod filter_tests {
         assert!(map_viewport(&tree, 77, &[]).is_none());
         tree.world_only = true;
         assert!(map_viewport(&tree, 77, &events).is_none());
+    }
+
+    #[test]
+    fn loading_exit_keeps_the_measured_level_in_view_only_while_it_is_visible() {
+        let mut data = Vec::new();
+        // Loader, stage pivot, outgoing game. All three are still visible.
+        for (parent, id, bits, x, y) in [
+            (0u16, 0u16, 11u16, 0f32, 0f32),
+            (1, 33, 3, 400., 450.),
+            (2, 31, 7, -2700., 150.),
+        ] {
+            data.extend(parent.to_le_bytes());
+            data.extend(id.to_le_bytes());
+            data.extend((-16382i32).to_le_bytes());
+            for v in [1, 1, 0, bits] { data.extend(v.to_le_bytes()); }
+            for v in [100., 100., 0., 0., x, y] { data.extend(v.to_le_bytes()); }
+            data.extend(0u32.to_le_bytes());
+        }
+        let mut camera = serde_json::json!({"event":"camera_state","flags":4,"frame_valid":false});
+        for (name, value) in [
+            ("GAME_WIDTH", 800), ("GAME_HEIGHT", 450),
+            ("left", 2300), ("right", 3100), ("top", -600), ("bottom", -150),
+        ] {
+            camera["properties"][name] = serde_json::json!({"status":"ok","value":value});
+        }
+        let mut rows = vec![
+            camera,
+            serde_json::json!({"event":"display_tree","flags":1,"first":0,"nodes":container::hex(&data)}),
+            serde_json::json!({"event":"tick_end","scene":"map","scene_status":"loading"}),
+        ];
+        let mut tree = Tree::read(&rows).unwrap().unwrap();
+        assert!(session::camera(&rows[0]).is_none());
+        let measured = transition_viewport(&tree, None, &rows).unwrap();
+        assert_eq!(measured, [2300., 3100., -600., -150.]);
+        assert!(transition_viewport(&tree, Some(&World::default()), &rows).is_none());
+        for flags in [0, 5, 6, 12, 20] {
+            rows[0]["flags"] = flags.into();
+            assert!(transition_viewport(&tree, None, &rows).is_none());
+        }
+        rows[0]["flags"] = 4.into();
+        rows[2]["scene_status"] = "loaded".into();
+        assert!(transition_viewport(&tree, None, &rows).is_none());
+        rows[2]["scene_status"] = "loading".into();
+        rows[0]["properties"]["left"]["value"] = 0.into();
+        assert!(transition_viewport(&tree, None, &rows).is_none());
+        rows[0]["properties"]["left"]["value"] = 2300.into();
+        tree.world_only = true;
+        assert!(transition_viewport(&tree, None, &rows).is_none());
+        tree.world_only = false;
+        tree.nodes[2].visible = false;
+        assert!(transition_viewport(&tree, None, &rows).is_none());
     }
 
     #[test]

@@ -32,13 +32,14 @@ fn fingerprints(scenes: &BTreeMap<String, Target>, sources: &BTreeMap<String, Ta
 
 // Never combine unrelated mods to make a set appear compatible. A mod inherits
 // only the files its own index does not replace in the matching Vanilla base.
-fn select(
+fn select_with_actors(
+    actor_only: impl Fn(&str) -> bool,
     indexes: &[(String, bool, MovieIndex)],
     expected: &Fingerprints,
     approved: Option<&PackPreview>,
 ) -> Result<(String, MovieIndex)> {
-    // Score a complete set at a time. Never fill gaps with a different mod
-    // or silently pick one of two equally plausible but different packs.
+    // Rank intact profiles before looking for any individual actor page.
+    // An extra page cannot break a tie or change the selected dictionary.
     ensure!(!expected.is_empty(), "No PAK hashes were recorded.");
     let mut best: Option<(String, MovieIndex, Vec<String>)> = None;
     let mut ambiguous = false;
@@ -71,18 +72,35 @@ fn select(
             consider(format!("{base_name} + {label}"), merged);
         }
     }
-    let (label, index, differing) = best.context("No indexed Vanilla playback pack is installed.")?;
+    let (label, mut index, differing) = best.context("No indexed Vanilla playback pack is installed.")?;
     let matched = expected.len() - differing.len();
     ensure!(matched > 0, "No recorded PAK hashes match. Choose the original game data folder.");
     ensure!(!ambiguous,
         "Several different installed packs match {matched} of {} recorded PAK hashes. Choose the data folder used for this session.", expected.len());
+    // The recorder probes both e_nameN and e_name. Once a unique profile
+    // matches MAIN, the family and every other recorded source, a numbered
+    // actor may have its own exact page in the shared store. Never use a
+    // fallback digest, override an existing entry or inherit another index.
+    if let [stem] = differing.as_slice()
+        && !index.movies.contains_key(stem)
+        && let family = stem.trim_end_matches(|c: char| c.is_ascii_digit())
+        && family.starts_with('e') && family.len() > 1 && family != stem
+        && expected.contains_key("main") && expected.contains_key(family)
+        && actor_only(stem) && actor_only(family)
+        && indexes.iter().any(|(_, _, pages)| pages.movies.get(stem) == expected.get(stem))
+    {
+        ensure!(approved.is_none(), "Matching packs are now available. Load the verified artwork instead.");
+        // Playback::inputs verifies the bytes by digest, including this page.
+        index.movies.insert(stem.clone(), expected[stem].clone());
+        return Ok((format!("{label} + verified {stem}.pak"), index));
+    }
     if differing.is_empty() {
         ensure!(approved.is_none(), "Matching packs are now available. Load the verified artwork instead.");
         return Ok((label, index));
     }
     // A different hash can still be previewed. A missing file cannot.
     if let Some(stem) = differing.iter().find(|stem| !index.movies.contains_key(*stem)) {
-        bail!("{label} matches {matched} of {} recorded PAK hashes but lacks {stem}.pak. Choose the original game data folder.", expected.len());
+        bail!("{label} matches {matched} of {} recorded PAK hashes. The pack has no entry for {stem}.pak. Check the original game data folder for a matching file.", expected.len());
     }
     ensure!(index.labels.is_some() && index.font.is_some(), "The playback pack lacks font or English text resources.");
     let offer = PackPreview {
@@ -93,6 +111,15 @@ fn select(
         return Err(offer.into());
     }
     Ok((offer.label, index))
+}
+
+// Preview offers and cache invalidation use only whole profiles. An absent
+// file cannot authorize a preview. Only the artwork worker has the source
+// provenance and verifies any additional page before using it.
+fn select(
+    indexes: &[(String, bool, MovieIndex)], expected: &Fingerprints, approved: Option<&PackPreview>,
+) -> Result<(String, MovieIndex)> {
+    select_with_actors(|_| false, indexes, expected, approved)
 }
 
 #[cfg(test)]
@@ -175,7 +202,12 @@ pub(super) fn resolve(
     let expected = fingerprints(scenes, sources)?;
     let mut pages = Pages::installed();
     let indexes = pages.indexes_for_map(expected.get("map").map(String::as_str));
-    let (label, index) = select(&indexes, &expected, approved)?;
+    let actor_only = |name: &str| {
+        !scenes.contains_key(name) && sources.get(name).is_some_and(|s| {
+            !s.scene_source && !s.alias_only && !s.ambiguous && !s.unavailable && s.hashes.len() == 1
+        })
+    };
+    let (label, index) = select_with_actors(actor_only, &indexes, &expected, approved)?;
     ensure!(index.font.is_some() && index.labels.is_some(), "The playback pack lacks font or English text resources.");
     let recipe = Playback::from_index(index);
     let (inputs, links) = recipe.inputs(&mut pages)
@@ -250,6 +282,55 @@ mod tests {
         assert_eq!(fingerprints(&scenes, &sources).unwrap(), before);
         sources.get_mut("efrost2").unwrap().alias_only = false;
         assert_eq!(fingerprints(&scenes, &sources).unwrap()["efrost2"], "actor");
+    }
+
+    #[test]
+    fn numbered_actor_uses_only_its_verified_page_after_unique_selection() {
+        let mut base = index(&[("main", "base"), ("sky", "blue"), ("efish", "base-fish")]);
+        base.font = Some("font".into());
+        base.labels = Some("english".into());
+        let mut other = index(&[("main", "other"), ("efish2", "numbered"), ("sky", "red")]);
+        other.labels = Some("other-language".into());
+        let mut packs = vec![
+            ("Base".into(), true, base),
+            ("Troll".into(), false, index(&[("main", "troll"), ("map", "restock"), ("efish", "family")])),
+            ("Other".into(), false, other),
+        ];
+        let expected = index(&[
+            ("main", "troll"), ("map", "restock"), ("efish", "family"), ("efish2", "numbered"),
+        ]).movies;
+        let pick = |packs: &[_], expected: &Fingerprints| {
+            select_with_actors(|s| matches!(s, "efish" | "efish2"), packs, expected, None)
+        };
+        let (name, chosen) = pick(&packs, &expected).unwrap();
+        assert_eq!(name, "Base + Troll + verified efish2.pak");
+        assert!(expected.iter().all(|(k,v)| chosen.movies.get(k) == Some(v)));
+        assert_eq!(chosen.movies["sky"], "blue");
+        assert_eq!(chosen.labels.as_deref(), Some("english"));
+        assert!(!packs[1].2.movies.contains_key("efish2"));
+
+        // No acquisition by stem alone, via a scene or across other differences.
+        assert!(pick(&packs[..2], &expected).is_err());
+        assert!(select_with_actors(|s| s == "efish", &packs, &expected, None).is_err());
+        for key in ["efish", "main", "map", "efish2"] {
+            let mut wrong = expected.clone();
+            wrong.insert(key.into(), "unknown".into());
+            assert!(pick(&packs, &wrong).is_err());
+        }
+        for key in ["efish", "main"] {
+            let mut incomplete = expected.clone();
+            incomplete.remove(key);
+            assert!(pick(&packs, &incomplete).is_err());
+        }
+        packs[1].2.movies.insert("efish2".into(), "local".into());
+        let offer = pick(&packs, &expected).unwrap_err().downcast::<PackPreview>().unwrap();
+        assert_eq!(offer.differing, ["efish2"]);
+        packs[1].2.movies.remove("efish2");
+        assert!(select_with_actors(|_| true, &packs, &expected, Some(&offer)).is_err());
+        let mut tie = packs[1].clone();
+        tie.2.movies.insert("sky".into(), "another".into());
+        packs.push(tie);
+        assert!(pick(&packs, &expected).is_err());
     }
 
     #[test]

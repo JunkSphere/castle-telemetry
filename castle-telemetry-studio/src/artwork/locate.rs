@@ -20,6 +20,8 @@ pub(super) struct Target {
     pub hashes: BTreeSet<String>,
     /// The expected movie digest comes solely from a verified script binding.
     pub alias_only: bool,
+    // Menu sources without a loaded scene can also appear in the actor index.
+    pub scene_source: bool,
     // Only set on the transient visual targets after approving a pack preview.
     pub substitute: bool,
     pub folders: BTreeSet<String>,
@@ -363,6 +365,9 @@ pub(super) fn scan_with_actors(
             actor.alias_only = false;
             actor.hashes.extend(source.hashes.iter().cloned());
         }
+        if let Some(actor) = actors.sources.get_mut(name) {
+            actor.scene_source = true;
+        }
     }
     scenes.retain(|_, s| !s.names.is_empty());
     ensure!(
@@ -696,6 +701,28 @@ mod tests {
         assert!(index.recorded_movies.contains("test"));
         assert_eq!(index.field_ids, BTreeSet::from([155u16]));
     }
+    #[test]
+    fn actor_probe_cannot_hide_an_unloaded_scene_source() {
+        let hash = "ab".repeat(32);
+        for source in [serde_json::json!({"sha256":hash}), serde_json::json!({"status":"missing"})] {
+            let mut menu = source;
+            menu["event"] = "art_source".into();
+            menu["scene"] = "EFISH2".into();
+            let mut input = capture(&format!(
+                r#"{{"event":"actor_source","pak":"efish2","sha256":"{hash}"}}
+{{"event":"actor_source","pak":"efish","sha256":"{hash}"}}
+{menu}
+{{"event":"tick_end","scene":"map"}}
+"#
+            ));
+            let mut actors = Index::default();
+            let scenes = scan_with_actors(&mut input, false, &mut actors).unwrap();
+            assert!(!scenes.contains_key("efish2"));
+            assert!(actors.sources["efish2"].scene_source);
+            assert!(!actors.sources["efish"].scene_source);
+        }
+    }
+
     #[test]
     fn events_filter_unloaded_and_unsafe_names_and_merge_revisits() {
         let mut log = capture(concat!(

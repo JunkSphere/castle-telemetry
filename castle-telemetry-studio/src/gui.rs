@@ -2085,13 +2085,13 @@ impl App {
         let cards = !clean && !self.settings.hide_labels;
         let positions = !clean && self.settings.position_markers;
         let arrows = !clean && self.settings.offscreen_arrows;
-        let bounds = detail.records.iter().find_map(session::camera);
         let scene_name = self
             .info
             .as_deref()
             .map_or("", |info| self.world.resolve_scene(info, detail));
         let bundle = self.info.as_ref().and_then(|s| s.assets.as_deref());
         let scene = bundle.and_then(|b| b.manifest.scenes.iter().find(|s| s.name == scene_name));
+        let bounds = self.world.camera_bounds(detail, scene);
         let map = scene
             .and_then(|s| s.world.as_ref())
             .and_then(artwork::World::map_id)

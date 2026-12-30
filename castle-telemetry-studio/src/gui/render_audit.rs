@@ -226,13 +226,13 @@ fn frame(
         t.named_orb_shadows.clear();
     }
     b.draw_visuals(ui.ctx(), d, cat, s, &mut r);
+    let bounds = r.map_bounds.or_else(|| b.camera_bounds(d, scene));
     let screen = b.screen(
         ui.ctx(),
         d,
         Some(cat),
         s,
-        r.map_bounds
-            .or_else(|| d.records.iter().find_map(session::camera)),
+        bounds,
         scene.is_some(),
     );
     out[1] = r.layers.len();

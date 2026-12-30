@@ -4,6 +4,8 @@
 
 ## 1.1.6 (unreleased)
 
+- Studio can load Troll Mod recordings that include a separate `efish2.pak` alongside the supported auto-restock map. It verifies the exact numbered enemy file against installed packs and keeps the rest of the Troll artwork.
+- **Follow camera** keeps the outgoing level in view while the next scene loads, including the explosion at the end of the level. This works when seeking directly to the transition.
 - Studio can prepare the timeline while reader threads clear earlier records. It also reads repeated numeric attribute changes without building a separate tree of values for every change. The full details remain available when you select a tick.
 - Standard compression uses a shorter search for matching gameplay data. Some copies may be slightly larger. **Maximum compression** keeps the full search and distributes work across available cores. Both modes remain lossless.
 - **Manage recordings…** remembers completed session times for up to 1,024 unchanged recordings in the last folder. Studio still checks file compatibility, split sets and incomplete recordings on each visit.
